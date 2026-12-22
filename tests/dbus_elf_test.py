@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Check the binary contracts that the D-Bus and device fixtures rely on."""
 import argparse
 from pathlib import Path

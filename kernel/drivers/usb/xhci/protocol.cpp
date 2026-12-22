@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/usb/xhci_protocol.hpp>
 #include "../../handoff/internal.hpp"
 
@@ -19,8 +22,8 @@ bool protocols(device::ControllerReader io, const Capability& c, Protocols& outp
         uint32_t used = 4;
         if ((header & 255) == 2) {
             uint32_t name, range, slot;
-            if (io.bytes - at < 16 || !read(io, at + 4, name) || !read(io, at + 8, range) || !read(io, at + 12, slot) ||
-                name != 0x20425355 || (slot & ~31u))
+            if (io.bytes - at < 16 || !read(io, at + 4, name) || !read(io, at + 8, range) ||
+                !read(io, at + 12, slot) || name != 0x20425355 || (slot & ~31u))
                 return false;
             const unsigned first = range & 255, count = (range >> 8) & 255;
             PortProtocol p;
@@ -29,7 +32,8 @@ bool protocols(device::ControllerReader io, const Capability& c, Protocols& outp
             p.slot_type = slot;
             p.speed_count = range >> 28;
             used = 16 + p.speed_count * 4;
-            if (used > io.bytes - at || !p.major || !first || first > c.ports || count > c.ports - first + 1)
+            if (used > io.bytes - at || !p.major || !first || first > c.ports ||
+                count > c.ports - first + 1)
                 return false;
             for (unsigned i = 0; i < p.speed_count; ++i) {
                 if (!read(io, at + 16 + i * 4, p.speeds[i]) || !(p.speeds[i] & 15))

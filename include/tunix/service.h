@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 /** @file
  * Controlled service launch ABI, not an arbitrary third-party service registry.
  * Launch authorization comes from compiled policy and the caller's current role.

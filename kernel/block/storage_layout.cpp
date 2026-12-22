@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/block.hpp>
 #include <kernel/storage_layout.hpp>
 #include <kernel/fortuna.hpp>
@@ -30,8 +33,8 @@ const partition::Entry* entry(const partition::Catalog& catalog, unsigned slot) 
 }
 
 long parser_error(partition::Error error) {
-    return error == partition::Error::no_memory       ? -TU_ENOMEM
-           : error == partition::Error::io            ? -TU_ENOTSUP
+    return error == partition::Error::no_memory     ? -TU_ENOMEM
+           : error == partition::Error::io          ? -TU_ENOTSUP
            : error == partition::Error::unsupported ? -TU_ENOTSUP
                                                     : -TU_EINVAL;
 }

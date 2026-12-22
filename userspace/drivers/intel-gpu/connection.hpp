@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 
 namespace tunix::intel_display {
@@ -11,7 +13,9 @@ class SinkPresence {
     bool missed_{};
 
 public:
-    bool connected() const { return connected_; }
+    bool connected() const {
+        return connected_;
+    }
 
     bool missing(bool identified) {
         if (!identified || !connected_)

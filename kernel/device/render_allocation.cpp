@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/render_allocation.hpp>
 #include <kernel/poll.hpp>
 #include "../proc/user_internal.hpp"
@@ -109,7 +112,8 @@ long ioctl(vfs::File& file, uint64_t command, vfs::Transfer& transfer, uint64_t)
 const vfs::Operations operations{nullptr, nullptr, ioctl, release, nullptr, nullptr,
                                  nullptr, false,   true,  nullptr, true};
 
-long publish(user::Process& owner, Allocation& allocation, unsigned rights, uint64_t descriptor_rights) {
+long publish(user::Process& owner, Allocation& allocation, unsigned rights,
+             uint64_t descriptor_rights) {
     auto* storage = memory::allocate(sizeof(vfs::File), alignof(vfs::File));
     if (!storage)
         return -TU_ENOMEM;
@@ -131,7 +135,8 @@ long publish(user::Process& owner, Allocation& allocation, unsigned rights, uint
 }
 
 long derive(vfs::File& file, vfs::Transfer& transfer, uint64_t descriptor_rights) {
-    if (file.operations != &operations) return -TU_ENOTTY;
+    if (file.operations != &operations)
+        return -TU_ENOTTY;
     const auto& leaf = *static_cast<Leaf*>(file.context);
     unsigned rights;
     if (!transfer.in(transfer.context, 0, &rights, sizeof(rights)))
@@ -174,7 +179,8 @@ static long allocate(Allocation*& first, user::Process& driver, uint64_t bytes,
     return 0;
 }
 
-static long resize_reservation(vfs::File& file, uint64_t command, vfs::Transfer& transfer, uint64_t) {
+static long resize_reservation(vfs::File& file, uint64_t command, vfs::Transfer& transfer,
+                               uint64_t) {
     if (command != TU_RENDER_RESIZE_RESERVATION)
         return -TU_ENOTTY;
     uint64_t bytes;
@@ -208,7 +214,8 @@ long reserve(Allocation*& first, user::Process& driver, vfs::Transfer& transfer)
         put(object);
         return -TU_ENOMEM;
     }
-    static const vfs::Operations reservation_ops{nullptr, nullptr, resize_reservation, watch_release};
+    static const vfs::Operations reservation_ops{nullptr, nullptr, resize_reservation,
+                                                 watch_release};
     object->info.provider = driver.incarnation;
     auto* file = new (storage) vfs::File;
     file->context = object;

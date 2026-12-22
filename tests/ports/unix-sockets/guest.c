@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -28,20 +30,21 @@
 
 _Static_assert(TU_ARCH_MAIN_STACK != TU_ARCH_IPC_STATS, "independent arch_prctl requests");
 
-#define CHECK(expression) do {                                               \
-    if (!(expression)) {                                                     \
-        fprintf(stderr, "unix sockets: line %d: %s (errno=%d)\n",              \
-                __LINE__, #expression, errno);                               \
-        exit(1);                                                             \
-    }                                                                        \
-} while (0)
+#define CHECK(expression)                                                                          \
+    do {                                                                                           \
+        if (!(expression)) {                                                                       \
+            fprintf(stderr, "unix sockets: line %d: %s (errno=%d)\n", __LINE__, #expression,       \
+                    errno);                                                                        \
+            exit(1);                                                                               \
+        }                                                                                          \
+    } while (0)
 
 static const struct sockaddr_un service = {AF_UNIX, "/tmp/unix-socket-test/service"};
 static const struct sockaddr_un moved = {AF_UNIX, "/tmp/unix-socket-test/moved"};
 static const struct sockaddr_un client = {AF_UNIX, "/tmp/unix-socket-test/client"};
 
-static const struct sockaddr *address(const struct sockaddr_un *name) {
-    return (const struct sockaddr *)name;
+static const struct sockaddr* address(const struct sockaddr_un* name) {
+    return (const struct sockaddr*)name;
 }
 
 static int endpoint(void) {
@@ -69,21 +72,23 @@ static void credential_and_transfer(int server, int sender) {
     CHECK(child >= 0);
     if (!child) {
         CHECK(setgroups(0, NULL) == 0 && setgid(1001) == 0 && setuid(1001) == 0);
-        char *window = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, shared, 0);
+        char* window = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, shared, 0);
         CHECK(window != MAP_FAILED);
         *window = 'q';
         char data[] = "abcde";
         struct iovec iov = {data, 5};
+
         union {
             struct cmsghdr alignment;
             char storage[CMSG_SPACE(2 * sizeof(int))];
         } control;
+
         memset(&control, 0, sizeof(control));
-        struct msghdr message = {
-            .msg_iov = &iov, .msg_iovlen = 1, .msg_control = control.storage,
-            .msg_controllen = sizeof(control.storage)
-        };
-        struct cmsghdr *cmsg = CMSG_FIRSTHDR(&message);
+        struct msghdr message = {.msg_iov = &iov,
+                                 .msg_iovlen = 1,
+                                 .msg_control = control.storage,
+                                 .msg_controllen = sizeof(control.storage)};
+        struct cmsghdr* cmsg = CMSG_FIRSTHDR(&message);
         cmsg->cmsg_level = SOL_SOCKET;
         cmsg->cmsg_type = SCM_RIGHTS;
         const int descriptors[] = {source, shared};
@@ -99,21 +104,23 @@ static void credential_and_transfer(int server, int sender) {
         struct cmsghdr alignment;
         char storage[CMSG_SPACE(sizeof(struct ucred)) + CMSG_SPACE(2 * sizeof(int))];
     } control;
+
     char data[2];
     struct iovec iov = {data, sizeof(data)};
     struct sockaddr_un observed;
-    struct msghdr message = {
-        .msg_name = &observed, .msg_namelen = sizeof(observed),
-        .msg_iov = &iov, .msg_iovlen = 1, .msg_control = control.storage,
-        .msg_controllen = sizeof(control.storage)
-    };
+    struct msghdr message = {.msg_name = &observed,
+                             .msg_namelen = sizeof(observed),
+                             .msg_iov = &iov,
+                             .msg_iovlen = 1,
+                             .msg_control = control.storage,
+                             .msg_controllen = sizeof(control.storage)};
     struct msghdr fault = message;
-    fault.msg_control = (void *)1;
+    fault.msg_control = (void*)1;
     CHECK(recvmsg(server, &fault, MSG_TRUNC) == -1 && errno == EFAULT);
     CHECK(recvmsg(server, &message, MSG_TRUNC | MSG_CMSG_CLOEXEC) == 5);
     CHECK((message.msg_flags & (MSG_TRUNC | MSG_CTRUNC)) == MSG_TRUNC);
     CHECK(!memcmp(data, "ab", sizeof(data)) && !strcmp(observed.sun_path, client.sun_path));
-    struct cmsghdr *cmsg = CMSG_FIRSTHDR(&message);
+    struct cmsghdr* cmsg = CMSG_FIRSTHDR(&message);
     CHECK(cmsg && cmsg->cmsg_level == SOL_SOCKET && cmsg->cmsg_type == SCM_CREDENTIALS);
     struct ucred credentials;
     memcpy(&credentials, CMSG_DATA(cmsg), sizeof(credentials));
@@ -126,9 +133,9 @@ static void credential_and_transfer(int server, int sender) {
     CHECK(fcntl(received[0], F_GETFD) == FD_CLOEXEC);
     CHECK(fcntl(received[1], F_GETFD) == FD_CLOEXEC);
     CHECK(read(received[0], data, 1) == 1 && *data == 'z');
-    const char *window = mmap(NULL, 4096, PROT_READ, MAP_SHARED, received[1], 0);
+    const char* window = mmap(NULL, 4096, PROT_READ, MAP_SHARED, received[1], 0);
     CHECK(window != MAP_FAILED && *window == 'q');
-    CHECK(munmap((void *)window, 4096) == 0);
+    CHECK(munmap((void*)window, 4096) == 0);
     CHECK(close(received[0]) == 0 && close(received[1]) == 0);
 }
 
@@ -179,11 +186,11 @@ union control_buffer {
 static ssize_t send_descriptor(int socket, int fd, char byte, int flags) {
     union control_buffer control = {0};
     struct iovec vector = {&byte, 1};
-    struct msghdr message = {
-        .msg_iov = &vector, .msg_iovlen = 1,
-        .msg_control = control.bytes, .msg_controllen = sizeof(control.bytes)
-    };
-    struct cmsghdr *header = CMSG_FIRSTHDR(&message);
+    struct msghdr message = {.msg_iov = &vector,
+                             .msg_iovlen = 1,
+                             .msg_control = control.bytes,
+                             .msg_controllen = sizeof(control.bytes)};
+    struct cmsghdr* header = CMSG_FIRSTHDR(&message);
     header->cmsg_len = CMSG_LEN(sizeof(fd));
     header->cmsg_level = SOL_SOCKET;
     header->cmsg_type = SCM_RIGHTS;
@@ -191,8 +198,8 @@ static ssize_t send_descriptor(int socket, int fd, char byte, int flags) {
     return sendmsg(socket, &message, flags);
 }
 
-static int received_descriptor(struct msghdr *message) {
-    const struct cmsghdr *header = CMSG_FIRSTHDR(message);
+static int received_descriptor(struct msghdr* message) {
+    const struct cmsghdr* header = CMSG_FIRSTHDR(message);
     CHECK(header && header->cmsg_level == SOL_SOCKET && header->cmsg_type == SCM_RIGHTS &&
           header->cmsg_len == CMSG_LEN(sizeof(int)));
     int descriptor;
@@ -205,8 +212,7 @@ static int received_descriptor(struct msghdr *message) {
 static void byte_stream_pair(void) {
     int bus[2], stream[2];
     CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, bus) == 0);
-    CHECK(socketpair(AF_UNIX, SOCK_DGRAM | TU_SOCK_DATA_ONLY, 0, stream) == -1 &&
-          errno == EINVAL);
+    CHECK(socketpair(AF_UNIX, SOCK_DGRAM | TU_SOCK_DATA_ONLY, 0, stream) == -1 && errno == EINVAL);
     CHECK(socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | TU_SOCK_DATA_ONLY, 0, stream) == 0);
     CHECK(send_descriptor(bus[0], bus[1], 'n', 0) == -1 && errno == ENOTSUP);
     for (unsigned i = 0; i < 2; ++i) {
@@ -216,10 +222,10 @@ static void byte_stream_pair(void) {
         char byte;
         struct iovec vector = {&byte, 1};
         union control_buffer control = {0};
-        struct msghdr message = {
-            .msg_iov = &vector, .msg_iovlen = 1,
-            .msg_control = control.bytes, .msg_controllen = sizeof(control.bytes)
-        };
+        struct msghdr message = {.msg_iov = &vector,
+                                 .msg_iovlen = 1,
+                                 .msg_control = control.bytes,
+                                 .msg_controllen = sizeof(control.bytes)};
         CHECK(recvmsg(bus[1], &message, MSG_CMSG_CLOEXEC) == 1 && byte == 's');
         stream[1] = received_descriptor(&message);
         CHECK(fcntl(stream[1], F_GETFD) == FD_CLOEXEC);
@@ -259,7 +265,7 @@ static void stream_control(int receiver, int sender) {
     int shared = shm_open("/unix-stream-control-test", O_RDWR | O_CREAT | O_EXCL, 0600);
     CHECK(shared >= 0 && ftruncate(shared, 4096) == 0);
     CHECK(shm_unlink("/unix-stream-control-test") == 0);
-    char *write_map = mmap(NULL, 4096, PROT_WRITE, MAP_SHARED, shared, 0);
+    char* write_map = mmap(NULL, 4096, PROT_WRITE, MAP_SHARED, shared, 0);
     CHECK(write_map != MAP_FAILED);
     *write_map = 'x';
 
@@ -290,26 +296,25 @@ static void stream_control(int receiver, int sender) {
     char data[4];
     struct iovec vector = {data, sizeof(data)};
     union control_buffer control;
-    struct msghdr message = {
-        .msg_iov = &vector, .msg_iovlen = 1,
-        .msg_control = control.bytes, .msg_controllen = sizeof(control.bytes)
-    };
+    struct msghdr message = {.msg_iov = &vector,
+                             .msg_iovlen = 1,
+                             .msg_control = control.bytes,
+                             .msg_controllen = sizeof(control.bytes)};
     struct msghdr fault = message;
-    fault.msg_control = (void *)1;
+    fault.msg_control = (void*)1;
     CHECK(recvmsg(receiver, &fault, 0) == -1 && errno == EFAULT);
-    CHECK(recvmsg(receiver, &message, MSG_PEEK | MSG_CMSG_CLOEXEC) == 2 &&
-          !memcmp(data, "ab", 2));
+    CHECK(recvmsg(receiver, &message, MSG_PEEK | MSG_CMSG_CLOEXEC) == 2 && !memcmp(data, "ab", 2));
     int received = received_descriptor(&message);
     CHECK(fcntl(received, F_GETFD) == FD_CLOEXEC && close(received) == 0);
 
     message.msg_controllen = sizeof(control.bytes);
     CHECK(recvmsg(receiver, &message, 0) == 2 && !memcmp(data, "ab", 2));
     received = received_descriptor(&message);
-    const char *read_map = mmap(NULL, 4096, PROT_READ, MAP_SHARED, received, 0);
+    const char* read_map = mmap(NULL, 4096, PROT_READ, MAP_SHARED, received, 0);
     CHECK(read_map != MAP_FAILED && *read_map == 'x' && close(received) == 0);
     *write_map = 'y';
-    CHECK(*(const volatile char *)read_map == 'y');
-    CHECK(munmap((void *)read_map, 4096) == 0 && munmap(write_map, 4096) == 0);
+    CHECK(*(const volatile char*)read_map == 'y');
+    CHECK(munmap((void*)read_map, 4096) == 0 && munmap(write_map, 4096) == 0);
 
     message.msg_controllen = 0;
     CHECK(recvmsg(receiver, &message, 0) == 2 && !memcmp(data, "cd", 2) &&
@@ -334,15 +339,15 @@ static void stream_rings(int receiver, int sender) {
         char kind;
         struct iovec vector = {&kind, 1};
         union control_buffer control;
-        struct msghdr message = {
-            .msg_iov = &vector, .msg_iovlen = 1,
-            .msg_control = control.bytes, .msg_controllen = sizeof(control.bytes)
-        };
+        struct msghdr message = {.msg_iov = &vector,
+                                 .msg_iovlen = 1,
+                                 .msg_control = control.bytes,
+                                 .msg_controllen = sizeof(control.bytes)};
         struct pollfd ready = {receiver, POLLIN, 0};
         CHECK(poll(&ready, 1, 1000) == 1 && (ready.revents & POLLIN));
         CHECK(recvmsg(receiver, &message, MSG_CMSG_CLOEXEC) == 1 && kind == 'R');
         const int shared = received_descriptor(&message);
-        char *area = mmap(NULL, 2 * span, PROT_READ | PROT_WRITE, MAP_SHARED, shared, 0);
+        char* area = mmap(NULL, 2 * span, PROT_READ | PROT_WRITE, MAP_SHARED, shared, 0);
         CHECK(area != MAP_FAILED && close(shared) == 0);
         CHECK(close(receiver) == 0);
         tunix_ring input, output;
@@ -366,7 +371,7 @@ static void stream_rings(int receiver, int sender) {
     int shared = shm_open("/unix-stream-ring-test", O_RDWR | O_CREAT | O_EXCL, 0600);
     CHECK(shared >= 0 && ftruncate(shared, 2 * span) == 0);
     CHECK(shm_unlink("/unix-stream-ring-test") == 0);
-    char *area = mmap(NULL, 2 * span, PROT_READ | PROT_WRITE, MAP_SHARED, shared, 0);
+    char* area = mmap(NULL, 2 * span, PROT_READ | PROT_WRITE, MAP_SHARED, shared, 0);
     CHECK(area != MAP_FAILED);
     tunix_ring input, output;
     CHECK(tunix_ring_init(&output, area, span, slots, payload) == 0);
@@ -388,8 +393,8 @@ static void stream_rings(int receiver, int sender) {
 static void accepted_bytes(int receiver, int sender) {
     int fd = shm_open("/unix-send-buffer", O_RDWR | O_CREAT | O_EXCL, 0600);
     CHECK(fd >= 0 && shm_unlink("/unix-send-buffer") == 0 && ftruncate(fd, 4096) == 0);
-    char *source = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-    char *alias = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    char* source = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    char* alias = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
     CHECK(source != MAP_FAILED && alias != MAP_FAILED && close(fd) == 0);
     memcpy(source, "sent", 4);
     CHECK(send(sender, source, 4, 0) == 4);
@@ -402,38 +407,40 @@ static void accepted_bytes(int receiver, int sender) {
 
 static void many_rights(int receiver, int sender, int credentials) {
     enum { maximum = 253, first = 128 };
+
     const int sources[] = {open("/dev/null", O_RDONLY), open("/dev/zero", O_RDONLY)};
     CHECK(sources[0] >= 0 && sources[1] >= 0);
     char byte = 'r';
     struct iovec vector = {&byte, 1};
+
     union {
         struct cmsghdr alignment;
         unsigned char bytes[CMSG_SPACE(first * sizeof(int)) +
                             CMSG_SPACE((maximum + 1 - first) * sizeof(int))];
     } input = {0};
-    struct msghdr send_message = {
-        .msg_iov = &vector, .msg_iovlen = 1, .msg_control = input.bytes,
-        .msg_controllen = sizeof(input.bytes)
-    };
-    struct cmsghdr *head = CMSG_FIRSTHDR(&send_message);
+    struct msghdr send_message = {.msg_iov = &vector,
+                                  .msg_iovlen = 1,
+                                  .msg_control = input.bytes,
+                                  .msg_controllen = sizeof(input.bytes)};
+    struct cmsghdr* head = CMSG_FIRSTHDR(&send_message);
     head->cmsg_len = CMSG_LEN(first * sizeof(int));
     head->cmsg_level = SOL_SOCKET;
     head->cmsg_type = SCM_RIGHTS;
-    struct cmsghdr *tail = CMSG_NXTHDR(&send_message, head);
+    struct cmsghdr* tail = CMSG_NXTHDR(&send_message, head);
     CHECK(tail);
     tail->cmsg_level = SOL_SOCKET;
     tail->cmsg_type = SCM_RIGHTS;
     tail->cmsg_len = CMSG_LEN((maximum + 1 - first) * sizeof(int));
     for (unsigned i = 0; i <= maximum; ++i) {
         const unsigned index = i < first ? i : i - first;
-        struct cmsghdr *item = i < first ? head : tail;
+        struct cmsghdr* item = i < first ? head : tail;
         memcpy(CMSG_DATA(item) + index * sizeof(int), &sources[i % 2], sizeof(int));
     }
 
     CHECK(sendmsg(sender, &send_message, MSG_DONTWAIT) == -1 && errno == EINVAL);
     tail->cmsg_len = CMSG_LEN((maximum - first) * sizeof(int));
     const int invalid = -1;
-    unsigned char *last = CMSG_DATA(tail) + (maximum - first - 1) * sizeof(int);
+    unsigned char* last = CMSG_DATA(tail) + (maximum - first - 1) * sizeof(int);
     memcpy(last, &invalid, sizeof(invalid));
     CHECK(sendmsg(sender, &send_message, MSG_DONTWAIT) == -1 && errno == EBADF);
     CHECK(recv(receiver, &byte, 1, MSG_DONTWAIT) == -1 && errno == EAGAIN);
@@ -446,16 +453,16 @@ static void many_rights(int receiver, int sender, int credentials) {
         struct cmsghdr alignment;
         unsigned char bytes[CMSG_SPACE(sizeof(struct ucred)) + CMSG_SPACE(maximum * sizeof(int))];
     } output;
-    struct msghdr receive_message = {
-        .msg_iov = &vector, .msg_iovlen = 1, .msg_control = output.bytes,
-        .msg_controllen = sizeof(output.bytes)
-    };
+    struct msghdr receive_message = {.msg_iov = &vector,
+                                     .msg_iovlen = 1,
+                                     .msg_control = output.bytes,
+                                     .msg_controllen = sizeof(output.bytes)};
     struct msghdr fault = receive_message;
-    fault.msg_control = (void *)1;
+    fault.msg_control = (void*)1;
     CHECK(recvmsg(receiver, &fault, 0) == -1 && errno == EFAULT);
     CHECK(recvmsg(receiver, &receive_message, MSG_CMSG_CLOEXEC) == 1 && byte == 'r');
     CHECK((receive_message.msg_flags & MSG_CTRUNC) == 0);
-    struct cmsghdr *rights = CMSG_FIRSTHDR(&receive_message);
+    struct cmsghdr* rights = CMSG_FIRSTHDR(&receive_message);
     if (credentials) {
         CHECK(rights && rights->cmsg_type == SCM_CREDENTIALS);
         rights = CMSG_NXTHDR(&receive_message, rights);
@@ -473,6 +480,7 @@ static void many_rights(int receiver, int sender, int credentials) {
 
 static void large_packet(int receiver, int sender, int bounded_queue) {
     enum { budget = 65536, payload = budget - 32 };
+
     const int hint = budget / 2;
     CHECK(setsockopt(sender, SOL_SOCKET, SO_SNDBUF, &hint, sizeof(hint)) == 0);
     static unsigned char input[payload + 1], output[payload];
@@ -481,7 +489,7 @@ static void large_packet(int receiver, int sender, int bounded_queue) {
 
     char marker;
     CHECK(send(sender, input, sizeof(input), MSG_DONTWAIT) == -1 && errno == EMSGSIZE);
-    struct iovec faults[] = {{input, payload - 1}, {(void *)1, 1}};
+    struct iovec faults[] = {{input, payload - 1}, {(void*)1, 1}};
     struct msghdr fault = {.msg_iov = faults, .msg_iovlen = 2};
     CHECK(sendmsg(sender, &fault, MSG_DONTWAIT) == -1 && errno == EFAULT);
     CHECK(recv(receiver, &marker, 1, MSG_DONTWAIT) == -1 && errno == EAGAIN);
@@ -494,7 +502,7 @@ static void large_packet(int receiver, int sender, int bounded_queue) {
         CHECK(send(sender, input, payload, MSG_DONTWAIT) == -1 && errno == EAGAIN);
     CHECK(send(sender, "b", 1, MSG_DONTWAIT) == 1);
     CHECK(recv(receiver, &marker, 1, 0) == 1 && marker == 'a');
-    CHECK(recv(receiver, (void *)1, payload, 0) == -1 && errno == EFAULT);
+    CHECK(recv(receiver, (void*)1, payload, 0) == -1 && errno == EFAULT);
     CHECK(recv(receiver, &marker, 1, MSG_TRUNC | MSG_PEEK) == payload &&
           (unsigned char)marker == input[0]);
     CHECK(recv(receiver, output, sizeof(output), 0) == payload);
@@ -519,16 +527,14 @@ static void packet_control(int receiver, int sender) {
     union control_buffer control = {0};
     char byte;
     struct iovec vector = {&byte, 1};
-    struct msghdr message = {
-        .msg_iov = &vector, .msg_iovlen = 1, .msg_control = control.bytes
-    };
+    struct msghdr message = {.msg_iov = &vector, .msg_iovlen = 1, .msg_control = control.bytes};
     for (unsigned i = 0; i < 128; ++i) {
         message.msg_controllen = sizeof(control.bytes);
         CHECK(recvmsg(receiver, &message, 0) == 0 && message.msg_controllen == 0);
     }
     message.msg_controllen = sizeof(control.bytes);
     struct msghdr fault = message;
-    fault.msg_control = (void *)1;
+    fault.msg_control = (void*)1;
     CHECK(recvmsg(receiver, &fault, 0) == -1 && errno == EFAULT);
     CHECK(recvmsg(receiver, &message, MSG_CMSG_CLOEXEC) == 1 && byte == 'x');
     const int received = received_descriptor(&message);
@@ -537,19 +543,22 @@ static void packet_control(int receiver, int sender) {
     CHECK(close(received) == 0);
 }
 
-static void stamped(int fd, size_t capacity, const char *expected, pid_t pid, unsigned uid,
+static void stamped(int fd, size_t capacity, const char* expected, pid_t pid, unsigned uid,
                     int flags) {
     char data[32];
     struct iovec vector = {data, capacity};
+
     union {
         struct cmsghdr align;
         unsigned char bytes[CMSG_SPACE(sizeof(struct ucred))];
     } control;
-    struct msghdr msg = {.msg_iov = &vector, .msg_iovlen = 1,
-                         .msg_control = control.bytes, .msg_controllen = sizeof(control.bytes)};
+    struct msghdr msg = {.msg_iov = &vector,
+                         .msg_iovlen = 1,
+                         .msg_control = control.bytes,
+                         .msg_controllen = sizeof(control.bytes)};
     CHECK(recvmsg(fd, &msg, flags | MSG_DONTWAIT) == (ssize_t)strlen(expected));
     CHECK(!memcmp(data, expected, strlen(expected)) && !msg.msg_flags);
-    struct cmsghdr *header = CMSG_FIRSTHDR(&msg);
+    struct cmsghdr* header = CMSG_FIRSTHDR(&msg);
     if (!pid) {
         CHECK(!header);
         return;
@@ -580,10 +589,10 @@ static void stream_or_packet(int kind) {
 
     struct sockaddr_un peer;
     socklen_t length = sizeof(peer);
-    CHECK(accept(listener, (struct sockaddr *)1, &length) == -1 && errno == EFAULT);
+    CHECK(accept(listener, (struct sockaddr*)1, &length) == -1 && errno == EFAULT);
     CHECK(poll(&incoming, 1, 0) == 1 && (incoming.revents & POLLIN));
-    int accepted = accept4(listener, (struct sockaddr *)&peer, &length,
-                           SOCK_NONBLOCK | SOCK_CLOEXEC);
+    int accepted =
+        accept4(listener, (struct sockaddr*)&peer, &length, SOCK_NONBLOCK | SOCK_CLOEXEC);
     CHECK(accepted >= 0 && !strcmp(peer.sun_path, client.sun_path));
     CHECK((fcntl(accepted, F_GETFL) & O_NONBLOCK) && fcntl(accepted, F_GETFD) == FD_CLOEXEC);
     CHECK(poll(&incoming, 1, 0) == 0);
@@ -596,7 +605,7 @@ static void stream_or_packet(int kind) {
     CHECK(credentials.pid == getpid() && credentials.uid == geteuid() &&
           credentials.gid == getegid());
     length = sizeof(peer);
-    CHECK(getpeername(sender, (struct sockaddr *)&peer, &length) == 0 &&
+    CHECK(getpeername(sender, (struct sockaddr*)&peer, &length) == 0 &&
           !strcmp(peer.sun_path, service.sun_path));
     CHECK(unlink(service.sun_path) == 0 && unlink(client.sun_path) == 0);
     CHECK(close(listener) == 0);
@@ -680,46 +689,52 @@ static void direct_pair(int pair[2]) {
 
 static struct tunix_service_binding enroll_unix(int fd) {
     struct tunix_service_binding data = {
-        .version = 1, .bytes = sizeof data, .interface = TU_INTERFACE_FD, .descriptor = fd,
+        .version = 1,
+        .bytes = sizeof data,
+        .interface = TU_INTERFACE_FD,
+        .descriptor = fd,
     };
     CHECK(!tunix_service_binding_control(TU_BINDING_ENROLL, &data));
     CHECK(data.interface == TU_INTERFACE_UNIX && data.identity && data.control);
     return data;
 }
 
-static int inherited_writer(void *arg) {
-    const struct tunix_service_binding *old = arg;
+static int inherited_writer(void* arg) {
+    const struct tunix_service_binding* old = arg;
     const int fd = old->descriptor;
     // Never dereference a new peer through a stale mapping. Even a raw
     // fork, with no libc reset on entry, sees an inert view at the old VA.
-    if (*(const volatile uint32_t *)old->control)
+    if (*(const volatile uint32_t*)old->control)
         return 1;
     struct tunix_service_binding kick = {
-        .version = 1, .bytes = sizeof kick, .interface = TU_INTERFACE_UNIX,
-        .descriptor = -1, .identity = old->identity,
+        .version = 1,
+        .bytes = sizeof kick,
+        .interface = TU_INTERFACE_UNIX,
+        .descriptor = -1,
+        .identity = old->identity,
     };
     if (!tunix_service_binding_control(TU_BINDING_KICK, &kick) || errno != ENOENT)
         return 2;
-    if (tunix_syscall6(TU_SERVICE_CONTROL, TU_SERVICE_BINDING, TU_BINDING_KICK,
-                       old->identity, TU_INTERFACE_UNIX, 0, 0) != -ENOENT)
+    if (tunix_syscall6(TU_SERVICE_CONTROL, TU_SERVICE_BINDING, TU_BINDING_KICK, old->identity,
+                       TU_INTERFACE_UNIX, 0, 0) != -ENOENT)
         return 4;
     return write(fd, "b", 1) == 1 ? 0 : 3;
 }
 
 static void process_lifetime(void) {
     const unsigned sharing[] = {0, TU_CLONE_VM, TU_CLONE_FILES};
-    void *stack = mmap(NULL, 65536, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    void* stack = mmap(NULL, 65536, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     CHECK(stack != MAP_FAILED);
     for (unsigned i = 0; i < sizeof sharing / sizeof(*sharing); ++i) {
         int pair[2];
         direct_pair(pair);
         struct tunix_service_binding old = enroll_unix(pair[0]);
-        const volatile uint32_t *open = (const volatile uint32_t *)old.control;
+        const volatile uint32_t* open = (const volatile uint32_t*)old.control;
         CHECK(*open == 1 && write(pair[0], "a", 1) == 1);
         pid_t pid;
         if (sharing[i]) {
-            pid = clone(inherited_writer, (char *)stack + 65536, sharing[i] | SIGCHLD,
-                        &old, NULL, NULL, NULL);
+            pid = clone(inherited_writer, (char*)stack + 65536, sharing[i] | SIGCHLD, &old, NULL,
+                        NULL, NULL);
         } else {
             pid = tunix_syscall6(TU_FORK, 0, 0, 0, 0, 0, 0);
             if (!pid)
@@ -740,7 +755,7 @@ static void process_lifetime(void) {
     CHECK(!munmap(stack, 65536));
 }
 
-static void image_lifetime(const char *executable) {
+static void image_lifetime(const char* executable) {
     int listener = offer_stream(), ready[2];
     CHECK(!pipe(ready));
     pid_t pid = fork();
@@ -755,7 +770,7 @@ static void image_lifetime(const char *executable) {
         CHECK(write(fd, "a", 1) == 1 && stream_info(fd).sent == 1);
         char number[16];
         snprintf(number, sizeof number, "%d", fd);
-        execl(executable, executable, "--inherited-stream", number, (char *)NULL);
+        execl(executable, executable, "--inherited-stream", number, (char*)NULL);
         _exit(1);
     }
     int rx = accept(listener, NULL, NULL);
@@ -771,7 +786,7 @@ static void image_lifetime(const char *executable) {
 
 // Start with a duplicate and a pre-existing poll watch. Neither enrolment
 // nor an exec in the other process may lose queued bytes or readiness.
-static void inherited_pair(const char *executable) {
+static void inherited_pair(const char* executable) {
     int streams[2], ready[2];
     CHECK(!socketpair(AF_UNIX, SOCK_STREAM, 0, streams) && !pipe(ready));
     // Abandon a dormant offer on exec. The parent never acquires a
@@ -785,7 +800,7 @@ static void inherited_pair(const char *executable) {
         CHECK(read(ready[0], &c, 1) == 1 && !close(ready[0]));
         char number[16];
         snprintf(number, sizeof number, "%d", streams[1]);
-        execl(executable, executable, "--pair-worker", number, (char *)NULL);
+        execl(executable, executable, "--pair-worker", number, (char*)NULL);
         _exit(1);
     }
     int tx = streams[0], alias = dup(tx);
@@ -864,13 +879,13 @@ static void direct_exchange(void) {
     struct pollfd p = {rx, POLLIN, 0};
     CHECK(poll(&p, 1, 0) == 1 && (p.revents & POLLIN));
     CHECK(recv(rx, bytes, 3, MSG_PEEK) == 3 && !memcmp(bytes, "abc", 3));
-    CHECK(recv(rx, (void *)1, 3, 0) == -1 && errno == EFAULT);
+    CHECK(recv(rx, (void*)1, 3, 0) == -1 && errno == EFAULT);
     CHECK(readv(rx, in, 2) == 3 && !memcmp(bytes, "abc", 3));
     CHECK(stream_info(tx).sent == 3 && stream_info(rx).received == 3);
     CHECK(stream_info(tx).kicks + stream_info(rx).kicks == 0);
     stream_capacity(rx, tx);
     CHECK(stream_info(tx).send_window == 65536 && stream_info(rx).receive_window == 65536);
-    CHECK(send(tx, (void *)1, 1, 0) == -1 && errno == EFAULT);
+    CHECK(send(tx, (void*)1, 1, 0) == -1 && errno == EFAULT);
 
     // Ordinary syscall and proxy fd writes must enter at an exact cut.
     int alias = dup(tx);
@@ -882,7 +897,9 @@ static void direct_exchange(void) {
     CHECK(object >= 0 && write(tx, "A", 1) == 1 && send_descriptor(tx, object, 'B', 0) == 1);
     CHECK(close(object) == 0);
     union control_buffer control;
-    struct msghdr msg = {.msg_iov = in, .msg_iovlen = 2, .msg_control = control.bytes,
+    struct msghdr msg = {.msg_iov = in,
+                         .msg_iovlen = 2,
+                         .msg_control = control.bytes,
                          .msg_controllen = sizeof(control.bytes)};
     CHECK(recvmsg(rx, &msg, MSG_CMSG_CLOEXEC) == 1 && bytes[0] == 'A' && !msg.msg_controllen);
     msg.msg_controllen = sizeof(control.bytes);
@@ -918,13 +935,14 @@ static void direct_exchange(void) {
 // already be copying. Check per-writer byte order across many transitions.
 // No interleaving between distinct writers is assumed.
 enum { thread_bytes = 256 * 1024, senders = 3 };
+
 struct sender {
     int fd;
     unsigned index;
 };
 
-static void *send_thread(void *data) {
-    const struct sender *s = data;
+static void* send_thread(void* data) {
+    const struct sender* s = data;
     unsigned char bytes[401];
     for (size_t i = 0; i < thread_bytes;) {
         size_t n = thread_bytes - i;
@@ -932,9 +950,8 @@ static void *send_thread(void *data) {
             n = sizeof(bytes);
         for (size_t j = 0; j < n; ++j)
             bytes[j] = (unsigned char)((s->index << 6) | ((i + j) & 63));
-        ssize_t sent = s->index == 2
-            ? tunix_syscall6(TU_WRITE, s->fd, (uintptr_t)bytes, n, 0, 0, 0)
-            : write(s->fd, bytes, n);
+        ssize_t sent = s->index == 2 ? tunix_syscall6(TU_WRITE, s->fd, (uintptr_t)bytes, n, 0, 0, 0)
+                                     : write(s->fd, bytes, n);
         CHECK(sent > 0 && (size_t)sent <= n);
         i += sent;
     }
@@ -1020,11 +1037,11 @@ static void direct_readiness(void) {
     CHECK(!close(tx) && !close(rx));
 }
 
-static uint64_t setting(const char *name, int update, uint64_t value) {
-    struct tunix_sysctl_request r = {
-        .version = TUNIX_SYSCTL_VERSION, .bytes = sizeof(r),
-        .operation = update ? TU_SYSCTL_WRITE : TU_SYSCTL_READ, .value = value
-    };
+static uint64_t setting(const char* name, int update, uint64_t value) {
+    struct tunix_sysctl_request r = {.version = TUNIX_SYSCTL_VERSION,
+                                     .bytes = sizeof(r),
+                                     .operation = update ? TU_SYSCTL_WRITE : TU_SYSCTL_READ,
+                                     .value = value};
     strcpy(r.name, name);
     CHECK(!tunix_sysctl(&r));
     return r.value;
@@ -1042,7 +1059,7 @@ static void pressure_fallback(void) {
 }
 
 static void direct_pressure(void) {
-    const char *budget = "vm.wired_shm_uid_limit";
+    const char* budget = "vm.wired_shm_uid_limit";
     uint64_t before = setting(budget, 0, 0);
     // One page cannot fund a duplex connection. The listener and socket
     // still work, and restoring funding permits new direct connections.
@@ -1088,7 +1105,7 @@ static void barrier(int send_end, int read_end) {
     CHECK(write(send_end, "#", 1) == 1 && read(read_end, &c, 1) == 1 && c == '#');
 }
 
-static int ipc_stats(struct tunix_ipc_stats *out) {
+static int ipc_stats(struct tunix_ipc_stats* out) {
     return !tunix_syscall6(TU_ARCH_PRCTL, TU_ARCH_IPC_STATS, (uintptr_t)out, 0, 0, 0, 0);
 }
 
@@ -1201,15 +1218,18 @@ static void direct_parked_peer(void) {
     CHECK(!epoll_wait(events, &event, 1, 0));
     int shared = tunix_shm_create(4096, O_CLOEXEC);
     CHECK(shared >= 0);
-    uint64_t *word = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, shared, 0);
+    uint64_t* word = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, shared, 0);
     CHECK(word != MAP_FAILED && !close(shared));
     struct tunix_event_spec spec = {(uintptr_t)word, 0};
     struct pollfd watch = {events, POLLIN, 0};
     uint64_t bits = 0;
-    struct tunix_event_wait_vector wait = {
-        .version = 3, .bytes = sizeof(wait), .events = (uintptr_t)&spec, .event_count = 1,
-        .descriptors = (uintptr_t)&watch, .count = 1, .ready_words = (uintptr_t)&bits
-    };
+    struct tunix_event_wait_vector wait = {.version = 3,
+                                           .bytes = sizeof(wait),
+                                           .events = (uintptr_t)&spec,
+                                           .event_count = 1,
+                                           .descriptors = (uintptr_t)&watch,
+                                           .count = 1,
+                                           .ready_words = (uintptr_t)&bits};
     CHECK(!tunix_wait_events_vector(&wait) && !bits && !watch.revents);
     __atomic_store_n(word, 1, __ATOMIC_RELEASE);
     CHECK(!tunix_wait_events_vector(&wait) && bits == 1 && !watch.revents);
@@ -1254,8 +1274,8 @@ static uint64_t connected_copies(const int peers[2], size_t bytes) {
     return monotonic_ns() - start;
 }
 
-static int compare_samples(const void *left, const void *right) {
-    const uint64_t a = *(const uint64_t *)left, b = *(const uint64_t *)right;
+static int compare_samples(const void* left, const void* right) {
+    const uint64_t a = *(const uint64_t*)left, b = *(const uint64_t*)right;
     return (a > b) - (a < b);
 }
 
@@ -1263,15 +1283,19 @@ static int compare_samples(const void *left, const void *right) {
 // read in the loop. Alternate the first ABI to reduce ordering effects.
 static void compare_notifications(int fd) {
     enum { trials = 7, calls = 4096 };
+
     uint64_t samples[2][trials];
     const struct tunix_service_binding record = {
-        .version = 1, .bytes = sizeof record, .interface = TU_INTERFACE_UNIX,
-        .descriptor = -1, .identity = enroll_unix(fd).identity,
+        .version = 1,
+        .bytes = sizeof record,
+        .interface = TU_INTERFACE_UNIX,
+        .descriptor = -1,
+        .identity = enroll_unix(fd).identity,
     };
     CHECK(tunix_syscall6(TU_SERVICE_CONTROL, TU_SERVICE_BINDING, TU_BINDING_RELEASE,
                          record.identity, TU_INTERFACE_UNIX, 0, 0) == -EINVAL);
-    CHECK(tunix_syscall6(TU_SERVICE_CONTROL, TU_SERVICE_BINDING, TU_BINDING_KICK,
-                         record.identity, TU_INTERFACE_FD, 0, 0) == -EINVAL);
+    CHECK(tunix_syscall6(TU_SERVICE_CONTROL, TU_SERVICE_BINDING, TU_BINDING_KICK, record.identity,
+                         TU_INTERFACE_FD, 0, 0) == -EINVAL);
     for (unsigned i = 0; i < trials; ++i)
         for (unsigned j = 0; j < 2; ++j) {
             const unsigned scalar = (i + j) % 2;
@@ -1286,12 +1310,13 @@ static void compare_notifications(int fd) {
     for (unsigned i = 0; i < 2; ++i)
         qsort(samples[i], trials, sizeof(uint64_t), compare_samples);
     printf("unix sockets: kick_record_ns=%llu kick_scalar_ns=%llu calls=%d\n",
-           (unsigned long long)samples[0][trials / 2],
-           (unsigned long long)samples[1][trials / 2], calls);
+           (unsigned long long)samples[0][trials / 2], (unsigned long long)samples[1][trials / 2],
+           calls);
 }
 
 static void compare_connected_streams(void) {
     enum { paths = 4 };
+
     int peers[paths][2];
     int listener = socket(AF_UNIX, SOCK_STREAM, 0);
     peers[1][0] = socket(AF_UNIX, SOCK_STREAM, 0);
@@ -1323,8 +1348,8 @@ static void compare_connected_streams(void) {
         for (unsigned path = 0; path < paths; ++path)
             qsort(samples[path], 7, sizeof(samples[path][0]), compare_samples);
         printf("unix sockets: bytes=%zu socketpair_ns=%llu pathname_ns=%llu direct_ns=%llu "
-               "mediated_pair_ns=%llu transfers=4096\n", sizes[i],
-               (unsigned long long)samples[0][3], (unsigned long long)samples[1][3],
+               "mediated_pair_ns=%llu transfers=4096\n",
+               sizes[i], (unsigned long long)samples[0][3], (unsigned long long)samples[1][3],
                (unsigned long long)samples[2][3], (unsigned long long)samples[3][3]);
     }
     CHECK(stream_info(peers[2][0]).sent && !stream_info(peers[2][0]).kicks);
@@ -1334,7 +1359,7 @@ static void compare_connected_streams(void) {
         CHECK(close(peers[i][0]) == 0 && close(peers[i][1]) == 0);
 }
 
-int main(int argc, char **argv) {
+int main(int argc, char** argv) {
     if (argc == 3 && !strcmp(argv[1], "--pair-worker")) {
         int fd = atoi(argv[2]);
         char c;

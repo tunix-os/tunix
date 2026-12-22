@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 # Native guest/runtime evidence, not results from running Bash on Linux.
 # userspace/tests/libc_jump.cpp: signal-mask save/restore and CET continuations.
 bash_cv_func_sigsetjmp=present

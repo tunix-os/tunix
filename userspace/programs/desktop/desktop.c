@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "desktop.h"
 #include <wlr/types/wlr_xdg_dialog_v1.h>
 #include <wlr/types/wlr_fractional_scale_v1.h>
@@ -6,7 +9,7 @@
 #include "tvvt-shell-v1-server.h"
 
 static bool private_runtime(void) {
-    const char *runtime = getenv("XDG_RUNTIME_DIR");
+    const char* runtime = getenv("XDG_RUNTIME_DIR");
     if (!runtime || *runtime != '/')
         return false;
     int fd = open(runtime, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
@@ -18,9 +21,9 @@ static bool private_runtime(void) {
     return valid;
 }
 
-static bool attach_native(void *opaque, struct NativeDesktop *head) {
-    struct Desktop *desktop = opaque;
-    struct Output *output;
+static bool attach_native(void* opaque, struct NativeDesktop* head) {
+    struct Desktop* desktop = opaque;
+    struct Output* output;
     wl_list_for_each(output, &desktop->outputs, link) {
         if (!output->wlr && !output->retired && output->native == head)
             return add_output(desktop, native_output(head), head, 0, 0, 0, output);
@@ -28,7 +31,7 @@ static bool attach_native(void *opaque, struct NativeDesktop *head) {
     return add_output(desktop, native_output(head), head, 0, 0, 0, NULL);
 }
 
-static int usage(FILE *stream) {
+static int usage(FILE* stream) {
     fputs("usage: tvvt-wc [--local-session [--gpu]] [--no-terminal] [--socket NAME]\n"
           "               [--panel /path/to/program]\n"
           "       tvvt-wc --defaults | --check-config FILE | --help\n",
@@ -36,7 +39,7 @@ static int usage(FILE *stream) {
     return stream == stdout ? 0 : 2;
 }
 
-int main(int argc, char **argv) {
+int main(int argc, char** argv) {
     const char *socket = NULL, *panel = NULL;
     bool direct = false, accelerated = false, no_terminal = false;
     if (argc == 3 && !strcmp(argv[1], "--check-config"))
@@ -69,7 +72,7 @@ int main(int argc, char **argv) {
     wlr_log_init(getenv("TUNIX_DESKTOP_DEBUG") ? WLR_DEBUG : WLR_ERROR, NULL);
     struct Desktop desktop = {.panel_child.pid = -1, .terminal_disabled = no_terminal, .status = 1};
     desktop.trace_launcher = getenv("TUNIX_LAUNCHER_TRACE") != NULL;
-    const char *order = getenv("TVVT_MONITOR_LAYOUT");
+    const char* order = getenv("TVVT_MONITOR_LAYOUT");
     if (order && (desktop.order = monitor_order(order)) == BAD_ORDER) {
         wlr_log(WLR_ERROR, "Unknown TVVT_MONITOR_LAYOUT, using row");
         desktop.order = ROW;
@@ -94,12 +97,12 @@ int main(int argc, char **argv) {
     desktop.display = wl_display_create();
     if (!desktop.display)
         return 1;
-    struct wl_event_loop *loop = wl_display_get_event_loop(desktop.display);
+    struct wl_event_loop* loop = wl_display_get_event_loop(desktop.display);
     struct wl_event_source *interrupt = NULL, *terminate = NULL, *children = NULL;
     bool key_trace_ready = true;
-    const char *limit = direct ? getenv("TUNIX_KEY_TRACE") : NULL;
+    const char* limit = direct ? getenv("TUNIX_KEY_TRACE") : NULL;
     if (limit) {
-        char *end;
+        char* end;
         const unsigned long count = strtoul(limit, &end, 10);
         if (*end || !count || count > SIZE_MAX / sizeof(*desktop.key_forwards))
             key_trace_ready = false;
@@ -117,12 +120,12 @@ int main(int argc, char **argv) {
         native_trace_input(desktop.native, true, desktop.key_flush ? flush_key_batch : NULL,
                            &desktop);
     }
-    struct wlr_backend *backend = desktop.native ? native_backend(desktop.native)
+    struct wlr_backend* backend = desktop.native ? native_backend(desktop.native)
                                   : direct       ? NULL
                                                  : wlr_wl_backend_create(loop, NULL);
-    struct wlr_renderer *renderer =
+    struct wlr_renderer* renderer =
         desktop.native ? native_renderer(desktop.native) : wlr_pixman_renderer_create();
-    struct wlr_allocator *allocator = desktop.native ? native_allocator(desktop.native)
+    struct wlr_allocator* allocator = desktop.native ? native_allocator(desktop.native)
                                       : backend && renderer
                                           ? wlr_allocator_autocreate(backend, renderer)
                                           : NULL;
@@ -134,7 +137,7 @@ int main(int argc, char **argv) {
         goto done;
 
     desktop.scene = wlr_scene_create();
-    struct wlr_scene_tree *root = desktop.scene ? &desktop.scene->tree : NULL;
+    struct wlr_scene_tree* root = desktop.scene ? &desktop.scene->tree : NULL;
     if (!root)
         goto done;
     desktop.backend = backend;
@@ -151,8 +154,7 @@ int main(int argc, char **argv) {
     load_decoration_theme(&desktop);
     desktop.layout = wlr_output_layout_create(desktop.display);
     if (!desktop.legacy_frames || !desktop.xdg || !desktop.layer_shell || !desktop.tasks ||
-        !desktop.decorations ||
-        !desktop.layout ||
+        !desktop.decorations || !desktop.layout ||
         !wlr_xdg_wm_dialog_v1_create(desktop.display, 1) ||
         !wlr_fractional_scale_manager_v1_create(desktop.display, 1) ||
         !wlr_viewporter_create(desktop.display) ||
@@ -163,8 +165,8 @@ int main(int argc, char **argv) {
         goto done;
     subscribe(&desktop.layout->events.change, &desktop.layout_changed, layout_changed);
     wl_display_set_global_filter(desktop.display, visible_global, &desktop);
-    wlr_server_decoration_manager_set_default_mode(
-        desktop.legacy_frames, WLR_SERVER_DECORATION_MANAGER_MODE_SERVER);
+    wlr_server_decoration_manager_set_default_mode(desktop.legacy_frames,
+                                                   WLR_SERVER_DECORATION_MANAGER_MODE_SERVER);
     subscribe(&desktop.legacy_frames->events.new_decoration, &desktop.new_legacy_frame,
               new_legacy_frame);
     subscribe(&desktop.decorations->events.new_toplevel_decoration, &desktop.new_decoration,
@@ -179,7 +181,7 @@ int main(int argc, char **argv) {
         goto done;
     if (direct) {
         native_on_output(desktop.native, attach_native, &desktop);
-        for (struct NativeDesktop *head = desktop.native; head; head = native_next(head)) {
+        for (struct NativeDesktop* head = desktop.native; head; head = native_next(head)) {
             if (!attach_native(&desktop, head))
                 goto done;
         }
@@ -210,9 +212,8 @@ int main(int argc, char **argv) {
         setenv("XCURSOR_SIZE", "24", 0) || unsetenv("WAYLAND_SOCKET"))
         goto done;
     desktop.running = true;
-    struct Output *output;
-    wl_list_for_each(output, &desktop.outputs, link)
-        refresh_terminal(output);
+    struct Output* output;
+    wl_list_for_each(output, &desktop.outputs, link) refresh_terminal(output);
     if (panel) {
         desktop.panel_path = panel;
         desktop.panel_retry = wl_event_loop_add_timer(loop, restart_panel, &desktop);
@@ -288,7 +289,7 @@ done:
     if (desktop.fonts)
         FT_Done_FreeType(desktop.fonts);
     for (size_t i = 0; i < desktop.key_count; ++i) {
-        const struct KeyForward *key = &desktop.key_forwards[i];
+        const struct KeyForward* key = &desktop.key_forwards[i];
         fprintf(stdout, "W9KEY %zu %u %llu %llu %llu %llu %llu %llu %llu %llu %llu\n", i + 1,
                 key->code, (unsigned long long)key->ns, (unsigned long long)key->received,
                 (unsigned long long)key->flushing, (unsigned long long)key->frame_start,

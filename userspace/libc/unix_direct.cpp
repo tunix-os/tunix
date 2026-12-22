@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "socket_direct.hpp"
 #include "wait_internal.hpp"
 #include <tunix/checked_copy.h>

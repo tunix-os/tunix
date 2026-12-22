@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/cpu_bitmap.hpp>
 #include <kernel/thread.hpp>
 #include <kernel/xstate.hpp>
@@ -29,9 +32,11 @@ struct Probe {
 
 static_assert(offsetof(Probe, features) == 40 && offsetof(Probe, mmx) == 64);
 OwnedArray<Probe> probes;
+
 struct alignas(64) ImageBlock {
     uint8_t bytes[64];
 };
+
 OwnedArray<ImageBlock> images;
 OwnedArray<Thread*> workers;
 OwnedArray<x86::CpuBitmap> destinations;
@@ -182,8 +187,8 @@ bool extended_state_self_test(bool migrate) {
                 p.initial[512] = x86::xstate::mask();
             for (unsigned i = 2; i < 8; ++i)
                 if (x86::xstate::mask() & (1ull << i))
-                    fill(p.initial + x86::xstate::component_offset(i), x86::xstate::component_bytes(i),
-                         slot * 128 + i * 32);
+                    fill(p.initial + x86::xstate::component_offset(i),
+                         x86::xstate::component_bytes(i), slot * 128 + i * 32);
             workers[slot] = create(run, &p, {cpu});
             if (!workers[slot]) {
                 KLOG(error, "xstate", "worker admission failed slot=%u", uint64_t(slot));

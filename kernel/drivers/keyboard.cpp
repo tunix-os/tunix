@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/keyboard.hpp>
 #include <kernel/ps2_keys.hpp>
 #include <kernel/usb/runtime.hpp>

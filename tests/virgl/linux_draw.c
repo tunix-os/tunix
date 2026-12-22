@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
 #include <GLES2/gl2.h>
@@ -6,6 +9,7 @@
 #include <fcntl.h>
 #include <stdio.h>
 #include <string.h>
+
 int main(void) {
     struct gbm_device* g = gbm_create_device(open("/dev/dri/renderD128", O_RDWR));
     CHECK(g);

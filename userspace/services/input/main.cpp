@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "../build_version.hpp"
 #include "layout.hpp"
 #include "link.hpp"
@@ -33,6 +36,7 @@ Device*& device_link(unsigned index) {
         link = &(*link)->next;
     return *link;
 }
+
 input::Layout layout;
 input::Link terminal_link;
 input::SeatLink seat_link;
@@ -40,10 +44,12 @@ input::hid::Keys pressed;
 bool switch_chord;
 uint8_t buttons;
 bool had_peer = false;
+
 struct PendingOutput {
     PendingOutput* next;
     uint64_t ticket;
 };
+
 PendingOutput* orphan_outputs;
 
 void forget(Device*& link) {
@@ -106,7 +112,8 @@ void attach(const tunix_input_description& description) {
     d.active = d.keyboard.parse(description.descriptor, description.report_bytes);
     printf("input: interface=%u generation=%llu descriptor-bytes=%u keyboard=%u pointer=%u\n",
            description.handle.index, (unsigned long long)description.handle.generation,
-           description.report_bytes, unsigned(d.keyboard.has_keyboard()), unsigned(d.keyboard.has_pointer()));
+           description.report_bytes, unsigned(d.keyboard.has_keyboard()),
+           unsigned(d.keyboard.has_pointer()));
     if (!d.active)
         return;
     for (unsigned id = 0; id < 256; ++id) {
@@ -147,7 +154,8 @@ void merge(bool deliver = true) {
         return;
     }
     if (f12 && !pressed.contains(69) && !switch_chord &&
-        (keys.contains(0xe0) || keys.contains(0xe4)) && (keys.contains(0xe2) || keys.contains(0xe6))) {
+        (keys.contains(0xe0) || keys.contains(0xe4)) &&
+        (keys.contains(0xe2) || keys.contains(0xe6))) {
         switch_chord = !tunix_input_service(TU_INPUT_SWITCH_GRAPHICAL, nullptr);
     }
     if (switch_chord)
@@ -250,8 +258,8 @@ bool outputs() {
             }
             d.output = 0;
             if (output.result) {
-                printf("input: LED request failed interface=%u result=%ld\n",
-                       d.handle.index, (long)output.result);
+                printf("input: LED request failed interface=%u result=%ld\n", d.handle.index,
+                       (long)output.result);
                 d.led_bytes = 0;
                 continue;
             }
@@ -269,13 +277,15 @@ bool outputs() {
         output.handle = d.handle;
         output.report_id = d.led_id;
         uint8_t small[64];
-        auto* data = d.led_bytes <= sizeof(small) ? small : static_cast<uint8_t*>(malloc(d.led_bytes));
+        auto* data =
+            d.led_bytes <= sizeof(small) ? small : static_cast<uint8_t*>(malloc(d.led_bytes));
         if (!data)
             return false;
         output.bytes = d.keyboard.leds(d.led_id, layout.leds(), data, d.led_bytes);
         output.data_address = uintptr_t(data);
-        const auto error = !output.bytes ? EMSGSIZE
-                           : tunix_input_service(TU_INPUT_OUTPUT_BUFFERED, &output) ? errno : 0;
+        const auto error = !output.bytes                                            ? EMSGSIZE
+                           : tunix_input_service(TU_INPUT_OUTPUT_BUFFERED, &output) ? errno
+                                                                                    : 0;
         if (data != small)
             free(data);
         if (error) {
@@ -314,8 +324,8 @@ extern "C" int main(int argc, char** argv) {
         tunix_input_event denied{};
         const bool refused = tunix_input_service(TU_INPUT_NEXT, &denied) == -1 && errno == EPERM;
         tunix_input_wait wait{};
-        const bool wait_refused = tunix_input_service(TU_INPUT_WAIT_LATENCY_SENSITIVE, &wait) == -1 &&
-                                  errno == EPERM;
+        const bool wait_refused =
+            tunix_input_service(TU_INPUT_WAIT_LATENCY_SENSITIVE, &wait) == -1 && errno == EPERM;
         _exit(closed && refused && wait_refused ? 0 : 1);
     }
     int status;
@@ -433,7 +443,8 @@ extern "C" int main(int argc, char** argv) {
             continue;
         observation.deadline_ns = layout.repeat_deadline();
         if (seat_link.active() && seat_link.resync) {
-            const auto retry = now() + 4000000; // Recover a full event queue even if the device falls quiet.
+            const auto retry =
+                now() + 4000000; // Recover a full event queue even if the device falls quiet.
             if (retry < observation.deadline_ns)
                 observation.deadline_ns = retry;
         }

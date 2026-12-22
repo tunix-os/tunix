@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Public interfaces carried by binary packages and their consumers.
 
 The ELF loader searches by basename. A consumer records the matching SONAME

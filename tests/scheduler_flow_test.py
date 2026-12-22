@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Compare H2 flow allocation with an independent exhaustive affinity oracle."""
 import itertools
 from pathlib import Path

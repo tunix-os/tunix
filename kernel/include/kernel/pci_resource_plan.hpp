@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <kernel/acpi_namespace.hpp>
 #include <kernel/pci_resources.hpp>
@@ -13,6 +16,7 @@ public:
             memory::deallocate(entries_[i]);
         }
     }
+
     bool initialize(const acpi::NamespaceRoots&, const Inventory&, Config,
                     const device::Resource* exclusions, size_t count);
     bool claim_device(size_t function, device::SpaceKind, device::Range, uint64_t owner,
@@ -71,8 +75,7 @@ bool reserve_platform_resource(size_t function, device::SpaceKind, device::Range
 /// Size an exclusively owned, drained endpoint after its stop protocol. Its
 /// register prefix must already be claimed. Restore decoding only after all
 /// assigned BARs are reserved; return the full size of the selected memory BAR.
-bool measure_stopped_bar(size_t function, Config, unsigned bar, size_t prefix_bytes,
-                         size_t& bytes);
+bool measure_stopped_bar(size_t function, Config, unsigned bar, size_t prefix_bytes, size_t& bytes);
 
 /// Account for the assigned apertures of a contained endpoint with no runtime
 /// driver. A BAR already covered by a firmware reservation stays firmware-owned.

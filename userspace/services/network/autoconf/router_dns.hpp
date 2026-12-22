@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include "../ipv6/discovery.hpp"
 
@@ -6,7 +9,7 @@ namespace network::autoconf {
  * key: one router's zero lifetime cannot withdraw another router's publication.
  * Values expire independently of router/default-route and SLAAC lifetimes. */
 class RouterDns {
-    template<class T> struct Entry {
+    template <class T> struct Entry {
         ipv6::Address router;
         T value;
         uint64_t until{};
@@ -23,7 +26,7 @@ class RouterDns {
         return seconds == UINT32_MAX || duration > UINT64_MAX - now ? UINT64_MAX : now + duration;
     }
 
-    template<class T>
+    template <class T>
     static bool apply(configuration::Buffer<Entry<T>>& entries, ipv6::Address router,
                       const T& value, uint32_t lifetime, uint64_t now) {
         for (size_t i = 0; i < entries.count; ++i) {
@@ -43,8 +46,7 @@ class RouterDns {
                entries.append({router, value, until(now, lifetime)});
     }
 
-    template<class T>
-    static bool expire(configuration::Buffer<Entry<T>>& entries, uint64_t now) {
+    template <class T> static bool expire(configuration::Buffer<Entry<T>>& entries, uint64_t now) {
         size_t live = 0;
         for (const auto& entry : entries)
             if (now < entry.until)

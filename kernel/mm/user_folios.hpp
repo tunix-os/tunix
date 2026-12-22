@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 // Anonymous and pageable shared-memory VM policy. Included in user_memory.cpp to keep topology,
 // backing and raw leaf helpers private to the mapping implementation.
 namespace thp {
@@ -9,10 +12,10 @@ bool shareable(const Backing& backing) {
     return backing.shared_writes() && backing.shared->pageable;
 }
 
-// A writable PT_LOAD may end with many pages of BSS. Keep the image
-// lease and all of its replacement and permission restrictions. Only full
-// pages past the last source byte can fault as private zero-filled storage.
-// r.offset is essential after mprotect or madvise has split the segment.
+/// A writable PT_LOAD may end with many pages of BSS. Keep the image
+/// lease and all of its replacement and permission restrictions. Only full
+/// pages past the last source byte can fault as private zero-filled storage.
+/// r.offset is essential after mprotect or madvise has split the segment.
 bool zero_fill(const Region& r, uintptr_t start) {
     const auto& backing = *r.backing;
     return backing.anonymous ||
@@ -40,9 +43,9 @@ bool headroom(size_t frames) {
 
 #include "user_compaction.hpp"
 
-// Never infer a dense mapping from its virtual size. A caller's explicit
-// advice permits first-touch allocation anywhere inside a span. Automatic
-// faults require local evidence of a sequential stream at a run boundary.
+/// Never infer a dense mapping from its virtual size. A caller's explicit
+/// advice permits first-touch allocation anywhere inside a span. Automatic
+/// faults require local evidence of a sequential stream at a run boundary.
 unsigned fault_order(const Space& space, const Region& r, uintptr_t fault) {
 #if TUNIX_SELF_TESTS
     if (frame_budget != SIZE_MAX)
@@ -73,9 +76,9 @@ unsigned fault_order(const Space& space, const Region& r, uintptr_t fault) {
     return small && fits(boundary) ? small : 0;
 }
 
-// Physical ownership and descriptor preparation are fallible and independent
-// of VM topology. Unclassified pages cannot be isolated by the pager. Once
-// mapped, the topology writer keeps withdrawal out until publication ends.
+/// Physical ownership and descriptor preparation are fallible and independent
+/// of VM topology. Unclassified pages cannot be isolated by the pager. Once
+/// mapped, the topology writer keeps withdrawal out until publication ends.
 class Prepared {
     uint64_t first_ = 0;
     // Temporary references keep publication and rollback off the PFN index.
@@ -112,6 +115,8 @@ public:
     }
 
     ~Prepared() {
+        // Publication transfers a prefix. On partial failure the mapping
+        // owns that prefix and only the untouched suffix is ours to release.
         while (next_ < count_)
             owned::release(*pages_[next_++]);
         memory::deallocate(pages_);
@@ -121,15 +126,15 @@ public:
         return first_ + i * page_size;
     }
 
-    // Consume the next unclassified page before exposing it to the
-    // shared pager. A descriptor lease survives a subsequent PFN eviction.
+    /// Consume the next unclassified page before exposing it to the
+    /// shared pager. A descriptor lease survives a subsequent PFN eviction.
     owned::Ref take() {
         return owned::Ref(pages_[next_++]);
     }
 
-    // Eligibility was rechecked under the topology writer. The region is
-    // pageable and unlocked, and each page supplies its own first alias.
-    // Each successful registration hands its reference to the future PTE.
+    /// Eligibility was rechecked under the topology writer. The region is
+    /// pageable and unlocked, and each page supplies its own first alias.
+    /// Each successful registration hands its reference to the future PTE.
     void attach(Space& space, uintptr_t base) {
         for (; next_ < count_; ++next_)
             if (!owned::map(*pages_[next_], space, base + next_ * page_size, true))

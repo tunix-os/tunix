@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <tunix/service_adapter.h>
 #include <tunix/stream_service.h>
 #include "../libc/service_stream_adapter.hpp"
@@ -53,8 +56,10 @@ struct AdapterWire {
     using Response = tunix_stream_response_page;
     static constexpr unsigned interface = TU_INTERFACE_STREAM, transfer = TU_STREAM_TRANSFER,
                               read = TU_STREAM_READ, write = TU_STREAM_WRITE, ack = TU_STREAM_ACK;
+
     static void count(tunix::dispatch::Counter) {}
 };
+
 using Stream = tunix::dispatch::StreamAdapter<AdapterWire>;
 tunix_service_control_page* controls[TU_OPEN_MAX];
 uint32_t adapter_gate;
@@ -63,13 +68,15 @@ unsigned adapter_calls, retire_busy, hold, entered, malformed, signal_once;
 
 struct AdapterGuard {
     bool held = !__atomic_exchange_n(&adapter_gate, 1u, __ATOMIC_ACQUIRE);
+
     ~AdapterGuard() {
         if (held)
             __atomic_store_n(&adapter_gate, 0u, __ATOMIC_RELEASE);
     }
 };
 
-tunix_adapter_result operation(int fd, void* output, const void* input, size_t bytes, bool writing) {
+tunix_adapter_result operation(int fd, void* output, const void* input, size_t bytes,
+                               bool writing) {
     if (fd != selected_fd || fd < 0 || fd >= TU_OPEN_MAX)
         return {};
     AdapterGuard guard;
@@ -90,24 +97,27 @@ tunix_adapter_result operation(int fd, void* output, const void* input, size_t b
         control = static_cast<tunix_service_control_page*>(Stream::enroll(unsigned(fd)));
     if (!control)
         return {};
-    const auto result = writing ? Stream::write(control, input, bytes)
-                                : Stream::read(control, output, bytes);
+    const auto result =
+        writing ? Stream::write(control, input, bytes) : Stream::read(control, output, bytes);
     return {unsigned(result.state), 0, result.value};
 }
+
 tunix_adapter_result adapter_read(int fd, void* output, size_t bytes) {
     return operation(fd, output, nullptr, bytes, false);
 }
+
 tunix_adapter_result adapter_write(int fd, const void* input, size_t bytes) {
     return operation(fd, nullptr, input, bytes, true);
 }
+
 int adapter_retire() {
     if (retire_busy)
         return EBUSY;
     for (auto*& control : controls) {
         if (!control)
             continue;
-        tunix_service_binding request{1, sizeof(request), TU_INTERFACE_STREAM, 0, -1, 0,
-                                      control->identity, 0, 0, 0};
+        tunix_service_binding request{
+            1, sizeof(request), TU_INTERFACE_STREAM, 0, -1, 0, control->identity, 0, 0, 0};
         const auto result = tunix_service_binding_control(TU_BINDING_RELEASE, &request);
         if (result && errno != ENOENT)
             return errno;
@@ -116,23 +126,40 @@ int adapter_retire() {
     return 0;
 }
 }
+
 extern "C" {
 const tunix_service_adapter* loader_adapter(int fd) {
     selected_fd = fd;
-    static const tunix_service_adapter callbacks{1, sizeof(callbacks), 0, 0,
-                                                adapter_read, adapter_write, adapter_retire};
+    static const tunix_service_adapter callbacks{
+        1, sizeof(callbacks), 0, 0, adapter_read, adapter_write, adapter_retire};
     return &callbacks;
 }
-unsigned loader_adapter_calls() { return adapter_calls; }
-void loader_adapter_busy(unsigned value) { retire_busy = value; }
+
+unsigned loader_adapter_calls() {
+    return adapter_calls;
+}
+
+void loader_adapter_busy(unsigned value) {
+    retire_busy = value;
+}
+
 void loader_adapter_hold(unsigned value) {
     if (value)
         __atomic_store_n(&entered, 0u, __ATOMIC_RELEASE);
     __atomic_store_n(&hold, value, __ATOMIC_RELEASE);
 }
-unsigned loader_adapter_entered() { return __atomic_load_n(&entered, __ATOMIC_ACQUIRE); }
-void loader_adapter_malformed(unsigned value) { malformed = value; }
-void loader_adapter_signal() { signal_once = 1; }
+
+unsigned loader_adapter_entered() {
+    return __atomic_load_n(&entered, __ATOMIC_ACQUIRE);
+}
+
+void loader_adapter_malformed(unsigned value) {
+    malformed = value;
+}
+
+void loader_adapter_signal() {
+    signal_once = 1;
+}
 }
 
 extern "C" int shared_ifunc_impl();
@@ -165,4 +192,7 @@ extern "C" auto loader_local_resolver() -> int (*)() {
 extern "C" int loader_local_ifunc() __attribute__((ifunc("loader_local_resolver")));
 
 extern "C" int loader_version();
-extern "C" int loader_imported_version() { return loader_version(); }
+
+extern "C" int loader_imported_version() {
+    return loader_version();
+}

@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """H2 affinity-capacity experiment, using exact flow cuts instead of CPU subsets.
 
 This is a host model, not kernel code. Rational arithmetic keeps the comparison

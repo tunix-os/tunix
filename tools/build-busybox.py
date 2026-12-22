@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Build the BusyBox submodule with the native Tunix compiler wrapper."""
 import argparse
 from contextlib import ExitStack

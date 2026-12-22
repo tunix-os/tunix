@@ -1,3 +1,4 @@
+// Copyright (c) 2026 Tunix contributors
 // SPDX-License-Identifier: GPL-2.0-or-later
 /** @file
  * Administrative settings on a private user-srv connection. Only the active

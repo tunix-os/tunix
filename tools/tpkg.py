@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Host-side v1 Tunix package archives and a local, content-addressed cache."""
 
 import argparse

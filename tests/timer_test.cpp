@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/timer.hpp>
 #include <kernel/clock.hpp>
 #include <cassert>
@@ -20,14 +23,19 @@ int main() {
     TscQualification delayed;
     delayed.sample(true, 100, 110, 200, 20);
     assert(delayed.late == 1 && delayed.pending() && !delayed.qualified());
-    for (unsigned i = 0; i < 32; ++i) delayed.sample(true, 100, 105, 110, 20);
+    for (unsigned i = 0; i < 32; ++i)
+        delayed.sample(true, 100, 105, 110, 20);
     assert(delayed.qualified() && delayed.attempts == 33);
     TscQualification slow;
-    while (slow.pending()) slow.sample(true, 100, 110, 200, 20);
+    while (slow.pending())
+        slow.sample(true, 100, 110, 200, 20);
     assert(!slow.qualified() && slow.attempts == 128 && slow.late == 128);
     for (unsigned error = 0; error < 4; ++error) {
         TscQualification bad;
-        bad.sample(error != 0, 100, error == 1 ? 99 : error == 2 ? 201 : 110,
+        bad.sample(error != 0, 100,
+                   error == 1   ? 99
+                   : error == 2 ? 201
+                                : 110,
                    error == 3 ? 90 : 200, 20);
         assert(bad.rejected && !bad.pending() && !bad.qualified());
     }

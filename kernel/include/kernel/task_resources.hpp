@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <kernel/task_budget.hpp>
 
@@ -19,7 +22,10 @@ public:
     void commit();
     void retire();
     bool resize_user_backing(size_t bytes);
-    size_t bytes() const { return bytes_; }
+
+    size_t bytes() const {
+        return bytes_;
+    }
 
     uint64_t identity() const {
         return identity_;

@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Host coordination for tunix's opt-in live IOMMU queue-pressure test."""
 import json
 import re

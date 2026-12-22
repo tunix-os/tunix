@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "internal.hpp"
 #include <kernel/usb/xhci_completion.hpp>
 #include <kernel/clock.hpp>
@@ -12,8 +15,8 @@ namespace {
 void close_device(Controller& c, Controller::Device& d) {
     if (d.retiring)
         return;
-    KLOG(info, "usb", "retiring controller=%u slot=%u port=%u route=%x",
-         uint64_t(c.ordinal), uint64_t(d.slot), uint64_t(d.port), uint64_t(d.route.route));
+    KLOG(info, "usb", "retiring controller=%u slot=%u port=%u route=%x", uint64_t(c.ordinal),
+         uint64_t(d.slot), uint64_t(d.port), uint64_t(d.route.route));
     d.retiring = true;
     devtree::change(d.tree, TU_DEV_F_REMOVING | (d.hub ? TU_DEV_F_HUB : 0), TU_DEV_REMOVING);
     close_storage(d);
@@ -98,8 +101,7 @@ bool prepare_hid(Controller& c, Controller::Device& d, const Configuration& conf
             const auto ring = next_ring++;
             if (!h.output.initialize(reinterpret_cast<Trb*>(page(c, ring)), iova(ring), 256) ||
                 !interrupt_context(page(c, d.page), 4096, c.capability.context64,
-                                   page(c, d.page + 1), d.rate, *output_endpoint,
-                                   iova(ring)) ||
+                                   page(c, d.page + 1), d.rate, *output_endpoint, iova(ring)) ||
                 !command(c, {iova(d.page), 0, (12u << 10) | (uint32_t(d.slot) << 24)}, done))
                 return false;
         }
@@ -124,13 +126,13 @@ bool prepare_hid(Controller& c, Controller::Device& d, const Configuration& conf
         auto& h = d.hid[i];
         tunix::hid::ReportGeometry geometry;
         if (!tunix::hid::report_geometry(bytes, actual, geometry)) {
-            KLOG(info, "usb", "HID report size rejected slot=%u interface=%u",
-                 uint64_t(d.slot), uint64_t(description.number));
+            KLOG(info, "usb", "HID report size rejected slot=%u interface=%u", uint64_t(d.slot),
+                 uint64_t(description.number));
             continue;
         }
         // Keep room for the endpoint packet as well as multi-packet reports.
-        h.bytes = geometry.input > description.packet_bytes ? geometry.input
-                                                              : description.packet_bytes;
+        h.bytes =
+            geometry.input > description.packet_bytes ? geometry.input : description.packet_bytes;
         h.output_bytes = geometry.output;
         description.packet_bytes = h.bytes;
         description.output_bytes = h.output_bytes;
@@ -173,9 +175,11 @@ bool retire_disconnected_transfer(Controller& c, Controller::Device& d, const Tr
     if (!disconnected_transfer(event, d.slot, endpoint, ring.owns(event.parameter), status))
         return false;
     if (!d.retiring)
-        KLOG(info, "usb", "disconnect completion controller=%u slot=%u endpoint=%u code=%u portsc=%x; retaining backing until Disable Slot",
-             uint64_t(c.ordinal), uint64_t(d.slot), uint64_t(endpoint),
-             uint64_t(event.status >> 24), uint64_t(status));
+        KLOG(
+            info, "usb",
+            "disconnect completion controller=%u slot=%u endpoint=%u code=%u portsc=%x; retaining backing until Disable Slot",
+            uint64_t(c.ordinal), uint64_t(d.slot), uint64_t(endpoint), uint64_t(event.status >> 24),
+            uint64_t(status));
     close_root(c, d.port);
     return true;
 }
@@ -187,12 +191,15 @@ bool runtime_event(Controller& c, const Trb& event) {
         const auto* device = slot && slot <= c.devices.size ? &c.devices[slot - 1] : nullptr;
         const unsigned port = device ? device->port : 0;
         const auto status = port && port <= c.capability.ports
-            ? read(c, c.capability.operation + 0x400 + (port - 1) * 16) : 0;
-        KLOG(error, "usb", "transfer rejected reason=%s controller=%u slot=%u endpoint=%u type=%u code=%u residual=%u pointer=%x control=%x port=%u portsc=%x retiring=%u",
-             reason, uint64_t(c.ordinal), uint64_t(slot), uint64_t(endpoint),
-             uint64_t((event.control >> 10) & 63), uint64_t(event.status >> 24),
-             uint64_t(event.status & 0xffffff), event.parameter, uint64_t(event.control),
-             uint64_t(port), uint64_t(status), uint64_t(device && device->retiring));
+                                ? read(c, c.capability.operation + 0x400 + (port - 1) * 16)
+                                : 0;
+        KLOG(
+            error, "usb",
+            "transfer rejected reason=%s controller=%u slot=%u endpoint=%u type=%u code=%u residual=%u pointer=%x control=%x port=%u portsc=%x retiring=%u",
+            reason, uint64_t(c.ordinal), uint64_t(slot), uint64_t(endpoint),
+            uint64_t((event.control >> 10) & 63), uint64_t(event.status >> 24),
+            uint64_t(event.status & 0xffffff), event.parameter, uint64_t(event.control),
+            uint64_t(port), uint64_t(status), uint64_t(device && device->retiring));
         return false;
     };
     if (((event.control >> 10) & 63) != 32 || !slot || slot > c.devices.size || (event.control & 4))
@@ -438,15 +445,20 @@ void worker(void* context) {
             break;
         if (worked)
             continue;
+
         struct Watch {
             Controller& controller;
             uint64_t interrupts, work;
         } watch{c, interrupts, work};
-        c.wake.wait([](void* p) {
-            const auto& w = *static_cast<Watch*>(p);
-            return __atomic_load_n(&w.controller.interrupts, __ATOMIC_ACQUIRE) != w.interrupts ||
-                   __atomic_load_n(&w.controller.storage_work, __ATOMIC_ACQUIRE) != w.work;
-        }, &watch, next_topology);
+
+        c.wake.wait(
+            [](void* p) {
+                const auto& w = *static_cast<Watch*>(p);
+                return __atomic_load_n(&w.controller.interrupts, __ATOMIC_ACQUIRE) !=
+                           w.interrupts ||
+                       __atomic_load_n(&w.controller.storage_work, __ATOMIC_ACQUIRE) != w.work;
+            },
+            &watch, next_topology);
     }
     for (auto& d : c.devices)
         close_storage(d);
@@ -467,7 +479,8 @@ void worker(void* context) {
     auto* config = static_cast<volatile uint8_t*>(c.config.base);
     auto* command = reinterpret_cast<volatile uint16_t*>(config + 4);
     *command = *command & ~4u;
-    KLOG(error, "usb", "controller contained; all interfaces closed and DMA backing retained controller=%u",
+    KLOG(error, "usb",
+         "controller contained; all interfaces closed and DMA backing retained controller=%u",
          uint64_t(c.ordinal));
 }
 }

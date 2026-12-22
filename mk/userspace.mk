@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 # 0: normal boot, 1: focused suite, 2: baseline workloads, 3: live-resize benchmark.
 SHARED_RESIZE_TEST ?= 0
 ifeq ($(filter $(SHARED_RESIZE_TEST),0 1 2 3),)
@@ -126,11 +129,12 @@ $(BUILD_DIR)/userspace/%.o: userspace/%.cpp $(BUILD_DIR)/userspace/flags mk/user
 $(BUILD_DIR)/userspace/%.o: userspace/%.S mk/userspace.mk
 	@mkdir -p "$(@D)"
 	$(CC) -m64 -g -c "$<" -o "$@"
+USER_SHA256 := $(addprefix $(BUILD_DIR)/userspace/services/user/,sha256.o sha256_ni.o)
 # A diagnostic PID 1 has no interactive/service or self-test startup path.
 ifeq ($(DIAGNOSTIC_BOOT),1)
 $(BUILD_DIR)/userspace/init.elf: $(BUILD_DIR)/userspace/diagnostic/main.o $(BUILD_DIR)/userspace/diagnostic/wait.o
 else ifeq ($(HARDWARE_SURVEY),1)
-$(BUILD_DIR)/userspace/init.elf: $(BUILD_DIR)/userspace/diagnostic/survey.o $(BUILD_DIR)/userspace/services/user/sha256.o
+$(BUILD_DIR)/userspace/init.elf: $(BUILD_DIR)/userspace/diagnostic/survey.o $(USER_SHA256)
 else
 $(BUILD_DIR)/userspace/init.elf: $(BUILD_DIR)/userspace/tests/vm.o $(BUILD_DIR)/userspace/tests/tuning.o $(BUILD_DIR)/userspace/tests/mount_namespaces.o $(BUILD_DIR)/userspace/tests/process_accounting.o $(BUILD_DIR)/userspace/tests/device_queue.o $(BUILD_DIR)/userspace/tests/device_retirement.o $(BUILD_DIR)/userspace/tests/device.o $(BUILD_DIR)/userspace/init/main.o \
   $(BUILD_DIR)/userspace/tests/libc_port.o $(BUILD_DIR)/userspace/tests/network_runtime.o $(BUILD_DIR)/userspace/tests/network_nic_queue.o $(BUILD_DIR)/userspace/tests/network_internet.o $(BUILD_DIR)/userspace/tests/network_udp.o $(BUILD_DIR)/userspace/tests/network_tcp.o $(BUILD_DIR)/userspace/tests/network_dns_wire.o $(BUILD_DIR)/userspace/tests/network_dns_transaction.o $(BUILD_DIR)/userspace/tests/network_dns_answer.o $(BUILD_DIR)/userspace/tests/network_dns_pending.o $(BUILD_DIR)/userspace/tests/network_dns_socket.o $(BUILD_DIR)/userspace/tests/network_dns_owner.o $(BUILD_DIR)/userspace/tests/network_dns_service.o $(BUILD_DIR)/userspace/tests/network_dns_domains.o $(BUILD_DIR)/userspace/tests/network_dhcp4.o $(BUILD_DIR)/userspace/tests/network_ipv6.o $(BUILD_DIR)/userspace/tests/network_dhcp6.o $(BUILD_DIR)/userspace/tests/libc_network.o $(BUILD_DIR)/userspace/tests/state.o $(BUILD_DIR)/userspace/tests/libc_random_spawn.o $(BUILD_DIR)/userspace/tests/libc_io.o $(BUILD_DIR)/userspace/tests/libc_expansion.o $(BUILD_DIR)/userspace/tests/libc_strings.o $(BUILD_DIR)/userspace/tests/libc_alloc.o $(BUILD_DIR)/userspace/tests/libc_stdio.o $(BUILD_DIR)/userspace/tests/libc_format.o $(BUILD_DIR)/userspace/tests/bash.o $(BUILD_DIR)/userspace/tests/libc_time.o $(BUILD_DIR)/userspace/tests/libc_itimer.o $(BUILD_DIR)/userspace/tests/libc_posix.o $(BUILD_DIR)/userspace/tests/libc_sort.o $(BUILD_DIR)/userspace/tests/libc_jump.o $(BUILD_DIR)/userspace/tests/libc_scan.o $(BUILD_DIR)/userspace/tests/libc_environment.o $(BUILD_DIR)/userspace/tests/pthread.o \
@@ -655,7 +659,11 @@ $(BUILD_DIR)/userspace/init.elf: $(BUILD_DIR)/userspace/tests/login.o
 endif
 -include $(BUILD_DIR)/userspace/tests/login.d
 
-USER_ACCOUNT_OBJECTS := $(addprefix $(BUILD_DIR)/userspace/services/user/,main.o runtime.o account_exec.o settings.o time_settings.o config.o home.o database.o store.o password.o auth.o sessions.o ssh_keys.o sha256.o)
+USER_ACCOUNT_OBJECTS := $(addprefix $(BUILD_DIR)/userspace/services/user/,main.o runtime.o account_exec.o settings.o time_settings.o config.o home.o database.o store.o password.o auth.o sessions.o ssh_keys.o) $(USER_SHA256)
+$(BUILD_DIR)/userspace/services/user/sha256_ni.o: kernel/arch/x86_64/sha256_ni.S mk/userspace.mk
+	@mkdir -p "$(@D)"
+	$(CC) -m64 -g -DTUNIX_SHA256_USER -c "$<" -o "$@"
+$(BUILD_DIR)/userspace/services/user/sha256.o: private USER_FLAGS += -DTUNIX_SHA256_USER
 $(BUILD_DIR)/userspace/services/user/sha256.o: kernel/crypto/sha256.cpp $(BUILD_DIR)/userspace/flags mk/userspace.mk
 	@mkdir -p "$(@D)"
 	$(CXX) -Iuserspace/include -Iinclude $(USER_FLAGS) -MMD -MP -c "$<" -o "$@"

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include "../ip_address.hpp"
 
@@ -12,6 +15,7 @@ template <class Family = IPv4Family> struct BasicTuple {
                peer_port == other.peer_port;
     }
 };
+
 using Tuple = BasicTuple<>;
 using Tuple6 = BasicTuple<IPv6Family>;
 }

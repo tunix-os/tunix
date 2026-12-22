@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include "wire.hpp"
 #include <stdlib.h>
@@ -24,14 +27,20 @@ private:
 
 public:
     TcpFrame() = default;
-    TcpFrame(uint8_t* storage, size_t capacity) : storage_(storage), capacity_(capacity), owning_(false) {
+
+    TcpFrame(uint8_t* storage, size_t capacity)
+        : storage_(storage), capacity_(capacity), owning_(false) {
         if (!storage || capacity < 12)
             state_ = State::capacity;
     }
 
     TcpFrame(const TcpFrame&) = delete;
     TcpFrame& operator=(const TcpFrame&) = delete;
-    ~TcpFrame() { if (owning_) free(storage_); }
+
+    ~TcpFrame() {
+        if (owning_)
+            free(storage_);
+    }
 
     State state() const {
         return state_;

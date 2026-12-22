@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <pthread.h>
 #include <semaphore.h>
 #include <tunix/sync.h>
@@ -12,6 +15,7 @@ struct alignas(256) Cell {
     pthread_mutex_t mutex;
     uint64_t value;
 } cells[maximum_threads];
+
 struct alignas(4096) PageCell {
     Cell cell;
 } page_cells[2];
@@ -31,10 +35,20 @@ pthread_cond_t condition = PTHREAD_COND_INITIALIZER;
 pthread_rwlock_t rw = PTHREAD_RWLOCK_INITIALIZER;
 unsigned turn, kind;
 uint64_t protected_value, frequency;
-const char* names[] = {"shared",        "critical-work", "independent-256", "striped-256",
-                       "cond-pingpong", "sem-pingpong",  "rw-mixed",        "paired-256",
-                       "robust-uncontended", "ceiling-uncontended", "inherit-uncontended",
-                       "inherit-independent", "inherit-shared", "inherit-disjoint-pages"};
+const char* names[] = {"shared",
+                       "critical-work",
+                       "independent-256",
+                       "striped-256",
+                       "cond-pingpong",
+                       "sem-pingpong",
+                       "rw-mixed",
+                       "paired-256",
+                       "robust-uncontended",
+                       "ceiling-uncontended",
+                       "inherit-uncontended",
+                       "inherit-independent",
+                       "inherit-shared",
+                       "inherit-disjoint-pages"};
 const char* modes[] = {"auto", "park", "pause", "mwaitx", "waitpkg"};
 
 void check(bool ok) {
@@ -102,11 +116,11 @@ Cell& mutex_cell(unsigned index) {
 
 void operation(Worker& w, unsigned i) {
     if (kind <= 3 || kind == 7 || kind >= robust_case) {
-        unsigned index = kind == 7   ? w.id / 2
-                         : (kind == 2 || kind == inherit_independent ||
-                            kind == inherit_disjoint_pages) ? w.id
-                         : kind == 3 ? ((i * 13 + w.id * 7) % 16)
-                                     : 0;
+        unsigned index =
+            kind == 7 ? w.id / 2
+            : (kind == 2 || kind == inherit_independent || kind == inherit_disjoint_pages) ? w.id
+            : kind == 3 ? ((i * 13 + w.id * 7) % 16)
+                        : 0;
         auto& cell = mutex_cell(index);
         check(!pthread_mutex_lock(&cell.mutex));
         ++cell.value;
@@ -177,17 +191,18 @@ void sort(uint64_t* values, unsigned size) {
 
 void benchmark(int mode, unsigned workload, unsigned threads) {
     kind = workload;
-    const unsigned configured = kind < robust_case ? 0 :
-                                (kind == inherit_independent || kind == inherit_disjoint_pages)
-                                    ? threads : 1;
+    const unsigned configured = kind < robust_case ? 0
+                                : (kind == inherit_independent || kind == inherit_disjoint_pages)
+                                    ? threads
+                                    : 1;
     if (configured) {
         pthread_mutexattr_t attributes;
         check(!pthread_mutexattr_init(&attributes));
         if (kind == robust_case)
             check(!pthread_mutexattr_setrobust(&attributes, PTHREAD_MUTEX_ROBUST));
         else
-            check(!pthread_mutexattr_setprotocol(&attributes, kind == ceiling_case
-                                        ? PTHREAD_PRIO_PROTECT : PTHREAD_PRIO_INHERIT));
+            check(!pthread_mutexattr_setprotocol(
+                &attributes, kind == ceiling_case ? PTHREAD_PRIO_PROTECT : PTHREAD_PRIO_INHERIT));
         for (unsigned i = 0; i < configured; ++i)
             check(!pthread_mutex_init(&mutex_cell(i).mutex, &attributes));
         check(!pthread_mutexattr_destroy(&attributes));
@@ -393,8 +408,8 @@ extern "C" void sync_benchmarks() {
     configuration.field("iterations", iterations);
     configuration.field("interleaved_modes", 1);
     configuration.finish();
-    const int hardware = tunix_sync_usable_waits() & TU_WAIT_MWAITX ? TUNIX_SYNC_MWAITX
-                                                                    : TUNIX_SYNC_WAITPKG;
+    const int hardware =
+        tunix_sync_usable_waits() & TU_WAIT_MWAITX ? TUNIX_SYNC_MWAITX : TUNIX_SYNC_WAITPKG;
     check(info.cpus >= 2 && !tunix_sync_set_wait(hardware));
     const int backends[]{TUNIX_SYNC_AUTO, hardware};
     for (unsigned threads = 1; threads <= maximum_threads; threads *= 2) {

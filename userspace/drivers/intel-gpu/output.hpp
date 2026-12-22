@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include "connection.hpp"
 #include "scanout.hpp"
@@ -25,14 +28,23 @@ class IntelOutput {
 
     struct Lock {
         pthread_mutex_t& mutex;
+
         explicit Lock(pthread_mutex_t& lock) : mutex(lock) {
             if (pthread_mutex_lock(&mutex))
                 _exit(1);
         }
-        ~Lock() { pthread_mutex_unlock(&mutex); }
+
+        ~Lock() {
+            pthread_mutex_unlock(&mutex);
+        }
     };
 
-    struct Connection { IntelOutput& owner; int fd; uint64_t command_pages; bool may_modeset; };
+    struct Connection {
+        IntelOutput& owner;
+        int fd;
+        uint64_t command_pages;
+        bool may_modeset;
+    };
 
     bool timing(uint64_t id, tunix_intel_mode& mode, bool& preferred) const {
         if (id == 1) {
@@ -77,7 +89,7 @@ class IntelOutput {
                     changed();
                 continue;
             }
-                if (state == Presence::same && sink_.complete()) {
+            if (state == Presence::same && sink_.complete()) {
                 Lock lock(configuration_);
                 replacement_ = false;
                 if (presence_.found())
@@ -131,7 +143,8 @@ class IntelOutput {
             return;
         }
         if (!front->offer(fd, submits.fd) ||
-            ::service::control::send(fd, &front->transfer, sizeof(front->transfer), completions.fd) != sizeof(front->transfer))
+            ::service::control::send(fd, &front->transfer, sizeof(front->transfer),
+                                     completions.fd) != sizeof(front->transfer))
             return;
 
         LaneEvent event;
@@ -147,7 +160,8 @@ class IntelOutput {
                 tunix_display_timing_request wire{};
                 const auto length = recv(fd, &wire, sizeof(wire), MSG_TRUNC);
                 const auto& change = wire.mode;
-                if (length == sizeof(change) && change.version == 1 && change.operation == TU_DISPLAY_MODE_RELEASE) {
+                if (length == sizeof(change) && change.version == 1 &&
+                    change.operation == TU_DISPLAY_MODE_RELEASE) {
                     spare->reset();
                     pending = false;
                     constexpr uint32_t status = 0;
@@ -155,7 +169,8 @@ class IntelOutput {
                         break;
                     continue;
                 }
-                if (length != sizeof(wire) || change.version != 2 || change.operation != TU_DISPLAY_MODE_PREPARE)
+                if (length != sizeof(wire) || change.version != 2 ||
+                    change.operation != TU_DISPLAY_MODE_PREPARE)
                     break;
                 int status = 0;
                 tunix_intel_mode next{};
@@ -164,8 +179,9 @@ class IntelOutput {
                     if (!presence_.connected() || wire.revision != revision_ || wire.output != 1 ||
                         !timing(wire.timing, next, preferred))
                         status = ESTALE;
-                    else if (!visible || wire.timing == current_ || spare->transfer || !change.command_pages ||
-                             change.width != next.width || change.height != next.height)
+                    else if (!visible || wire.timing == current_ || spare->transfer ||
+                             !change.command_pages || change.width != next.width ||
+                             change.height != next.height)
                         status = EINVAL;
                 }
                 if (!status)
@@ -201,7 +217,8 @@ class IntelOutput {
                     }
                 }
                 pending = false;
-                if (event.publish() || ::service::control::send(fd, &status, sizeof(status)) != sizeof(status))
+                if (event.publish() ||
+                    ::service::control::send(fd, &status, sizeof(status)) != sizeof(status))
                     break;
             } else {
                 if (!front->present(sequence, false, status) || event.publish())
@@ -237,11 +254,12 @@ class IntelOutput {
     bool peer(int fd, tunix_service_peer& info) const {
         socklen_t size = sizeof(info);
         return !getsockopt(fd, SOL_SOCKET, TUNIX_SO_SERVICE_PEER, &info, &size) &&
-            size == sizeof(info) && info.incarnation && info.image && info.provider == provider_ &&
-            ((info.role == TU_ROLE_INIT && info.flags == TUNIX_SERVICE_PEER_SUPERVISOR) ||
-             ((info.role == TU_ROLE_TERMINAL || info.role == TU_ROLE_DISPLAY_POLICY) &&
-               info.flags == TUNIX_SERVICE_PEER_DELEGATED) ||
-             (info.role == TU_ROLE_NONE && info.flags == TUNIX_SERVICE_PEER_DISPLAY));
+               size == sizeof(info) && info.incarnation && info.image &&
+               info.provider == provider_ &&
+               ((info.role == TU_ROLE_INIT && info.flags == TUNIX_SERVICE_PEER_SUPERVISOR) ||
+                ((info.role == TU_ROLE_TERMINAL || info.role == TU_ROLE_DISPLAY_POLICY) &&
+                 info.flags == TUNIX_SERVICE_PEER_DELEGATED) ||
+                (info.role == TU_ROLE_NONE && info.flags == TUNIX_SERVICE_PEER_DISPLAY));
     }
 
     bool dispatch(int fd) {
@@ -300,7 +318,8 @@ class IntelOutput {
                 error = EACCES;
             else {
                 Lock lock(configuration_);
-                if (seat.connector || seat.provider != provider_ || seat.revision != revision_ || seat.output != 1)
+                if (seat.connector || seat.provider != provider_ || seat.revision != revision_ ||
+                    seat.output != 1)
                     error = ESTALE;
                 else
                     seat_ = true;
@@ -318,8 +337,8 @@ class IntelOutput {
         {
             Lock lock(configuration_);
             if (!presence_.connected() || checked.reserved || checked.revision != revision_ ||
-                checked.output != 1 || checked.timing != current_ ||
-                open.provider != provider_ || open.connector || open.version != TU_DISPLAY_LINEAR_SESSION ||
+                checked.output != 1 || checked.timing != current_ || open.provider != provider_ ||
+                open.connector || open.version != TU_DISPLAY_LINEAR_SESSION ||
                 !open.command_pages || identity.role == TU_ROLE_DISPLAY_POLICY ||
                 (identity.role != TU_ROLE_INIT && !seat_)) {
                 refuse_open(fd, EINVAL);
@@ -340,8 +359,8 @@ class IntelOutput {
         pthread_t worker;
         int error = ENOMEM;
         if (connection) {
-            new (connection) Connection{*this, fd, open.command_pages,
-                                         identity.role == TU_ROLE_TERMINAL};
+            new (connection)
+                Connection{*this, fd, open.command_pages, identity.role == TU_ROLE_TERMINAL};
             error = pthread_create(&worker, nullptr, session, connection);
         }
         if (error) {
@@ -370,7 +389,8 @@ public:
         size_t count = 2;
         while (true) {
             if (poll(sockets.data, count, -1) < 0) {
-                if (errno == EINTR) continue;
+                if (errno == EINTR)
+                    continue;
                 return false;
             }
             if (sockets.data[0].revents)
@@ -393,14 +413,17 @@ public:
                     continue;
                 return false;
             }
+
             struct Inventory {
                 tunix_display_inventory header;
                 tunix_display_connector connector;
             } inventory{};
+
             {
                 Lock lock(configuration_);
                 const uint32_t flags = (presence_.connected() ? 1u : 0u) | TU_DISPLAY_HAS_METADATA |
-                    TU_DISPLAY_LINEAR_AVAILABLE | (seat_ ? TU_DISPLAY_SEAT_OUTPUT : 0u);
+                                       TU_DISPLAY_LINEAR_AVAILABLE |
+                                       (seat_ ? TU_DISPLAY_SEAT_OUTPUT : 0u);
                 tunix_intel_mode mode{};
                 bool preferred;
                 timing(current_, mode, preferred);

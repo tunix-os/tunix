@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 // Internal VM operations. Exclusive topology stabilizes PTE ownership across
 // prepare, invalidation and commit. Only populated subtrees incur work.
 namespace {
@@ -14,8 +17,8 @@ public:
     Relocation(Space& space, uintptr_t begin, uintptr_t destination)
         : space_(space), begin_(begin), destination_(destination), prepared_(begin) {}
 
-    // The old tree remains the rollback log until every occupied leaf has a
-    // destination table and any conflicting compressor snapshot has drained.
+    /// The old tree remains the rollback log until every occupied leaf has a
+    /// destination table and any conflicting compressor snapshot has drained.
     long prepare(size_t bytes) {
         long result = 0;
         visit_leaves(space_, begin_, begin_ + bytes, true, [&](auto at, auto*, auto value) {
@@ -61,6 +64,8 @@ public:
             __atomic_store_n(next, original & ~present, __ATOMIC_RELEASE);
             changed.add(at);
         });
+        // Keep destination PTEs nonpresent until every CPU has retired the
+        // old translations. Only then can the pager follow the new addresses.
         changed.complete(space_);
         visit_leaves(space_, begin_, prepared_, false, [&](auto at, auto* entry, auto value) {
             auto* next = leaf(space_, target(at));

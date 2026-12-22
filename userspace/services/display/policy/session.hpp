@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 
 #include "handoff.hpp"
@@ -18,7 +21,9 @@ int switch_writer = -1;
 
 int64_t now_ms() {
     timespec now{};
-    return clock_gettime(CLOCK_MONOTONIC, &now) ? -1 : int64_t(now.tv_sec) * 1000 + now.tv_nsec / 1000000;
+    return clock_gettime(CLOCK_MONOTONIC, &now)
+               ? -1
+               : int64_t(now.tv_sec) * 1000 + now.tv_nsec / 1000000;
 }
 
 // The kernel limits socket and descriptor memory. Expire idle handshakes so
@@ -29,6 +34,7 @@ struct Pending {
     int64_t expires;
     tunix_greeter_endpoint hello;
 };
+
 void notify_switch(int) {
     const int saved = errno;
     char event = 1;
@@ -58,8 +64,8 @@ int open_listener() {
 bool init_peer(int fd) {
     ucred peer{};
     socklen_t size = sizeof(peer);
-    return !getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &size) &&
-           size == sizeof(peer) && peer.pid == 1 && peer.uid == 0;
+    return !getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &size) && size == sizeof(peer) &&
+           peer.pid == 1 && peer.uid == 0;
 }
 
 void refuse(int channel, int error) {
@@ -79,8 +85,7 @@ bool restore(Handoff& handoff) {
         if (errno != EBUSY && errno != ENODEV && errno != EAGAIN && errno != EINTR)
             return false;
         timespec now{};
-        if (clock_gettime(CLOCK_MONOTONIC, &now) ||
-            now.tv_sec - start.tv_sec > 5 ||
+        if (clock_gettime(CLOCK_MONOTONIC, &now) || now.tv_sec - start.tv_sec > 5 ||
             (now.tv_sec - start.tv_sec == 5 && now.tv_nsec >= start.tv_nsec))
             return false;
         const timespec interval{0, 10000000};
@@ -97,7 +102,8 @@ bool serve_session(int scope, int channel, pid_t pid, int switches, int listener
         if (now < 0)
             break;
         const bool wait = retry > now;
-        pollfd events[]{{channel, POLLIN, 0}, {switches, POLLIN, 0}, {wait ? -1 : listener, POLLIN, 0}};
+        pollfd events[]{
+            {channel, POLLIN, 0}, {switches, POLLIN, 0}, {wait ? -1 : listener, POLLIN, 0}};
         if (poll(events, 3, wait ? int(retry - now) : -1) < 0) {
             if (errno == EINTR)
                 continue;
@@ -114,7 +120,8 @@ bool serve_session(int scope, int channel, pid_t pid, int switches, int listener
             if (!unlock_login(scope, &handoff, request))
                 return false;
             char stale[64];
-            while (read(switches, stale, sizeof(stale)) > 0) {}
+            while (read(switches, stale, sizeof(stale)) > 0) {
+            }
             live = handoff.resume(true);
             continue;
         }
@@ -151,12 +158,14 @@ bool serve_greeter(int scope, int worker, int conversation, int switches) {
     if (child > 0) {
         if (handoff.expect('e') && handoff.launch(child, true)) {
             pollfd events[]{{pair[0], POLLIN, 0}, {switches, POLLIN, 0}};
-            while (poll(events, 2, -1) < 0 && errno == EINTR) {}
+            while (poll(events, 2, -1) < 0 && errno == EINTR) {
+            }
         }
         // Child exit closes its control lane. Shutdown also interrupts an
         // idle dialog when the operator requests the text console.
         shutdown(pair[0], SHUT_RDWR);
-        while (waitpid(child, &status, 0) < 0 && errno == EINTR) {}
+        while (waitpid(child, &status, 0) < 0 && errno == EINTR) {
+        }
     }
     close(pair[0]);
     handoff.stop_delivery();
@@ -219,7 +228,8 @@ inline int serve(int scope) {
             return 1;
         if (peers.data[1].revents) {
             char stale[64];
-            while (read(switches[0], stale, sizeof(stale)) > 0) {}
+            while (read(switches[0], stale, sizeof(stale)) > 0) {
+            }
         }
         size_t i = 2;
         for (auto** link = &pending; auto* p = *link;) {
@@ -231,16 +241,19 @@ inline int serve(int scope) {
             const bool in_time = now < p->expires;
             const int fd = p->fd;
             tunix_seat_offer offer{};
-            const auto bytes = ready && in_time ? recv(fd, &offer, sizeof(offer), MSG_TRUNC | MSG_DONTWAIT) : -1;
+            const auto bytes =
+                ready && in_time ? recv(fd, &offer, sizeof(offer), MSG_TRUNC | MSG_DONTWAIT) : -1;
             tunix_greeter_endpoint hello{};
             if (bytes == sizeof(hello))
                 memcpy(&hello, &offer, sizeof(hello));
-            if (hello.serial && (hello.purpose == TU_GREETER_POLICY || hello.purpose == TU_GREETER_DIALOG)
-                && init_peer(fd)) {
+            if (hello.serial &&
+                (hello.purpose == TU_GREETER_POLICY || hello.purpose == TU_GREETER_DIALOG) &&
+                init_peer(fd)) {
                 p->hello = hello;
                 Pending** mate = &pending;
-                while (*mate && ((*mate)->hello.serial != hello.serial ||
-                                 (*mate)->hello.purpose == hello.purpose || (*mate)->expires <= now))
+                while (*mate &&
+                       ((*mate)->hello.serial != hello.serial ||
+                        (*mate)->hello.purpose == hello.purpose || (*mate)->expires <= now))
                     mate = &(*mate)->next;
                 if (!*mate) {
                     link = &p->next;

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <stdint.h>
 #include <tunix/sysctl.h>
@@ -165,6 +168,7 @@ enum Key : unsigned {
     free_spans,
     tlb_shootdowns,
     tlb_targets,
+
 #define VM_COUNTER(id, name, unit) vm_##id,
 #include <kernel/vm_counters.inc>
 #undef VM_COUNTER

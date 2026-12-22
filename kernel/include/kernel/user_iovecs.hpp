@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <kernel/heap.hpp>
 #include <kernel/user_memory.hpp>
@@ -11,6 +14,7 @@ public:
     IoVectors() = default;
     IoVectors(const IoVectors&) = delete;
     IoVectors& operator=(const IoVectors&) = delete;
+
     ~IoVectors() {
         if (items_ != local_)
             memory::deallocate(items_);
@@ -24,10 +28,13 @@ public:
             if (!items_)
                 return -TU_ENOMEM;
         }
-        return !count || copy_from(space, items_, address, count * sizeof(*items_)) ? 0 : -TU_EFAULT;
+        return !count || copy_from(space, items_, address, count * sizeof(*items_)) ? 0
+                                                                                    : -TU_EFAULT;
     }
 
-    const tunix_iovec& operator[](size_t index) const { return items_[index]; }
+    const tunix_iovec& operator[](size_t index) const {
+        return items_[index];
+    }
 
 private:
     tunix_iovec local_[16];

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include "neighbor_index.hpp"
 #include <string.h>
@@ -88,7 +91,9 @@ public:
         return true;
     }
 
-    uint64_t deadline() const { return index_.deadline(); }
+    uint64_t deadline() const {
+        return index_.deadline();
+    }
 
     void tick(uint64_t now) {
         if (!index_.size() || now < index_.deadline())
@@ -100,6 +105,8 @@ public:
             clear();
     }
 
-    void clear() { index_.clear(); }
+    void clear() {
+        index_.clear();
+    }
 };
 }

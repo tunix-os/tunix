@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 // Included in thread.cpp's private adapter namespace. Keep Thread locks outside
 // domain locks; no domain lock spans a switch, allocation or synchronous RPC.
 static_assert(TUNIX_SCHED_PROTECT_NS >= 0 && TUNIX_SCHED_PROTECT_NS <= 1000000000);

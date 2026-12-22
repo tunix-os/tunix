@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <openssl/evp.h>
 #include <openssl/rand.h>
 #include <openssl/ssl.h>
@@ -15,13 +18,21 @@
 /* Execute the real shared libraries, including concurrent native pthread use.
  * Network certificate/hostname checks live in the host-driven HTTPS fixture. */
 static unsigned failures;
-#define CHECK(c) do { if (!(c)) { fprintf(stderr, "Wave6 failure line=%d: %s\n", __LINE__, #c); exit(1); } } while (0)
-static void *worker(void *unused) {
+#define CHECK(c)                                                                                   \
+    do {                                                                                           \
+        if (!(c)) {                                                                                \
+            fprintf(stderr, "Wave6 failure line=%d: %s\n", __LINE__, #c);                          \
+            exit(1);                                                                               \
+        }                                                                                          \
+    } while (0)
+
+static void* worker(void* unused) {
     unsigned char digest[32], random[32];
     unsigned size = 0;
-    static const unsigned char sha256_abc[32] = {
-        0xba,0x78,0x16,0xbf,0x8f,0x01,0xcf,0xea,0x41,0x41,0x40,0xde,0x5d,0xae,0x22,0x23,
-        0xb0,0x03,0x61,0xa3,0x96,0x17,0x7a,0x9c,0xb4,0x10,0xff,0x61,0xf2,0x00,0x15,0xad};
+    static const unsigned char sha256_abc[32] = {0xba, 0x78, 0x16, 0xbf, 0x8f, 0x01, 0xcf, 0xea,
+                                                 0x41, 0x41, 0x40, 0xde, 0x5d, 0xae, 0x22, 0x23,
+                                                 0xb0, 0x03, 0x61, 0xa3, 0x96, 0x17, 0x7a, 0x9c,
+                                                 0xb4, 0x10, 0xff, 0x61, 0xf2, 0x00, 0x15, 0xad};
     (void)unused;
     for (unsigned i = 0; i < 100; ++i) {
         if (!EVP_Digest("abc", 3, digest, &size, EVP_sha256(), NULL) || size != 32 ||
@@ -30,7 +41,8 @@ static void *worker(void *unused) {
     }
     return NULL;
 }
-int main(int argc, char **argv) {
+
+int main(int argc, char** argv) {
     if (argc > 2 && !strcmp(argv[1], "--time")) {
         /* Whole-command wall time includes loader/exec costs for the Wget CLI. */
         struct timespec start, end;
@@ -44,20 +56,25 @@ int main(int argc, char **argv) {
         }
         int status;
         pid_t collected;
-        do { collected = waitpid(child, &status, 0); } while (collected < 0 && errno == EINTR);
+        do {
+            collected = waitpid(child, &status, 0);
+        } while (collected < 0 && errno == EINTR);
         CHECK(collected == child && WIFEXITED(status) && WEXITSTATUS(status) == 0);
         CHECK(!clock_gettime(CLOCK_MONOTONIC, &end));
-        int64_t elapsed = (end.tv_sec - start.tv_sec) * INT64_C(1000000000) + end.tv_nsec - start.tv_nsec;
+        int64_t elapsed =
+            (end.tv_sec - start.tv_sec) * INT64_C(1000000000) + end.tv_nsec - start.tv_nsec;
         CHECK(elapsed > 0);
         printf("Wave6 elapsed_ns=%llu\n", (unsigned long long)elapsed);
         return 0;
     }
     /* NIST AES-128-GCM zero-key/IV vector, including authenticated decryption. */
-    const unsigned char expected[16] = {0x03,0x88,0xda,0xce,0x60,0xb6,0xa3,0x92,0xf3,0x28,0xc2,0xb9,0x71,0xb2,0xfe,0x78};
-    const unsigned char expected_tag[16] = {0xab,0x6e,0x47,0xd4,0x2c,0xec,0x13,0xbd,0xf5,0x3a,0x67,0xb2,0x12,0x57,0xbd,0xdf};
+    const unsigned char expected[16] = {0x03, 0x88, 0xda, 0xce, 0x60, 0xb6, 0xa3, 0x92,
+                                        0xf3, 0x28, 0xc2, 0xb9, 0x71, 0xb2, 0xfe, 0x78};
+    const unsigned char expected_tag[16] = {0xab, 0x6e, 0x47, 0xd4, 0x2c, 0xec, 0x13, 0xbd,
+                                            0xf5, 0x3a, 0x67, 0xb2, 0x12, 0x57, 0xbd, 0xdf};
     unsigned char key[16] = {0}, iv[12] = {0}, plain[16] = {0}, cipher[32], tag[16], recovered[32];
     int size, tail;
-    EVP_CIPHER_CTX *cipher_ctx = EVP_CIPHER_CTX_new();
+    EVP_CIPHER_CTX* cipher_ctx = EVP_CIPHER_CTX_new();
     CHECK(cipher_ctx);
     CHECK(EVP_EncryptInit_ex(cipher_ctx, EVP_aes_128_gcm(), NULL, key, iv));
     CHECK(EVP_EncryptUpdate(cipher_ctx, cipher, &size, plain, sizeof(plain)) && size == 16);
@@ -81,13 +98,16 @@ int main(int argc, char **argv) {
     CHECK(curl_global_init(CURL_GLOBAL_DEFAULT) == CURLE_OK);
     CHECK(curl_version_info(CURLVERSION_NOW)->features & CURL_VERSION_SSL);
     CHECK(curl_version_info(CURLVERSION_NOW)->features & CURL_VERSION_IPV6);
-    for (unsigned i = 0; i < 4; ++i) CHECK(!pthread_create(&threads[i], NULL, worker, NULL));
-    for (unsigned i = 0; i < 4; ++i) CHECK(!pthread_join(threads[i], NULL));
+    for (unsigned i = 0; i < 4; ++i)
+        CHECK(!pthread_create(&threads[i], NULL, worker, NULL));
+    for (unsigned i = 0; i < 4; ++i)
+        CHECK(!pthread_join(threads[i], NULL));
     CHECK(!failures);
-    SSL_CTX *ctx = SSL_CTX_new(TLS_client_method());
+    SSL_CTX* ctx = SSL_CTX_new(TLS_client_method());
     CHECK(ctx && SSL_CTX_set_default_verify_paths(ctx));
     SSL_CTX_free(ctx);
-    printf("Wave6 crypto/TLS/native pthread suite passed: %s; %s\n", OpenSSL_version(OPENSSL_VERSION), curl_version());
+    printf("Wave6 crypto/TLS/native pthread suite passed: %s; %s\n",
+           OpenSSL_version(OPENSSL_VERSION), curl_version());
     curl_global_cleanup();
     return 0;
 }

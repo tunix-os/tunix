@@ -1,3 +1,6 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* Copyright (c) 2026 Tunix contributors */
+
 .section .text,"ax"
 .code64
 .global x86_interrupt_roundtrip_test

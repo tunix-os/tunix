@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "config.hpp"
 #include <errno.h>
 #include <fcntl.h>
@@ -95,8 +98,8 @@ int Config::load(const char* path, uint32_t owner) {
         return errno == ENOENT ? 0 : errno;
     struct stat info{};
     int error = fstat(fd, &info) ? errno : 0;
-    if (!error && (!S_ISREG(info.st_mode) || info.st_uid != owner ||
-                   (info.st_mode & 0022) || info.st_size < 0))
+    if (!error && (!S_ISREG(info.st_mode) || info.st_uid != owner || (info.st_mode & 0022) ||
+                   info.st_size < 0))
         error = EPERM;
     char initial[256];
     const size_t size = error ? 0 : size_t(info.st_size);

@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Exercise actual PS/2 IRQ input, devfs and userspace terminal reads in QEMU."""
 import argparse
 import hashlib

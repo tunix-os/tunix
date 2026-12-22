@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Exercise native SSH client and runit-managed server against disposable peers."""
 import argparse
 import getpass

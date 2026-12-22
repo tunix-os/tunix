@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "funded.hpp"
 #include <kernel/service_bindings.hpp>
 #include <kernel/debug.hpp>
@@ -133,7 +136,8 @@ void Pool::withdraw_all() {
 void Pool::invalidate_matching(bool (*match)(const vfs::File&, const void*), const void* context) {
     {
         LockedIrq guard(index_lock_);
-        for (auto* node = identities_.lower_bound(0); node; node = identities_.lower_bound(node->key + 1)) {
+        for (auto* node = identities_.lower_bound(0); node;
+             node = identities_.lower_bound(node->key + 1)) {
             const auto* b = binding(node);
             if (match(*b->file, context))
                 __atomic_store_n(&b->control->open, 0u, __ATOMIC_RELEASE);
@@ -159,9 +163,8 @@ void Pool::withdraw_process(user::Process& process) {
 }
 
 void Pool::withdraw_description(vfs::File& file) {
-    withdraw_matching([](const vfs::File& candidate, const void* target) {
-        return &candidate == target;
-    }, &file);
+    withdraw_matching(
+        [](const vfs::File& candidate, const void* target) { return &candidate == target; }, &file);
 }
 
 void Pool::retire_process(user::Process& process) {
@@ -307,7 +310,8 @@ long Pool::enroll(user::Process& process, unsigned descriptor, uintptr_t output,
             {
                 LockedIrq guard(index_lock_);
                 b->control = control;
-                if (!identities_.insert(b->identity_node, key(uintptr_t(&process), b->identity), b) ||
+                if (!identities_.insert(b->identity_node, key(uintptr_t(&process), b->identity),
+                                        b) ||
                     !descriptors_.insert(b->descriptor_node, description, b) ||
                     !by_provider_.insert(b->provider_node, key(b->incarnation, b->identity), b))
                     debug::panic("service-binding", "duplicate binding publication");
@@ -347,11 +351,12 @@ long Pool::enroll(user::Process& process, unsigned descriptor, uintptr_t output,
 // Retirement shares enrollment's lock order and prepaid inert mapping policy.
 // The image gate at the syscall boundary excludes concurrent fork/exec.
 void Pool::drop_window(Binding& b, Binding::Window& window, bool detached, bool transmit) {
-    if (!window.physical) return;
+    if (!window.physical)
+        return;
     for (unsigned i = 0; i < (transmit ? 1u : 2u); ++i) {
         if (window.client[i] &&
             !(window.exposed ? user::close_service_mapping(*b.client, window.client[i], &b)
-                      : user::revoke_service_mapping(*b.client, window.client[i], &b)))
+                             : user::revoke_service_mapping(*b.client, window.client[i], &b)))
             debug::panic("socket-window", "client mapping retirement");
         if (window.server[i] &&
             !(detached ? user::revoke_service_mapping(*b.server, window.server[i], &b)
@@ -368,7 +373,8 @@ void Pool::drop_window(Binding& b, Binding::Window& window, bool detached, bool 
 long Pool::window(user::Process& process, uint64_t identity, unsigned demand, bool transmit) {
     namespace rx = ::network::receive;
     static_assert(sizeof(tunix_service_control_page) <= control_stride);
-    if (!backend_.attach_window || !demand) return -TU_ENOTSUP;
+    if (!backend_.attach_window || !demand)
+        return -TU_ENOTSUP;
     Enrollment enrollment(*process.files);
     Guard gate(backend_);
     Binding* b;
@@ -382,7 +388,8 @@ long Pool::window(user::Process& process, uint64_t identity, unsigned demand, bo
         !backend_.eligible(process, *b->file))
         return -TU_ENOTSUP;
     auto& window = transmit ? b->tx : b->rx;
-    if (window.physical) return transmit ? long(window.client[0] | window.pages) : 0;
+    if (window.physical)
+        return transmit ? long(window.client[0] | window.pages) : 0;
     window.pages = rx::pages_for(demand);
     const auto cost = (window.pages + !transmit) * rx::page;
     if (!user::workload::reserve_memory(process.controller, cost, ipc::funded::flags))
@@ -395,32 +402,37 @@ long Pool::window(user::Process& process, uint64_t identity, unsigned demand, bo
     window.payer = process.controller;
     auto* bytes = reinterpret_cast<uint8_t*>(memory::direct_base + window.physical);
     __builtin_memset(bytes, 0, (window.pages + !transmit) * rx::page);
-    if (!transmit) reinterpret_cast<rx::Cursor*>(bytes)->position = rx::closed;
+    if (!transmit)
+        reinterpret_cast<rx::Cursor*>(bytes)->position = rx::closed;
     for (unsigned i = 0; i < (transmit ? 1u : 2u); ++i) {
         const auto physical = window.physical + i * rx::page;
         const auto size = (transmit || i ? window.pages : 1) * rx::page;
         auto map = [&](user::Space& space, uintptr_t& address, bool writable) {
             address = user::reserve_service_mapping(space, physical, size, b);
             return address && user::prepare_service_mapping_close(space, address, b) &&
-                   user::activate_service_mapping(space, address, b,
-                       user::read | (writable ? unsigned(user::write) : 0u));
+                   user::activate_service_mapping(
+                       space, address, b, user::read | (writable ? unsigned(user::write) : 0u));
         };
-        if (!map(*b->client, window.client[i], !i) || !map(*b->server, window.server[i], !transmit)) {
+        if (!map(*b->client, window.client[i], !i) ||
+            !map(*b->server, window.server[i], !transmit)) {
             drop_window(*b, window, true, transmit);
             return -TU_ENOMEM;
         }
     }
     const long result = backend_.attach_window(*b->file, identity, window.server[0],
-                                                window.server[1], window.pages, transmit);
+                                               window.server[1], window.pages, transmit);
     if (result) {
         // A lost reply may have exposed provider pointers. Ordinary binding
         // detach coordinates their lifetime, retaining inert aliases on doubt.
-        if (result != -TU_EBUSY) drop(*b);
-        else drop_window(*b, window, true, transmit);
+        if (result != -TU_EBUSY)
+            drop(*b);
+        else
+            drop_window(*b, window, true, transmit);
         return result;
     }
     window.exposed = true;
-    if (transmit) return long(window.client[0] | window.pages);
+    if (transmit)
+        return long(window.client[0] | window.pages);
     b->control->receive_cursor = window.client[0];
     __atomic_store_n(&b->control->receive_data, window.client[1] | window.pages, __ATOMIC_RELEASE);
     return 0;

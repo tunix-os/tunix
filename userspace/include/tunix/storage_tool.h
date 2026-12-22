@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 /** @file
  * Single-threaded CLI adapter for scoped storage targets. Names select objects; inherited discovery,
  * authenticated broker policy and immutable kernel grants confer authority.

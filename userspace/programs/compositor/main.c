@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "latency_trace.h"
 #ifdef TUNIX_FRAME_TRACE
 struct frame_probe probe;
@@ -22,21 +25,21 @@ struct frame_probe probe;
 #include <tunix/display_selection.h>
 #include <unistd.h>
 
-static int stop(int signal, void *display) {
+static int stop(int signal, void* display) {
     (void)signal;
     wl_display_terminate(display);
     return 0;
 }
 
 struct SessionClient {
-    struct wl_display *display;
+    struct wl_display* display;
     pid_t pid;
     int status;
 };
 
-static int child_exit(int signo, void *data) {
+static int child_exit(int signo, void* data) {
     (void)signo;
-    struct SessionClient *client = data;
+    struct SessionClient* client = data;
     if (client->pid > 0 && waitpid(client->pid, &client->status, WNOHANG) == client->pid) {
         client->pid = 0;
         wl_display_terminate(client->display);
@@ -45,54 +48,55 @@ static int child_exit(int signo, void *data) {
 }
 
 static bool private_runtime(void) {
-    const char *path = getenv("XDG_RUNTIME_DIR");
+    const char* path = getenv("XDG_RUNTIME_DIR");
     if (!path || path[0] != '/')
         return false;
     int fd = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
     if (fd < 0)
         return false;
     struct stat state;
-    const bool valid = !fstat(fd, &state) && state.st_uid == geteuid() &&
-                       (state.st_mode & 0777) == 0700;
+    const bool valid =
+        !fstat(fd, &state) && state.st_uid == geteuid() && (state.st_mode & 0777) == 0700;
     close(fd);
     return valid;
 }
 
-static bool dimensions(const char *text, struct Output *output) {
-    char *end;
+static bool dimensions(const char* text, struct Output* output) {
+    char* end;
     errno = 0;
     unsigned long width = strtoul(text, &end, 10);
     if (errno || end == text || *end != 'x')
         return false;
     text = end + 1;
     unsigned long height = strtoul(text, &end, 10);
-    if (errno || end == text || *end || !width || width > INT_MAX / 4 ||
-        !height || height > INT_MAX || height > SIZE_MAX / (4 * width))
+    if (errno || end == text || *end || !width || width > INT_MAX / 4 || !height ||
+        height > INT_MAX || height > SIZE_MAX / (4 * width))
         return false;
     output->width = width;
     output->height = height;
     return true;
 }
 
-static int descriptor(const char *text) {
-    char *end;
+static int descriptor(const char* text) {
+    char* end;
     errno = 0;
     const long fd = strtol(text, &end, 10);
     return !errno && end != text && !*end && fd >= 0 && fd <= INT_MAX ? (int)fd : -1;
 }
 
 struct Control {
-    struct Scene *scene;
-    struct OutputBackend *backend;
+    struct Scene* scene;
+    struct OutputBackend* backend;
     unsigned connector;
 };
 
-static bool resume(struct Control *control, int scope, int seat_fd) {
-    struct Scene *scene = control->scene;
-    struct Output *output = scene->output;
+static bool resume(struct Control* control, int scope, int seat_fd) {
+    struct Scene* scene = control->scene;
+    struct Output* output = scene->output;
     const unsigned width = output->width, height = output->height;
-    const bool opened = output->gpu ? graphics_resume(output, scope, control->connector)
-                                    : output_start(output, control->backend, scope, control->connector);
+    const bool opened = output->gpu
+                            ? graphics_resume(output, scope, control->connector)
+                            : output_start(output, control->backend, scope, control->connector);
     close(scope);
     if (!opened || !seat_resume(scene->seat, seat_fd)) {
         close(seat_fd);
@@ -103,10 +107,10 @@ static bool resume(struct Control *control, int scope, int seat_fd) {
     return scene_present_initial(scene);
 }
 
-static int supervisor_event(int fd, uint32_t mask, void *opaque) {
-    struct Control *control = opaque;
-    struct Scene *scene = control->scene;
-    struct Output *output = scene->output;
+static int supervisor_event(int fd, uint32_t mask, void* opaque) {
+    struct Control* control = opaque;
+    struct Scene* scene = control->scene;
+    struct Output* output = scene->output;
     struct tunix_seat_transition request;
     const ssize_t bytes = recv(fd, &request, sizeof(request), MSG_DONTWAIT | MSG_TRUNC);
     if (bytes < 0 && (errno == EINTR || (errno == EAGAIN && !(mask & WL_EVENT_HANGUP))))
@@ -123,7 +127,8 @@ static int supervisor_event(int fd, uint32_t mask, void *opaque) {
         if (request.operation == TU_SEAT_SUSPEND_OUTPUT && !scene->suspended) {
             scene_suspend(scene);
             seat_detach(scene->seat);
-            const bool retired = output->gpu ? graphics_park(output) : !output_stop(output, control->backend);
+            const bool retired =
+                output->gpu ? graphics_park(output) : !output_stop(output, control->backend);
             if (retired && send(fd, "p", 1, MSG_NOSIGNAL) == 1)
                 return 0;
         } else if (request.operation == TU_SEAT_RESUME_OUTPUT && scene->suspended &&
@@ -138,13 +143,13 @@ static int supervisor_event(int fd, uint32_t mask, void *opaque) {
     return 0;
 }
 
-int main(int argc, char **argv) {
+int main(int argc, char** argv) {
     struct Output output = {.width = 1024, .height = 768, .refresh_mhz = 60000};
-    const char *socket = NULL;
+    const char* socket = NULL;
     struct OutputBackend backend = {0};
     bool accelerated = false;
     bool managed_seat = false, local_session = false;
-    char **client_argv = NULL;
+    char** client_argv = NULL;
     int bootstrap = -1, scope = -1, seat_fd = -1;
     unsigned connector = TU_DISPLAY_CONNECTED_OUTPUT;
     for (int i = 1; i < argc; ++i) {
@@ -154,7 +159,8 @@ int main(int argc, char **argv) {
         }
         if (!strcmp(argv[i], "--socket") && i + 1 < argc) {
             socket = argv[++i];
-            if (!socket[0] || strpbrk(socket, "/\\") || !strcmp(socket, ".") || !strcmp(socket, ".."))
+            if (!socket[0] || strpbrk(socket, "/\\") || !strcmp(socket, ".") ||
+                !strcmp(socket, ".."))
                 return 2;
         } else if (!strcmp(argv[i], "--size") && i + 1 < argc) {
             if (!dimensions(argv[++i], &output))
@@ -184,9 +190,11 @@ int main(int argc, char **argv) {
                 return 2;
             connector = (unsigned)selected;
         } else {
-            fprintf(stderr, "usage: twc [--socket NAME] [--size WIDTHxHEIGHT] "
-                    "[--display-fd FD | --supervisor-fd FD] [--seat-fd FD | --managed-seat | --local-session] "
-                    "[--connector N] [--terminal] [--gpu | --capture PATH]\n");
+            fprintf(
+                stderr,
+                "usage: twc [--socket NAME] [--size WIDTHxHEIGHT] "
+                "[--display-fd FD | --supervisor-fd FD] [--seat-fd FD | --managed-seat | --local-session] "
+                "[--connector N] [--terminal] [--gpu | --capture PATH]\n");
             return 2;
         }
     }
@@ -226,12 +234,13 @@ int main(int argc, char **argv) {
         sigaddset(&signals, SIGCHLD);
     if (pthread_sigmask(SIG_BLOCK, &signals, NULL))
         return 1;
-    struct wl_display *display = wl_display_create();
+    struct wl_display* display = wl_display_create();
     if (!display)
         return 1;
     struct Scene scene = {0};
     output.synthetic = scope < 0 && !accelerated;
-    if (!output.synthetic) output.refresh_mhz = 0;
+    if (!output.synthetic)
+        output.refresh_mhz = 0;
     const bool opened = accelerated ? graphics_start(&output, scope, connector)
                                     : output_start(&output, &backend, scope, connector);
     if (!opened || !scene_start(&scene, display, &output)) {
@@ -253,26 +262,30 @@ int main(int argc, char **argv) {
     }
 
     int status = 1;
-    struct wl_event_loop *loop = wl_display_get_event_loop(display);
-    struct wl_event_source *interrupt = wl_event_loop_add_signal(loop, SIGINT, stop, display);
-    struct wl_event_source *terminate = wl_event_loop_add_signal(loop, SIGTERM, stop, display);
-    struct wl_event_source *supervisor = NULL;
+    struct wl_event_loop* loop = wl_display_get_event_loop(display);
+    struct wl_event_source* interrupt = wl_event_loop_add_signal(loop, SIGINT, stop, display);
+    struct wl_event_source* terminate = wl_event_loop_add_signal(loop, SIGTERM, stop, display);
+    struct wl_event_source* supervisor = NULL;
     struct SessionClient client = {.display = display, .pid = -1};
-    struct wl_event_source *child = client_argv ? wl_event_loop_add_signal(loop, SIGCHLD, child_exit, &client) : NULL;
+    struct wl_event_source* child =
+        client_argv ? wl_event_loop_add_signal(loop, SIGCHLD, child_exit, &client) : NULL;
     struct Control control = {&scene, &backend, connector};
     if (managed_seat)
-        supervisor = wl_event_loop_add_fd(loop, bootstrap, WL_EVENT_READABLE, supervisor_event, &control);
+        supervisor =
+            wl_event_loop_add_fd(loop, bootstrap, WL_EVENT_READABLE, supervisor_event, &control);
     if (seat_fd >= 0) {
         scene.seat = seat_start(&scene, seat_fd, managed_seat);
         if (!scene.seat)
             perror("twc: seat");
     }
-    if (socket && interrupt && terminate && (!client_argv || child) && (!managed_seat || supervisor) && (seat_fd < 0 || scene.seat) &&
+    if (socket && interrupt && terminate && (!client_argv || child) &&
+        (!managed_seat || supervisor) && (seat_fd < 0 || scene.seat) &&
         (bootstrap < 0 || scene_present_initial(&scene)) &&
         (bootstrap < 0 || write(bootstrap, "r", 1) == 1)) {
         if (bootstrap >= 0 && !managed_seat)
             close(bootstrap);
-        printf("Tunix Wayland compositor ready on %s (%ux%u)\n", socket, output.width, output.height);
+        printf("Tunix Wayland compositor ready on %s (%ux%u)\n", socket, output.width,
+               output.height);
         fflush(stdout);
         if (client_argv) {
             client.pid = fork();

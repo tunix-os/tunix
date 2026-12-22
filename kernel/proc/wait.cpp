@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "internal.hpp"
 #include <kernel/preempt.hpp>
 #include <kernel/clock.hpp>
@@ -144,7 +147,8 @@ WaitResult WaitQueue::wait(Predicate predicate, void* context, uint64_t deadline
         // IRQs remain masked until after parking. A remote wake records intent
         // while on_cpu; the idle continuation alone publishes our saved stack.
         park_current();
-        if (parked) *parked = true;
+        if (parked)
+            *parked = true;
         x86::irq_restore(flags);
 
         // IRQ delivery and cancel are serialized on this CPU while the wait

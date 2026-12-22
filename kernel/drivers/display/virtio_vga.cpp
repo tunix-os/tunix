@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/drivers/virtio_vga.hpp>
 #include <kernel/device_provider.hpp>
 #include <kernel/virtio_gpu_policy.hpp>
@@ -12,8 +15,8 @@ bool requested(const Function& f) {
     if (!matches(device::gpu::virtio_policy, f))
         return false;
     memory::ByteView setting;
-    return memory::boot_information().argument("virtio_gpu", setting) &&
-           setting.size == 1 && setting.data[0] == '1';
+    return memory::boot_information().argument("virtio_gpu", setting) && setting.size == 1 &&
+           setting.data[0] == '1';
 }
 
 // The Q35 software VGA model has separate register and MSI-X BARs. Do not
@@ -29,8 +32,8 @@ bool acquire(ConfigWriter io, const Inventory& inventory, size_t index, Acquisit
     const auto* provider = reviewed_provider(f);
     uint64_t registers, table;
     if (!provider || !provider->register_address(f, registers) ||
-        !assigned_memory_bar(f, 4, table) ||
-        (f.bars[0] & 15) != 8 || f.bars[1] || f.bars[5] || (f.bars[4] & 15) ||
+        !assigned_memory_bar(f, 4, table) || (f.bars[0] & 15) != 8 || f.bars[1] || f.bars[5] ||
+        (f.bars[4] & 15) ||
         !exclusive_bar_start(inventory, index, 2, registers, provider->register_bytes) ||
         !exclusive_bar_start(inventory, index, 4, table, 4096))
         return false;
@@ -40,7 +43,7 @@ bool acquire(ConfigWriter io, const Inventory& inventory, size_t index, Acquisit
         if (!read(i, 4, word))
             return false;
         for (unsigned j = 0; j < 4; ++j)
-            snapshot[i+j] = uint8_t(word >> (8*j));
+            snapshot[i + j] = uint8_t(word >> (8 * j));
     }
     virtio::Bar bars[6]{};
     bars[2] = {provider->register_bytes, true};
@@ -49,21 +52,26 @@ bool acquire(ConfigWriter io, const Inventory& inventory, size_t index, Acquisit
     if (!virtio::parse(snapshot, bars, layout, virtio::Function::gpu) ||
         !virtio::reviewed_gpu_layout(layout) || f.capabilities[msix] != layout.msix_capability ||
         (virtio::little(snapshot + layout.msix_capability + 2, 2) & 0x8000) ||
-        f.ambiguous_capabilities || !verify_catalog_path(platform_catalog(), inventory, io.config,
-                                                          platform_catalog().epoch, index + 1))
+        f.ambiguous_capabilities ||
+        !verify_catalog_path(platform_catalog(), inventory, io.config, platform_catalog().epoch,
+                             index + 1))
         return false;
     // virtio-vga implements the Bochs read-only VIDEO_MEMORY_64K register
     // in its standard VGA MMIO window. GRUB may place GOP inside that BAR.
-    if (!(virtio::little(snapshot + 4, 2) & 2)) return false; // PCI memory decode must be live.
+    if (!(virtio::little(snapshot + 4, 2) & 2))
+        return false; // PCI memory decode must be live.
     auto vga = memory::map_device({registers}, 1, memory::Access::read_only);
-    if (!vga.base) return false;
+    if (!vga.base)
+        return false;
     const auto* vbe = reinterpret_cast<const volatile uint16_t*>(uintptr_t(vga.base) + 0x500);
     const uint64_t aperture_bytes = uint64_t(vbe[0x0a]) << 16;
     uint64_t aperture;
     if (!memory::unmap_device(vga) || !aperture_bytes || (aperture_bytes & (aperture_bytes - 1)) ||
-        !assigned_memory_bar(f, 0, aperture) || !exclusive_bar_start(inventory, index, 0, aperture, aperture_bytes))
+        !assigned_memory_bar(f, 0, aperture) ||
+        !exclusive_bar_start(inventory, index, 0, aperture, aperture_bytes))
         return false;
-    out.firmware_display = firmware_display_in_bar(inventory, index, 0, aperture_bytes, fb.address, fb.bytes);
+    out.firmware_display =
+        firmware_display_in_bar(inventory, index, 0, aperture_bytes, fb.address, fb.bytes);
     if (!out.firmware_display &&
         (!fb.bytes || fb.type != 1 || fb.address > UINT64_MAX - fb.bytes ||
          (fb.address < aperture + aperture_bytes && aperture < fb.address + fb.bytes)))

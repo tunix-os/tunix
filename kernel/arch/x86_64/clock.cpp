@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/clock.hpp>
 #include <new>
 #include <kernel/posix_timer.hpp>
@@ -183,8 +186,8 @@ bool initialize() {
                 samples[i] = v;
             }
     tsc_hz = samples[1];
-    KLOG(info, "clock", "TSC calibration min=%u median=%u max=%u Hz",
-         samples[0], samples[1], samples[2]);
+    KLOG(info, "clock", "TSC calibration min=%u median=%u max=%u Hz", samples[0], samples[1],
+         samples[2]);
 
     auto& caps = x86::current_cpu().capabilities;
     tsc_qualified = caps.invariant_tsc && samples[2] - samples[0] < tsc_hz / 50;
@@ -226,10 +229,15 @@ bool initialize_local(CalibrationProgress progress) {
     auto& cpu = x86::current_cpu();
     apic::write(0x320, (1u << 16) | apic::timer_vector);
     apic::write(0x3e0, 3); // Divide by 16; frequency below includes this divider.
+
     // Sample both counters around the same reference read. A firmware pause
     // or another CPU holding the wrap-extension lock can otherwise inflate
     // only the reference interval and falsely halve the apparent TSC rate.
-    struct Sample { uint64_t ns, cycles, width; uint32_t lapic; };
+    struct Sample {
+        uint64_t ns, cycles, width;
+        uint32_t lapic;
+    };
+
     auto sample = [&mark] {
         auto read = [&mark] {
             mark("reference counter read");
@@ -270,18 +278,19 @@ bool initialize_local(CalibrationProgress progress) {
         cpu.tsc_epoch = end.cycles;
         bracket_ticks = end.width;
         precise = start.width < tsc_hz / 20000 && end.width < tsc_hz / 20000;
-        if (precise) break;
+        if (precise)
+            break;
     }
     const auto difference = measured_tsc > tsc_hz ? measured_tsc - tsc_hz : tsc_hz - measured_tsc;
-    cpu.use_tsc = tsc_qualified && cpu.capabilities.invariant_tsc && precise &&
-                  difference <= tsc_hz / 50;
+    cpu.use_tsc =
+        tsc_qualified && cpu.capabilities.invariant_tsc && precise && difference <= tsc_hz / 50;
     cpu.deadline_timer = cpu.use_tsc && cpu.capabilities.tsc_deadline;
 #ifdef TUNIX_FORCE_COUNTDOWN
     cpu.deadline_timer = false;
 #endif
     mark("calibration log");
-    KLOG(info, "clock", "local TSC bracket-ticks=%u measured-hz=%u accepted=%u",
-         bracket_ticks, measured_tsc, uint64_t(cpu.use_tsc));
+    KLOG(info, "clock", "local TSC bracket-ticks=%u measured-hz=%u accepted=%u", bracket_ticks,
+         measured_tsc, uint64_t(cpu.use_tsc));
     if (cpu.lapic_hz < 10000)
         return false;
     // The selected backend is immutable after calibration. Program its LVT
@@ -294,8 +303,8 @@ bool initialize_local(CalibrationProgress progress) {
 
 void configure_userspace(bool enabled) {
     LockedIrq guard(publication_lock);
-    const auto wall = __atomic_load_n(&published.flags, __ATOMIC_RELAXED) &
-                      tunix::clock::realtime_valid;
+    const auto wall =
+        __atomic_load_n(&published.flags, __ATOMIC_RELAXED) & tunix::clock::realtime_valid;
     const auto source = enabled && common_tsc() ? tunix::clock::qualified_tsc : 0;
     __atomic_store_n(&published.flags, wall | source, __ATOMIC_RELEASE);
 }
@@ -330,8 +339,9 @@ void set_realtime(uint64_t epoch) {
         const auto old_epoch = __atomic_load_n(&published.realtime_epoch, __ATOMIC_RELAXED);
         const auto origin = __atomic_load_n(&published.realtime_origin, __ATOMIC_RELAXED);
         const auto elapsed = at < origin ? 0 : at - origin;
-        previous_valid = (__atomic_load_n(&published.flags, __ATOMIC_RELAXED) &
-                          tunix::clock::realtime_valid) && elapsed <= UINT64_MAX - old_epoch;
+        previous_valid =
+            (__atomic_load_n(&published.flags, __ATOMIC_RELAXED) & tunix::clock::realtime_valid) &&
+            elapsed <= UINT64_MAX - old_epoch;
         if (previous_valid)
             previous = old_epoch + elapsed;
         publish_wall_time(epoch, at);
@@ -399,13 +409,16 @@ bool prepare_cpu_floors(unsigned cpus) {
     return true;
 }
 
-uint64_t extra_floors_physical() { return extra_physical; }
+uint64_t extra_floors_physical() {
+    return extra_physical;
+}
 
 uint64_t clamp_cpu_floor(unsigned cpu, uint64_t candidate) {
     // This is the canonical CPU floor, not a periodically copied approximation.
     // Cache-line ownership stays local; readers in userspace have no write alias.
-    auto& floor = cpu < tunix::clock::maximum_cpus ? published.floors[cpu].ns
-                                                   : extra_floors[cpu - tunix::clock::maximum_cpus].ns;
+    auto& floor = cpu < tunix::clock::maximum_cpus
+                      ? published.floors[cpu].ns
+                      : extra_floors[cpu - tunix::clock::maximum_cpus].ns;
     const auto previous = __atomic_load_n(&floor, __ATOMIC_RELAXED);
     if (candidate < previous)
         candidate = previous;
@@ -445,7 +458,8 @@ void finalize() {
     for (unsigned cpu = 0; valid && cpu < smp::online_count(); ++cpu) {
         valid = x86::cpu_at({cpu}).use_tsc;
         if (!valid)
-            KLOG(warning, "clock", "common TSC rejected: local qualification cpu=%u", uint64_t(cpu));
+            KLOG(warning, "clock", "common TSC rejected: local qualification cpu=%u",
+                 uint64_t(cpu));
         if (!valid || !cpu)
             continue;
         TscQualification samples;
@@ -459,17 +473,20 @@ void finalize() {
             samples.sample(completed, before, remote, after, limit);
             // Log only after the measured bracket; screen I/O must not distort it.
             if (samples.rejected) {
-                const char* reason = !completed ? "IPI-call" : after < before ? "sender-backward" :
-                                     remote < before ? "remote-behind" : "remote-ahead";
+                const char* reason = !completed        ? "IPI-call"
+                                     : after < before  ? "sender-backward"
+                                     : remote < before ? "remote-behind"
+                                                       : "remote-ahead";
                 KLOG(warning, "clock", "common TSC rejected: %s cpu=%u attempt=%u", reason,
                      uint64_t(cpu), uint64_t(samples.attempts));
-                KLOG(warning, "clock", "TSC bracket before=%u remote=%u after=%u limit=%u",
-                     before, remote, after, limit);
+                KLOG(warning, "clock", "TSC bracket before=%u remote=%u after=%u limit=%u", before,
+                     remote, after, limit);
             }
         }
         valid = samples.qualified();
-        KLOG(info, "clock", "common TSC samples cpu=%u accepted=%u late=%u attempts=%u", uint64_t(cpu),
-             uint64_t(samples.accepted), uint64_t(samples.late), uint64_t(samples.attempts));
+        KLOG(info, "clock", "common TSC samples cpu=%u accepted=%u late=%u attempts=%u",
+             uint64_t(cpu), uint64_t(samples.accepted), uint64_t(samples.late),
+             uint64_t(samples.attempts));
         if (!valid && !samples.rejected)
             KLOG(warning, "clock", "common TSC rejected: latency budget cpu=%u", uint64_t(cpu));
     }

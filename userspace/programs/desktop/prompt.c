@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "desktop.h"
 #include "tvvt-shell-v1-server.h"
 
@@ -5,19 +8,19 @@
 // user's input to the requesting connection or executes a client-supplied
 // command. Clients may only ask for one of the configured action names.
 struct Prompt {
-    struct Output *output;
-    struct wlr_scene_tree *tree;
+    struct Output* output;
+    struct wlr_scene_tree* tree;
     bool submitted, visible, capture, review;
-    struct wlr_scene_buffer *text;
+    struct wlr_scene_buffer* text;
     int width;
-    char *line;
+    char* line;
     size_t length;
-    void (*done)(void *data, bool approved);
-    void *data;
+    void (*done)(void* data, bool approved);
+    void* data;
 };
 
-static void close_prompt(struct Desktop *desktop, bool accept) {
-    struct Prompt *prompt = desktop->prompt;
+static void close_prompt(struct Desktop* desktop, bool accept) {
+    struct Prompt* prompt = desktop->prompt;
     if (!prompt)
         return;
     desktop->prompt = NULL;
@@ -34,24 +37,24 @@ static void close_prompt(struct Desktop *desktop, bool accept) {
     }
 }
 
-void cancel_prompt(struct Desktop *desktop) {
+void cancel_prompt(struct Desktop* desktop) {
     close_prompt(desktop, false);
 }
 
-void dismiss_prompt(struct Desktop *desktop, void *data) {
+void dismiss_prompt(struct Desktop* desktop, void* data) {
     if (desktop->prompt && desktop->prompt->data == data) {
         desktop->prompt->done = NULL;
         cancel_prompt(desktop);
     }
 }
 
-static bool paint_line(struct Desktop *desktop, struct Prompt *prompt) {
+static bool paint_line(struct Desktop* desktop, struct Prompt* prompt) {
     // Scroll the command so the next key always has room. Use the actual
     // face advance bound instead of assuming a particular monospace font.
     if (!desktop->title_font)
         return false;
     size_t cells = prompt->width / ((desktop->title_font->size->metrics.max_advance >> 6) + 1);
-    const char *start = prompt->line + prompt->length;
+    const char* start = prompt->line + prompt->length;
     while (cells-- && start > prompt->line) {
         --start;
         while (start > prompt->line && (*start & 0xc0) == 0x80)
@@ -60,9 +63,9 @@ static bool paint_line(struct Desktop *desktop, struct Prompt *prompt) {
     return label_buffer(desktop, prompt->text, start, 0xffffff, prompt->width, 32, CLIP_LABEL);
 }
 
-bool prompt_available(struct Desktop *desktop) {
-    struct Output *output = desktop->current;
-    struct Input *input = &desktop->input;
+bool prompt_available(struct Desktop* desktop) {
+    struct Output* output = desktop->current;
+    struct Input* input = &desktop->input;
     if (!desktop->running || desktop->idle.locking || desktop->idle.parked ||
         desktop->idle.blanked || desktop->overview || desktop->region || desktop->prompt ||
         !output || !output->wlr || input->grab || input->grab_button ||
@@ -72,17 +75,17 @@ bool prompt_available(struct Desktop *desktop) {
     return true;
 }
 
-static bool prompt(struct Desktop *desktop, const char *label, void (*done)(void *, bool),
-                   void *data, bool capture, bool review) {
+static bool prompt(struct Desktop* desktop, const char* label, void (*done)(void*, bool),
+                   void* data, bool capture, bool review) {
     if (!prompt_available(desktop))
         return false;
     close_launcher(desktop);
-    struct Output *output = desktop->current;
-    struct Input *input = &desktop->input;
+    struct Output* output = desktop->current;
+    struct Input* input = &desktop->input;
     int width = output->bounds.width - output->bounds.width / 4;
     if (width < 90 || output->bounds.height < 100)
         return false;
-    struct Prompt *p = calloc(1, sizeof(*p));
+    struct Prompt* p = calloc(1, sizeof(*p));
     if (!p)
         return false;
     stop_transition(output);
@@ -97,7 +100,7 @@ static bool prompt(struct Desktop *desktop, const char *label, void (*done)(void
     if (!p->tree || !wlr_scene_rect_create(p->tree, width, 92, base) ||
         !wlr_scene_rect_create(p->tree, width, 3, desktop->decor_theme.accent))
         goto fail;
-    struct wlr_scene_buffer *title = wlr_scene_buffer_create(p->tree, NULL);
+    struct wlr_scene_buffer* title = wlr_scene_buffer_create(p->tree, NULL);
     p->text = wlr_scene_buffer_create(p->tree, NULL);
     if (!title || !p->text ||
         !label_buffer(desktop, title, label, 0xffffff, p->width, 32,
@@ -130,37 +133,37 @@ fail:
     return false;
 }
 
-bool start_prompt(struct Desktop *desktop, const char *label, void (*done)(void *, bool),
-                  void *data) {
+bool start_prompt(struct Desktop* desktop, const char* label, void (*done)(void*, bool),
+                  void* data) {
     return prompt(desktop, label, done, data, false, false);
 }
 
-bool capture_prompt(struct Desktop *desktop, const char *label, void (*done)(void *, bool),
-                    void *data) {
+bool capture_prompt(struct Desktop* desktop, const char* label, void (*done)(void*, bool),
+                    void* data) {
     return prompt(desktop, label, done, data, true, false);
 }
 
-bool review_prompt(struct Desktop *desktop, const char *label, void (*done)(void *, bool),
-                   void *data) {
+bool review_prompt(struct Desktop* desktop, const char* label, void (*done)(void*, bool),
+                   void* data) {
     return prompt(desktop, label, done, data, false, true);
 }
 
 // Never approve a request before the frame containing this very prompt
 // has retired. Completion of the previous in-flight frame cannot arm it.
-void prompt_submitted(struct Output *output) {
-    struct Prompt *p = output->desktop->prompt;
+void prompt_submitted(struct Output* output) {
+    struct Prompt* p = output->desktop->prompt;
     if (p && p->output == output)
         p->submitted = true;
 }
 
-void prompt_visible(struct Output *output) {
-    struct Prompt *p = output->desktop->prompt;
+void prompt_visible(struct Output* output) {
+    struct Prompt* p = output->desktop->prompt;
     if (p && p->output == output && p->submitted)
         p->visible = true;
 }
 
-void prompt_key(struct Desktop *desktop, struct wlr_keyboard *device, uint32_t code) {
-    struct Prompt *p = desktop->prompt;
+void prompt_key(struct Desktop* desktop, struct wlr_keyboard* device, uint32_t code) {
+    struct Prompt* p = desktop->prompt;
     xkb_keysym_t key = xkb_state_key_get_one_sym(device->xkb_state, code + 8);
     if (key == XKB_KEY_Escape) {
         cancel_prompt(desktop);
@@ -197,7 +200,7 @@ void prompt_key(struct Desktop *desktop, struct wlr_keyboard *device, uint32_t c
         if (n <= 0 || n >= (int)sizeof(utf8) || (unsigned char)*utf8 < 32 ||
             p->length > SIZE_MAX - n - 1)
             return;
-        char *next = realloc(p->line, p->length + n + 1);
+        char* next = realloc(p->line, p->length + n + 1);
         if (!next)
             return;
         p->line = next;
@@ -209,23 +212,23 @@ void prompt_key(struct Desktop *desktop, struct wlr_keyboard *device, uint32_t c
 }
 
 struct Action {
-    struct wl_resource *resource;
-    struct Desktop *desktop;
+    struct wl_resource* resource;
+    struct Desktop* desktop;
     struct wl_listener unmap;
     struct wl_list link;
     bool active;
     char name[];
 };
 
-static void drop_action(struct Action *a) {
+static void drop_action(struct Action* a) {
     wl_resource_set_user_data(a->resource, NULL);
     wl_list_remove(&a->unmap.link);
     wl_list_remove(&a->link);
     free(a);
 }
 
-static void decision(void *data, bool approved) {
-    struct Action *a = data;
+static void decision(void* data, bool approved) {
+    struct Action* a = data;
     tvvt_action_v1_send_state(a->resource, approved);
     if (approved)
         a->active = true;
@@ -233,27 +236,26 @@ static void decision(void *data, bool approved) {
         drop_action(a);
 }
 
-static void revoke(struct Action *a) {
+static void revoke(struct Action* a) {
     if (a->active)
         decision(a, false);
     else
         cancel_prompt(a->desktop);
 }
 
-void revoke_actions(struct Desktop *desktop) {
+void revoke_actions(struct Desktop* desktop) {
     struct Action *a, *tmp;
-    wl_list_for_each_safe(a, tmp, &desktop->actions, link)
-        revoke(a);
+    wl_list_for_each_safe(a, tmp, &desktop->actions, link) revoke(a);
 }
 
-static void unmap(struct wl_listener *listener, void *data) {
+static void unmap(struct wl_listener* listener, void* data) {
     (void)data;
-    struct Action *a = wl_container_of(listener, a, unmap);
+    struct Action* a = wl_container_of(listener, a, unmap);
     revoke(a);
 }
 
-static void release(struct wl_resource *resource) {
-    struct Action *a = wl_resource_get_user_data(resource);
+static void release(struct wl_resource* resource) {
+    struct Action* a = wl_resource_get_user_data(resource);
     if (!a)
         return;
     if (!a->active) {
@@ -263,32 +265,30 @@ static void release(struct wl_resource *resource) {
     drop_action(a);
 }
 
-static void destroy(struct wl_client *client, struct wl_resource *resource) {
+static void destroy(struct wl_client* client, struct wl_resource* resource) {
     (void)client;
     wl_resource_destroy(resource);
 }
 
-static struct Action *find(struct Desktop *desktop, const char *name) {
-    struct Action *a;
-    wl_list_for_each(a, &desktop->actions, link)
-        if (!strcmp(name, a->name))
-            return a;
+static struct Action* find(struct Desktop* desktop, const char* name) {
+    struct Action* a;
+    wl_list_for_each(a, &desktop->actions, link) if (!strcmp(name, a->name)) return a;
     return NULL;
 }
 
-void notify_action(struct Desktop *desktop, const char *name) {
-    struct Action *a = find(desktop, name);
+void notify_action(struct Desktop* desktop, const char* name) {
+    struct Action* a = find(desktop, name);
     if (a && a->active)
         tvvt_action_v1_send_activated(a->resource);
 }
 
-static void request(struct wl_client *client, struct wl_resource *manager, uint32_t id,
-                    struct wl_resource *origin, uint32_t serial, const char *name) {
+static void request(struct wl_client* client, struct wl_resource* manager, uint32_t id,
+                    struct wl_resource* origin, uint32_t serial, const char* name) {
     static const struct tvvt_action_v1_interface methods = {.destroy = destroy};
-    struct Desktop *desktop = wl_resource_get_user_data(manager);
-    struct wlr_seat_keyboard_state *state = &desktop->input.seat->keyboard_state;
-    struct wlr_surface *surface = wlr_surface_from_resource(origin);
-    struct wl_resource *resource = wl_resource_create(client, &tvvt_action_v1_interface, 1, id);
+    struct Desktop* desktop = wl_resource_get_user_data(manager);
+    struct wlr_seat_keyboard_state* state = &desktop->input.seat->keyboard_state;
+    struct wlr_surface* surface = wlr_surface_from_resource(origin);
+    struct wl_resource* resource = wl_resource_create(client, &tvvt_action_v1_interface, 1, id);
     if (!resource) {
         wl_client_post_no_memory(client);
         return;
@@ -300,14 +300,14 @@ static void request(struct wl_client *client, struct wl_resource *manager, uint3
         tvvt_action_v1_send_state(resource, false);
         return;
     }
-    struct Action *a = calloc(1, sizeof(*a) + strlen(name) + 1);
+    struct Action* a = calloc(1, sizeof(*a) + strlen(name) + 1);
     if (!a) {
         wl_client_post_no_memory(client);
         return;
     }
     pid_t pid;
     wl_client_get_credentials(client, &pid, NULL, NULL);
-    char *label = NULL;
+    char* label = NULL;
     if (asprintf(&label, "Allow process %d to receive desktop action %s?", pid, name) < 0 ||
         !start_prompt(desktop, label, decision, a)) {
         free(a);
@@ -323,12 +323,12 @@ static void request(struct wl_client *client, struct wl_resource *manager, uint3
     free(label);
 }
 
-static void bind_manager(struct wl_client *client, void *data, uint32_t version, uint32_t id) {
+static void bind_manager(struct wl_client* client, void* data, uint32_t version, uint32_t id) {
     static const struct tvvt_action_manager_v1_interface methods = {
         .destroy = destroy,
         .subscribe = request,
     };
-    struct wl_resource *resource =
+    struct wl_resource* resource =
         wl_resource_create(client, &tvvt_action_manager_v1_interface, version, id);
     if (resource)
         wl_resource_set_implementation(resource, &methods, data, NULL);
@@ -336,7 +336,7 @@ static void bind_manager(struct wl_client *client, void *data, uint32_t version,
         wl_client_post_no_memory(client);
 }
 
-bool register_actions(struct Desktop *desktop) {
+bool register_actions(struct Desktop* desktop) {
     return wl_global_create(desktop->display, &tvvt_action_manager_v1_interface, 1, desktop,
                             bind_manager);
 }

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include "buffer.hpp"
 
@@ -12,11 +15,18 @@ template <class T> class SharedArray {
 
 public:
     SharedArray() = default;
-    SharedArray(const SharedArray& other) : storage_(other.storage_) { retain(); }
+
+    SharedArray(const SharedArray& other) : storage_(other.storage_) {
+        retain();
+    }
+
     SharedArray(SharedArray&& other) noexcept : storage_(other.storage_) {
         other.storage_ = nullptr;
     }
-    ~SharedArray() { reset(); }
+
+    ~SharedArray() {
+        reset();
+    }
 
     SharedArray& operator=(SharedArray other) noexcept {
         auto* previous = storage_;
@@ -58,10 +68,21 @@ public:
         return replace(static_cast<Buffer<T>&&>(copy));
     }
 
-    size_t size() const { return storage_ ? storage_->entries.count : 0; }
-    const T* begin() const { return storage_ ? storage_->entries.begin() : nullptr; }
-    const T* end() const { return storage_ ? storage_->entries.end() : nullptr; }
-    const T& operator[](size_t i) const { return begin()[i]; }
+    size_t size() const {
+        return storage_ ? storage_->entries.count : 0;
+    }
+
+    const T* begin() const {
+        return storage_ ? storage_->entries.begin() : nullptr;
+    }
+
+    const T* end() const {
+        return storage_ ? storage_->entries.end() : nullptr;
+    }
+
+    const T& operator[](size_t i) const {
+        return begin()[i];
+    }
 
 private:
     void retain() {

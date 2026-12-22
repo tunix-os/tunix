@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <tunix.h>
 #include <tunix/service.h>
 #include <tunix/stream_service.h>
@@ -168,9 +171,9 @@ void* burst_writer(void* pointer) {
 void broker_growth(int fd) {
     pthread_t workers[TU_STREAM_TEST_BURST];
     for (auto& worker : workers)
-        check(!pthread_create(&worker, nullptr, burst_writer,
-                              reinterpret_cast<void*>(intptr_t(fd))),
-              "start copied broker pressure writer");
+        check(
+            !pthread_create(&worker, nullptr, burst_writer, reinterpret_cast<void*>(intptr_t(fd))),
+            "start copied broker pressure writer");
     for (auto worker : workers)
         check(!pthread_join(worker, nullptr), "collect copied broker pressure writer");
     uint8_t bytes[TU_STREAM_TEST_BURST];
@@ -221,7 +224,8 @@ extern "C" void service_stream_tests() {
     if (!adapter_child) {
         char number[24];
         snprintf(number, sizeof(number), "%d", fd);
-        char* args[]{const_cast<char*>("child"), const_cast<char*>("service-adapter"), number, nullptr};
+        char* args[]{const_cast<char*>("child"), const_cast<char*>("service-adapter"), number,
+                     nullptr};
         execv("/bin/child", args);
         _exit(114);
     }
@@ -252,8 +256,8 @@ extern "C" void service_stream_tests() {
     const auto child = tunix_syscall6(TU_FORK, 0, 0, 0, 0, 0, 0);
     if (!child) {
         check(!control->open, "inert inherited stream mapping");
-        tunix_service_binding release{1, sizeof(release), TU_INTERFACE_STREAM, 0, -1, 0,
-                                      parent_binding, 0, 0, 0};
+        tunix_service_binding release{
+            1, sizeof(release), TU_INTERFACE_STREAM, 0, -1, 0, parent_binding, 0, 0, 0};
         check(tunix_service_binding_control(TU_BINDING_RELEASE, &release) == -1 && errno == ENOENT,
               "child cannot release parent binding identity");
         check(write(fd, "fork", 4) == 4, "fork re-enrollment");

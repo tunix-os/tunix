@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 /** @file
  * Explicit in-process adapter registration and callback lifetime.
  * Only application-selected code is registered; services cannot inject callbacks.

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include "internet/wire.hpp"
 #include "byte_budget.hpp"
@@ -8,6 +11,7 @@ namespace network {
 class FragmentBudget : public ByteBudget {
 public:
     static constexpr uint64_t default_bytes = 4ull * 1024 * 1024;
+
     explicit FragmentBudget(uint64_t limit = default_bytes) : ByteBudget(limit) {}
 };
 
@@ -32,7 +36,7 @@ struct Complete {
 /** Owner-local fragment index and expiration FIFO. Each record charges its
  * backing to the family budget. A poison record keeps its original expiry
  * and releases all packet bytes immediately. */
-template<class Key, uint64_t Lifetime, size_t Trailer, size_t QuoteLimit> class Queue {
+template <class Key, uint64_t Lifetime, size_t Trailer, size_t QuoteLimit> class Queue {
     static constexpr size_t page_bytes = 4096;
     static constexpr size_t pages_per_packet = (UINT16_MAX + page_bytes - 1) / page_bytes;
 
@@ -42,8 +46,13 @@ template<class Key, uint64_t Lifetime, size_t Trailer, size_t QuoteLimit> class 
         uint8_t present[page_bytes / 64];
         uint8_t data[page_bytes];
 
-        bool contains(size_t unit) const { return present[unit / 8] & (1u << (unit % 8)); }
-        void remember(size_t unit) { present[unit / 8] |= uint8_t(1u << (unit % 8)); }
+        bool contains(size_t unit) const {
+            return present[unit / 8] & (1u << (unit % 8));
+        }
+
+        void remember(size_t unit) {
+            present[unit / 8] |= uint8_t(1u << (unit % 8));
+        }
     };
 
     struct Entry {
@@ -204,9 +213,13 @@ public:
     uint64_t overlaps{}, expired{}, refused{};
 
     explicit Queue(FragmentBudget& budget) : budget_(budget) {}
+
     Queue(const Queue&) = delete;
     Queue& operator=(const Queue&) = delete;
-    ~Queue() { clear(); }
+
+    ~Queue() {
+        clear();
+    }
 
     void seed(uint64_t value) {
         if (!entries_)
@@ -215,7 +228,7 @@ public:
 
     /** Borrowed quote views live only through the callback. The callback
      * cannot reenter the queue. A due deadline survives a full expiry turn. */
-    template<class Expired>
+    template <class Expired>
     void tick(uint64_t now, configuration::Buffer<uint8_t>& scratch, Expired notify) {
         constexpr unsigned batch = 32;
         for (unsigned i = 0; i < batch && head_ && now >= head_->deadline; ++i) {
@@ -240,8 +253,13 @@ public:
             retire(*head_);
     }
 
-    size_t live() const { return entries_; }
-    uint64_t deadline() const { return head_ ? head_->deadline : UINT64_MAX; }
+    size_t live() const {
+        return entries_;
+    }
+
+    uint64_t deadline() const {
+        return head_ ? head_->deadline : UINT64_MAX;
+    }
 
     /** Completes into caller-owned scratch. The caller applies the family's
      * header edits before consuming the assembled packet. */

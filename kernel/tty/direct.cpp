@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/terminal_direct.hpp>
 #include <kernel/terminal.hpp>
 #include <kernel/pty.hpp>
@@ -46,7 +49,8 @@ const service_binding::Backend backend{
     unlock_authority,
     vfs::terminal_file,
     [](user::Process&, vfs::File& file) {
-        return pty::matches(file) ? pty::eligible(file) : description_live(file) && direct_allowed(instance(file));
+        return pty::matches(file) ? pty::eligible(file)
+                                  : description_live(file) && direct_allowed(instance(file));
     },
     [](vfs::File& file, uint64_t& incarnation) {
         return pty::matches(file) ? pty::pin_owner(file, incarnation)

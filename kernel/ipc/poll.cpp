@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/poll.hpp>
 #include <kernel/heap.hpp>
 #include <kernel/clock.hpp>
@@ -127,12 +130,15 @@ struct EventSubscription {
     user::FutexKey key{};
     user::FutexWaiter waiter{};
 
-    ~EventSubscription() { user::release_futex_key(key); }
+    ~EventSubscription() {
+        user::release_futex_key(key);
+    }
 };
 
 // Only extended diagnostic requests read the calling thread's scheduled clock.
 struct WaitCost {
     uint64_t calibration{}, start{}, subscribed{}, retiring{}, retired{};
+
     static uint64_t now() {
         uint64_t wall, cpu;
         void** context;
@@ -142,8 +148,8 @@ struct WaitCost {
 
 long wait_descriptors(tunix_pollfd* descriptors, unsigned count, uint64_t deadline,
                       bool selection = false, EventSubscription* subscriptions = nullptr,
-                      unsigned event_count = 0, uint64_t* event_ready = nullptr,
-                      uintptr_t mask = 0, bool* parked = nullptr, WaitCost* cost = nullptr) {
+                      unsigned event_count = 0, uint64_t* event_ready = nullptr, uintptr_t mask = 0,
+                      bool* parked = nullptr, WaitCost* cost = nullptr) {
     if (count > vfs::max_descriptors)
         return -TU_EINVAL;
     long result = 0;
@@ -185,7 +191,8 @@ long wait_descriptors(tunix_pollfd* descriptors, unsigned count, uint64_t deadli
                 result = error;
                 break;
             } else {
-                item.revents = vfs::ready(*file) & (uint16_t(item.events) | TU_POLLERR | TU_POLLHUP | TU_POLLNVAL);
+                item.revents = vfs::ready(*file) &
+                               (uint16_t(item.events) | TU_POLLERR | TU_POLLHUP | TU_POLLNVAL);
                 vfs::put(file);
             }
             result += item.revents != 0;
@@ -230,7 +237,8 @@ long wait_descriptors(tunix_pollfd* descriptors, unsigned count, uint64_t deadli
                 entry.source->subscribe(entry.link);
         }
     }
-    if (cost) cost->subscribed = WaitCost::now();
+    if (cost)
+        cost->subscribed = WaitCost::now();
     if (!result) {
         user::InterruptWait registration(event.queue);
         for (;;) {
@@ -276,11 +284,13 @@ long wait_descriptors(tunix_pollfd* descriptors, unsigned count, uint64_t deadli
             }
             if (result || changed || deadline <= clock::now())
                 break;
+
             struct Condition {
                 PollWait& event;
                 EventSubscription* subscriptions;
                 unsigned count;
             } condition{event, subscriptions, event_count};
+
             const auto waited = event.queue.wait(
                 [](void* p) {
                     const auto& c = *static_cast<Condition*>(p);
@@ -311,7 +321,8 @@ long wait_descriptors(tunix_pollfd* descriptors, unsigned count, uint64_t deadli
             }
         }
     }
-    if (cost) cost->retiring = WaitCost::now();
+    if (cost)
+        cost->retiring = WaitCost::now();
     for (unsigned i = 0; i < event_count; ++i) {
         auto& subscription = subscriptions[i].waiter;
         user::futex_unsubscribe(subscription);
@@ -330,7 +341,8 @@ long wait_descriptors(tunix_pollfd* descriptors, unsigned count, uint64_t deadli
         vfs::put(entries[i].file);
     }
     overflow.reset();
-    if (cost) cost->retired = WaitCost::now();
+    if (cost)
+        cost->retired = WaitCost::now();
     return result;
 }
 
@@ -365,7 +377,10 @@ static long poll_until(uintptr_t address, uint64_t count, uint64_t deadline, uin
 }
 
 long poll(uintptr_t address, uint64_t count, int timeout) {
-    return poll_until(address, count, timeout < 0 ? UINT64_MAX : timeout == 0 ? 0 : after(uint64_t(timeout) * 1000000),
+    return poll_until(address, count,
+                      timeout < 0    ? UINT64_MAX
+                      : timeout == 0 ? 0
+                                     : after(uint64_t(timeout) * 1000000),
                       0);
 }
 
@@ -378,10 +393,12 @@ long ppoll(uintptr_t address, uint64_t count, uintptr_t time, uintptr_t mask) {
             return -TU_EFAULT;
         if (timeout.tv_sec < 0 || timeout.tv_nsec < 0 || timeout.tv_nsec >= 1000000000)
             return -TU_EINVAL;
-        deadline = !timeout.tv_sec && !timeout.tv_nsec ? 0 :
-            after(uint64_t(timeout.tv_sec) > (UINT64_MAX - uint64_t(timeout.tv_nsec)) / 1000000000
-                      ? UINT64_MAX
-                      : uint64_t(timeout.tv_sec) * 1000000000 + timeout.tv_nsec);
+        deadline = !timeout.tv_sec && !timeout.tv_nsec
+                       ? 0
+                       : after(uint64_t(timeout.tv_sec) >
+                                       (UINT64_MAX - uint64_t(timeout.tv_nsec)) / 1000000000
+                                   ? UINT64_MAX
+                                   : uint64_t(timeout.tv_sec) * 1000000000 + timeout.tv_nsec);
     }
     return poll_until(address, count, deadline, mask);
 }
@@ -396,7 +413,8 @@ long event_wait(uintptr_t address) {
     if (!user::copy_from(space, &request, address, sizeof(request)))
         return -TU_EFAULT;
     const bool vector = request.version == 3;
-    const bool measure = request.version >= 2 && request.bytes == sizeof(request) + sizeof(tunix_event_cost);
+    const bool measure =
+        request.version >= 2 && request.bytes == sizeof(request) + sizeof(tunix_event_cost);
     const auto readiness = uint64_t(request.reserved) << 32 | request.event_ready;
     if ((!vector && request.version != 1 && request.version != 2) ||
         (!measure && request.bytes != sizeof(request)) ||
@@ -443,7 +461,8 @@ long event_wait(uintptr_t address) {
             return -TU_EINVAL;
         auto& subscription = subscriptions[i];
         uint64_t observed;
-        if (!user::acquire_futex_key(space, specs[i].address, false, subscription.key, observed, true))
+        if (!user::acquire_futex_key(space, specs[i].address, false, subscription.key, observed,
+                                     true))
             return -TU_EFAULT;
         if (!subscription.key.object)
             return -TU_EINVAL; // Private memory is not a retained shared predicate.
@@ -476,7 +495,8 @@ long event_wait(uintptr_t address) {
     }
     long result;
     if (immediate) {
-        if (measure) cost.subscribed = WaitCost::now();
+        if (measure)
+            cost.subscribed = WaitCost::now();
         result = wait_descriptors(descriptors, request.count, 0);
         if (measure) {
             cost.retiring = WaitCost::now();
@@ -484,8 +504,8 @@ long event_wait(uintptr_t address) {
         }
     } else {
         result = wait_descriptors(descriptors, request.count, request.deadline_ns, false,
-                                  subscriptions, words, changed, 0, request.flags ? &parked : nullptr,
-                                  measure ? &cost : nullptr);
+                                  subscriptions, words, changed, 0,
+                                  request.flags ? &parked : nullptr, measure ? &cost : nullptr);
     }
     if (result < 0)
         return result;
@@ -508,13 +528,14 @@ long event_wait(uintptr_t address) {
     }
     if (parked) {
         request.flags |= TUNIX_EVENT_PARKED;
-        if (!user::copy_to(space, address + offsetof(tunix_event_wait, flags),
-                           &request.flags, sizeof(request.flags)))
+        if (!user::copy_to(space, address + offsetof(tunix_event_wait, flags), &request.flags,
+                           sizeof(request.flags)))
             return -TU_EFAULT;
     }
     if (vector)
         return user::copy_to(space, readiness, changed, ((words + 63) / 64) * sizeof(uint64_t))
-                   ? result : -TU_EFAULT;
+                   ? result
+                   : -TU_EFAULT;
     request.event_ready = uint32_t(changed[0]);
     return user::copy_to(space, address + offsetof(tunix_event_wait, event_ready),
                          &request.event_ready, sizeof(request.event_ready))

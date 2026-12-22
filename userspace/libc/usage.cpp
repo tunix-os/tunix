@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <sys/resource.h>
 #include <sys/auxv.h>
 #include <tunix/auxv.h>
@@ -102,7 +105,8 @@ extern "C" long sysconf(int name) {
     case _SC_THREAD_PRIO_INHERIT:
     case _SC_THREAD_ROBUST_PRIO_INHERIT:
         return tunix_syscall6(TU_THREAD_SCHEDULE, TU_SCHED_MAX, TU_SCHED_FIFO, 0, 0, 0, 0) > 0
-                   ? 200809L : -1;
+                   ? 200809L
+                   : -1;
     case _SC_AIO_PRIO_DELTA_MAX:
         return 0;
     case _SC_AIO_MAX:
@@ -118,7 +122,8 @@ extern "C" long sysconf(int name) {
         return TU_IOV_MAX;
     case _SC_ARG_MAX: {
         rlimit limit;
-        return getrlimit(RLIMIT_STACK, &limit) ? -1 : long(tunix_exec_arguments_limit(limit.rlim_cur));
+        return getrlimit(RLIMIT_STACK, &limit) ? -1
+                                               : long(tunix_exec_arguments_limit(limit.rlim_cur));
     }
     case _SC_SYMLOOP_MAX:
         return 40;

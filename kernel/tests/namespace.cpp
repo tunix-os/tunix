@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/vfs_namespace.hpp>
 #include <kernel/mount_namespace.hpp>
 #include <kernel/debug.hpp>
@@ -19,6 +22,7 @@ constexpr Operations contents{
         return !bytes ? 0 : transfer.out(transfer.context, 0, file.node->data, 1) ? 1 : -TU_EFAULT;
     },
     nullptr, nullptr, nullptr};
+
 struct DeferredOpen {
     unsigned prepared = 0, released = 0;
     bool fail = false;
@@ -30,7 +34,8 @@ constexpr Operations deferred_contents = [] {
         file.context = const_cast<uint8_t*>(file.node->data);
         return 0;
     };
-    operations.open_unlocked = [](File& file, unsigned, const security::Credentials& credentials) -> long {
+    operations.open_unlocked = [](File& file, unsigned,
+                                  const security::Credentials& credentials) -> long {
         auto& state = *static_cast<DeferredOpen*>(file.context);
         // Taking the writer here would deadlock if open retained its topology
         // read lease. Admission pins the object, not a namespace-wide lock.
@@ -72,6 +77,7 @@ bool equal(const char* a, const char* b) {
 // still drops the real dentry/backing and covered-path references.
 struct ScopedView {
     MountView view;
+
     ScopedView(const Path& root, const Path& covered, uint64_t identity) {
         view.backing = root->node->mount;
         view.root = root.get();
@@ -81,6 +87,7 @@ struct ScopedView {
         view.identity = identity;
         view.destroy = [](MountView*) {};
     }
+
     ~ScopedView() {
         require(view.references == 1);
         release(&view);
@@ -140,8 +147,8 @@ void scoped_topology_test() {
         NamespaceRead topology;
         Path missing;
         char leaf_name[TU_NAME_MAX + 1];
-        require(resolve_scoped_locked(left, base, "/slot/inside/absent", result, nullptr,
-                                      false, true, &missing, leaf_name) == -TU_ENOENT);
+        require(resolve_scoped_locked(left, base, "/slot/inside/absent", result, nullptr, false,
+                                      true, &missing, leaf_name) == -TU_ENOENT);
         require(missing.view() == &nested.view && missing.get() == c.get() &&
                 equal(leaf_name, "absent"));
     }
@@ -229,7 +236,8 @@ void wide_directory_test() {
     require(!namespace_unlink(wide, "moved"));
     require(!namespace_unlink(root, "wide", true));
     release(inode);
-    console::write("vfs: indexed 5000 managed directory entries and resumed across a removed cookie\n");
+    console::write(
+        "vfs: indexed 5000 managed directory entries and resumed across a removed cookie\n");
 }
 }
 
@@ -293,8 +301,7 @@ void namespace_mutation_test() {
         deferred.fail = true;
         for (unsigned attempt = 0; attempt < TU_OPEN_MAX + 1; ++attempt)
             require(open(*files, a, "deferred", TU_O_RDONLY, &opener) == -TU_EINTR);
-        require(deferred.prepared == TU_OPEN_MAX + 1 &&
-                deferred.released == deferred.prepared);
+        require(deferred.prepared == TU_OPEN_MAX + 1 && deferred.released == deferred.prepared);
         deferred.fail = false;
         const auto prepared_fd = open(*files, a, "deferred", TU_O_RDONLY, &opener);
         require(prepared_fd == 0); // Failed preparations returned the reserved slot.

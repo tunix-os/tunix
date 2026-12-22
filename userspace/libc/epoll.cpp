@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <sys/epoll.h>
 #include <tunix/event.h>
 
@@ -20,9 +23,15 @@ int epoll_create1(int flags) {
 int epoll_ctl(int set, int operation, int source, epoll_event* event) {
     unsigned native;
     switch (operation) {
-    case EPOLL_CTL_ADD: native = TUNIX_EVENT_ADD; break;
-    case EPOLL_CTL_MOD: native = TUNIX_EVENT_MODIFY; break;
-    case EPOLL_CTL_DEL: native = TUNIX_EVENT_DELETE; break;
+    case EPOLL_CTL_ADD:
+        native = TUNIX_EVENT_ADD;
+        break;
+    case EPOLL_CTL_MOD:
+        native = TUNIX_EVENT_MODIFY;
+        break;
+    case EPOLL_CTL_DEL:
+        native = TUNIX_EVENT_DELETE;
+        break;
     default:
         errno = EINVAL;
         return -1;
@@ -32,8 +41,8 @@ int epoll_ctl(int set, int operation, int source, epoll_event* event) {
 }
 
 int epoll_pwait(int set, epoll_event* output, int count, int timeout, const sigset_t* mask) {
-    return tunix_event_set_wait(set, reinterpret_cast<tunix_ready_event*>(output), count,
-                                timeout, mask);
+    return tunix_event_set_wait(set, reinterpret_cast<tunix_ready_event*>(output), count, timeout,
+                                mask);
 }
 
 int epoll_wait(int set, epoll_event* output, int count, int timeout) {

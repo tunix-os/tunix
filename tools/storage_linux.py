@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Build a small Linux storage peer from local binaries. No host mounts."""
 from pathlib import Path
 import shutil

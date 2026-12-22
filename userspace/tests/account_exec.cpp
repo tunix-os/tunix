@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 // Disk-only test executable. The fixture enters through an ordinary first-boot
 // login. There is no privileged runner or test-only admission path in user-srv.
 #include "../services/user/client.hpp"

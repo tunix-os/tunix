@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/fair_hierarchy.hpp>
 #include <array>
 #include <cassert>
@@ -7,18 +10,16 @@ using namespace kernel::sched;
 
 namespace {
 FairLane* spare = nullptr;
-const FairHierarchy::Pool pool{
-    [] {
-        assert(spare);
-        auto* lane = spare;
-        spare = lane->spare;
-        return lane;
-    },
-    [](FairLane* lane) {
-        lane->spare = spare;
-        spare = lane;
-    }
-};
+const FairHierarchy::Pool pool{[] {
+                                   assert(spare);
+                                   auto* lane = spare;
+                                   spare = lane->spare;
+                                   return lane;
+                               },
+                               [](FairLane* lane) {
+                                   lane->spare = spare;
+                                   spare = lane;
+                               }};
 
 constexpr uint64_t quantum = 100000;
 constexpr unsigned duration = 24000; // 2.4 s of continuously runnable CPU work.
@@ -104,7 +105,8 @@ void test_migration() {
     assert(b.begin(quantum, next, 0) && next == &moved);
     FairDecision decision;
     assert(a.observe(2 * quantum, decision) && !decision.preempt);
-    assert(b.observe(2 * quantum, decision) && !decision.preempt && decision.after_ns == UINT64_MAX);
+    assert(b.observe(2 * quantum, decision) && !decision.preempt &&
+           decision.after_ns == UINT64_MAX);
     assert(b.stop(3 * quantum, FairStop::ready));
     assert(b.relocate(moved, 3 * quantum, other_user) && b.matches(moved, other_user));
     assert(!a.owns(moved) && b.owns(moved));

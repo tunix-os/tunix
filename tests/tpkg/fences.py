@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Exercise tpkg directory fences using its production WAL replay function."""
 import argparse
 import os

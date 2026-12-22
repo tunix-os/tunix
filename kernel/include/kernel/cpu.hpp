@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <kernel/interrupts.hpp>
 #include <kernel/deferred.hpp>
@@ -57,7 +60,10 @@ static_assert(sizeof(Tss) == 104 && offsetof(Tss, ist) == 36 && offsetof(Tss, io
 struct EmergencyStack {
     static constexpr size_t bytes = 16384;
     uint8_t* storage = nullptr;
-    uintptr_t guard() const { return uintptr_t(storage) - 4096; }
+
+    uintptr_t guard() const {
+        return uintptr_t(storage) - 4096;
+    }
 };
 
 // Storage and hot state are private to one CPU. Index by dense CpuId, never by

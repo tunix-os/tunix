@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <stdint.h>
 #include <tunix/login.h>
@@ -28,7 +31,8 @@ struct TerminalAuthority {
 long login_terminal_owner(terminal::Instance&, const tunix_login_terminal&);
 /** Check the live login leader and foreground group under relationship exclusion.
  * Returns the physical VT and its current foreground generation on success. */
-bool physical_login_foreground(Process&, const tunix_login_identity&, unsigned& vt, uint64_t& generation);
+bool physical_login_foreground(Process&, const tunix_login_identity&, unsigned& vt,
+                               uint64_t& generation);
 long login_terminal_snapshot(Process&, tunix_login_identity&, bool leader);
 long terminal_acquire(TerminalAuthority&, bool explicit_request);
 long terminal_alias(TerminalAuthority&);

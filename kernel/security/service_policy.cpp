@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/service_policy.hpp>
 #include <kernel/edu_policy.hpp>
 #include <kernel/nic_policy.hpp>
@@ -8,9 +11,10 @@
 
 namespace kernel::service_policy {
 namespace {
-constexpr Role init_launches[]{Role::edu_driver, Role::nic_driver, Role::terminal, Role::input,
-    Role::compatibility, Role::stream, Role::network, Role::users, Role::storage,
-    Role::gpu_driver, Role::display_policy, Role::device_policy};
+constexpr Role init_launches[]{Role::edu_driver, Role::nic_driver,     Role::terminal,
+                               Role::input,      Role::compatibility,  Role::stream,
+                               Role::network,    Role::users,          Role::storage,
+                               Role::gpu_driver, Role::display_policy, Role::device_policy};
 constexpr DeviceRule edu_devices[]{{&device::edu::policy, device::edu::policy.limits}};
 constexpr DeviceRule gpu_devices[]{
     {&device::gpu::virtio_policy, device::gpu::virtio_policy.limits},
@@ -21,11 +25,12 @@ constexpr DeviceRule nic_devices[]{
     {&device::nic::policy, device::nic::policy.limits},
     {&device::nic::virtio_policy, device::nic::virtio_policy.limits},
     {&device::nic::rtl8169_policy, device::nic::rtl8169_policy.limits}};
-template<size_t Count>
-constexpr Budget driver_budget(const DeviceRule (&devices)[Count]) {
+
+template <size_t Count> constexpr Budget driver_budget(const DeviceRule (&devices)[Count]) {
     uint64_t bytes = 0;
     for (const auto& rule : devices)
-        if (rule.limits.dma_bytes > bytes) bytes = rule.limits.dma_bytes;
+        if (rule.limits.dma_bytes > bytes)
+            bytes = rule.limits.dma_bytes;
     return {1, bytes, 1, 1, 0};
 }
 
@@ -67,9 +72,20 @@ constexpr Profile profiles[]{
     // Inventory reconciliation only. PID 1 retains launches and private
     // connection directories. This role has no hardware or publication grant.
     {Role::device_policy, service_image::policy_abi, 1, {}, {}, nullptr, 0, nullptr, 0, nullptr, 0},
-    {Role::display_policy, service_image::policy_abi, 1, {}, {}, nullptr, 0, nullptr, 0, nullptr, 0},
-    {Role::gpu_driver, service_image::policy_abi, 1, driver_budget(gpu_devices), driver_budget(gpu_devices),
-     nullptr, 0, gpu_devices, sizeof(gpu_devices) / sizeof(*gpu_devices), nullptr, 0},
+    {Role::display_policy,
+     service_image::policy_abi,
+     1,
+     {},
+     {},
+     nullptr,
+     0,
+     nullptr,
+     0,
+     nullptr,
+     0},
+    {Role::gpu_driver, service_image::policy_abi, 1, driver_budget(gpu_devices),
+     driver_budget(gpu_devices), nullptr, 0, gpu_devices,
+     sizeof(gpu_devices) / sizeof(*gpu_devices), nullptr, 0},
     // No ambient UID0, MMIO/DMA, device, launch or mount authority. Disk grants
     // arrive explicitly from init; account authorization uses one delegated peer.
     {Role::storage, service_image::policy_abi, 1, {}, {}, nullptr, 0, nullptr, 0, nullptr, 0},
@@ -78,11 +94,20 @@ constexpr Profile profiles[]{
     {Role::users, service_image::policy_abi, 1, {}, {}, nullptr, 0, nullptr, 0, nullptr, 0},
     {Role::network, service_image::policy_abi, 2, {}, {}, nullptr, 0, nullptr, 0, nullptr, 0},
     {Role::stream, service_image::policy_abi, 2, {}, {}, nullptr, 0, nullptr, 0, nullptr, 0},
-    {Role::compatibility, service_image::policy_abi, 2, {}, {},
-     nullptr, 0, nullptr, 0, nullptr, 0},
+    {Role::compatibility, service_image::policy_abi, 2, {}, {}, nullptr, 0, nullptr, 0, nullptr, 0},
     {Role::input, service_image::policy_abi, 1, {}, {}, nullptr, 0, nullptr, 0, nullptr, 0},
     {Role::terminal, service_image::policy_abi, 1, {}, {}, nullptr, 0, nullptr, 0, nullptr, 0},
-    {Role::init, service_image::policy_abi, 1, {}, {}, init_launches, sizeof(init_launches) / sizeof(init_launches[0]), nullptr, 0, nullptr, 0},
+    {Role::init,
+     service_image::policy_abi,
+     1,
+     {},
+     {},
+     init_launches,
+     sizeof(init_launches) / sizeof(init_launches[0]),
+     nullptr,
+     0,
+     nullptr,
+     0},
     {Role::edu_driver,
      service_image::policy_abi,
      2,
@@ -94,17 +119,10 @@ constexpr Profile profiles[]{
      1,
      nullptr,
      0},
-    {Role::nic_driver,
-     service_image::policy_abi,
+    {Role::nic_driver, service_image::policy_abi,
      1, // The live ledger derives the NIC instance count and total at boot.
-     driver_budget(nic_devices),
-     driver_budget(nic_devices),
-     nullptr,
-     0,
-     nic_devices,
-     sizeof(nic_devices) / sizeof(*nic_devices),
-     nullptr,
-     0},
+     driver_budget(nic_devices), driver_budget(nic_devices), nullptr, 0, nic_devices,
+     sizeof(nic_devices) / sizeof(*nic_devices), nullptr, 0},
 };
 
 bool known(Role role) {
@@ -342,19 +360,22 @@ static bool check_launch(const Profile& profile, const Launch& entry, bool regis
         entry.uid >= tunix::accounts::system_min || entry.gid >= tunix::accounts::system_min ||
         (account_owner ? (entry.uid || entry.gid) : (!entry.uid || !entry.gid)) ||
         (entry.umask & ~0777u) ||
-        (!unresolved && (entry.executable[0] != '/' || !text(entry.executable, sizeof(entry.executable)))) ||
+        (!unresolved &&
+         (entry.executable[0] != '/' || !text(entry.executable, sizeof(entry.executable)))) ||
         !text(entry.bootstrap, sizeof(entry.bootstrap)) ||
         !text(entry.device_entry, sizeof(entry.device_entry)) || !name_valid(endpoint.name)) {
         return false;
     }
-    if (unresolved) return profile.device_count > 0;
+    if (unresolved)
+        return profile.device_count > 0;
     // Software services have no device policy or device entry authority.
     if (!entry.device_policy)
-        return !profile.device_count && (profile.role == Role::terminal || profile.role == Role::input ||
-                                         profile.role == Role::compatibility || profile.role == Role::stream ||
-                                         profile.role == Role::network || profile.role == Role::users ||
-                                         profile.role == Role::storage || profile.role == Role::display_policy ||
-                                         profile.role == Role::device_policy);
+        return !profile.device_count &&
+               (profile.role == Role::terminal || profile.role == Role::input ||
+                profile.role == Role::compatibility || profile.role == Role::stream ||
+                profile.role == Role::network || profile.role == Role::users ||
+                profile.role == Role::storage || profile.role == Role::display_policy ||
+                profile.role == Role::device_policy);
     for (size_t i = 0; i < profile.device_count; ++i) {
         if (profile.devices[i].policy->id == entry.device_policy) {
             return true;

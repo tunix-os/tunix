@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 // Extent tree edits use the Linux ext4 extent format (fs/ext4/ext4_extents.h).
 // No path, bitmap or parent pointer outlives the private prepared edit.
 #include <kernel/ext2_mutation.hpp>

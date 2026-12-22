@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Size native build guests independently of host Make and two-CPU benchmarks."""
 import os
 from qemu_platform import GUEST_MEMORY_MIB

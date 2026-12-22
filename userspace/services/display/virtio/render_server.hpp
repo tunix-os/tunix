@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include "../../control_runtime.hpp"
 #include "../../control_packet.hpp"
@@ -17,9 +20,10 @@
 #include <unistd.h>
 
 namespace tunix::display::virtio {
-// One owner handles the render control connections for this device. Do not
-// hold the hardware queue lock while polling, sending or receiving control.
-template <class Driver> bool serve_render(Driver& driver, int listener, uint64_t provider, RenderObjects<Driver>& objects,
+/// One owner handles the render control connections for this device. Do not
+/// hold the hardware queue lock while polling, sending or receiving control.
+template <class Driver>
+bool serve_render(Driver& driver, int listener, uint64_t provider, RenderObjects<Driver>& objects,
                   pthread_mutex_t& registry, uint32_t issued) {
     ::service::control::PollArray sockets;
 
@@ -168,15 +172,20 @@ template <class Driver> bool serve_render(Driver& driver, int listener, uint64_t
                         }
                         break;
                     case TU_RENDER_VIRGL_RESOURCE:
-                        done.error = objects.create_private(client.context, client.names,
-                                                            request.arguments.virgl_resource, done.name);
+                        done.error =
+                            objects.create_private(client.context, client.names,
+                                                   request.arguments.virgl_resource, done.name);
                         break;
                     case TU_RENDER_VIRGL_EXPORT: {
-                        if (!room) { done.error = ENOMEM; break; }
+                        if (!room) {
+                            done.error = ENOMEM;
+                            break;
+                        }
                         int watch = -1;
                         uint64_t allocation{};
                         done.error = objects.export_private(client.context, client.sequence,
-                                                            request.arguments.name, watch, allocation, reply_fd);
+                                                            request.arguments.name, watch,
+                                                            allocation, reply_fd);
                         if (done.error == EMFILE || done.error == ENFILE)
                             objects.report_pressure();
                         if (watch >= 0) {
@@ -187,7 +196,8 @@ template <class Driver> bool serve_render(Driver& driver, int listener, uint64_t
                         break;
                     }
                     case TU_RENDER_VIRGL_RELEASE:
-                        done.error = objects.release_private(client.context, request.arguments.name);
+                        done.error =
+                            objects.release_private(client.context, request.arguments.name);
                         break;
                     case TU_RENDER_VIRGL_IMPORT:
                         done.error = objects.import_private(client.context, client.names,
@@ -200,10 +210,14 @@ template <class Driver> bool serve_render(Driver& driver, int listener, uint64_t
                             break;
                         if (!client.virgl) {
                             void* memory = malloc(sizeof(VirglState));
-                            if (!memory) { done.error = ENOMEM; break; }
+                            if (!memory) {
+                                done.error = ENOMEM;
+                                break;
+                            }
                             client.virgl = new (memory) VirglState(objects.budget());
                         }
-                        done.error = objects.virgl(client.context, *client.virgl,
+                        done.error = objects.virgl(
+                            client.context, *client.virgl,
                             static_cast<const char*>(client.lane) + batch.offset, batch.count);
                         lost_context = done.error == EIO;
                         break;
@@ -211,7 +225,8 @@ template <class Driver> bool serve_render(Driver& driver, int listener, uint64_t
                     case TU_RENDER_VIRGL_UPLOAD:
                     case TU_RENDER_VIRGL_DOWNLOAD:
                         if (client.lane)
-                            done.error = objects.transfer_private(client.context, request, client.lane, client.bytes);
+                            done.error = objects.transfer_private(client.context, request,
+                                                                  client.lane, client.bytes);
                         break;
 #endif
                     case TU_RENDER_FENCE:

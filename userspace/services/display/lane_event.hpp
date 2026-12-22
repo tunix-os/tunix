@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include "../directional_event.hpp"
 #include "../../libc/wait_internal.hpp"
@@ -11,7 +14,8 @@ namespace tunix::display {
 class LaneEvent : public service::DirectionalEvent {
 public:
     bool await(uint64_t sequence, int peer_fd, uint64_t deadline, bool* control = nullptr) {
-        if (control) *control = false;
+        if (control)
+            *control = false;
         for (;;) {
             capture();
             const auto observed = predicate();
@@ -27,8 +31,16 @@ public:
             if (arm())
                 return false;
             pollfd peer{peer_fd, POLLIN, 0};
-            tunix_event_wait request{1, sizeof(request), observed.address, observed.expected,
-                                     uintptr_t(&peer), 1, 0, deadline, 0, 0};
+            tunix_event_wait request{1,
+                                     sizeof(request),
+                                     observed.address,
+                                     observed.expected,
+                                     uintptr_t(&peer),
+                                     1,
+                                     0,
+                                     deadline,
+                                     0,
+                                     0};
             const int result = tunix_wait_events(&request);
             disarm();
             if (result < 0 && errno == EINTR)

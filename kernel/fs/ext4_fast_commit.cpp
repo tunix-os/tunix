@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 // On-disk contract: Linux v6.12 fs/ext4/{fast_commit.c,fast_commit.h}.
 // Each sync contributes complete TLVs through a checksummed TAIL. The next
 // sync starts a new block, but uses the same journal transaction sequence.

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 
 #include "native.h"
@@ -35,8 +38,8 @@
 // Published by the Wayland thread with present_submitted. The presenter
 // writes the completion fields before publishing present_complete.
 struct PresentJob {
-    struct AccelTarget *target;
-    struct wlr_buffer *buffer;
+    struct AccelTarget* target;
+    struct wlr_buffer* buffer;
     struct timespec started, retired;
     struct NativeFrameTiming timing;
     size_t rectangles;
@@ -56,50 +59,50 @@ struct NativeDesktop {
     // The seat owns the subscription. An outstanding snapshot stays pinned
     // by its revision until every affected presenter has finished.
     int monitor;
-    struct wl_event_source *monitor_source;
+    struct wl_event_source* monitor_source;
     struct tunix_display_notice notice;
-    struct NativeTopology *topology;
+    struct NativeTopology* topology;
     bool synchronizing;
-    bool (*attach)(void *, struct NativeDesktop *);
-    void *attach_context;
+    bool (*attach)(void*, struct NativeDesktop*);
+    void* attach_context;
     struct wlr_backend backend;
     struct wlr_output output;
     struct wlr_allocator allocator;
     struct wlr_keyboard keyboard;
     struct wlr_pointer pointer;
     struct wlr_drm_format_set formats;
-    struct wl_display *display;
+    struct wl_display* display;
     struct wl_event_source *control_source, *input_source, *frame_timer;
     struct tunix_pixel_output lease;
-    struct tunix_display_pool *pool;
-    struct NativeSource *sources;
+    struct tunix_display_pool* pool;
+    struct NativeSource* sources;
     struct tunix_gpu_output gpu;
     struct tunix_display_metadata metadata;
-    struct Accel *accel;
+    struct Accel* accel;
     uint64_t provider;
-    struct tunix_display_damage *rectangles;
+    struct tunix_display_damage* rectangles;
     size_t rectangle_capacity;
     struct PresentJob job;
     struct FrameStats stats;
     bool inject_slow_present;
     pthread_t presenter;
     int request[2], completion[2];
-    struct wl_event_source *completion_source;
+    struct wl_event_source* completion_source;
     unsigned job_state;
-    void (*transition)(void *, unsigned);
-    void *transition_context;
-    void (*retired)(void *);
-    void *retire_context;
+    void (*transition)(void*, unsigned);
+    void* transition_context;
+    void (*retired)(void*);
+    void* retire_context;
     bool synchronous, presenter_started, park_pending, delay_present;
-    struct wlr_buffer *buffer;
+    struct wlr_buffer* buffer;
     int control, input, scope;
     bool sleep_requested, asleep;
     uint32_t presented;
     struct timespec frame_started_at, presented_at;
     struct NativeFrameTiming timing;
     uint64_t input_received_at;
-    void (*input_batch)(void *);
-    void *input_batch_context;
+    void (*input_batch)(void*);
+    void* input_batch_context;
     bool trace_input;
     unsigned width, height;
     bool failed, ready, enabled, accelerated;
@@ -109,18 +112,18 @@ static inline uint64_t as_ns(struct timespec time) {
     return (uint64_t)time.tv_sec * 1000000000 + time.tv_nsec;
 }
 
-void native_fail(struct NativeDesktop *native);
-bool native_apply_topology(struct NativeDesktop *seat);
-void native_stop_monitor(struct NativeDesktop *seat);
-bool native_start_monitor(struct NativeDesktop *seat);
-bool native_open_lease(struct NativeDesktop *native, int scope);
-bool native_suspend_output(struct NativeDesktop *native);
-bool native_park(struct NativeDesktop *native);
-bool native_start_seat(struct NativeDesktop *seat, int scope);
-void native_init_output(struct NativeDesktop *head, struct wl_event_loop *loop);
-struct NativeDesktop *native_allocate_head(struct wl_display *display, struct NativeDesktop *seat,
+void native_fail(struct NativeDesktop* native);
+bool native_apply_topology(struct NativeDesktop* seat);
+void native_stop_monitor(struct NativeDesktop* seat);
+bool native_start_monitor(struct NativeDesktop* seat);
+bool native_open_lease(struct NativeDesktop* native, int scope);
+bool native_suspend_output(struct NativeDesktop* native);
+bool native_park(struct NativeDesktop* native);
+bool native_start_seat(struct NativeDesktop* seat, int scope);
+void native_init_output(struct NativeDesktop* head, struct wl_event_loop* loop);
+struct NativeDesktop* native_allocate_head(struct wl_display* display, struct NativeDesktop* seat,
                                            bool accelerated, unsigned connector);
-void native_init_presenter(struct NativeDesktop *head, struct wl_event_loop *loop);
-bool native_start_presenter(struct NativeDesktop *head);
-void native_stop_presenter(struct NativeDesktop *head);
-void native_complete_frame(struct NativeDesktop *head);
+void native_init_presenter(struct NativeDesktop* head, struct wl_event_loop* loop);
+bool native_start_presenter(struct NativeDesktop* head);
+void native_stop_presenter(struct NativeDesktop* head);
+void native_complete_frame(struct NativeDesktop* head);

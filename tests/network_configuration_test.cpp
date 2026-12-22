@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "userspace/services/network/management/dhcp_configuration.hpp"
 #include <assert.h>
 #include <stdio.h>
@@ -95,7 +98,8 @@ int main() {
     assert(lease_routes.append({0, 0x0a000002, 0}));
     assert(leases[0].routes.replace(static_cast<decltype(lease_routes)&&>(lease_routes)));
     assert(!management::with_leases(base, leases, 1, result));
-    assert(result.records.count == base.records.count + 2 && result.primary(0).address == address.address);
+    assert(result.records.count == base.records.count + 2 &&
+           result.primary(0).address == address.address);
     assert(result.routes.select(1, 0xc0000201, leases[0].address, selected) &&
            selected.source == leases[0].address && selected.next_hop == 0x0a000002 &&
            selected.mtu == 1400);
@@ -113,7 +117,8 @@ int main() {
     assert(management::with_leases(base, leases, 1, result) == EINVAL);
     assert(result.records.count == base.records.count + 26);
     leases[0] = {};
-    assert(!management::with_leases(base, leases, 1, result) && result.records.count == base.records.count);
+    assert(!management::with_leases(base, leases, 1, result) &&
+           result.records.count == base.records.count);
     assert(result.routes.select(1, 0x0a000002, 0, selected) && selected.source == address.address);
     assert(!result.routes.select(1, 0xc0000201, 0, selected));
     // The third NIC has an independent DHCP attachment and source selection.
@@ -134,9 +139,9 @@ int main() {
     multiple[2].mtu = 1280;
     assert(!management::with_leases(three, multiple, 3, result));
     assert(!result.primary(1).address && result.primary(2).address == multiple[2].address);
-    assert(result.routes.select(1, 0x0a020002, 0, selected) &&
-           selected.attachment.interface == 4 && selected.attachment.generation == 19 &&
-           selected.source == multiple[2].address && selected.mtu == 1280);
+    assert(result.routes.select(1, 0x0a020002, 0, selected) && selected.attachment.interface == 4 &&
+           selected.attachment.generation == 19 && selected.source == multiple[2].address &&
+           selected.mtu == 1280);
     assert(management::with_leases(three, multiple, UINT32_MAX, result) == EINVAL);
     // A single IPv4 link can use more than eight aliases and 32 routes.
     tunix_net_message aliases{};

@@ -1,10 +1,12 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <errno.h>
 #include <stdio.h>
 #include <tunix.h>
 #include <tunix/cap_profile.h>
 
-int main(int argc, char **argv)
-{
+int main(int argc, char** argv) {
     if (argc != 2) {
         fputs("usage: profile-run NAME\n", stderr);
         return 2;

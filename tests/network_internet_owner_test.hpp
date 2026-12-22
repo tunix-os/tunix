@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include "userspace/services/network/internet/owner.hpp"
 
@@ -27,7 +30,8 @@ Owner::Routes route_table(Attachment identity = {1, 1, 1}, uint32_t address = ou
     return r;
 }
 
-void learn_peer(Owner& owner, uint32_t address = peer, uint32_t local = ours, bool passive = false) {
+void learn_peer(Owner& owner, uint32_t address = peer, uint32_t local = ours,
+                bool passive = false) {
     uint8_t bytes[60]{};
     memcpy(bytes, our_mac.bytes, 6);
     memcpy(bytes + 6, peer_mac.bytes, 6);
@@ -90,7 +94,8 @@ void secondary_owners() {
     assert(multi.add_route({link, 0x0a000000, 0, 0, 24}));
     assert(multi.add_route({link, 0xc0a80100, 0, 0, 24}));
     multi.seal();
-    static Owner owner({link, ours, 24, 1500}, our_mac, multi, test_fragment_budget(), test_quote_budget());
+    static Owner owner({link, ours, 24, 1500}, our_mac, multi, test_fragment_budget(),
+                       test_quote_budget());
     uint8_t echo[16]{};
     echo[0] = 8;
     icmp_sum(echo, sizeof(echo));
@@ -124,7 +129,8 @@ void secondary_owners() {
     owner.output_done();
     // Removing the secondary in a replacement owner prevents both ingress and
     // explicit source use; replacement publication/TX fencing belongs to N8.
-    static Owner removed({link, ours, 24, 1500}, our_mac, routes, test_fragment_budget(), test_quote_budget());
+    static Owner removed({link, ours, 24, 1500}, our_mac, routes, test_fragment_budget(),
+                         test_quote_budget());
     removed.receive({bytes, size});
     assert(removed.stats.filtered == 1 && !removed.output());
     assert(removed.send(peer, 1, {echo, sizeof(echo)}, true, {}, alias) == Owner::Send::no_route);
@@ -135,7 +141,8 @@ void secondary_owners() {
 void owners() {
     // Static storage avoids exhausting the native init thread's stack. Placement
     // is private and every fixture drains/shuts down before constructing another.
-    static Owner engine({{1, 1, 1}, ours, 24, 1500}, our_mac, route_table(), test_fragment_budget(), test_quote_budget());
+    static Owner engine({{1, 1, 1}, ours, 24, 1500}, our_mac, route_table(), test_fragment_budget(),
+                        test_quote_budget());
     uint8_t echo[32]{};
     echo[0] = 8;
     write16(echo + 4, 123);
@@ -272,9 +279,10 @@ void owners() {
 }
 
 void isolation_and_limits() {
-    static Owner a({{1, 1, 11}, ours, 24, 68}, our_mac, route_table({1, 1, 11}, ours, 68), test_fragment_budget(), test_quote_budget());
-    static Owner b({{1, 2, 12}, ours + 256, 24, 1500}, our_mac,
-                   route_table({1, 2, 12}, ours + 256), test_fragment_budget(), test_quote_budget());
+    static Owner a({{1, 1, 11}, ours, 24, 68}, our_mac, route_table({1, 1, 11}, ours, 68),
+                   test_fragment_budget(), test_quote_budget());
+    static Owner b({{1, 2, 12}, ours + 256, 24, 1500}, our_mac, route_table({1, 2, 12}, ours + 256),
+                   test_fragment_budget(), test_quote_budget());
     static uint8_t message[8000]{};
     message[0] = 8;
     icmp_sum(message, sizeof(message));
@@ -363,9 +371,8 @@ void output_growth() {
     // Force queue backpressure in the middle of a maximum-size IPv4
     // datagram. Ethernet at the 68-byte IPv4 MTU carries 48 payload bytes.
     static size_t mtu_queue = 17;
-    static Owner owner({{1, 4, 9}, ours, 24, 68}, our_mac,
-                       route_table({1, 4, 9}, ours, 68), test_fragment_budget(), test_quote_budget(),
-                       default_neighbors, mtu_queue);
+    static Owner owner({{1, 4, 9}, ours, 24, 68}, our_mac, route_table({1, 4, 9}, ours, 68),
+                       test_fragment_budget(), test_quote_budget(), default_neighbors, mtu_queue);
     learn_peer(owner, peer, ours, true);
     static uint8_t data[UINT16_MAX - 20];
     for (size_t i = 0; i < sizeof(data); ++i)
@@ -419,7 +426,8 @@ void output_growth() {
 
 void path_mtu_growth() {
     const Attachment link{1, 5, 2};
-    static Owner owner({link, ours, 24, 1500}, our_mac, route_table(link), test_fragment_budget(), test_quote_budget());
+    static Owner owner({link, ours, 24, 1500}, our_mac, route_table(link), test_fragment_budget(),
+                       test_quote_budget());
     learn_peer(owner, peer, ours, true);
     static uint8_t payload[1000]{};
     constexpr uint32_t first_destination = 0xc0000201;
@@ -428,7 +436,8 @@ void path_mtu_growth() {
     uint8_t packets[destinations][28];
     for (unsigned i = 0; i < destinations; ++i) {
         const auto destination = first_destination + i;
-        assert(owner.send(destination, 17, {payload, sizeof(payload)}, true) == Owner::Send::accepted);
+        assert(owner.send(destination, 17, {payload, sizeof(payload)}, true) ==
+               Owner::Send::accepted);
         owner.tick(started);
         const auto* sent = owner.output();
         assert(sent && sent->size == 14 + 20 + sizeof(payload));
@@ -466,8 +475,7 @@ void path_mtu_growth() {
     for (uint32_t i = 1; i <= 40; ++i)
         retained += colliding.limit(i, 1, 1500, 40) == 576;
     assert(retained >= 5 && retained <= 9);
-    assert(colliding.limit(40, 1, 1500, 40) == 576 &&
-           colliding.limit(40, 2, 1500, 40) == 1500 &&
+    assert(colliding.limit(40, 1, 1500, 40) == 576 && colliding.limit(40, 2, 1500, 40) == 1500 &&
            colliding.limit(1, 1, 1500, 40) == 1500);
 }
 
@@ -518,26 +526,30 @@ void bounded_states() {
     const unsigned partition_counts[]{1, 3, 4, 16};
     for (unsigned count : partition_counts) {
         static bool seen[65536];
-        for (auto& value : seen) value = false;
+        for (auto& value : seen)
+            value = false;
         for (unsigned owner = 0; owner < count; ++owner) {
             DatagramIds shard;
             assert(shard.partition(owner, count));
             unsigned used = 0;
             while (shard.acquire(1, id)) {
                 assert(!seen[id] && id % count == owner);
-                seen[id] = true; ++used;
+                seen[id] = true;
+                ++used;
             }
             assert(used && !shard.partition(0, 1));
             shard.quiescent(10);
             assert(!shard.acquire(DatagramIds::lifetime + 9, id));
             assert(shard.acquire(DatagramIds::lifetime + 10, id) && id == owner);
         }
-        for (bool value : seen) assert(value);
+        for (bool value : seen)
+            assert(value);
     }
     DatagramIds invalid_partition;
     assert(!invalid_partition.partition(0, 0) && !invalid_partition.partition(16, 16) &&
            !invalid_partition.partition(0, DatagramIds::value_count + 1));
-    static Owner passive({{1, 3, 3}, ours, 24, 1500}, our_mac, route_table({1, 3, 3}), test_fragment_budget(), test_quote_budget());
+    static Owner passive({{1, 3, 3}, ours, 24, 1500}, our_mac, route_table({1, 3, 3}),
+                         test_fragment_budget(), test_quote_budget());
     learn_peer(passive, peer, ours, true);
     assert(!passive.stats.arp_replies);
     const uint8_t payload[8]{};
@@ -546,7 +558,8 @@ void bounded_states() {
     assert(passive.output() && read16(passive.output()->bytes + 12) == 0x0800);
     passive.shutdown();
 
-    static Owner flood({{1, 2, 2}, ours, 24, 1500}, our_mac, route_table({1, 2, 2}), test_fragment_budget(), test_quote_budget());
+    static Owner flood({{1, 2, 2}, ours, 24, 1500}, our_mac, route_table({1, 2, 2}),
+                       test_fragment_budget(), test_quote_budget());
     uint8_t echo[16]{8};
     icmp_sum(echo, sizeof(echo));
     constexpr unsigned unresolved = 40;
@@ -568,8 +581,8 @@ void bounded_states() {
     // neighbor can still admit and transmit work and survive an ARP flush.
     static const NeighborSettings small{512, 1024, 600};
     const Attachment budget_link{1, 3, 4};
-    static Owner budgeted({budget_link, ours, 24, 1500}, our_mac,
-                          route_table(budget_link), test_fragment_budget(), test_quote_budget(), small);
+    static Owner budgeted({budget_link, ours, 24, 1500}, our_mac, route_table(budget_link),
+                          test_fragment_budget(), test_quote_budget(), small);
     unsigned queued = 0;
     while (budgeted.send(peer + 1, 1, {echo, sizeof(echo)}) == Owner::Send::accepted)
         assert(++queued < 32);
@@ -587,8 +600,8 @@ void bounded_states() {
     // record charging a packet stays alive at the hard threshold.
     static const NeighborSettings threshold{1, 2, NeighborSettings::default_bytes};
     const Attachment threshold_link{1, 3, 5};
-    static Owner collected({threshold_link, ours, 24, 1500}, our_mac,
-                           route_table(threshold_link), test_fragment_budget(), test_quote_budget(), threshold);
+    static Owner collected({threshold_link, ours, 24, 1500}, our_mac, route_table(threshold_link),
+                           test_fragment_budget(), test_quote_budget(), threshold);
     learn_peer(collected, peer, ours, true);
     collected.tick(4000000000ull);
     assert(collected.send(peer + 1, 1, {echo, sizeof(echo)}) == Owner::Send::accepted);
@@ -611,13 +624,10 @@ void bounded_states() {
     network::configuration::Buffer<uint8_t> out;
     incoming(bytes, {echo, 8}, 1, 0x2000, 1);
     assert(ipv4({bytes + 14, 28}, ip) == Decode::okay);
-    assert(reassembly.insert({1, 1, 1}, ip, 0, out, out_size) ==
-           Reassembly::Result::pending);
-    assert(reassembly.insert({1, 2, 1}, ip, 0, out, out_size) ==
-           Reassembly::Result::pending);
+    assert(reassembly.insert({1, 1, 1}, ip, 0, out, out_size) == Reassembly::Result::pending);
+    assert(reassembly.insert({1, 2, 1}, ip, 0, out, out_size) == Reassembly::Result::pending);
     fragment_budget.limit(fragment_budget.used());
-    assert(reassembly.insert({1, 1, 2}, ip, 0, out, out_size) ==
-           Reassembly::Result::full);
+    assert(reassembly.insert({1, 1, 2}, ip, 0, out, out_size) == Reassembly::Result::full);
     fragment_budget.limit(network::FragmentBudget::default_bytes);
     assert(out_size == 999);
     unsigned expired = 0;
@@ -678,8 +688,8 @@ void bounded_states() {
         const bool more = n != datagram_bytes / fragment_bytes;
         const uint8_t options[4]{1, 1, 0, 0};
         const auto length = incoming(frame_bytes, {data + offset, fragment_bytes}, 1,
-                                     uint16_t((offset / 8) | (more ? 0x2000 : 0)), 91,
-                                     peer, ours, offset ? Bytes{} : Bytes{options, sizeof(options)});
+                                     uint16_t((offset / 8) | (more ? 0x2000 : 0)), 91, peer, ours,
+                                     offset ? Bytes{} : Bytes{options, sizeof(options)});
         flood.receive({frame_bytes, length});
         assert(ipv4({frame_bytes + 14, length - 14}, ip) == Decode::okay);
         assert(reassembly.insert({1, 1, 1}, ip, start, out, out_size) ==
@@ -691,21 +701,19 @@ void bounded_states() {
     assert(reassembled.options.size == 4 && reassembled.payload.size == datagram_bytes &&
            !reassembled.fragment_offset && !reassembled.more_fragments);
     assert(!memcmp(reassembled.payload.data, data, sizeof(data)));
-    assert(flood.stats.echo_requests == echo_before + 1 &&
-           flood.stats.dropped == dropped_before && flood.pending_count() == 1);
+    assert(flood.stats.echo_requests == echo_before + 1 && flood.stats.dropped == dropped_before &&
+           flood.pending_count() == 1);
 
     // The late first fragment can make a previously valid end too large
     // once its full IPv4 options width is known.
     auto length = incoming(frame_bytes, {data, 8}, 1, 65504 / 8, 92);
     assert(ipv4({frame_bytes + 14, length - 14}, ip) == Decode::okay);
-    assert(reassembly.insert({1, 1, 1}, ip, start, out, out_size) ==
-           Reassembly::Result::pending);
+    assert(reassembly.insert({1, 1, 1}, ip, start, out, out_size) == Reassembly::Result::pending);
     const uint8_t long_options[40]{};
     length = incoming(frame_bytes, {data, 8}, 1, 0x2000, 92, peer, ours,
                       {long_options, sizeof(long_options)});
     assert(ipv4({frame_bytes + 14, length - 14}, ip) == Decode::okay);
-    assert(reassembly.insert({1, 1, 1}, ip, start, out, out_size) ==
-           Reassembly::Result::rejected);
+    assert(reassembly.insert({1, 1, 1}, ip, start, out, out_size) == Reassembly::Result::rejected);
     reassembly.clear();
     assert(!fragment_budget.used());
 

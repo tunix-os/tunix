@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 /* Same protocol and timing boundaries in the Tunix and Linux KVM guests.
  * Separate untimed setup, pure round trips and the mixed workload. Guest
  * scheduling and wakeup overhead are part of the reported application cost. */
@@ -53,7 +56,7 @@ enum role { content, graphics, network };
 
 enum phase { warmup, ping, bulk, mixed, phases };
 
-static const unsigned rounds[phases] = {128, 4096, 256, tile_frames * tile_period};
+static const unsigned rounds[phases] = {128, 4096, 256, tile_frames* tile_period};
 static const char* names[phases] = {"warmup", "ping", "bulk", "mixed"};
 static const char* roles[] = {"content", "graphics", "network"};
 static const int seals = F_SEAL_WRITE | F_SEAL_GROW | F_SEAL_SHRINK | F_SEAL_SEAL;
@@ -380,7 +383,7 @@ static pid_t spawn(int fd, enum role role) {
     // Each role has a separate job account inside one application.
     // No additional cap or scheduling bias during timing.
     struct tunix_workload_limits account = {.version = TUNIX_WORKLOAD_VERSION,
-                                             .size = sizeof(account)};
+                                            .size = sizeof(account)};
     const pid_t result = tunix_worker_spawn_limited(&request, &account);
     CHECK(result > 0);
     CHECK(!close(executable) && !close(interpreter) && !close(sources[0].source) &&
@@ -604,9 +607,8 @@ static void inspect(struct peer* peers) {
         }
         sent += local.sent + remote.sent;
         received += local.received + remote.received;
-        struct tunix_workload_resources job = {.version = TUNIX_WORKLOAD_VERSION,
-                                               .size = sizeof(job),
-                                               .pid = peers[i].pid};
+        struct tunix_workload_resources job = {
+            .version = TUNIX_WORKLOAD_VERSION, .size = sizeof(job), .pid = peers[i].pid};
         CHECK(!tunix_workload_resources(&job));
         CHECK(job.identity && job.identity != usage.identity && job.tasks && job.cpu_ns &&
               job.peak && job.peak <= usage.peak && !job.tasks_denied && !job.memory_denied &&

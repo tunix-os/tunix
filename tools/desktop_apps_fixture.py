@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Drive desktop applications from a real seat and inspect their session report on the VT."""
 import json
 import re

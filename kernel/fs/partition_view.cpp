@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/partition_view.hpp>
 #include <kernel/partition_media.hpp>
 #include <kernel/file_pages.hpp>

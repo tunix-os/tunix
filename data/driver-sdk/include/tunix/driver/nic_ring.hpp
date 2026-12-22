@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include "nic_queue.hpp"
 
@@ -82,7 +85,8 @@ public:
         return true;
     }
 
-    bool complete(uint64_t request, uint32_t error, uint32_t length, bool require_committed = false) {
+    bool complete(uint64_t request, uint32_t error, uint32_t length,
+                  bool require_committed = false) {
         Completion result;
         uint64_t next;
         if (!ledger_.complete(request, error, length, result, next, require_committed))

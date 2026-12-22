@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/acpi_runtime.hpp>
 #include <kernel/iommu_interrupt_test.hpp>
 #include <kernel/iommu_platform.hpp>
@@ -218,7 +221,8 @@ bool test_interrupts(Engine* engines, size_t count, const TakeoverPlan& plan,
         *s.control &= ~1u;
         (void)*s.control;
         s.registers[0x64 / 4] = ~0u;
-        if (!units[i]->remove_interrupt(i, scopes[i].requester) || !irq::retire_message(s.message)) {
+        if (!units[i]->remove_interrupt(i, scopes[i].requester) ||
+            !irq::retire_message(s.message)) {
             return false;
         }
         auto* command =

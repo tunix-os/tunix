@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 
 #include <errno.h>
@@ -55,7 +58,8 @@ static inline void tvvt_defaults(struct tvvt_config* config) {
     config->history_bytes = 8 * 1024 * 1024;
 }
 
-static inline bool tvvt_number(const char* str, int base, unsigned long maximum, unsigned long* value) {
+static inline bool tvvt_number(const char* str, int base, unsigned long maximum,
+                               unsigned long* value) {
     char* end;
     if (!str[0] || str[0] == '-' || str[0] == '+')
         return false;

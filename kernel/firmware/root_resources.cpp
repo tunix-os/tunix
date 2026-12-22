@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/acpi_resources.hpp>
 
 namespace kernel::acpi {
@@ -118,8 +121,7 @@ bool append_root_resource(NamespaceRoot& root, const uacpi_resource& descriptor)
 
 bool finish_root(NamespaceRoot& root, uint64_t segment, uint64_t base_bus,
                  const NamespaceRoots& previous) {
-    if (segment > UINT16_MAX || base_bus > UINT8_MAX ||
-        root.window_count > root.windows.size ||
+    if (segment > UINT16_MAX || base_bus > UINT8_MAX || root.window_count > root.windows.size ||
         previous.count > previous.roots.size) {
         return false;
     }

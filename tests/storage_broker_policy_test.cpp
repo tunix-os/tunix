@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "../userspace/services/storage/policy.hpp"
 #include "../userspace/services/storage/protocol.hpp"
 #include "../userspace/services/storage/sources.hpp"
@@ -8,6 +11,7 @@
 #include <initializer_list>
 #include <fcntl.h>
 using namespace service::storage;
+
 int main() {
     int descriptors[40];
     {
@@ -35,8 +39,9 @@ int main() {
     Policy larger;
     const char workers[] = "workers=128\n";
     assert(!larger.parse(workers, sizeof(workers) - 1) && larger.workers == 128);
-    for (const char* invalid : {"workers=0", "workers=2\nworkers=3", "admin_rights=62",
-                                "root_rights=64", "root_rights=16", "unknown=2", "workers=1x", "workers=", "workers=9999999999999"}) {
+    for (const char* invalid :
+         {"workers=0", "workers=2\nworkers=3", "admin_rights=62", "root_rights=64",
+          "root_rights=16", "unknown=2", "workers=1x", "workers=", "workers=9999999999999"}) {
         assert(policy.parse(invalid, strlen(invalid)) == EINVAL);
         assert(policy.workers == 4 && policy.admin_rights == 6); // Failed parse publishes nothing.
     }
@@ -66,7 +71,8 @@ int main() {
     request.kind = TU_STORAGE_BROKER_DATA;
     request.device = 1;
     request.access = TU_STORAGE_READ;
-    assert(valid(request, 1, 0) && !valid(request, 2, 0) && !valid(request, 0, 0) && !valid(request, 1, 1));
+    assert(valid(request, 1, 0) && !valid(request, 2, 0) && !valid(request, 0, 0) &&
+           !valid(request, 1, 1));
     request.partition = 130;
     assert(valid(request, 1, 0));
     request.partition = 0;

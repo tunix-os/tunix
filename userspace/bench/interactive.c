@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 // Target-side scheduler probe. The producer retains its absolute release grid
 // when late, so a long stall cannot silently delete a missed frame.
 #include <errno.h>

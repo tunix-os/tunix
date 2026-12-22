@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include "identification.hpp"
 #include "../configuration/buffer.hpp"
@@ -17,6 +20,7 @@ class IdHistory {
         uint32_t source{};
         DatagramIds ids;
     };
+
     configuration::Buffer<Record*> records_;
 
     unsigned owner_{}, owners_{};
@@ -25,10 +29,12 @@ class IdHistory {
 
 public:
     IdHistory() = default;
+
     ~IdHistory() {
         for (auto* record : records_)
             free(record);
     }
+
     IdHistory(const IdHistory&) = delete;
     IdHistory& operator=(const IdHistory&) = delete;
 

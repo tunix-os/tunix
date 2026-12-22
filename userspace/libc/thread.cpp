@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "thread_internal.hpp"
 #include <new>
 #include <stdlib.h>
@@ -21,6 +24,7 @@ extern "C" long __tunix_clone_scheduled(int (*)(void*), void*, int, void*, pid_t
 extern "C" void __tunix_loader_startup() __attribute__((weak));
 extern "C" void __tunix_loader_thread_exit(tunix::thread::Control*) __attribute__((weak));
 extern "C" void __tunix_loader_thread_discard(tunix::thread::Control*) __attribute__((weak));
+
 namespace {
 using namespace tunix::thread;
 constexpr unsigned slot_bits = 20, capacity = 1u << slot_bits;
@@ -331,7 +335,8 @@ Control* allocate_tls() {
 }
 
 void destroy(Control* c) {
-    if (__tunix_loader_thread_discard) __tunix_loader_thread_discard(c);
+    if (__tunix_loader_thread_discard)
+        __tunix_loader_thread_discard(c);
     for (auto* bank : c->extra_keys)
         if (bank)
             free(bank);
@@ -441,6 +446,7 @@ bool allocate_stack(Control* c, const Attribute& a, void*& top) {
 // Sampled once at exec startup, matching the glibc/NPTL policy. Explicit
 // pthread attributes remain independent of later RLIMIT_STACK changes.
 size_t default_stack_size = 2 * 1024 * 1024;
+
 Attribute defaults() {
     return {attr_magic, default_stack_size, page, nullptr, PTHREAD_CREATE_JOINABLE};
 }
@@ -491,8 +497,8 @@ void destructors(Control* c) {
                     continue;
                 const auto& key = keys[bank_index * Control::keys_per_bank + offset];
                 registry.lock();
-                auto fn = key.identity && key.generation == value.generation ? key.destructor
-                                                                            : nullptr;
+                auto fn =
+                    key.identity && key.generation == value.generation ? key.destructor : nullptr;
                 value.value = nullptr;
                 registry.unlock();
                 if (fn) {
@@ -549,7 +555,8 @@ extern "C" void __tunix_thread_startup(uintptr_t* stack) {
         raw(TU_SET_TID_ADDRESS, uintptr_t(&c->kernel_tid)) < 0)
         _exit(127);
     unmap(reinterpret_cast<void*>(layout->bootstrap), layout->bootstrap_bytes, false);
-    if (__tunix_loader_startup) __tunix_loader_startup();
+    if (__tunix_loader_startup)
+        __tunix_loader_startup();
     if (__tunix_environment_startup)
         __tunix_environment_startup(environment);
     if (__tunix_program_startup)
@@ -559,7 +566,9 @@ extern "C" void __tunix_thread_startup(uintptr_t* stack) {
         __tunix_stdio_startup();
 }
 
-extern "C" tunix::thread::Control* __tunix_loader_current() { return current(); }
+extern "C" tunix::thread::Control* __tunix_loader_current() {
+    return current();
+}
 
 extern "C" [[gnu::visibility("hidden")]] void __tunix_async_cancel_entry();
 
@@ -644,8 +653,8 @@ static int create_thread(pthread_t* result, const pthread_attr_t* attributes, vo
     if (!pthread_self())
         return ENOSYS;
     const auto* scheduling = a.inheritance == PTHREAD_EXPLICIT_SCHED ? &a.scheduling : nullptr;
-    if (scheduling && !tunix::scheduling::valid_parameters(scheduling->policy,
-                                                           scheduling->priority))
+    if (scheduling &&
+        !tunix::scheduling::valid_parameters(scheduling->policy, scheduling->priority))
         return EINVAL;
     // Signals cannot run application handlers on a partially published child.
     sigset_t blocked, previous = 0;
@@ -730,10 +739,12 @@ int pthread_create(pthread_t* result, const pthread_attr_t* attributes, void* (*
         cleanup->routine(cleanup->argument);
     }
     __tunix_once_abandon();
-    if (__tunix_loader_thread_exit) __tunix_loader_thread_exit(c);
+    if (__tunix_loader_thread_exit)
+        __tunix_loader_thread_exit(c);
     destructors(c);
     // A pthread-key destructor may have instantiated a thread-local object.
-    if (__tunix_loader_thread_exit) __tunix_loader_thread_exit(c);
+    if (__tunix_loader_thread_exit)
+        __tunix_loader_thread_exit(c);
     // No thread-key callbacks after publication. Completion remains the kernel's
     // release store after both ordinary execution and shadow retirement.
     sigset_t blocked;
@@ -805,7 +816,8 @@ int pthread_getaffinity_np(pthread_t id, size_t bytes, cpu_set_t* set) {
     if (!bytes || bytes % sizeof(uint64_t) || !set)
         return EINVAL;
     tunix_thread_affinity_words request{{}, uintptr_t(set), bytes};
-    const auto filled = thread_request(id, TU_THREAD_AFFINITY, TU_AFFINITY_GET_WORDS, &request.target);
+    const auto filled =
+        thread_request(id, TU_THREAD_AFFINITY, TU_AFFINITY_GET_WORDS, &request.target);
     if (filled < 0)
         return int(-filled);
     if (size_t(filled) < bytes)
@@ -917,8 +929,8 @@ void __tunix_cleanup_pop(__tunix_cleanup_frame* frame, int execute) {
 static int wait_join_completion(Control& c) {
     using namespace tunix::sync;
     while (const auto tid = __atomic_load_n(&c.kernel_tid, __ATOMIC_ACQUIRE)) {
-        const auto error = park(&c.kernel_tid, tid, nullptr, false, CLOCK_MONOTONIC,
-                                Cancellation::deferred);
+        const auto error =
+            park(&c.kernel_tid, tid, nullptr, false, CLOCK_MONOTONIC, Cancellation::deferred);
         if (error && error != EAGAIN && error != EINTR)
             return error;
     }
@@ -1321,7 +1333,6 @@ extern "C" void tunix_thread_runtime_stats(tunix_runtime_stats* out) {
     transactions.unlock();
 }
 #endif
-
 
 // The helper is a real kernel task, so it must retire before a process-wide
 // context switch or ceiling reduction. Application threads are never stopped here.

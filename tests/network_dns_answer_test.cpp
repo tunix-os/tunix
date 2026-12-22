@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "userspace/services/network/resolver/answer.hpp"
 #include "userspace/services/network/resolver/cache.hpp"
 #include "userspace/services/network/resolver/continuation.hpp"
@@ -151,7 +154,8 @@ void large_response() {
     assert(selection.answer.count == 1 && selection.answer.addresses[0][3] == 19);
 
     // Long replies still require valid framing through the final declared RR.
-    assert(Response::parse({packet.bytes, packet.size - 1}, packet.q, response) == Match::malformed);
+    assert(Response::parse({packet.bytes, packet.size - 1}, packet.q, response) ==
+           Match::malformed);
     assert(response.record_count() == 1);
 }
 

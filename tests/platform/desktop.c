@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 /* TVVT integration for the platform probe. The application supervises the
  * worker and owns the xdg_toplevel. The worker only gets the pixel file. */
 #include "xdg-shell-client.h"

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <kernel/block_device.hpp>
 #include <kernel/partition.hpp>
@@ -25,6 +28,7 @@ struct Labels {
     char uuid[37]{}, label[17]{};
     uint8_t filesystem = 0; ///< TU_DEV_FS_* from the same identity probe.
 };
+
 /// Format a validated GPT GUID or MBR signature-slot pair without further disk reads.
 void partition_id(const partition::Catalog&, const partition::Entry&, char (&out)[37]);
 /// Inspect an extent in thread context. Unknown formats give empty labels,

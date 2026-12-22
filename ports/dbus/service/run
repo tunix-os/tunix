@@ -1,4 +1,7 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 # runit owns the lifetime. The daemon drops to messagebus after opening
 # the socket in this root-owned directory. No privileged launch helper.
 set -e

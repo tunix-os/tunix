@@ -1,3 +1,6 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* Copyright (c) 2026 Tunix contributors */
+
 /* Immutable position-independent CPL3 helper, copied into a dedicated RX page.
  * No relocations or kernel addresses may occur inside this symbol interval. */
 .section .rodata.user_copy,"a",@progbits

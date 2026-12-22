@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Exercise a live keyboard-controlled Freedoom map and the shipped DEMO1."""
 import json
 import re

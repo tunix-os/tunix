@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/log.hpp>
 #include <kernel/format.hpp>
 #include <kernel/console.hpp>
@@ -88,6 +91,7 @@ void write(const char* text, Color color) {
 
 namespace kernel::logging {
 bool deferred;
+
 void capture(unsigned, const char*, const char* format, va_list args, bool defer_console) {
     deferred = defer_console;
     // Consume the copied va_list: console output must still see the full body.

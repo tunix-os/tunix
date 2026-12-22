@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/fsnotify.hpp>
 #include <kernel/file_pages.hpp>
 #include <kernel/block_observation.hpp>
@@ -154,7 +157,6 @@ struct Exclusive {
     }
 };
 
-
 struct Lock {
     thread::Mutex& mutex;
 
@@ -233,13 +235,14 @@ long sync_file_impl(vfs::File& file, vfs::SyncIntent intent) {
         return s.mutator.sync();
     // Unlink already persisted the directory deletion. Do not follow a reused
     // short-entry slot when synchronizing a retained unlinked description.
-    return node.pages.sync(node.disk.linked ? node.disk.identity - 2 : 0,
-                           node.disk.linked ? 32 : 0, intent);
+    return node.pages.sync(node.disk.linked ? node.disk.identity - 2 : 0, node.disk.linked ? 32 : 0,
+                           intent);
 }
 
 long sync_file(vfs::File& file, vfs::SyncIntent intent) {
     const auto result = sync_file_impl(file, intent);
-    const auto observed = state(*file.node).files.backing()->errors.observe(file.writeback_error_seen);
+    const auto observed =
+        state(*file.node).files.backing()->errors.observe(file.writeback_error_seen);
     return result ? result : observed; // Observation never repairs a poisoned backend.
 }
 
@@ -289,8 +292,8 @@ long write_data(State& s, CachedInode& node, uint64_t offset, const void* data, 
     }
     ResizeOwner owner(s, node.pages);
     Entry changed = node.disk;
-    const auto result = s.mutator.write(changed, offset, data, bytes, timestamp(), synchronous,
-                                        resident_boundary);
+    const auto result =
+        s.mutator.write(changed, offset, data, bytes, timestamp(), synchronous, resident_boundary);
     publish(node, changed); // Growth may commit before a later staging refusal.
     return result;
 }
@@ -302,8 +305,8 @@ long write_transfer(vfs::File& file, vfs::Transfer& transfer, size_t bytes, uint
     auto& node = cached(*file.node);
     if (offset == UINT64_MAX)
         offset = node.disk.size; // Append reservation spans this entire call.
-    if (!transfer.file_size.limit_write(offset, bytes) ||
-        offset > INT64_MAX || bytes > INT64_MAX - offset)
+    if (!transfer.file_size.limit_write(offset, bytes) || offset > INT64_MAX ||
+        bytes > INT64_MAX - offset)
         return -TU_EFBIG;
     auto* buffer = s.write_buffer;
     size_t done = 0;
@@ -381,24 +384,25 @@ long read_at(vfs::File& file, vfs::Transfer& transfer, size_t bytes, uint64_t of
 
 const vfs::Operations regular{
     .read = read, .write = nullptr, .ioctl = nullptr, .release = nullptr, .read_at = read_at};
+
 long open_mutable(vfs::File& file, unsigned) {
     file.writeback_error_seen = state(*file.node).files.backing()->errors.sample();
     return 0;
 }
-const vfs::Operations mutable_regular{.read = read,
-                                      .write = write,
-                                      .ioctl = nullptr,
-                                      .release = nullptr,
-                                      .open = open_mutable,
-                                      .truncate = truncate_file,
-                                      .sync = sync_file,
-                                      .read_at = read_at,
-                                      .write_at = write_at,
-                                      .append_at_end = [](vfs::File& file, vfs::Transfer& transfer,
-                                                          size_t bytes) {
-                                          return write_transfer(file, transfer, bytes, UINT64_MAX,
-                                                                nullptr);
-                                      }};
+
+const vfs::Operations mutable_regular{
+    .read = read,
+    .write = write,
+    .ioctl = nullptr,
+    .release = nullptr,
+    .open = open_mutable,
+    .truncate = truncate_file,
+    .sync = sync_file,
+    .read_at = read_at,
+    .write_at = write_at,
+    .append_at_end = [](vfs::File& file, vfs::Transfer& transfer, size_t bytes) {
+        return write_transfer(file, transfer, bytes, UINT64_MAX, nullptr);
+    }};
 void release_directory(vfs::File&);
 const vfs::Operations directory{nullptr, nullptr, nullptr, release_directory};
 const vfs::Operations mutable_directory{.read = nullptr,
@@ -1026,8 +1030,8 @@ long Filesystem::open_writable(const block::Device& device, unsigned number, con
              [](void* p, unsigned pages) {
                  return static_cast<State*>(p)->writer.begin_edit(pages);
              },
-             [](void* p) { static_cast<State*>(p)->writer.end_edit(); }, !TUNIX_FS_SYNC,
-             nullptr, false,
+             [](void* p) { static_cast<State*>(p)->writer.end_edit(); }, !TUNIX_FS_SYNC, nullptr,
+             false,
              [](void* p, const file_pages::WritePage* pages, unsigned count) -> long {
                  auto& state = *static_cast<State*>(p);
                  return state.resizing ? state.replacement.prepare(*state.resizing, pages, count)

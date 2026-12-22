@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
@@ -33,6 +36,7 @@ public:
         volatile uint16_t* used = nullptr;
 
         Ring() = default;
+
         Ring(void* memory, RingLayout layout) {
             auto* bytes = static_cast<uint8_t*>(memory);
             descriptors = reinterpret_cast<volatile Descriptor*>(bytes);
@@ -40,7 +44,9 @@ public:
             used = reinterpret_cast<volatile uint16_t*>(bytes + layout.used);
         }
 
-        volatile Used* completed() const { return reinterpret_cast<volatile Used*>(used + 2); }
+        volatile Used* completed() const {
+            return reinterpret_cast<volatile Used*>(used + 2);
+        }
     };
 
     struct Completion {
@@ -63,7 +69,7 @@ private:
         bool writable{};
         // Head stores tail index + 1. A tail cannot complete independently.
         uint16_t chain{};
-    } *leases_{};
+    }* leases_{};
 
     bool poison() {
         corrupt_ = true;
@@ -80,8 +86,9 @@ private:
     }
 
     bool contains(uint64_t address, unsigned bytes) const {
-        return bytes && ((address >= begin_ && address < end_ && bytes <= end_ - address) ||
-                         (address >= extra_begin_ && address < extra_end_ && bytes <= extra_end_ - address));
+        return bytes &&
+               ((address >= begin_ && address < end_ && bytes <= end_ - address) ||
+                (address >= extra_begin_ && address < extra_end_ && bytes <= extra_end_ - address));
     }
 
 public:
@@ -98,13 +105,16 @@ public:
     SplitQueue() = default;
     SplitQueue(const SplitQueue&) = delete;
     SplitQueue& operator=(const SplitQueue&) = delete;
-    ~SplitQueue() { free(leases_); }
+
+    ~SplitQueue() {
+        free(leases_);
+    }
 
     /** Fresh zeroed queue memory before DRIVER_OK. The origin parameter is
      * for rollover tests. The grant owner must retire DMA before backing reuse.
      */
-    bool initialize(void* memory, size_t extent, unsigned depth, uint64_t begin,
-                    uint64_t bytes, uint16_t origin = 0) {
+    bool initialize(void* memory, size_t extent, unsigned depth, uint64_t begin, uint64_t bytes,
+                    uint16_t origin = 0) {
         const auto layout = RingLayout::for_depth(depth);
         if (leases_ || !memory || !layout.bytes || extent < layout.bytes ||
             (uintptr_t(memory) & 15) || !bytes || begin > UINT64_MAX - bytes)

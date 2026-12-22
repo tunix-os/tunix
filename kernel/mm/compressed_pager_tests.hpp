@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 
 // Bootstrap VM transaction tests, included inside kernel::user with SELF_TESTS.
@@ -25,9 +28,8 @@ bool compressed_page_self_test() {
             return false;
         original = owned::reference(*leaf(*parent, base) & address_mask);
         const auto identity = owned::inspect(*original).identity;
-        if (memory_lock(*parent, TU_MLOCK, base + 1, 4096, 8192) ||
-            parent->locked_bytes != 8192 || parent->page_count != 2 ||
-            compress_owned_page(*original, *scratch) != -TU_EBUSY ||
+        if (memory_lock(*parent, TU_MLOCK, base + 1, 4096, 8192) || parent->locked_bytes != 8192 ||
+            parent->page_count != 2 || compress_owned_page(*original, *scratch) != -TU_EBUSY ||
             memory_lock(*parent, TU_MUNLOCK, base + 4096, 4096, 8192) ||
             !unmap(*parent, base + 4096, 4096) ||
             map_anonymous(*parent, base + 4096, 4096, read | write) != base + 4096)

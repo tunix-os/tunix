@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include "cache.hpp"
 #include "transaction.hpp"
@@ -57,6 +60,7 @@ template <unsigned Groups = 64, unsigned PerGroup = 32> class Pending {
     enum class State { waiting, timeout, cancelled, stopped, detached };
 
     struct Group;
+
     struct Member : Waiter {
         State state = State::waiting;
         Group* group{};
@@ -75,6 +79,7 @@ template <unsigned Groups = 64, unsigned PerGroup = 32> class Pending {
         Answer answer;
         uint32_t answer_ttl{}; // Original TTL at available_at, before delivery aging.
     };
+
     socket::SocketTable<Group, &Group::id> groups_;
     Member *first_{}, *last_{}, *cursor_{};
     Group *stop_first_{}, *stop_last_{};
@@ -177,10 +182,9 @@ private:
             answer->aliases > Answer::maximum_aliases)
             return false;
         if (answer->kind == AnswerKind::positive)
-            return answer->count &&
-                   ((answer->type == Type::a || answer->type == Type::aaaa)
-                       ? answer->count == answer->addresses.size()
-                       : answer->count == answer->targets.size());
+            return answer->count && ((answer->type == Type::a || answer->type == Type::aaaa)
+                                         ? answer->count == answer->addresses.size()
+                                         : answer->count == answer->targets.size());
         return (answer->kind == AnswerKind::nodata || answer->kind == AnswerKind::nxdomain) &&
                !answer->count;
     }
@@ -319,8 +323,8 @@ public:
         if (!client || !request)
             return false;
         for (auto* w = first_; w; w = w->next)
-            if (w->client == client && w->request == request &&
-                !w->group->terminal && w->state == State::waiting) {
+            if (w->client == client && w->request == request && !w->group->terminal &&
+                w->state == State::waiting) {
                 if (now >= w->deadline) {
                     mark(*w->group, *w, State::timeout);
                     ++statistics_.expired;

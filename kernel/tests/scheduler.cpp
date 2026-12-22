@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/cpu_bitmap.hpp>
 #include "../proc/internal.hpp"
 #include <kernel/preempt.hpp>
@@ -493,6 +496,7 @@ void bsp_control_test(unsigned cpus) {
         Completion entered, release;
         CpuMask requested;
     } probe{{}, {}, 1ull << (cpus > 1 ? 1u : 0u)};
+
     auto* task = create(
         [](void* pointer) {
             auto& probe = *static_cast<Probe*>(pointer);
@@ -507,12 +511,15 @@ void bsp_control_test(unsigned cpus) {
                 check(affinity(*current()) == 1);
                 check(requested_affinity(*current()) == probe.requested);
             }
-            for (unsigned n = 0; x86::current_cpu().id.value != unsigned(__builtin_ctzll(probe.requested)) &&
-                                 n < 1000; ++n)
+            for (unsigned n = 0;
+                 x86::current_cpu().id.value != unsigned(__builtin_ctzll(probe.requested)) &&
+                 n < 1000;
+                 ++n)
                 yield();
             check(affinity(*current()) == probe.requested &&
                   x86::current_cpu().id.value == unsigned(__builtin_ctzll(probe.requested)));
-        }, &probe);
+        },
+        &probe);
     check(task && probe.entered.wait(clock::now() + 2000000000) == WaitResult::ready);
     // A sibling's SET cannot move an in-flight control operation or be lost
     // when the scope restores the mask. This is the real scheduler handoff.

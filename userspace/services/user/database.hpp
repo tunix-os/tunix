@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include "password.hpp"
 #include <tunix/credential_limits.h>
@@ -12,17 +15,22 @@ namespace service::users {
 
 /// Fallible, move-only storage. Wipe old allocations because account rows
 /// can contain password verifiers even between reallocations and publication.
-template<class T> class Records {
+template <class T> class Records {
 public:
     Records() = default;
     Records(const Records&) = delete;
     Records& operator=(const Records&) = delete;
-    Records(Records&& other) noexcept { swap(other); }
+
+    Records(Records&& other) noexcept {
+        swap(other);
+    }
+
     Records& operator=(Records&& other) noexcept {
         Records old(static_cast<Records&&>(*this));
         swap(other);
         return *this;
     }
+
     ~Records() {
         for (auto& value : *this)
             value.~T();
@@ -64,13 +72,33 @@ public:
         explicit_bzero(last, sizeof(T));
     }
 
-    size_t size() const { return size_; }
-    T* begin() { return data_; }
-    T* end() { return size_ ? data_ + size_ : data_; }
-    const T* begin() const { return data_; }
-    const T* end() const { return size_ ? data_ + size_ : data_; }
-    T& operator[](size_t slot) { return data_[slot]; }
-    const T& operator[](size_t slot) const { return data_[slot]; }
+    size_t size() const {
+        return size_;
+    }
+
+    T* begin() {
+        return data_;
+    }
+
+    T* end() {
+        return size_ ? data_ + size_ : data_;
+    }
+
+    const T* begin() const {
+        return data_;
+    }
+
+    const T* end() const {
+        return size_ ? data_ + size_ : data_;
+    }
+
+    T& operator[](size_t slot) {
+        return data_[slot];
+    }
+
+    const T& operator[](size_t slot) const {
+        return data_[slot];
+    }
 
 private:
     T* data_ = nullptr;

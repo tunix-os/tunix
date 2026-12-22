@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/usb/xhci_capability.hpp>
 #include "../../handoff/internal.hpp"
 
@@ -37,10 +40,10 @@ bool inspect(device::ControllerReader io, Capability& output) {
     const auto op_bytes = 0x400u + c.ports * 16u;
     const auto rt_bytes = 0x20u + c.interrupters * 32u;
     const auto db_bytes = (c.slots + 1u) * 4u;
-    if (c.version < 0x100 || c.operation < 0x20 || (c.operation & 3) ||
-        !c.slots || !c.ports || !c.interrupters || !within(c.operation, op_bytes, io.bytes) ||
-        c.runtime < c.operation || !within(c.runtime, rt_bytes, io.bytes) ||
-        c.doorbells < c.operation || !within(c.doorbells, db_bytes, io.bytes) ||
+    if (c.version < 0x100 || c.operation < 0x20 || (c.operation & 3) || !c.slots || !c.ports ||
+        !c.interrupters || !within(c.operation, op_bytes, io.bytes) || c.runtime < c.operation ||
+        !within(c.runtime, rt_bytes, io.bytes) || c.doorbells < c.operation ||
+        !within(c.doorbells, db_bytes, io.bytes) ||
         overlap(c.operation, op_bytes, c.runtime, rt_bytes) ||
         overlap(c.operation, op_bytes, c.doorbells, db_bytes) ||
         overlap(c.runtime, rt_bytes, c.doorbells, db_bytes) ||

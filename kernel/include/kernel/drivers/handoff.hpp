@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <stdint.h>
 
@@ -53,7 +56,6 @@ struct ControllerStop {
 bool stop_ahci(ControllerControl, ControllerStop&);
 bool stop_nvme(ControllerControl, ControllerStop&);
 bool stop_xhci(ControllerControl, ControllerStop&);
-
 
 // Platform-owned HPET block, with firmware event ownership already retired.
 // Disables all timer interrupts without stopping the shared main counter.

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <sys/acl.h>
 #include <stdlib.h>
 #include <string.h>
@@ -10,7 +13,7 @@ struct AclNode {
 };
 
 struct __tunix_acl {
-    AclNode* first, *last, *cursor;
+    AclNode *first, *last, *cursor;
     unsigned count;
 };
 
@@ -146,8 +149,8 @@ void sort(__tunix_acl& acl) {
         acl.last = node;
 }
 
-long transfer(bool set, int fd, const char* name, acl_type_t type,
-              const tunix_acl_entry* entries, size_t count) {
+long transfer(bool set, int fd, const char* name, acl_type_t type, const tunix_acl_entry* entries,
+              size_t count) {
     return tunix_syscall6(set ? TU_ACL_SET : TU_ACL_GET, fd, reinterpret_cast<uintptr_t>(name),
                           type == ACL_TYPE_DEFAULT ? TU_ACL_DEFAULT : TU_ACL_ACCESS,
                           reinterpret_cast<uintptr_t>(entries), count * sizeof(*entries),
@@ -563,8 +566,8 @@ char* acl_to_text(acl_t acl, ssize_t* length) {
         char id[16]{};
         if (named(e.tag))
             snprintf(id, sizeof(id), "%u", e.id);
-        const int count = snprintf(text + used, capacity - used, "%s:%s:%c%c%c\n", tag,
-                                   id, e.permissions & 4 ? 'r' : '-', e.permissions & 2 ? 'w' : '-',
+        const int count = snprintf(text + used, capacity - used, "%s:%s:%c%c%c\n", tag, id,
+                                   e.permissions & 4 ? 'r' : '-', e.permissions & 2 ? 'w' : '-',
                                    e.permissions & 1 ? 'x' : '-');
         if (count < 0 || unsigned(count) >= capacity - used) {
             acl_free(text);

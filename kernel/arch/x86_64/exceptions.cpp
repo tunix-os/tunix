@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/console.hpp>
 #include <kernel/memory.hpp>
 #include <kernel/diagnostic.hpp>
@@ -245,6 +248,7 @@ extern "C" void x86_interrupt_dispatch(kernel::x86::InterruptFrame& frame) {
                 kernel::process::execution_mode(previous);
         }
     } irq_time(!emergency && frame.vector >= 32 && frame.vector < 256);
+
     if (frame.vector == 256 && frame.cs == user_code_selector) {
         kernel::user::syscall(frame);
         return;

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "user_internal.hpp"
 #include <tunix/robust_mutex.h>
 
@@ -7,7 +10,10 @@ uint64_t next_owner = 1;
 
 struct Key {
     FutexKey value;
-    ~Key() { release_futex_key(value); }
+
+    ~Key() {
+        release_futex_key(value);
+    }
 };
 
 bool read_node(Space& space, uintptr_t entry, Key& key, uint64_t& value) {
@@ -21,9 +27,9 @@ bool owns(const Task& task, uint64_t value) {
 
 void clear_pending(Task& task) {
     constexpr uintptr_t empty = 0;
-    task.robust_skip_pending = !copy_to(*task.process->space,
-                                        task.robust_head + offsetof(tunix_robust_head, pending),
-                                        &empty, sizeof(empty));
+    task.robust_skip_pending =
+        !copy_to(*task.process->space, task.robust_head + offsetof(tunix_robust_head, pending),
+                 &empty, sizeof(empty));
 }
 
 bool abandon(Task& task, Space& space, Key& key, uint64_t value) {
@@ -55,8 +61,8 @@ long robust_register(Task& task, uintptr_t head) {
     do {
         if (owner > TU_ROBUST_OWNER)
             return -TU_EOVERFLOW;
-    } while (!__atomic_compare_exchange_n(&next_owner, &owner, owner + 1, false,
-                                          __ATOMIC_RELAXED, __ATOMIC_RELAXED));
+    } while (!__atomic_compare_exchange_n(&next_owner, &owner, owner + 1, false, __ATOMIC_RELAXED,
+                                          __ATOMIC_RELAXED));
     task.robust_head = head;
     task.robust_owner = owner;
     return long(owner);
@@ -68,7 +74,8 @@ long robust_unlock(Task& task, uintptr_t entry) {
     auto& space = *task.process->space;
     uintptr_t pending;
     if (!copy_from(space, &pending, task.robust_head + offsetof(tunix_robust_head, pending),
-                   sizeof(pending)) || pending != entry)
+                   sizeof(pending)) ||
+        pending != entry)
         return -TU_EFAULT;
     Key key;
     uint64_t value;
@@ -114,8 +121,9 @@ void robust_retire(Task& task, Space& space) {
                 uint64_t value;
                 uintptr_t next;
                 if (!read_node(space, entry, key, value) || !owns(task, value) ||
-                    !copy_from(space, &next, (entry & ~TU_ROBUST_SHARED) +
-                                            offsetof(tunix_robust_node, next), sizeof(next)) ||
+                    !copy_from(space, &next,
+                               (entry & ~TU_ROBUST_SHARED) + offsetof(tunix_robust_node, next),
+                               sizeof(next)) ||
                     !abandon(task, space, key, value))
                     break;
                 entry = next;
@@ -128,8 +136,7 @@ void robust_retire(Task& task, Space& space) {
         if (head.pending && !task.robust_skip_pending) {
             Key key;
             uint64_t value;
-            if (read_node(space, head.pending, key, value) &&
-                !abandon(task, space, key, value) &&
+            if (read_node(space, head.pending, key, value) && !abandon(task, space, key, value) &&
                 (value & (TU_ROBUST_TAG | TU_ROBUST_WAITERS | TU_ROBUST_OWNER)) ==
                     (TU_ROBUST_TAG | TU_ROBUST_WAITERS))
                 futex_wake_key(key.value, 1);

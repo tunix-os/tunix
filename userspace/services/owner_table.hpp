@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <new>
 #include <stdint.h>
@@ -6,7 +9,9 @@
 namespace tunix::service {
 
 template <class Record, uint64_t Record::* Member> struct MemberIdentity {
-    uint64_t& operator()(Record& record) const { return record.*Member; }
+    uint64_t& operator()(Record& record) const {
+        return record.*Member;
+    }
 };
 
 /** Owner-local identity index. Rehashing relocates only bucket links; the
@@ -16,7 +21,9 @@ template <class Record, class Key> class OwnerTable {
     size_t bucket_count_{}, count_{};
     Record* first_{};
 
-    static uint64_t& identity(Record& record) { return Key{}(record); }
+    static uint64_t& identity(Record& record) {
+        return Key{}(record);
+    }
 
     static size_t bucket(uint64_t id, size_t count) {
         // Mix the full identity, including keys with tagged low bits.
@@ -48,19 +55,38 @@ public:
     OwnerTable() = default;
     OwnerTable(const OwnerTable&) = delete;
     OwnerTable& operator=(const OwnerTable&) = delete;
-    ~OwnerTable() { free(buckets_); }
 
-    Record* first() const { return first_; }
+    ~OwnerTable() {
+        free(buckets_);
+    }
+
+    Record* first() const {
+        return first_;
+    }
 
     struct Iterator {
         Record* record;
-        Record& operator*() const { return *record; }
-        void operator++() { record = record->next; }
-        bool operator!=(Iterator other) const { return record != other.record; }
+
+        Record& operator*() const {
+            return *record;
+        }
+
+        void operator++() {
+            record = record->next;
+        }
+
+        bool operator!=(Iterator other) const {
+            return record != other.record;
+        }
     };
 
-    Iterator begin() const { return {first_}; }
-    Iterator end() const { return {nullptr}; }
+    Iterator begin() const {
+        return {first_};
+    }
+
+    Iterator end() const {
+        return {nullptr};
+    }
 
     Record* find(uint64_t id) const {
         if (!id || !bucket_count_)

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/interrupts.hpp>
 #include <kernel/cpu.hpp>
 #include <kernel/irq_state.hpp>
@@ -29,8 +32,7 @@ void initialize_descriptors(CpuLocal& cpu, uintptr_t stack) {
     gdt[4] = 0x00affb000000ffffull;
     tss.rsp[0] = stack;
     for (unsigned i = 0; i < 3; ++i)
-        tss.ist[i] =
-            reinterpret_cast<uintptr_t>(emergency[i].storage + EmergencyStack::bytes);
+        tss.ist[i] = reinterpret_cast<uintptr_t>(emergency[i].storage + EmergencyStack::bytes);
     // Offset beyond the TSS limit means no I/O permission bitmap: ring 3 I/O
     // faults with IOPL=0. This is not a zero bitmap (which would grant access).
     tss.iomap_base = sizeof(Tss);

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 // Use the actual command implementation with deterministic multi-page providers.
 #include "../userspace/tools/hardware.cpp"
 #include <cassert>
@@ -119,5 +122,5 @@ int main(int argc, char** argv) {
                          !strcmp(name, "lscpu")   ? TU_HARDWARE_CPU
                          : !strcmp(name, "lsblk") ? TU_HARDWARE_BLOCK
                          : !strcmp(name, "lsusb") ? TU_HARDWARE_USB
-                                                   : TU_HARDWARE_PCI);
+                                                  : TU_HARDWARE_PCI);
 }

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/dmar_handoff.hpp>
 #include <kernel/pci_controller_survey.hpp>
 #include <kernel/iommu_survey.hpp>
@@ -138,9 +141,8 @@ void report_handoff_obligations(const acpi::IoFirmware& io) {
             }
             size_t obligations = 0;
             Scope observed;
-            const auto inspected =
-                inspect_intel_route(io, inventory, config, i, observed, reservations,
-                                    io.dmar.count, obligations);
+            const auto inspected = inspect_intel_route(io, inventory, config, i, observed,
+                                                       reservations, io.dmar.count, obligations);
             if (inspected == ScopeError::none) {
                 KLOG(info, "iommu-survey",
                      "observed unit=%x requester=%x reserved-ranges=%u (no authority)",
@@ -159,7 +161,8 @@ void report_handoff_obligations(const acpi::IoFirmware& io) {
                      uint64_t(inspected));
             }
             device::survey_controller_configuration(inventory, i, config, reservations,
-                inspected == ScopeError::none ? obligations : 0);
+                                                    inspected == ScopeError::none ? obligations
+                                                                                  : 0);
             memory::deallocate(reservations);
         } else {
             device::survey_controller_configuration(inventory, i, config, nullptr, 0);

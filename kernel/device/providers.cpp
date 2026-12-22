@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/device_provider.hpp>
 #include <kernel/edu_policy.hpp>
 #include <kernel/virtio_gpu_policy.hpp>
@@ -68,9 +71,22 @@ bool unsupported(volatile uint32_t*, uint64_t, const QueueGeometry&) {
     return false;
 }
 
-const Provider edu_provider{DriverClass::diagnostic, "/usr/libexec/drivers/edu-drv", &edu::policy, 1u << 20,     1,           edu_quiescent, edu_readback,
-                            edu_drain,    edu_sanitize, noop,        noop,          noop,
-                            edu_pending,  edu_ack,      unsupported, nullptr};
+const Provider edu_provider{DriverClass::diagnostic,
+                            "/usr/libexec/drivers/edu-drv",
+                            &edu::policy,
+                            1u << 20,
+                            1,
+                            edu_quiescent,
+                            edu_readback,
+                            edu_drain,
+                            edu_sanitize,
+                            noop,
+                            noop,
+                            noop,
+                            edu_pending,
+                            edu_ack,
+                            unsupported,
+                            nullptr};
 }
 
 const Provider* reviewed_provider(const pci::Function& function) {

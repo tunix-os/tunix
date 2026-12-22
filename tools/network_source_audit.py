@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Verify the pinned reference subset and inventory direct include dependencies.
 
 This is intentionally not a preprocessor or proof of dependency closure. Conditional

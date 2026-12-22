@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "tests/support/network_dns_fixture.hpp"
 #include "userspace/services/network/resolver/owner.hpp"
 

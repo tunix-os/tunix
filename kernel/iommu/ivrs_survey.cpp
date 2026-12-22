@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/iommu_platform.hpp>
 #if TUNIX_HARDWARE_SURVEY
 #include <kernel/debug.hpp>
@@ -20,11 +23,12 @@ void survey_amd_units() {
             continue;
         const auto* regs = static_cast<const volatile uint64_t*>(m.base);
         const auto control = regs[0x18 / 8], table = regs[0], features = regs[0x30 / 8];
-        KLOG(info, "survey", "AMD-Vi segment=%u RID=%x base=%x control=%x table=%x EFR=%x stable=%u",
+        KLOG(info, "survey",
+             "AMD-Vi segment=%u RID=%x base=%x control=%x table=%x EFR=%x stable=%u",
              uint64_t(unit.segment), uint64_t(unit.unit_id), unit.registers, control, table,
              features, uint64_t(regs[0x18 / 8] == control && regs[0] == table));
-        diagnostic::handoff_summary("AMD-Vi segment=%u RID=%x control=%x",
-                                    uint64_t(unit.segment), uint64_t(unit.unit_id), control);
+        diagnostic::handoff_summary("AMD-Vi segment=%u RID=%x control=%x", uint64_t(unit.segment),
+                                    uint64_t(unit.unit_id), control);
         if (!memory::unmap_device(m))
             debug::panic("survey", "AMD-Vi observation mapping retirement failed");
     }

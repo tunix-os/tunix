@@ -1,3 +1,6 @@
+" SPDX-License-Identifier: GPL-2.0-or-later
+" Copyright (c) 2026 Tunix contributors
+
 " Use upstream editing/filetype defaults, with the actual terminal capabilities.
 runtime defaults.vim
 if $TERM_PROGRAM ==# 'tvvt'

@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 // Native integration check. File creation and removal both happen before
 // dispatch, so a polling snapshot cannot reconstruct the sequence.
 #include <gio/gio.h>

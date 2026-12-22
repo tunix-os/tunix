@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 extern "C" void device_tests();
 extern "C" void process_accounting_tests();
 extern "C" void workload_runtime_tests();
@@ -993,15 +996,13 @@ void filesystem_context_tests() {
     worker.start(filesystem_context_thread, nullptr);
     worker.join();
     char cwd[64];
-    check(getcwd(cwd, sizeof(cwd)) == cwd && !strcmp(cwd, "/dev"),
-          "parent observes thread cwd");
+    check(getcwd(cwd, sizeof(cwd)) == cwd && !strcmp(cwd, "/dev"), "parent observes thread cwd");
     check(umask(0071) == 0071, "parent observes thread mask");
 
     const auto child = fork();
     check(child >= 0, "filesystem context fork");
     if (!child) {
-        check(getcwd(cwd, sizeof(cwd)) == cwd && !strcmp(cwd, "/dev"),
-              "fork inherits cwd");
+        check(getcwd(cwd, sizeof(cwd)) == cwd && !strcmp(cwd, "/dev"), "fork inherits cwd");
         check(umask(0037) == 0071 && !chdir("/"), "fork independent filesystem context");
         char name[] = "/bin/child", mode[] = "filesystem-context";
         char* arguments[] = {name, mode, nullptr};
@@ -1111,11 +1112,9 @@ void vfs_tests() {
     errno = 0;
     while (auto* entry = readdir(directory)) {
         for (unsigned i = 0; i < 4; ++i)
-            if (!strcmp(entry->d_name, dev_aliases[i]) &&
-                entry->d_type == (i ? DT_LNK : DT_DIR))
+            if (!strcmp(entry->d_name, dev_aliases[i]) && entry->d_type == (i ? DT_LNK : DT_DIR))
                 aliases |= 1u << i;
-        if (strncmp(entry->d_name, "tty", 3) ||
-            entry->d_name[3] < '0' || entry->d_name[3] > '9')
+        if (strncmp(entry->d_name, "tty", 3) || entry->d_name[3] < '0' || entry->d_name[3] > '9')
             continue;
         const auto* digit = entry->d_name + 3;
         unsigned index = 0;
@@ -1209,7 +1208,8 @@ void irq_tests() {
         const itimerval deadline{{0, 0}, {0, 20000}};
         check(!setitimer(ITIMER_REAL, &deadline, nullptr), "driver timeout arm");
         tunix_irq_event event;
-        check(irq_wait(binding, &event) == -1 && errno == EINTR, "alarm interrupts driver IRQ wait");
+        check(irq_wait(binding, &event) == -1 && errno == EINTR,
+              "alarm interrupts driver IRQ wait");
         alarm(0);
         // Deliberately exit with ownership: the kernel must mask and drain it.
         _exit(0);
@@ -1531,6 +1531,7 @@ class DriverSupervision {
 
 public:
     DriverSupervision(unsigned role, const char* name) : role_(role), name_(name) {}
+
     ~DriverSupervision() {
         for (unsigned i = 0; i < count_; ++i)
             drivers_[i].~Supervisor();
@@ -1557,12 +1558,12 @@ public:
                 const int error = errno;
                 driver->~Supervisor();
                 if (error == ECANCELED) {
-                    dprintf(1, "init: %s driver %d of %d disabled by device policy\n",
-                            name_, index + 1, available);
+                    dprintf(1, "init: %s driver %d of %d disabled by device policy\n", name_,
+                            index + 1, available);
                     continue;
                 }
-                dprintf(1, "init: %s driver %d of %d failed to start errno=%d\n",
-                       name_, index + 1, available, error);
+                dprintf(1, "init: %s driver %d of %d failed to start errno=%d\n", name_, index + 1,
+                        available, error);
                 continue;
             }
 #if TUNIX_SELF_TESTS || TUNIX_GPU_SESSION_TEST
@@ -1570,7 +1571,8 @@ public:
                 qualify_gpu_driver(*driver);
 #endif
             scopes_[count_] = driver->scope();
-            if (primary_ < 0 && (role_ != TU_ROLE_GPU || !tunix_display_bind_seat_features(driver->scope(), &primary_features_)))
+            if (primary_ < 0 && (role_ != TU_ROLE_GPU || !tunix_display_bind_seat_features(
+                                                             driver->scope(), &primary_features_)))
                 primary_ = count_;
             ++count_;
         }
@@ -1586,7 +1588,8 @@ public:
     }
 
     bool recover_primary_display() {
-        if (role_ != TU_ROLE_GPU || primary_ < 0) return false;
+        if (role_ != TU_ROLE_GPU || primary_ < 0)
+            return false;
         if (!primary_restarted_) {
             primary_restarted_ = true;
             if (!drivers_[primary_].start(5000)) {
@@ -1604,7 +1607,8 @@ public:
         const int previous = primary_;
         primary_ = -1;
         for (unsigned i = 0; i < count_; ++i) {
-            if (int(i) == previous || drivers_[i].pid() <= 0) continue;
+            if (int(i) == previous || drivers_[i].pid() <= 0)
+                continue;
             uint32_t features;
             if (tunix_display_bind_seat_features(scopes_[i], &features) ||
                 (!guarded_display() && tunix_rebind_display_terminal(scopes_[i])))
@@ -1619,12 +1623,14 @@ public:
 
 #if TUNIX_GPU_CONSOLE_TEST
     void qualify_display_peers() {
-        if (count_ < 2) return;
+        if (count_ < 2)
+            return;
         unsigned renderers = 0;
         uint64_t previous = 0;
         for (unsigned i = 0; i < count_; ++i) {
             uint64_t renderer;
-            check(verify_gpu_peer(scopes_[i], previous, renderer), "exact render scope and allocation ownership");
+            check(verify_gpu_peer(scopes_[i], previous, renderer),
+                  "exact render scope and allocation ownership");
             if (renderer) {
                 ++renderers;
                 previous = renderer;
@@ -1632,8 +1638,10 @@ public:
         }
         dprintf(1, "console-test: scoped display providers=%u renderers=%u\n", count_, renderers);
     }
+
     bool qualify_display_restart() {
-        if (primary_ < 0 || drivers_[primary_].stop() || !recover_primary_display()) return false;
+        if (primary_ < 0 || drivers_[primary_].stop() || !recover_primary_display())
+            return false;
         if (count_ > 1) {
             const int original = primary_;
             if (drivers_[primary_].stop() || !recover_primary_display() || primary_ == original)
@@ -1650,11 +1658,15 @@ public:
     }
 
     int start_display_policy() const {
-        if (primary_ < 0) { errno = ENODEV; return -1; }
+        if (primary_ < 0) {
+            errno = ENODEV;
+            return -1;
+        }
         if (!(primary_features_ & TU_DISPLAY_POLICY_SELECT))
             return tunix_start_display_policy(primary_scope());
         auto* live = static_cast<int32_t*>(calloc(count_, sizeof(int32_t)));
-        if (!live) return -1;
+        if (!live)
+            return -1;
         unsigned count = 0;
         live[count++] = primary_scope();
         for (unsigned i = 0; i < count_; ++i)
@@ -1666,11 +1678,17 @@ public:
     }
 
     tunix_network_launch_vector launch_input() const {
-        return {TUNIX_NETWORK_LAUNCH_VECTOR_VERSION, sizeof(tunix_network_launch_vector),
-                count_, 0, count_ ? uintptr_t(scopes_) : 0, 0};
+        return {TUNIX_NETWORK_LAUNCH_VECTOR_VERSION,
+                sizeof(tunix_network_launch_vector),
+                count_,
+                0,
+                count_ ? uintptr_t(scopes_) : 0,
+                0};
     }
 
-    bool primary_exited(int pid) const { return primary_ >= 0 && drivers_[primary_].pid() == pid; }
+    bool primary_exited(int pid) const {
+        return primary_ >= 0 && drivers_[primary_].pid() == pid;
+    }
 
     bool collected(int pid, int status) {
         for (unsigned i = 0; i < count_; ++i)
@@ -1687,6 +1705,7 @@ public:
     }
 };
 }
+
 extern "C" int main(int argc, char** argv, char**) {
 #if TUNIX_NIC_MULTI_TEST
     if (argc == 4 && !strcmp(argv[1], "--udp-context-exec"))
@@ -1740,7 +1759,7 @@ extern "C" int main(int argc, char** argv, char**) {
         check(write(fd, bytes, sizeof(bytes)) == sizeof(bytes), "untrusted seed write");
         pollfd descriptor{fd, POLLIN, 0};
         check(poll(&descriptor, 1, 0) == 0 &&
-              getrandom(bytes, sizeof(bytes), GRND_NONBLOCK) == -1 && errno == EAGAIN,
+                  getrandom(bytes, sizeof(bytes), GRND_NONBLOCK) == -1 && errno == EAGAIN,
               "untrusted write cannot seed");
         struct sigaction action{};
         action.sa_handler = +[](int) {};
@@ -1760,7 +1779,10 @@ extern "C" int main(int argc, char** argv, char**) {
         check(waitpid(child, &status, 0) == child && !status, "unseeded child retirement");
         close(fd);
         print("userspace: unseeded random refusal, poll, write and signal tests passed\n");
-        for (;;) { timespec delay{1, 0}; nanosleep(&delay, nullptr); }
+        for (;;) {
+            timespec delay{1, 0};
+            nanosleep(&delay, nullptr);
+        }
     }
 #endif
 
@@ -1867,7 +1889,8 @@ extern "C" int main(int argc, char** argv, char**) {
         const auto child = fork();
         check(child >= 0, "power authority fork");
         if (!child) {
-            for (unsigned operation = TU_POWER_TAKE_BUTTON; operation <= TU_POWER_FINISH; ++operation)
+            for (unsigned operation = TU_POWER_TAKE_BUTTON; operation <= TU_POWER_FINISH;
+                 ++operation)
                 if (tunix_power(operation) != -1 || errno != EPERM)
                     _exit(5);
             if (confined) {
@@ -1906,8 +1929,8 @@ extern "C" int main(int argc, char** argv, char**) {
         // Grow durably, then overwrite without fsync. Shutdown must drain any
         // remaining buffered data before committing the filesystem clean flag.
         check(persistent >= 0 && write(persistent, "stale persisted\n", 16) == 16 &&
-                  pwrite(persistent, "power persisted\n", 16, 0) == 16 &&
-                  !close(persistent), "power persistence setup");
+                  pwrite(persistent, "power persisted\n", 16, 0) == 16 && !close(persistent),
+              "power persistence setup");
         print("power-test: stopped process retains orphan; persistent data written\n");
     }
 #endif
@@ -1925,7 +1948,8 @@ extern "C" int main(int argc, char** argv, char**) {
     }
     const bool embedded_console = disk_root_active && !filesystems_ready;
     if (!filesystems_ready)
-        print("init: required fstab mounts failed; optional services skipped, using recovery console\n");
+        print(
+            "init: required fstab mounts failed; optional services skipped, using recovery console\n");
     const int gpu_scope = graphics.primary_scope();
 #if TUNIX_ROOT_DISK && TUNIX_WAYLAND_OUTPUT_TEST == 0
     pid_t display_policy = -1;
@@ -1935,8 +1959,8 @@ extern "C" int main(int argc, char** argv, char**) {
 #if TUNIX_WAYLAND_OUTPUT_TEST == 1
     qualify_wayland_output(gpu_scope);
 #endif
-    auto terminal_pid = gpu_scope >= 0 ? tunix_start_display_terminal(gpu_scope) :
-                                        tunix_service_start(TU_ROLE_TERMINAL);
+    auto terminal_pid = gpu_scope >= 0 ? tunix_start_display_terminal(gpu_scope)
+                                       : tunix_service_start(TU_ROLE_TERMINAL);
     if (terminal_pid < 0 && gpu_scope >= 0)
         terminal_pid = tunix_service_start(TU_ROLE_TERMINAL);
     check(terminal_pid > 0, "terminal service launch");
@@ -1953,7 +1977,8 @@ extern "C" int main(int argc, char** argv, char**) {
     workload_runtime_tests();
 #endif
 #if TUNIX_GPU_CONSOLE_TEST
-    check(tunix_rebind_display_terminal(gpu_scope) < 0 && errno == EBUSY, "GPU live session retained");
+    check(tunix_rebind_display_terminal(gpu_scope) < 0 && errno == EBUSY,
+          "GPU live session retained");
     graphics.qualify_display_peers();
     check(paint_restart_signature(), "GPU retained text");
     check(graphics.qualify_display_restart(), "GPU terminal restart and repaint");
@@ -1964,7 +1989,8 @@ extern "C" int main(int argc, char** argv, char**) {
     check(qualify_console_resize(), "GPU VT resize and PTY independence");
     print("console-test: VT resize, foreground SIGWINCH and independent PTY passed\n");
 #endif
-    check(tunix_input_service(TU_INPUT_BIND, nullptr) == -1 && errno == EPERM, "init cannot consume raw input");
+    check(tunix_input_service(TU_INPUT_BIND, nullptr) == -1 && errno == EPERM,
+          "init cannot consume raw input");
     auto input_pid = tunix_service_start(TU_ROLE_INPUT);
     check(input_pid > 0, "input service launch");
     const auto input_ready = [&] {
@@ -1985,8 +2011,8 @@ extern "C" int main(int argc, char** argv, char**) {
     if (gpu_scope >= 0) {
         const auto display = tunix_start_display_policy(gpu_scope);
         int status = 0;
-        if (display <= 0 || waitpid(display, &status, 0) != display ||
-            !WIFEXITED(status) || WEXITSTATUS(status)) {
+        if (display <= 0 || waitpid(display, &status, 0) != display || !WIFEXITED(status) ||
+            WEXITSTATUS(status)) {
             dprintf(2, "init: display policy qualification failed (pid=%d, status=%x, errno=%d)\n",
                     display, status, errno);
             // The policy owner may have stopped with the input route paused.
@@ -2009,7 +2035,8 @@ extern "C" int main(int argc, char** argv, char**) {
     old_input.size = sizeof(old_input);
     old_input.pid = input_pid;
     check(!tunix_workload_sample(&old_input) && old_input.kind == TU_WORKLOAD_SERVICE &&
-          old_input.service_role == TU_ROLE_INPUT, "input launch workload identity");
+              old_input.service_role == TU_ROLE_INPUT,
+          "input launch workload identity");
     check(kill(input_pid, SIGKILL) == 0, "input service retirement");
     int input_status;
     check(waitpid(input_pid, &input_status, 0) == input_pid && WIFSIGNALED(input_status),
@@ -2032,8 +2059,9 @@ extern "C" int main(int argc, char** argv, char**) {
     new_input.size = sizeof(new_input);
     new_input.pid = input_pid;
     check(!tunix_workload_sample(&new_input) && new_input.kind == TU_WORKLOAD_SERVICE &&
-          new_input.service_role == TU_ROLE_INPUT && new_input.identity != old_input.identity &&
-          new_input.parent == old_input.parent, "input replacement workload identity");
+              new_input.service_role == TU_ROLE_INPUT && new_input.identity != old_input.identity &&
+              new_input.parent == old_input.parent,
+          "input replacement workload identity");
     print("input-test: peer retirement and fresh service enrollment passed\n");
 #endif
 #if TUNIX_ROOT_DISK
@@ -2256,8 +2284,8 @@ extern "C" int main(int argc, char** argv, char**) {
                     _exit(127);
                 }
                 int status = 0;
-                if (tuner <= 0 || waitpid(tuner, &status, 0) != tuner ||
-                    !WIFEXITED(status) || WEXITSTATUS(status))
+                if (tuner <= 0 || waitpid(tuner, &status, 0) != tuner || !WIFEXITED(status) ||
+                    WEXITSTATUS(status))
                     print("init: network tuning failed; defaults/partial values retained\n");
             }
             if (!access("/etc/network/resolver.conf", R_OK)) {
@@ -2315,7 +2343,8 @@ extern "C" int main(int argc, char** argv, char**) {
     // Exclusive numbered files retain previous boots, including the last log
     // after a forced reset. At most sixteen 4-MiB collectors' files are kept;
     // Linux or an administrator archives/removes them explicitly.
-    if (filesystems_ready && disk_root_active && (mkdir("/var/log", 0700) == 0 || errno == EEXIST)) {
+    if (filesystems_ready && disk_root_active &&
+        (mkdir("/var/log", 0700) == 0 || errno == EEXIST)) {
         char log_path[64]{};
         bool available = false;
         for (unsigned slot = 0; slot < 16; ++slot) {
@@ -2354,12 +2383,11 @@ extern "C" int main(int argc, char** argv, char**) {
 #if TUNIX_ROOT_DISK && (TUNIX_BUSYBOX || TUNIX_BASH)
     if (filesystems_ready && disk_root_active)
         managed_login = logins.start(nic_running ? primary_nic : -1,
-                                    compatibility_running ? compatibility.scope() : -1);
+                                     compatibility_running ? compatibility.scope() : -1);
 #endif
     pid_t daemon_supervisor = -1;
 #if TUNIX_ROOT_DISK
-    daemon_supervisor =
-        filesystems_ready && disk_root_active ? start_daemon_supervisor() : -1;
+    daemon_supervisor = filesystems_ready && disk_root_active ? start_daemon_supervisor() : -1;
 #endif
     pid_t interactive_child = -1;
     if (!managed_login) {
@@ -2380,22 +2408,27 @@ extern "C" int main(int argc, char** argv, char**) {
             }
 #if TUNIX_BUSYBOX
             char name[] = "/bin/sh", interactive[] = "-i";
-            char path[] = "PATH=/usr/bin:/bin:/usr/sbin:/sbin:/recovery/bin", home[] = "HOME=/", term[] = "TERM=tunix";
+            char path[] = "PATH=/usr/bin:/bin:/usr/sbin:/sbin:/recovery/bin", home[] = "HOME=/",
+                 term[] = "TERM=tunix";
             char prompt[] = "PS1=tunix$ ", ethernet[] = "TUNIX_ETHERNET_FD=3";
             char compatibility_scope[] = "TUNIX_COMPAT_FD=4";
             char lang[] = "LANG=C.UTF-8";
             char* environment[10] = {path, home, term, prompt, lang};
             unsigned environment_count = 5;
-            if (nic_running) environment[environment_count++] = ethernet;
-            if (compatibility_running) environment[environment_count++] = compatibility_scope;
+            if (nic_running)
+                environment[environment_count++] = ethernet;
+            if (compatibility_running)
+                environment[environment_count++] = compatibility_scope;
 #if TUNIX_ROOT_DISK
             // The full disk environment uses zsh. /bin/sh remains BusyBox for
             // scripts, and the embedded recovery image has no ports dependency.
-            char zsh[] = "/usr/bin/zsh", zsh_home[] = "HOME=/root", zsh_shell[] = "SHELL=/usr/bin/zsh";
+            char zsh[] = "/usr/bin/zsh", zsh_home[] = "HOME=/root",
+                 zsh_shell[] = "SHELL=/usr/bin/zsh";
             char* zsh_arguments[] = {zsh, interactive, nullptr};
             environment[1] = zsh_home;
             environment[environment_count++] = zsh_shell;
-            if (filesystems_ready) execve(zsh, zsh_arguments, environment);
+            if (filesystems_ready)
+                execve(zsh, zsh_arguments, environment);
             if (errno != ENOENT)
                 print("init: disk zsh refused; using bootstrap shell\n");
             environment[1] = home;
@@ -2414,15 +2447,18 @@ extern "C" int main(int argc, char** argv, char**) {
 #elif TUNIX_BASH
             char name[] = "/bin/bash";
             char profile[] = "--noprofile", rc[] = "--norc", interactive[] = "-i";
-            char path[] = "PATH=/usr/bin:/bin:/usr/sbin:/sbin", home[] = "HOME=/", term[] = "TERM=dumb";
+            char path[] = "PATH=/usr/bin:/bin:/usr/sbin:/sbin", home[] = "HOME=/",
+                 term[] = "TERM=dumb";
             char prompt[] = "PS1=tunix$ ";
             char ethernet[] = "TUNIX_ETHERNET_FD=3";
             char compatibility_scope[] = "TUNIX_COMPAT_FD=4";
             char lang[] = "LANG=C.UTF-8";
             char* environment[10] = {path, home, term, prompt, lang};
             unsigned environment_count = 5;
-            if (nic_running) environment[environment_count++] = ethernet;
-            if (compatibility_running) environment[environment_count++] = compatibility_scope;
+            if (nic_running)
+                environment[environment_count++] = ethernet;
+            if (compatibility_running)
+                environment[environment_count++] = compatibility_scope;
             char* arguments[] = {name, profile, rc, interactive, nullptr};
             execve(embedded_console ? "/recovery/bin/bash" : name, arguments, environment);
 #else
@@ -2496,9 +2532,11 @@ extern "C" int main(int argc, char** argv, char**) {
             }
             if (network_running && child == network.pid) {
                 network_running = false;
-                close(network.scope); close(network.stop);
+                close(network.scope);
+                close(network.stop);
                 network.scope = network.stop = -1;
-                print("init: network service exited; existing contexts stay retired, no automatic restart\n");
+                print(
+                    "init: network service exited; existing contexts stay retired, no automatic restart\n");
             }
             const bool primary = graphics.primary_exited(child);
             if (graphics.collected(child, status)) {
@@ -2551,8 +2589,8 @@ extern "C" int main(int argc, char** argv, char**) {
                             print("init: display policy restarted with protected login\n");
                         }
                     } else if (current_scope >= 0 &&
-                        (!tunix_rebind_display_terminal(current_scope) || errno == EBUSY) &&
-                        !tunix_seat_control(TU_SEAT_TEXT, 0)) {
+                               (!tunix_rebind_display_terminal(current_scope) || errno == EBUSY) &&
+                               !tunix_seat_control(TU_SEAT_TEXT, 0)) {
                         recover_display = false;
                         if (!access("/usr/bin/startwayland", X_OK)) {
                             display_policy = graphics.start_display_policy();

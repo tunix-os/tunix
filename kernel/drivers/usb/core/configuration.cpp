@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/usb/configuration.hpp>
 #include <kernel/owned_array.hpp>
 #include <new>
@@ -8,8 +11,8 @@ Configuration::~Configuration() {
 }
 
 static bool parse(const uint8_t* bytes, size_t size, Configuration& parsed) {
-    if (!bytes || size < 9 || size > UINT16_MAX || bytes[0] < 9 || bytes[0] > size || bytes[1] != 2 ||
-        (unsigned(bytes[2]) | unsigned(bytes[3]) << 8) != size || !bytes[5] ||
+    if (!bytes || size < 9 || size > UINT16_MAX || bytes[0] < 9 || bytes[0] > size ||
+        bytes[1] != 2 || (unsigned(bytes[2]) | unsigned(bytes[3]) << 8) != size || !bytes[5] ||
         !(bytes[7] & 128))
         return false;
     // Size both arrays from the descriptor stream. bNumEndpoints is checked
@@ -38,8 +41,9 @@ static bool parse(const uint8_t* bytes, size_t size, Configuration& parsed) {
         return false;
     static_assert(alignof(AlternateDescription) >= alignof(EndpointDescription));
     const size_t alternate_bytes = capacity * sizeof(AlternateDescription);
-    auto* storage = memory::allocate(alternate_bytes + endpoint_capacity * sizeof(EndpointDescription),
-                                     alignof(AlternateDescription));
+    auto* storage =
+        memory::allocate(alternate_bytes + endpoint_capacity * sizeof(EndpointDescription),
+                         alignof(AlternateDescription));
     if (!storage)
         return false;
     parsed.alternates = new (storage) AlternateDescription[capacity]{};
@@ -47,6 +51,7 @@ static bool parse(const uint8_t* bytes, size_t size, Configuration& parsed) {
         EndpointDescription[endpoint_capacity]{};
     size_t next_endpoint = 0;
     parsed.value = bytes[5];
+
     // Interface and alternate numbers are independent byte-sized wire IDs.
     // Sparse interface numbers map to dense rows. Only the discovered number
     // of rows is allocated, and duplicate detection stays linear in the blob.
@@ -54,6 +59,7 @@ static bool parse(const uint8_t* bytes, size_t size, Configuration& parsed) {
         uint64_t words[4]{};
         AlternateDescription* initial = nullptr;
     };
+
     OwnedArray<AlternateSet> seen;
     if (!seen.allocate(parsed.interfaces))
         return false;
@@ -98,14 +104,12 @@ static bool parse(const uint8_t* bytes, size_t size, Configuration& parsed) {
             skipped_endpoint = current->endpoint_count == expected;
             if (skipped_endpoint)
                 continue;
-            if (d.length < 7 || !(b[2] & 15) ||
-                (b[2] & 0x70) || !(b[3] & 3))
+            if (d.length < 7 || !(b[2] & 15) || (b[2] & 0x70) || !(b[3] & 3))
                 return false;
             const unsigned bit = 1u << ((b[2] & 15) * 2 + (b[2] >> 7));
             const unsigned packet = b[4] | unsigned(b[5]) << 8;
-            if ((endpoint_bits & bit) ||
-                (!(packet & 0x7ff) && (b[3] & 3) != 1) || (packet & 0xe000) ||
-                ((packet >> 11) & 3) == 3)
+            if ((endpoint_bits & bit) || (!(packet & 0x7ff) && (b[3] & 3) != 1) ||
+                (packet & 0xe000) || ((packet >> 11) & 3) == 3)
                 return false;
             endpoint_bits |= bit;
             if (!current->endpoint_count)

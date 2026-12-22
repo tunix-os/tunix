@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/shared_policy.hpp>
 
 namespace kernel::sched {
@@ -53,8 +56,9 @@ bool SharedPolicy::Layout::prepare(unsigned cpus) {
 bool SharedPolicy::configure(Layout&& next) {
     auto* workspace = allocator_.workspace();
     if (owned_ || !next.count ||
-        (next.count > 1 && (!workspace || next.count > workspace->processors.size ||
-         workspace->masks.size / (1 + (next.count - 1) / 64) < workspace->members.size)))
+        (next.count > 1 &&
+         (!workspace || next.count > workspace->processors.size ||
+          workspace->masks.size / (1 + (next.count - 1) / 64) < workspace->members.size)))
         return false;
     layout_ = static_cast<Layout&&>(next);
     search_id_ = 0;
@@ -145,8 +149,8 @@ void SharedPolicy::refresh() {
         ++active_;
     }
     if (!singleton)
-        invariant(allocator_.solve(scratch->weights.data, scratch->masks.data,
-                                   active_, domain_mask(), words(), scratch->rates.data));
+        invariant(allocator_.solve(scratch->weights.data, scratch->masks.data, active_,
+                                   domain_mask(), words(), scratch->rates.data));
     unsigned i = 0;
     for (auto* t = first_; t; t = t->next_) {
         if (!active(*t))
@@ -161,7 +165,6 @@ void SharedPolicy::refresh() {
 #if __STDC_HOSTED__ || TUNIX_PERF_TESTS
     ++rebuilds_;
 #endif
-
 }
 
 bool SharedPolicy::before(const SharedTask& a, const SharedTask& b) {
@@ -260,8 +263,7 @@ void SharedPolicy::plan() {
     unsigned count = 0;
     for (auto* t = first_; t; t = t->next_) {
         if ((t->state_ != SharedState::ready && t->state_ != SharedState::running) ||
-            t->committed_ ||
-            (t->state_ == SharedState::running && slot(t->cpu_).fixed))
+            t->committed_ || (t->state_ == SharedState::running && slot(t->cpu_).fixed))
             continue;
         if (singleton) {
             if (!slot(0).fixed && (!best || before(*t, *best)))
@@ -308,8 +310,7 @@ void SharedPolicy::plan() {
 bool SharedPolicy::admit(SharedTask& t, uint64_t now, Mask allowed) {
     if (t.owner_ || !t.identity_ || !accepts(t, allowed))
         return false;
-    if (cpus() > 1 &&
-        (!allocator_.workspace() || owned_ >= allocator_.workspace()->members.size))
+    if (cpus() > 1 && (!allocator_.workspace() || owned_ >= allocator_.workspace()->members.size))
         return false;
     for (auto* member = first_; member; member = member->next_)
         if (member->identity_ == t.identity_)
@@ -399,8 +400,7 @@ bool SharedPolicy::request_length(SharedTask& t, uint64_t now, uint64_t request)
 }
 
 bool SharedPolicy::begin(unsigned cpu, uint64_t now, uint64_t protection, SharedTask*& out) {
-    if (cpu >= cpus() || slot(cpu).running || protection > 1000000000 ||
-        !advance(now))
+    if (cpu >= cpus() || slot(cpu).running || protection > 1000000000 || !advance(now))
         return false;
     plan();
     out = slot(cpu).selected;

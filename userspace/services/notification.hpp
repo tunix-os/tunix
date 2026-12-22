@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <stdint.h>
 #include <errno.h>
@@ -16,7 +19,7 @@ namespace tunix::service {
  */
 class Notification {
     int descriptors_[2]{-1, -1}; ///< Owned nonblocking CLOEXEC pipe endpoints.
-    uint32_t pending_ = 0; ///< Coalescing latch; queue contents remain authoritative.
+    uint32_t pending_ = 0;       ///< Coalescing latch; queue contents remain authoritative.
 
 public:
     Notification() = default;
@@ -35,9 +38,14 @@ public:
         return pipe2(descriptors_, O_NONBLOCK | O_CLOEXEC) ? errno : 0;
     }
 
-    int reader() const { return descriptors_[0]; }
+    int reader() const {
+        return descriptors_[0];
+    }
+
     // Borrowed endpoint, also used by the notification-saturation fixture.
-    int writer() const { return descriptors_[1]; }
+    int writer() const {
+        return descriptors_[1];
+    }
 
     // Call after publishing queue state and dropping its lock. A full pipe
     // already guarantees readiness. Errors must be handled as backend failure;

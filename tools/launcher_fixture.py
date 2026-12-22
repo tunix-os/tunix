@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Public Wayland clients and real keyboard/mouse events for the TVVT launcher."""
 import json
 import re

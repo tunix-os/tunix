@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "userspace/services/network/direct/owner.hpp"
 #include <algorithm>
 #include <assert.h>
@@ -81,8 +84,7 @@ static void multiplexed_memberships() {
     assert(poll() && calls == 3 && selected == 611 && responses[1].identity == 512);
     requests[0].identity = members;
     requests[0].sequence = 4;
-    assert(poll() && calls == 4 && selected == members + 99 &&
-           responses[0].identity == members);
+    assert(poll() && calls == 4 && selected == members + 99 && responses[0].identity == members);
 }
 
 static void bounded_round_robin() {
@@ -95,17 +97,25 @@ static void bounded_round_robin() {
         m.reply.outcome = socket::Outcome::completed;
     };
     for (unsigned i = 0; i < 3; ++i) {
-        controls[i].open = 1; controls[i].rights = TU_RIGHT_WRITE;
+        controls[i].open = 1;
+        controls[i].rights = TU_RIGHT_WRITE;
         socket::Message m;
         m.request.operation = socket::Operation::attach_direct;
-        m.request.incarnation = 44; m.request.endpoint = 100 + i; m.request.cookie = 200 + i;
+        m.request.incarnation = 44;
+        m.request.endpoint = 100 + i;
+        m.request.cookie = 200 + i;
         m.request.payload_bytes = sizeof(direct::Attachment);
-        direct::Attachment a{uintptr_t(&controls[i]), uintptr_t(&requests[i]),
-                             uintptr_t(&responses[i]), i + 1, 2, 0};
+        direct::Attachment a{uintptr_t(&controls[i]),
+                             uintptr_t(&requests[i]),
+                             uintptr_t(&responses[i]),
+                             i + 1,
+                             2,
+                             0};
         memcpy(m.data, &a, sizeof(a));
         assert(owner.control(m, run) && !m.reply.error);
         requests[i].identity = i + 1;
-        requests[i].operation = direct::Operation::send; requests[i].count = 1;
+        requests[i].operation = direct::Operation::send;
+        requests[i].count = 1;
         requests[i].sequence = 1;
     }
     for (unsigned turn = 0; turn < 30; ++turn) {
@@ -154,8 +164,9 @@ int main() {
                 m.reply.error = TU_EAGAIN;
                 return;
             }
-            const unsigned n = remaining < 0 ? m.request.payload_bytes :
-                std::min(unsigned(remaining), unsigned(m.request.payload_bytes));
+            const unsigned n =
+                remaining < 0 ? m.request.payload_bytes
+                              : std::min(unsigned(remaining), unsigned(m.request.payload_bytes));
             if (remaining > 0)
                 remaining -= n;
             const auto* bytes = window ? window : m.data;
@@ -228,7 +239,8 @@ int main() {
     // Only the copied control path can select provider memory. A partial
     // acceptance across broker envelopes must never replay the first prefix.
     std::vector<uint8_t> staging(4 * receive::page);
-    for (unsigned i = 0; i < staging.size(); ++i) staging[i] = uint8_t(i / 256 + i);
+    for (unsigned i = 0; i < staging.size(); ++i)
+        staging[i] = uint8_t(i / 256 + i);
     receive::Attachment window{7, uintptr_t(staging.data()), 0, 4, 0};
     socket::Message extension{};
     extension.request = attach.request;

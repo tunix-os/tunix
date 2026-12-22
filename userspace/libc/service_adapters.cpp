@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "service_dispatch.hpp"
 #include "thread_internal.hpp"
 #include <tunix.h>
@@ -18,6 +21,7 @@ static_assert(unsigned(tunix::dispatch::State::not_submitted) == TU_ADAPTER_NOT_
 constexpr uint64_t active = uint64_t(1) << 31, count_mask = active - 1;
 constexpr unsigned slots_per_bank = 64; // One scan/allocation bitmap per bank.
 struct Bank;
+
 struct Slot {
     // Generation and count share a single CAS admission word. Reuse cannot let
     // a delayed reader increment the count for a replacement callback table.
@@ -30,12 +34,14 @@ struct Slot {
     uint64_t bit = 0;
     tunix::internal::ObjectNode index;
 };
+
 struct Bank {
     Bank* next = nullptr;
     uint64_t free = UINT64_MAX; // Registry gate.
     uint64_t live = 0;          // Atomic hints for the hot path.
     Slot slots[slots_per_bank]{};
 };
+
 Bank* banks;
 Bank* last_bank;
 tunix::internal::ObjectIndex registrations;
@@ -190,8 +196,8 @@ extern "C" int tunix_service_adapter_unregister(uint64_t identity) {
 
 namespace tunix::dispatch {
 Result loadable(int fd, void* output, const void* input, size_t bytes, bool writing) {
-    if (!__atomic_load_n(&active_slots, __ATOMIC_ACQUIRE) || inside() ||
-        fd < 0 || !bytes || bytes > INT64_MAX)
+    if (!__atomic_load_n(&active_slots, __ATOMIC_ACQUIRE) || inside() || fd < 0 || !bytes ||
+        bytes > INT64_MAX)
         return {};
     // A callback may use libc itself. Keep the frame and its code pin live
     // until it reports whether the operation was submitted.

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "../userspace/services/user/home.hpp"
 #include <assert.h>
 #include <errno.h>
@@ -76,5 +79,6 @@ int main() {
     close(source);
     close(destination);
     fs::remove_all(root);
-    puts("user-home: wide and deep skeletons, streamed copy, descriptor pressure and recovery passed");
+    puts(
+        "user-home: wide and deep skeletons, streamed copy, descriptor pressure and recovery passed");
 }

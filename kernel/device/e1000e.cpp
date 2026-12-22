@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/device_provider.hpp>
 #include <kernel/nic_info.hpp>
 #include <kernel/nic_policy.hpp>
@@ -75,10 +78,10 @@ bool sanitize(volatile uint32_t* r, uint64_t, const QueueGeometry&) {
                 r[0x5b00 / 4] | (1u << 22); // GCR requirement from initialization sequence.
             r[0x30 / 4] = 0;
             r[0x28 / 4] = 0;
-            r[0x2c / 4] = 0;                   // No flow-control frames.
+            r[0x2c / 4] = 0; // No flow-control frames.
             // Receive multicast for IPv6 ND/DHCP/MLD. Membership and destination
             // policy remain in network-srv; this does not enable unicast promiscuity.
-            r[rctl] = (1u << 4) | (1u << 15) | (1u << 26); // MPE, BAM, strip FCS; RX disabled.
+            r[rctl] = (1u << 4) | (1u << 15) | (1u << 26);   // MPE, BAM, strip FCS; RX disabled.
             r[tctl] = (1u << 3) | (0xfu << 4) | (63u << 12); // Padding, disabled.
             r[0x410 / 4] = 8 | (2u << 10) | (10u << 20);
             return quiescent(r);
@@ -117,13 +120,23 @@ bool emulator_bars(void*, const pci::Function& f, pci::Bar* bars, size_t& count)
     return true;
 }
 
-const Provider provider{
-    .driver_class = DriverClass::ethernet, .driver_path = "/usr/libexec/drivers/e1000e-drv",
-    .policy = &nic::policy, .register_bytes = 128u * 1024, .kernel_pages = 32,
-    .quiescent = quiescent, .readback = readback, .drain = drain, .sanitize = sanitize,
-    .mask = mask, .arm = arm, .ack = ack, .pending = pending, .clear = ack,
-    .start_io = start_io, .nic_info = nic::single_queue<identity>, .emulator_bars = emulator_bars
-};
+const Provider provider{.driver_class = DriverClass::ethernet,
+                        .driver_path = "/usr/libexec/drivers/e1000e-drv",
+                        .policy = &nic::policy,
+                        .register_bytes = 128u * 1024,
+                        .kernel_pages = 32,
+                        .quiescent = quiescent,
+                        .readback = readback,
+                        .drain = drain,
+                        .sanitize = sanitize,
+                        .mask = mask,
+                        .arm = arm,
+                        .ack = ack,
+                        .pending = pending,
+                        .clear = ack,
+                        .start_io = start_io,
+                        .nic_info = nic::single_queue<identity>,
+                        .emulator_bars = emulator_bars};
 }
 
 const Provider& e1000e_provider() {

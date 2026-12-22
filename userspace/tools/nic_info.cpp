@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "../services/nic/protocol.hpp"
 #include <tunix.h>
 #include <tunix/service.h>
@@ -27,7 +30,9 @@ int main(int argc, char** argv) {
         register_value = unsigned(value);
     }
     if (argc > 1 && !statistics && !moderation && !latency && !counters && !pressure) {
-        fputs("usage: nic-info [--stats | --counters | --rx-pressure [on|off] | --rx-latency | --moderation [RAW16]]\n", stderr);
+        fputs(
+            "usage: nic-info [--stats | --counters | --rx-pressure [on|off] | --rx-latency | --moderation [RAW16]]\n",
+            stderr);
         return 2;
     }
     // This inherited directory conveys connection rights only. No global name,
@@ -54,9 +59,16 @@ int main(int argc, char** argv) {
     }
     ucred peer{};
     socklen_t size = sizeof(peer);
-    const unsigned payload = latency ? 72 : (counters || pressure) ? 24 : moderation ? 2 : statistics ? 48 : 8;
+    const unsigned payload = latency                  ? 72
+                             : (counters || pressure) ? 24
+                             : moderation             ? 2
+                             : statistics             ? 48
+                                                      : 8;
     uint8_t message[raw_nic::header_size + 72];
-    const auto operation = latency ? raw_nic::rx_latency : pressure ? raw_nic::rx_pressure : counters ? raw_nic::counters : moderation   ? raw_nic::moderation
+    const auto operation = latency      ? raw_nic::rx_latency
+                           : pressure   ? raw_nic::rx_pressure
+                           : counters   ? raw_nic::counters
+                           : moderation ? raw_nic::moderation
                            : statistics ? raw_nic::statistics
                                         : raw_nic::info;
     raw_nic::Header header{operation, endpoint.instance, 1, setting ? 2u : 0u, 0};
@@ -92,8 +104,8 @@ int main(int argc, char** argv) {
     if (latency) {
         const auto* data = message + raw_nic::header_size;
         for (unsigned i = 0; i < 7; ++i)
-            printf("RX-starved <%u us: %llu\n", 8u << (2*i),
-                   (unsigned long long)raw_nic::get(data + 8*i, 8));
+            printf("RX-starved <%u us: %llu\n", 8u << (2 * i),
+                   (unsigned long long)raw_nic::get(data + 8 * i, 8));
         printf("RX-starved >=32768 us: %llu max-ns=%llu\n",
                (unsigned long long)raw_nic::get(data + 56, 8),
                (unsigned long long)raw_nic::get(data + 64, 8));
@@ -101,17 +113,19 @@ int main(int argc, char** argv) {
     }
     if (pressure) {
         const auto* data = message + raw_nic::header_size;
-        printf("RX scans queued-without-credit=%llu full-without-credit=%llu full-with-credit=%llu\n",
-               (unsigned long long)raw_nic::get(data, 8), (unsigned long long)raw_nic::get(data + 8, 8),
-               (unsigned long long)raw_nic::get(data + 16, 8));
+        printf(
+            "RX scans queued-without-credit=%llu full-without-credit=%llu full-with-credit=%llu\n",
+            (unsigned long long)raw_nic::get(data, 8),
+            (unsigned long long)raw_nic::get(data + 8, 8),
+            (unsigned long long)raw_nic::get(data + 16, 8));
         return 0;
     }
     if (counters) {
         const auto* data = message + raw_nic::header_size;
         printf("MAC RX=%llu TX=%llu RX-errors=%u RX-missed=%u align-errors=%u\n",
-               (unsigned long long)raw_nic::get(data, 8), (unsigned long long)raw_nic::get(data + 8, 8),
-               unsigned(raw_nic::get(data + 16, 4)), unsigned(raw_nic::get(data + 20, 2)),
-               unsigned(raw_nic::get(data + 22, 2)));
+               (unsigned long long)raw_nic::get(data, 8),
+               (unsigned long long)raw_nic::get(data + 8, 8), unsigned(raw_nic::get(data + 16, 4)),
+               unsigned(raw_nic::get(data + 20, 2)), unsigned(raw_nic::get(data + 22, 2)));
         return 0;
     }
     if (moderation) {

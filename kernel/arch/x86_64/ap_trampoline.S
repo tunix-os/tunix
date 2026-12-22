@@ -1,3 +1,6 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* Copyright (c) 2026 Tunix contributors */
+
 /* Copied into a firmware-map-validated low page. The BSP patches the GDT
  * base and far-jump target; all real-mode data references are CS-relative. */
 .section .rodata.ap_trampoline,"a"

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <netdb.h>
 #include <tunix/resolver.h>
 #include <tunix/network_context.h>
@@ -113,8 +116,8 @@ extern "C" ssize_t read(int fd, void* out, size_t count) {
             for (unsigned i = 0; i < page.count; ++i) {
                 const auto index = page.offset + i;
                 const bool ipv6 = index < page.ipv6_total;
-                CHECK(inet_pton(ipv6 ? AF_INET6 : AF_INET,
-                                ipv6 ? "2001:db8::42" : "192.0.2.42", page.addresses[i]) == 1);
+                CHECK(inet_pton(ipv6 ? AF_INET6 : AF_INET, ipv6 ? "2001:db8::42" : "192.0.2.42",
+                                page.addresses[i]) == 1);
                 page.addresses[i][ipv6 ? 15 : 3] = uint8_t(42 + index);
             }
             if (bad_second_page && page.offset)
@@ -175,7 +178,8 @@ extern "C" int tunix_resolve_start(const tunix_resolve_query* q) {
                 r.version = TUNIX_RESOLVE_VERSION;
                 r.size = sizeof(r);
                 const bool ipv6 = q->type != TU_RESOLVE_A, ipv4 = q->type != TU_RESOLVE_AAAA;
-                r.ipv6_total = ipv6 && !aaaa_status && aaaa_kind == TU_RESOLVE_POSITIVE ? aaaa_count : 0;
+                r.ipv6_total =
+                    ipv6 && !aaaa_status && aaaa_kind == TU_RESOLVE_POSITIVE ? aaaa_count : 0;
                 r.total = r.ipv6_total + (ipv4 && !a_status ? a_count : 0);
                 r.kind = r.total ? unsigned(TU_RESOLVE_POSITIVE) : aaaa_kind;
                 if (!r.total)

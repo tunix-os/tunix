@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include "dhcp6_lease.hpp"
 
@@ -91,7 +94,8 @@ class Client {
         for (const auto& address : lease.addresses)
             if (keep(address) && !retained.append(address))
                 return false;
-        return lease.addresses.replace(static_cast<configuration::Buffer<AddressLease>&&>(retained));
+        return lease.addresses.replace(
+            static_cast<configuration::Buffer<AddressLease>&&>(retained));
     }
 
     bool merge(Lease& lease, uint64_t now) const {
@@ -112,7 +116,8 @@ class Client {
         for (const auto& address : active_.addresses)
             if (omitted(address) && !retained.append(address))
                 return false;
-        return lease.addresses.replace(static_cast<configuration::Buffer<AddressLease>&&>(retained));
+        return lease.addresses.replace(
+            static_cast<configuration::Buffer<AddressLease>&&>(retained));
     }
 
     template <class Link> void retry(Link& link, uint64_t now, bool submitted) {
@@ -151,16 +156,16 @@ class Client {
         out.rapid_commit = state_ == State::soliciting && rapid_;
         if (state_ == State::soliciting || state_ == State::informing)
             return true;
-        const auto& lease = state_ == State::requesting || state_ == State::declining
-                                ? candidate_ : active_;
+        const auto& lease =
+            state_ == State::requesting || state_ == State::declining ? candidate_ : active_;
         if (state_ != State::rebinding)
             out.server = lease.server;
         configuration::Buffer<Binding> bindings;
         if (!bindings.reserve(lease.addresses.size()))
             return false;
         for (const auto& address : lease.addresses) {
-            const bool select = state_ == State::declining ? declined(address.address)
-                                                           : now < address.valid_until;
+            const bool select =
+                state_ == State::declining ? declined(address.address) : now < address.valid_until;
             // Hints carry zero lifetimes; the server determines grants.
             if (select && !bindings.append({address.address}))
                 return false;
@@ -301,8 +306,7 @@ public:
     /** Failed DAD returns the conflicting addresses. A generic admission
      * failure leaves existing grants intact. Unloading never guesses completion. */
     bool complete(bool accepted, configuration::Buffer<Address>&& duplicates, uint64_t now) {
-        if (state_ != State::publishing || due_ != never ||
-            (accepted && duplicates.count))
+        if (state_ != State::publishing || due_ != never || (accepted && duplicates.count))
             return false;
         for (const auto& address : duplicates)
             if (!present(candidate_, address))

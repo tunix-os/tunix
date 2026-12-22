@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 /* Production page faults with a working set larger than the 256-MiB test VM. */
 #include <tunix/process_info.h>
 #include <tunix/sysctl.h>
@@ -37,6 +40,7 @@ static uint64_t control(const char* name, int write, uint64_t value, uint64_t* m
 static uint64_t ctl(const char* name, int write, uint64_t value) {
     return control(name, write, value, NULL);
 }
+
 static uint64_t nanoseconds(void) {
     struct timespec t;
     clock_gettime(CLOCK_MONOTONIC, &t);
@@ -79,8 +83,8 @@ int main(void) {
                            "vm.compress.scan_pages", "vm.cache_free_pages"};
     const long online = sysconf(_SC_NPROCESSORS_ONLN);
     uint64_t maximum;
-    CHECK(online >= 2 && online <= PAGES &&
-          control(names[1], 0, 0, &maximum) != UINT64_MAX && maximum == (uint64_t)online);
+    CHECK(online >= 2 && online <= PAGES && control(names[1], 0, 0, &maximum) != UINT64_MAX &&
+          maximum == (uint64_t)online);
     const unsigned count = (unsigned)online;
     uint64_t previous[5], settings[] = {1, count, 1, 4096, 8192};
     for (unsigned i = 0; i < 5; ++i) {

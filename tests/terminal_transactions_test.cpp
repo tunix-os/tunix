@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "../userspace/services/terminal/transactions.hpp"
 #include "../userspace/services/owner_table.hpp"
 #include <assert.h>
@@ -15,6 +18,7 @@ static void client_growth() {
         uint64_t identity{};
         Client *next{}, *previous{}, *hash_next{};
     };
+
     tunix::service::OwnerTable<Client, tunix::service::MemberIdentity<Client, &Client::identity>>
         clients;
     constexpr unsigned count = 3072;

@@ -1,3 +1,6 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* Copyright (c) 2026 Tunix contributors */
+
 .section .rodata
 .globl terminal_strike, terminal_strike_end
 .hidden terminal_strike, terminal_strike_end

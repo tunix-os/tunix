@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <kernel/ext2.hpp>
 #include <new>
@@ -172,10 +175,12 @@ public:
 private:
     Locks locks_;
     const unsigned groups_;
+
     struct Entry {
         unsigned group;
         bool held;
     };
+
     Entry initial_[8]{};
     Entry* wanted_ = initial_;
     unsigned used_ = 0, capacity_ = sizeof(initial_) / sizeof(initial_[0]);
@@ -203,9 +208,10 @@ private:
     }
 
     bool grow() {
-        const unsigned count = capacity_ + (groups_ - capacity_ < capacity_
-                                                ? groups_ - capacity_ : capacity_);
-        auto* storage = static_cast<Entry*>(detail::allocate(sizeof(Entry) * count, alignof(Entry)));
+        const unsigned count =
+            capacity_ + (groups_ - capacity_ < capacity_ ? groups_ - capacity_ : capacity_);
+        auto* storage =
+            static_cast<Entry*>(detail::allocate(sizeof(Entry) * count, alignof(Entry)));
         if (!storage)
             return false;
         __builtin_memcpy(storage, wanted_, used_ * sizeof(Entry));

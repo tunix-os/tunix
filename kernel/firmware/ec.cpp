@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/acpi_ec.hpp>
 #if TUNIX_ACPI_HARDWARE
 #include <kernel/acpi_runtime.hpp>
@@ -206,7 +209,8 @@ bool event_source(uacpi_namespace_node* node, uacpi_namespace_node*& block, uint
         uacpi_object_array package;
         valid = uacpi_object_get_package(value, &package) == UACPI_STATUS_OK &&
                 package.count == 2 &&
-                uacpi_object_resolve_as_aml_namepath(package.objects[0], node, &block) == UACPI_STATUS_OK &&
+                uacpi_object_resolve_as_aml_namepath(package.objects[0], node, &block) ==
+                    UACPI_STATUS_OK &&
                 block && uacpi_object_get_integer(package.objects[1], &number) == UACPI_STATUS_OK;
     }
     uacpi_object_unref(value);
@@ -232,7 +236,8 @@ uacpi_iteration_decision found(void* context, uacpi_namespace_node* node, uacpi_
     }
     auto* ec = &boot_controller;
     uacpi_namespace_node* early_node = nullptr;
-    if (ec->early && uacpi_namespace_node_find(nullptr, ec->path.data, &early_node) != UACPI_STATUS_OK) {
+    if (ec->early &&
+        uacpi_namespace_node_find(nullptr, ec->path.data, &early_node) != UACPI_STATUS_OK) {
         okay = false;
         return UACPI_ITERATION_DECISION_BREAK;
     }
@@ -261,8 +266,8 @@ uacpi_iteration_decision found(void* context, uacpi_namespace_node* node, uacpi_
         // ECs are identified by node and ports and may have a string _UID.
         uint64_t uid = 0;
         const auto status = uacpi_eval_simple_integer(node, "_UID", &uid);
-        okay = (status == UACPI_STATUS_OK || status == UACPI_STATUS_NOT_FOUND) &&
-               !ec->bound && ec->data_port == p.values[0] && ec->control_port == p.values[1] &&
+        okay = (status == UACPI_STATUS_OK || status == UACPI_STATUS_NOT_FOUND) && !ec->bound &&
+               ec->data_port == p.values[0] && ec->control_port == p.values[1] &&
                ec->gpe_block == block && ec->gpe == gpe && ec->uid == uid;
     }
     if (!okay)
@@ -281,8 +286,8 @@ uacpi_iteration_decision found(void* context, uacpi_namespace_node* node, uacpi_
            uacpi_enable_gpe(c.gpe_block, c.gpe) == UACPI_STATUS_OK;
     c.bound = okay;
     if (okay)
-        KLOG(info, "acpi-ec", "controller ready ports=%x/%x GPE=%u ECDT=%u",
-             uint64_t(c.data_port), uint64_t(c.control_port), uint64_t(c.gpe), uint64_t(c.early));
+        KLOG(info, "acpi-ec", "controller ready ports=%x/%x GPE=%u ECDT=%u", uint64_t(c.data_port),
+             uint64_t(c.control_port), uint64_t(c.gpe), uint64_t(c.early));
     return okay ? UACPI_ITERATION_DECISION_CONTINUE : UACPI_ITERATION_DECISION_BREAK;
 }
 }

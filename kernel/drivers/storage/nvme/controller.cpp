@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "internal.hpp"
 #include <kernel/pci_resource_plan.hpp>
 #include <kernel/dmar_handoff.hpp>
@@ -13,7 +16,9 @@ namespace {
 // determine the number of queues and DMA pages actually backed.
 device::DeviceLimits queue_limits() {
     const unsigned queues = smp::online_count();
-    const uint64_t bytes = (4 + uint64_t(queues) * queue_budget_pages(list_pages(max_transfer) + max_transfer / page_bytes)) * 4096;
+    const uint64_t bytes = (4 + uint64_t(queues) * queue_budget_pages(list_pages(max_transfer) +
+                                                                      max_transfer / page_bytes)) *
+                           4096;
     return {bytes - 4096, {4096, bytes}, queues + 2, queues + 1, 3};
 }
 
@@ -25,8 +30,8 @@ Controller* register_controller(size_t index, uint64_t bar, size_t bytes) {
         if (controllers[i]->index == index || controllers[i]->physical == bar)
             return nullptr;
     if (!controllers)
-        controllers = static_cast<Controller**>(memory::allocate_zeroed(
-            inventory.count, sizeof(Controller*), alignof(Controller*)));
+        controllers = static_cast<Controller**>(
+            memory::allocate_zeroed(inventory.count, sizeof(Controller*), alignof(Controller*)));
     if (!controllers)
         return nullptr;
     auto* backing = memory::allocate(sizeof(Controller), alignof(Controller));
@@ -117,19 +122,22 @@ using namespace detail;
 bool claim(size_t index, uint64_t bar, size_t bytes) {
     const auto& inventory = pci::platform_inventory();
     if (index >= inventory.count || !bar || !bytes || ((bar | bytes) & 4095) ||
-        bar > UINT64_MAX - bytes || !pci::platform_resources().owns_memory(index + 2, {bar, bar + bytes}))
+        bar > UINT64_MAX - bytes ||
+        !pci::platform_resources().owns_memory(index + 2, {bar, bar + bytes}))
         return false;
     const auto& f = inventory.functions[index];
-    if ((f.class_revision >> 8) != 0x010802 || (f.header & 0x7f) ||
-        f.ambiguous_capabilities || !f.capabilities[pci::msix])
+    if ((f.class_revision >> 8) != 0x010802 || (f.header & 0x7f) || f.ambiguous_capabilities ||
+        !f.capabilities[pci::msix])
         return false;
     auto* c = register_controller(index, bar, bytes);
     if (!c)
         return false;
     c->region = {0, bytes, 0, true};
     const uint8_t revision = f.class_revision;
-    c->policy = {0x4e564d450001, f.vendor, f.device_id, 0x010802, revision, revision,
-                 &c->region, 1, "kernel NVMe queues and measured register aperture", queue_limits()};
+    c->policy = {0x4e564d450001, f.vendor, f.device_id,
+                 0x010802,       revision, revision,
+                 &c->region,     1,        "kernel NVMe queues and measured register aperture",
+                 queue_limits()};
     return device::valid_policy(c->policy);
 }
 
@@ -150,8 +158,8 @@ bool enroll(iommu::Engine* engines, size_t count, const iommu::TakeoverPlan& pla
         auto& c = *controllers[i];
         const auto& inv = pci::platform_inventory();
         const auto& f = inv.functions[c.index];
-        const auto route = iommu::resolve_unreserved(acpi::platform().io, inv, config, c.index,
-                                                      c.source);
+        const auto route =
+            iommu::resolve_unreserved(acpi::platform().io, inv, config, c.index, c.source);
         if (!pci::verify_catalog_path(pci::platform_catalog(), inv, config,
                                       pci::platform_catalog().epoch, c.index + 1) ||
             route != iommu::ScopeError::none)
@@ -165,7 +173,9 @@ bool enroll(iommu::Engine* engines, size_t count, const iommu::TakeoverPlan& pla
                 c.engine = &engines[u];
             }
         }
-        if (!c.engine || !c.engine->attach(c.domain, c.source, (c.policy.limits.iova.end + (1u << 21) - 1) >> 21) ||
+        if (!c.engine ||
+            !c.engine->attach(c.domain, c.source,
+                              (c.policy.limits.iova.end + (1u << 21) - 1) >> 21) ||
             !c.engine->block(c.domain))
             return false;
         const auto& fw = acpi::platform().io;
@@ -315,7 +325,11 @@ bool inject_dma_fault(bool command) {
             bool okay;
             {
                 detail::Lock lock(c.engine->submission_mutex());
-                const auto at = command ? q.iova : q.iova + (q.layout.staging_page + list_pages(c.identity.transfer_bytes) + cid * c.slot_pages) * uint64_t(page_bytes);
+                const auto at = command ? q.iova
+                                        : q.iova + (q.layout.staging_page +
+                                                    list_pages(c.identity.transfer_bytes) +
+                                                    cid * c.slot_pages) *
+                                                       uint64_t(page_bytes);
                 okay = c.engine->unmap(c.domain, at, &token);
             }
             if (!okay || !c.engine->wait(token))

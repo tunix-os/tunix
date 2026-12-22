@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 // A public client. The host drives actual USB keys for consent and lock.
 // Leave the source handle alive only until create_session, then discard it.
 #include <dirent.h>
@@ -6,22 +9,22 @@
 #include "ext-image-copy-capture-v1.h"
 
 struct Recorder {
-    struct wl_display *display;
-    struct wl_shm *shm;
+    struct wl_display* display;
+    struct wl_shm* shm;
     struct wl_output *output, *second;
     uint32_t second_name;
-    struct ext_output_image_capture_source_manager_v1 *source;
-    struct ext_image_copy_capture_manager_v1 *manager;
-    struct ext_image_copy_capture_session_v1 *session;
+    struct ext_output_image_capture_source_manager_v1* source;
+    struct ext_image_copy_capture_manager_v1* manager;
+    struct ext_image_copy_capture_session_v1* session;
     unsigned width, height;
     bool xrgb, constraints, stopped, ready, transformed, damaged, timed;
     unsigned failure;
 };
 
-static void bind_recorder(void *arg, struct wl_registry *registry, uint32_t id, const char *name,
+static void bind_recorder(void* arg, struct wl_registry* registry, uint32_t id, const char* name,
                           uint32_t version) {
     (void)version;
-    struct Recorder *r = arg;
+    struct Recorder* r = arg;
     if (!strcmp(name, "wl_output")) {
         if (!r->output)
             r->output = wl_registry_bind(registry, id, &wl_output_interface, 1);
@@ -41,79 +44,79 @@ static void bind_recorder(void *arg, struct wl_registry *registry, uint32_t id, 
         CHECK(strcmp(name, "tvvt_shell_v1"));
 }
 
-static void removed_recorder(void *arg, struct wl_registry *registry, uint32_t name) {
+static void removed_recorder(void* arg, struct wl_registry* registry, uint32_t name) {
     (void)registry;
-    struct Recorder *r = arg;
+    struct Recorder* r = arg;
     if (r->second && name == r->second_name) {
         wl_output_destroy(r->second);
         r->second = NULL;
     }
 }
 
-static void capture_size(void *arg, struct ext_image_copy_capture_session_v1 *s, uint32_t width,
+static void capture_size(void* arg, struct ext_image_copy_capture_session_v1* s, uint32_t width,
                          uint32_t height) {
     (void)s;
-    struct Recorder *r = arg;
+    struct Recorder* r = arg;
     r->width = width;
     r->height = height;
 }
 
-static void capture_format(void *arg, struct ext_image_copy_capture_session_v1 *s,
+static void capture_format(void* arg, struct ext_image_copy_capture_session_v1* s,
                            uint32_t format) {
     (void)s;
-    struct Recorder *r = arg;
+    struct Recorder* r = arg;
     r->xrgb |= format == WL_SHM_FORMAT_XRGB8888;
 }
 
-static void capture_done(void *arg, struct ext_image_copy_capture_session_v1 *s) {
+static void capture_done(void* arg, struct ext_image_copy_capture_session_v1* s) {
     (void)s;
-    struct Recorder *r = arg;
+    struct Recorder* r = arg;
     r->constraints = true;
 }
 
-static void capture_stopped(void *arg, struct ext_image_copy_capture_session_v1 *s) {
+static void capture_stopped(void* arg, struct ext_image_copy_capture_session_v1* s) {
     (void)s;
-    struct Recorder *r = arg;
+    struct Recorder* r = arg;
     r->stopped = true;
 }
 
-static void frame_transform(void *arg, struct ext_image_copy_capture_frame_v1 *f,
+static void frame_transform(void* arg, struct ext_image_copy_capture_frame_v1* f,
                             uint32_t transform) {
     (void)f;
-    struct Recorder *r = arg;
+    struct Recorder* r = arg;
     r->transformed = transform == WL_OUTPUT_TRANSFORM_NORMAL;
 }
 
-static void frame_damage(void *arg, struct ext_image_copy_capture_frame_v1 *f, int32_t x, int32_t y,
+static void frame_damage(void* arg, struct ext_image_copy_capture_frame_v1* f, int32_t x, int32_t y,
                          int32_t width, int32_t height) {
     (void)f;
-    struct Recorder *r = arg;
+    struct Recorder* r = arg;
     CHECK(x >= 0 && y >= 0 && width > 0 && height > 0 && x + width <= (int)r->width &&
           y + height <= (int)r->height);
     r->damaged = true;
 }
 
-static void frame_time(void *arg, struct ext_image_copy_capture_frame_v1 *f, uint32_t hi,
+static void frame_time(void* arg, struct ext_image_copy_capture_frame_v1* f, uint32_t hi,
                        uint32_t lo, uint32_t ns) {
     (void)f;
-    struct Recorder *r = arg;
+    struct Recorder* r = arg;
     r->timed = (hi || lo || ns) && ns < 1000000000;
 }
 
-static void frame_ready(void *arg, struct ext_image_copy_capture_frame_v1 *f) {
+static void frame_ready(void* arg, struct ext_image_copy_capture_frame_v1* f) {
     (void)f;
-    struct Recorder *r = arg;
+    struct Recorder* r = arg;
     CHECK(r->transformed && r->damaged && r->timed);
     r->ready = true;
 }
 
-static void frame_failed(void *arg, struct ext_image_copy_capture_frame_v1 *f, uint32_t reason) {
+static void frame_failed(void* arg, struct ext_image_copy_capture_frame_v1* f, uint32_t reason) {
     (void)f;
-    struct Recorder *r = arg;
+    struct Recorder* r = arg;
     r->failure = reason + 1;
 }
 
-static void record(struct Recorder *r, const char *mode, unsigned frames, bool cursors,
+static void record(struct Recorder* r, const char* mode, unsigned frames, bool cursors,
                    bool second) {
     static const struct ext_image_copy_capture_session_v1_listener session_ops = {
         .buffer_size = capture_size,
@@ -128,7 +131,7 @@ static void record(struct Recorder *r, const char *mode, unsigned frames, bool c
         .ready = frame_ready,
         .failed = frame_failed,
     };
-    struct ext_image_capture_source_v1 *src =
+    struct ext_image_capture_source_v1* src =
         ext_output_image_capture_source_manager_v1_create_source(r->source,
                                                                  second ? r->second : r->output);
     r->stopped = r->constraints = r->xrgb = false;
@@ -142,10 +145,10 @@ static void record(struct Recorder *r, const char *mode, unsigned frames, bool c
     size_t bytes = sizeof(uint32_t) * (pitch * r->height + 1);
     int fd = tunix_shm_create((bytes + 4095) & ~(size_t)4095, O_CLOEXEC);
     CHECK(fd >= 0);
-    uint32_t *base = mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    uint32_t* base = mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
     CHECK(base != MAP_FAILED);
-    struct wl_shm_pool *pool = wl_shm_create_pool(r->shm, fd, bytes);
-    struct wl_buffer *buffer =
+    struct wl_shm_pool* pool = wl_shm_create_pool(r->shm, fd, bytes);
+    struct wl_buffer* buffer =
         wl_shm_pool_create_buffer(pool, 4, r->width, r->height, pitch * 4, WL_SHM_FORMAT_XRGB8888);
     wl_shm_pool_destroy(pool);
     close(fd);
@@ -154,7 +157,7 @@ static void record(struct Recorder *r, const char *mode, unsigned frames, bool c
         r->ready = r->transformed = r->damaged = r->timed = false;
         r->failure = 0;
         memset(base, 0xa5, bytes);
-        struct ext_image_copy_capture_frame_v1 *frame =
+        struct ext_image_copy_capture_frame_v1* frame =
             ext_image_copy_capture_session_v1_create_frame(r->session);
         ext_image_copy_capture_frame_v1_add_listener(frame, &frame_ops, r);
         ext_image_copy_capture_frame_v1_attach_buffer(frame, buffer);
@@ -168,7 +171,7 @@ static void record(struct Recorder *r, const char *mode, unsigned frames, bool c
         CHECK(*base == 0xa5a5a5a5);
         unsigned bright = 0;
         for (size_t y = 0; y < r->height; ++y) {
-            uint32_t *row = base + 1 + y * pitch;
+            uint32_t* row = base + 1 + y * pitch;
             for (size_t x = frames ? r->width : 0; x < pitch; ++x)
                 CHECK(row[x] == 0xa5a5a5a5);
             if (frames)
@@ -205,7 +208,7 @@ static int capture_test(bool unplug) {
                                       .uid = getuid()};
     CHECK(tunix_capture_grant(wl_display_get_fd(r.display), &id) == -1 && errno == EPERM);
     CHECK(tunix_capture_deliver(wl_display_get_fd(r.display), &id) == -1 && errno == EPERM);
-    struct wl_registry *registry = wl_display_get_registry(r.display);
+    struct wl_registry* registry = wl_display_get_registry(r.display);
     wl_registry_add_listener(registry, &globals, &r);
     CHECK(wl_display_roundtrip(r.display) >= 0 && r.shm && r.output && r.second && r.manager &&
           r.source);

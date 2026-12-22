@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 /* Native namespace defaults; these constants do not create filesystem nodes. */
 #define _PATH_DEFPATH "/bin"

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 // Unprivileged fsck front end. The signed boot checker and its exclusive
 // pre-mount descriptor are deliberately unavailable through this command.
 #include "fstab_file.hpp"

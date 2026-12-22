@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include "service_dispatch.hpp"
 #include <tunix/service_io.h>
@@ -7,19 +10,24 @@
 namespace tunix::dispatch {
 enum class Counter { requests, completed, waits, copy_faults, read_deliveries, read_cancellations };
 
-// Shared mechanics for reviewed sequenced stream protocols, not a universal RPC
-// format. Wire owns operation numbers/page types and optional instrumentation.
-// Libc never accepts executable callbacks or pointers from the peer's response.
+/// Shared mechanics for reviewed sequenced stream protocols, not a universal RPC
+/// format. Wire owns operation numbers/page types and optional instrumentation.
+/// Libc never accepts executable callbacks or pointers from the peer's response.
 template <class Wire> struct StreamAdapter {
     static bool opened(const tunix_service_control_page* control) {
         return __atomic_load_n(&control->open, __ATOMIC_ACQUIRE) != 0;
     }
 
+    /// Wait for this response sequence while the binding remains open.
+    /// A wakeup alone cannot establish completion. Recheck both conditions
+    /// after a kernel wait, just as on the shared-memory fast path.
     static bool await(tunix_service_control_page* control, const typename Wire::Response* response,
                       uint32_t sequence) {
         constexpr unsigned attempts = [] {
-            if constexpr (requires { Wire::spin_count; }) return Wire::spin_count;
-            else return 128u;
+            if constexpr (requires { Wire::spin_count; })
+                return Wire::spin_count;
+            else
+                return 128u;
         }();
         for (unsigned spin = 0; spin < attempts && opened(control) &&
                                 __atomic_load_n(&response->sequence, __ATOMIC_ACQUIRE) != sequence;
@@ -63,10 +71,11 @@ template <class Wire> struct StreamAdapter {
 
     static void activate(void* address) {
         auto* control = static_cast<tunix_service_control_page*>(address);
-        if constexpr (requires (typename Wire::Request& page) { page.wake_capable; }) {
+        if constexpr (requires(typename Wire::Request& page) { page.wake_capable; }) {
             if (opened(control)) {
                 auto* request = reinterpret_cast<typename Wire::Request*>(control->request_address);
-                if (request) __atomic_store_n(&request->wake_capable, 1u, __ATOMIC_RELEASE);
+                if (request)
+                    __atomic_store_n(&request->wake_capable, 1u, __ATOMIC_RELEASE);
             }
         }
     }

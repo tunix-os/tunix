@@ -1,9 +1,17 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 
 #include <stdint.h>
 
-namespace kernel::vfs { struct File; }
-namespace kernel::user { struct Process; }
+namespace kernel::vfs {
+struct File;
+}
+
+namespace kernel::user {
+struct Process;
+}
 
 namespace kernel::usb::seat {
 /** Tie the policy conversation to both images, including while text is active. */

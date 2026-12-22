@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <kernel/device_admission.hpp>
 #include <tunix/hardware/rtl8169.hpp>
@@ -28,7 +31,9 @@ inline constexpr DevicePolicy rtl8169_policy{
      {tunix::rtl8169::iova, tunix::rtl8169::iova + tunix::rtl8169::arena_bytes},
      1,
      1,
-     device_read | device_write}, "rtl8169", "nic"};
+     device_read | device_write},
+    "rtl8169",
+    "nic"};
 // Declaration does not enable discovery or grant admission. A trusted physical
 // provider must first qualify XID, acquisition, complete group and IRQ routing.
 }

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "pty_buffer.hpp"
 #include <pty.h>
 #include <unistd.h>
@@ -48,7 +51,6 @@ struct Terminal {
         return true;
     }
 };
-
 
 }
 

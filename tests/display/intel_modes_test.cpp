@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "../../kernel/drivers/display/intel_clock.hpp"
 #include "../../kernel/drivers/display/intel_ddc.hpp"
 #include "../../kernel/drivers/display/intel_gmbus.hpp"
@@ -148,9 +150,9 @@ int main(int argc, char** argv) {
     cta[1] = 3;
     cta[2] = 9;
     cta[4] = (2u << 5) | 4;
-    cta[5] = 4; // 720p60
-    cta[6] = 60; // same geometry at 24 Hz
-    cta[7] = 90; // 2560x1080@60
+    cta[5] = 4;   // 720p60
+    cta[6] = 60;  // same geometry at 24 Hz
+    cta[7] = 90;  // 2560x1080@60
     cta[8] = 194; // 8K mode in extended VIC table
     sum_block(cta);
     modes.clear();
@@ -193,10 +195,12 @@ int main(int argc, char** argv) {
     sum_block(cta);
     modes.clear();
     assert(timings(cta, 1, visit) && modes.size() == 1);
-    assert(modes[0] == (Timing{241500, 3440, 3488, 3520, 3600, 1440, 1443, 1453, 1481, positive_hsync}));
+    assert(modes[0] ==
+           (Timing{241500, 3440, 3488, 3520, 3600, 1440, 1443, 1453, 1481, positive_hsync}));
 
     for (const auto crystal : {19200u, 24000u, 38400u}) {
-        for (const auto frequency : {25175u, 74250u, 108000u, 148500u, 162000u, 241500u, 297000u, 594000u}) {
+        for (const auto frequency :
+             {25175u, 74250u, 108000u, 148500u, 162000u, 241500u, 297000u, 594000u}) {
             ComboDpll plan;
             assert(plan_combo_dpll(frequency, crystal, plan));
             assert(tmds_clock_khz(plan, crystal) == frequency);
@@ -209,8 +213,21 @@ int main(int argc, char** argv) {
 
     const DisplayLatency latency{{4, 8, 12, 18, 27, 38}, 35};
     PlaneWatermarks wm;
-    tunix_intel_mode mode{1, sizeof(mode), TU_INTEL_MODE_CHECK, TU_INTEL_MODE_PHSYNC, 0,
-        71000, 0, 1280, 1328, 1360, 1440, 800, 803, 809, 823};
+    tunix_intel_mode mode{1,
+                          sizeof(mode),
+                          TU_INTEL_MODE_CHECK,
+                          TU_INTEL_MODE_PHSYNC,
+                          0,
+                          71000,
+                          0,
+                          1280,
+                          1328,
+                          1360,
+                          1440,
+                          800,
+                          803,
+                          809,
+                          823};
     assert(plan_watermarks(mode, latency, 2048, true, wm));
     // Linear 1280 pixels consume 11 DDB blocks per scanline with the
     // hardware's extra block. A 39-us SAGV wake crosses two scanlines.
@@ -224,7 +241,10 @@ int main(int argc, char** argv) {
     std::ifstream definitions(argv[2], std::ios::binary);
     std::vector<uint8_t> children(std::istreambuf_iterator<char>(definitions), {});
     std::vector<uint8_t> vbt(73 + children.size());
-    const auto put16 = [&](size_t i, unsigned n) { vbt[i] = n; vbt[i + 1] = n >> 8; };
+    const auto put16 = [&](size_t i, unsigned n) {
+        vbt[i] = n;
+        vbt[i + 1] = n >> 8;
+    };
     __builtin_memcpy(vbt.data(), "$VBT", 4);
     put16(22, 48);
     put16(24, vbt.size());

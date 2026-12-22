@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <kernel/fair_policy.hpp>
 #include <kernel/object_index.hpp>
@@ -10,10 +13,12 @@ class FairHierarchy;
 /// A CPU-local ledger for one workload. Backing comes from admitted threads.
 struct FairLane {
     explicit constexpr FairLane(uint64_t (*renew)(bool, tunix_latency_hint) = nullptr)
-        : queue(renew) { queue.lane_ = this; }
+        : queue(renew) {
+        queue.lane_ = this;
+    }
 
     ObjectNode index; ///< CPU-local lookup by immutable workload identity.
-    FairTask proxy; ///< The workload's scheduling entity in the parent queue.
+    FairTask proxy;   ///< The workload's scheduling entity in the parent queue.
     FairPolicy queue; ///< Direct threads and child workload entities.
     FairPolicy* parent = nullptr;
     FairLane* spare = nullptr; ///< Pool linkage while no queue owns this record.
@@ -24,13 +29,16 @@ struct FairLane {
 class FairHierarchy {
 public:
     using Renewal = uint64_t (*)(bool, tunix_latency_hint);
+
     struct Pool {
         FairLane* (*acquire)();
         void (*release)(FairLane*);
     };
 
     constexpr FairHierarchy(Renewal renewal, const Pool& pool)
-        : root_(renewal), renewal_(renewal), pool_(pool) { root_.hierarchy_ = this; }
+        : root_(renewal), renewal_(renewal), pool_(pool) {
+        root_.hierarchy_ = this;
+    }
 
     bool admit(FairTask&, uint64_t now, int64_t lag, const WorkloadPath&);
     bool relocate(FairTask&, uint64_t now, const WorkloadPath&);
@@ -47,9 +55,18 @@ public:
     void trace_wake(FairTask&);
     void trace_realtime(uint64_t now);
 #endif
-    FairTask* current() const { return current_; }
-    size_t ready() const { return ready_; }
-    bool owns(const FairTask& task) const { return task.owner_ && task.owner_->hierarchy_ == this; }
+    FairTask* current() const {
+        return current_;
+    }
+
+    size_t ready() const {
+        return ready_;
+    }
+
+    bool owns(const FairTask& task) const {
+        return task.owner_ && task.owner_->hierarchy_ == this;
+    }
+
     bool matches(const FairTask&, const WorkloadPath&) const;
 
 private:
@@ -57,6 +74,7 @@ private:
     bool advance(uint64_t now);
     void reconcile(FairPolicy*, uint64_t now);
     void clear_preference(FairTask&);
+
     static FairPolicy* child(FairTask* task) {
         return task && task->lane_ ? &task->lane_->queue : nullptr;
     }

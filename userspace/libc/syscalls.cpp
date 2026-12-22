@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <tunix/vm.h>
 #include <tunix/userfs.h>
 #include <tunix/display_surface.h>
@@ -157,8 +160,8 @@ long invoke_cancel_number(long number, uintptr_t a = 0, uintptr_t b = 0, uintptr
     return cancel_result(number < 0 ? number : tunix_syscall6(number, a, b, c, d, e, f));
 }
 
-long call_cancel(long operation, uintptr_t a = 0, uintptr_t b = 0, uintptr_t c = 0,
-                 uintptr_t d = 0, uintptr_t e = 0, uintptr_t f = 0) {
+long call_cancel(long operation, uintptr_t a = 0, uintptr_t b = 0, uintptr_t c = 0, uintptr_t d = 0,
+                 uintptr_t e = 0, uintptr_t f = 0) {
     return translate(invoke_cancel_number(cancel_number(operation), a, b, c, d, e, f));
 }
 
@@ -176,6 +179,7 @@ struct ExitCallback {
     ExitCallback* next;
     bool allocated;
 };
+
 ExitCallback initial_exit[32];
 unsigned initial_used;
 ExitCallback* callbacks;
@@ -218,7 +222,8 @@ int add_callback(ExitCallback value) {
         // fork acquires the allocator lock before the callback lock.
         unlock_exit();
         entry = static_cast<ExitCallback*>(malloc(sizeof(*entry)));
-        if (!entry) return -1;
+        if (!entry)
+            return -1;
         value.allocated = true;
         lock_exit();
     }
@@ -229,8 +234,7 @@ int add_callback(ExitCallback value) {
     return 0;
 }
 
-template <class Match>
-bool run_callback(Match matches) {
+template <class Match> bool run_callback(Match matches) {
     lock_exit();
     ExitCallback** link = &callbacks;
     while (*link && !matches(**link))
@@ -243,7 +247,8 @@ bool run_callback(Match matches) {
     const ExitCallback value = *entry;
     *link = value.next;
     unlock_exit();
-    if (value.allocated) free(entry);
+    if (value.allocated)
+        free(entry);
     if (value.destruct)
         value.destruct(value.argument);
     else
@@ -525,8 +530,10 @@ int waitid(idtype_t type, id_t id, siginfo_t* info, int options) {
 }
 
 [[noreturn]] void exit(int s) {
-    if (__tunix_loader_exit) __tunix_loader_exit();
-    while (run_callback([](const ExitCallback&) { return true; })) {}
+    if (__tunix_loader_exit)
+        __tunix_loader_exit();
+    while (run_callback([](const ExitCallback&) { return true; })) {
+    }
     if (__tunix_stdio_exit)
         __tunix_stdio_exit();
     _exit(s);
@@ -543,16 +550,18 @@ int __cxa_atexit(void (*destruct)(void*), void* argument, void* dso) {
 void __cxa_finalize(void* dso) {
     while (run_callback([dso](const ExitCallback& entry) {
         return entry.destruct && (!dso || entry.dso == dso);
-    })) {}
+    })) {
+    }
 }
 
 // The runtime loader invokes this while the retiring image is still executable.
 // Plain atexit has no DSO argument, so use the executable address of the callback.
-__attribute__((visibility("hidden")))
-void __tunix_finalize_atexit(bool (*owns)(uintptr_t, const void*), const void* image) {
+__attribute__((visibility("hidden"))) void
+__tunix_finalize_atexit(bool (*owns)(uintptr_t, const void*), const void* image) {
     while (run_callback([&](const ExitCallback& entry) {
         return entry.plain && owns(reinterpret_cast<uintptr_t>(entry.plain), image);
-    })) {}
+    })) {
+    }
 }
 
 int execve(const char* p, char* const a[], char* const e[]) {
@@ -704,7 +713,7 @@ int mq_clocksend(mqd_t fd, const char* data, size_t bytes, unsigned priority, cl
         return -1;
     }
     return call_cancel(TU_MQ_SEND, fd, pointer(data), bytes, priority, pointer(timeout),
-                clock == CLOCK_REALTIME);
+                       clock == CLOCK_REALTIME);
 }
 
 ssize_t mq_clockreceive(mqd_t fd, char* data, size_t bytes, unsigned* priority, clockid_t clock,
@@ -714,7 +723,7 @@ ssize_t mq_clockreceive(mqd_t fd, char* data, size_t bytes, unsigned* priority, 
         return -1;
     }
     return call_cancel(TU_MQ_RECEIVE, fd, pointer(data), bytes, pointer(priority), pointer(timeout),
-                clock == CLOCK_REALTIME);
+                       clock == CLOCK_REALTIME);
 }
 
 int mq_timedsend(mqd_t fd, const char* data, size_t bytes, unsigned priority,
@@ -849,7 +858,7 @@ int ppoll(struct pollfd* descriptors, nfds_t count, const struct timespec* time,
 int pselect(int count, fd_set* reads, fd_set* writes, fd_set* exceptions,
             const struct timespec* time, const sigset_t* mask) {
     return call_cancel(TU_PSELECT, count, pointer(reads), pointer(writes), pointer(exceptions),
-                pointer(time), pointer(mask));
+                       pointer(time), pointer(mask));
 }
 
 int poll(struct pollfd* descriptors, nfds_t count, int timeout) {
@@ -864,7 +873,7 @@ int poll(struct pollfd* descriptors, nfds_t count, int timeout) {
 
 int select(int count, fd_set* reads, fd_set* writes, fd_set* exceptions, struct timeval* time) {
     return call_cancel(TU_SELECT, count, pointer(reads), pointer(writes), pointer(exceptions),
-                pointer(time));
+                       pointer(time));
 }
 
 extern "C" long __tunix_thread_network_enter(int);
@@ -908,7 +917,8 @@ static int interface_record(const char* name, unsigned index, tunix_net_record* 
             error = errno;
             break;
         }
-        for (unsigned i = 0; i < query.count && i < sizeof(query.records) / sizeof(query.records[0]); ++i) {
+        for (unsigned i = 0;
+             i < query.count && i < sizeof(query.records) / sizeof(query.records[0]); ++i) {
             const auto& record = query.records[i];
             if (record.kind != TU_NET_LINK || !memchr(record.name, 0, sizeof(record.name)))
                 continue;
@@ -983,7 +993,8 @@ int listen(int fd, int backlog) {
 }
 
 int accept4(int fd, struct sockaddr* address, socklen_t* size, int flags) {
-    const auto result = call_cancel(TU_ACCEPT4, fd, pointer(address), pointer(size), unsigned(flags));
+    const auto result =
+        call_cancel(TU_ACCEPT4, fd, pointer(address), pointer(size), unsigned(flags));
     if (result >= 0)
         __tunix_service_reset(int(result));
     return result;
@@ -1019,8 +1030,8 @@ ssize_t sendto(int fd, const void* bytes, size_t count, int flags, const struct 
     const auto direct = tunix::dispatch::socket_message(fd, &message, unsigned(flags), true);
     if (!direct.fallback())
         return translate(direct.value);
-    return translate(invoke_cancel_number(number, fd, pointer(bytes), count, flags,
-                                          pointer(address), size));
+    return translate(
+        invoke_cancel_number(number, fd, pointer(bytes), count, flags, pointer(address), size));
 }
 
 ssize_t recvfrom(int fd, void* bytes, size_t count, int flags, struct sockaddr* address,
@@ -1105,13 +1116,15 @@ int close_range(unsigned first, unsigned last, int flags) {
 
 int dup(int fd) {
     const auto result = call(TU_DUP, fd);
-    if (result >= 0) __tunix_service_reset(int(result));
+    if (result >= 0)
+        __tunix_service_reset(int(result));
     return result;
 }
 
 int dup2(int fd, int newfd) {
     const auto result = call(TU_DUP2, fd, newfd);
-    if (result >= 0 && fd != newfd) __tunix_service_reset(int(result));
+    if (result >= 0 && fd != newfd)
+        __tunix_service_reset(int(result));
     return result;
 }
 
@@ -1135,14 +1148,15 @@ int memfd_create(const char* name, unsigned flags) {
 
 int fcntl(int fd, int op, ...) {
     static_assert(sizeof(struct flock) == sizeof(tunix_flock));
-    static_assert(__builtin_offsetof(struct flock, l_start) == __builtin_offsetof(tunix_flock, start));
+    static_assert(__builtin_offsetof(struct flock, l_start) ==
+                  __builtin_offsetof(tunix_flock, start));
     if (op == F_GETLK || op == F_SETLK || op == F_SETLKW) {
         va_list ap;
         va_start(ap, op);
         auto* lock = va_arg(ap, struct flock*);
         va_end(ap);
         return op == F_SETLKW ? call_cancel(TU_FCNTL, fd, op, pointer(lock))
-                             : call(TU_FCNTL, fd, op, pointer(lock));
+                              : call(TU_FCNTL, fd, op, pointer(lock));
     }
     unsigned arg = 0;
     if (op == F_SETFD || op == F_SETFL || op == F_SETPIPE_SZ || op == F_ADD_SEALS ||
@@ -1164,7 +1178,8 @@ int open(const char* name, int flags, ...) {
         va_end(args);
     }
     const auto result = call_cancel(TU_OPEN, pointer(name), unsigned(flags), mode);
-    if (result >= 0) __tunix_service_reset(int(result));
+    if (result >= 0)
+        __tunix_service_reset(int(result));
     return result;
 }
 
@@ -1177,7 +1192,8 @@ int openat(int fd, const char* name, int flags, ...) {
         va_end(args);
     }
     const auto result = call_cancel(TU_OPENAT, fd, pointer(name), unsigned(flags), mode);
-    if (result >= 0) __tunix_service_reset(int(result));
+    if (result >= 0)
+        __tunix_service_reset(int(result));
     return result;
 }
 
@@ -1429,11 +1445,11 @@ int fchdir(int fd) {
 int ioctl(int fd, unsigned long command, ...) {
     va_list ap;
     va_start(ap, command);
-    const uintptr_t argument = (command == TU_TCFLSH || command == TU_TIOCSCTTY ||
-                                command == TU_PTY_GRANT || command == TU_PTY_OPEN_PEER ||
-                                command == TU_INOTIFY_IOC_SETNEXTWD)
-                                   ? uintptr_t(va_arg(ap, int))
-                                   : pointer(va_arg(ap, void*));
+    const uintptr_t argument =
+        (command == TU_TCFLSH || command == TU_TIOCSCTTY || command == TU_PTY_GRANT ||
+         command == TU_PTY_OPEN_PEER || command == TU_INOTIFY_IOC_SETNEXTWD)
+            ? uintptr_t(va_arg(ap, int))
+            : pointer(va_arg(ap, void*));
     va_end(ap);
     const auto result = call(TU_IOCTL, fd, command, argument);
     if (!result && (command == TU_TIOCSCTTY || command == TU_TIOCSPGRP || command == TU_TCGETS))
@@ -1453,7 +1469,8 @@ pid_t tcgetsid(int fd) {
 
 int tcsetpgrp(int fd, pid_t group) {
     const auto result = call(TU_IOCTL, fd, TU_TIOCSPGRP, pointer(&group));
-    if (!result) __tunix_service_reset(-1);
+    if (!result)
+        __tunix_service_reset(-1);
     return result;
 }
 
@@ -1524,7 +1541,8 @@ int setpriority(int which, id_t who, int priority) {
 }
 
 int nice(int increment) {
-    const auto result = call(TU_FAIR_PRIORITY, TU_PRIO_ADJUST, TU_PRIO_PROCESS, 0, uintptr_t(increment));
+    const auto result =
+        call(TU_FAIR_PRIORITY, TU_PRIO_ADJUST, TU_PRIO_PROCESS, 0, uintptr_t(increment));
     return result < 0 ? -1 : 20 - int(result);
 }
 
@@ -1657,10 +1675,9 @@ int sigaction(int sig, const struct sigaction* a, struct sigaction* previous) {
         const auto handler = (a->sa_flags & SA_SIGINFO)
                                  ? reinterpret_cast<uintptr_t>(a->sa_sigaction)
                                  : reinterpret_cast<uintptr_t>(a->sa_handler);
-        const unsigned flags = unsigned(a->sa_flags) |
-                               (a->sa_flags & SA_SIGINFO ? TU_SA_INFO_V2 : 0);
-        raw = {handler, flags, reinterpret_cast<uintptr_t>(__signal_restorer),
-               a->sa_mask};
+        const unsigned flags =
+            unsigned(a->sa_flags) | (a->sa_flags & SA_SIGINFO ? TU_SA_INFO_V2 : 0);
+        raw = {handler, flags, reinterpret_cast<uintptr_t>(__signal_restorer), a->sa_mask};
     }
     const auto result =
         call(TU_SIGACTION, sig, a ? pointer(&raw) : 0, previous ? pointer(&old) : 0, 8);
@@ -1811,8 +1828,8 @@ void* mremap(void* address, size_t old_size, size_t new_size, int flags, ...) {
         destination = pointer(va_arg(args, void*));
         va_end(args);
     }
-    return reinterpret_cast<void*>(call(TU_MREMAP, pointer(address), old_size, new_size, flags,
-                                        destination));
+    return reinterpret_cast<void*>(
+        call(TU_MREMAP, pointer(address), old_size, new_size, flags, destination));
 }
 
 int mincore(void* address, size_t length, unsigned char* vector) {
@@ -1856,9 +1873,11 @@ int clone(int (*fn)(void*), void* stack, int flags, void* arg, pid_t* ptid, void
 extern "C" int tunix_wait_events(struct tunix_event_wait* request) {
     return call(TU_EVENT_WAIT, pointer(request));
 }
+
 extern "C" int tunix_wait_events_many(struct tunix_event_wait_many* request) {
     return call(TU_EVENT_WAIT, pointer(request));
 }
+
 extern "C" int tunix_wait_events_vector(struct tunix_event_wait_vector* request) {
     return call(TU_EVENT_WAIT, pointer(request));
 }
@@ -2004,7 +2023,8 @@ extern "C" int tunix_service_start(uint32_t role) {
 }
 
 extern "C" int tunix_rebind_display_terminal(int scope) {
-    return int(call(TU_SERVICE_CONTROL, TU_SERVICE_REBIND_DISPLAY_TERMINAL, TU_ROLE_TERMINAL, 0, scope));
+    return int(
+        call(TU_SERVICE_CONTROL, TU_SERVICE_REBIND_DISPLAY_TERMINAL, TU_ROLE_TERMINAL, 0, scope));
 }
 
 extern "C" int tunix_delegate_display(int scope, int32_t child) {
@@ -2049,18 +2069,21 @@ extern "C" int tunix_start_display_candidates(const int32_t* scopes, uint32_t co
 }
 
 extern "C" int tunix_start_display_policy(int gpu_scope) {
-    return int(call(TU_SERVICE_CONTROL, TU_SERVICE_START_DISPLAY_POLICY, TU_ROLE_DISPLAY_POLICY, 0, gpu_scope));
+    return int(call(TU_SERVICE_CONTROL, TU_SERVICE_START_DISPLAY_POLICY, TU_ROLE_DISPLAY_POLICY, 0,
+                    gpu_scope));
 }
 
 extern "C" int tunix_start_display_terminal(int scope) {
-    return int(call(TU_SERVICE_CONTROL, TU_SERVICE_START_DISPLAY_TERMINAL, TU_ROLE_TERMINAL, 0, scope));
+    return int(
+        call(TU_SERVICE_CONTROL, TU_SERVICE_START_DISPLAY_TERMINAL, TU_ROLE_TERMINAL, 0, scope));
 }
 
 extern "C" int tunix_service_device_count(uint32_t role) {
     return int(call(TU_SERVICE_CONTROL, TU_SERVICE_DEVICE_COUNT, role, 0, 0));
 }
 
-extern "C" int tunix_service_start_device_at(uint32_t role, unsigned index, tunix_service_launch* result) {
+extern "C" int tunix_service_start_device_at(uint32_t role, unsigned index,
+                                             tunix_service_launch* result) {
     return int(call(TU_SERVICE_CONTROL, TU_SERVICE_START_DEVICE_AT, role, pointer(result), index));
 }
 
@@ -2155,33 +2178,49 @@ extern "C" int tunix_hardware_query(struct tunix_hardware_query* query) {
     return call(TU_HARDWARE_QUERY, reinterpret_cast<long>(query));
 }
 
-
 extern "C" long __tunix_thread_namespace_enter(int);
+
 extern "C" int tunix_namespace_open(unsigned rights) {
     return int(call(TU_NAMESPACE, TU_NS_OPEN, uintptr_t(-1), rights));
 }
+
 extern "C" int tunix_namespace_clone(int source, unsigned flags) {
     return int(call(TU_NAMESPACE, TU_NS_CLONE, uintptr_t(intptr_t(source)), flags));
 }
+
 extern "C" int tunix_namespace_enter(int descriptor) {
     const auto result = __tunix_thread_namespace_enter(descriptor);
-    if (result < 0) { errno = int(-result); return -1; }
+    if (result < 0) {
+        errno = int(-result);
+        return -1;
+    }
     return int(result);
 }
+
 extern "C" int tunix_namespace_query(int descriptor, struct tunix_namespace_info* info) {
     return int(call(TU_NAMESPACE, TU_NS_QUERY, uintptr_t(intptr_t(descriptor)), 0, pointer(info)));
 }
+
 extern "C" int tunix_namespace_narrow(int descriptor, unsigned rights) {
     return int(call(TU_NAMESPACE, TU_NS_NARROW, uintptr_t(intptr_t(descriptor)), rights));
 }
+
 extern "C" int setns(int descriptor, int type) {
-    if (type && type != TU_CLONE_NEWNS) { errno = EINVAL; return -1; }
+    if (type && type != TU_CLONE_NEWNS) {
+        errno = EINVAL;
+        return -1;
+    }
     return tunix_namespace_enter(descriptor);
 }
+
 extern "C" int unshare(int flags) {
-    if (flags != TU_CLONE_NEWNS) { errno = EINVAL; return -1; }
+    if (flags != TU_CLONE_NEWNS) {
+        errno = EINVAL;
+        return -1;
+    }
     const int descriptor = tunix_namespace_clone(-1, 0);
-    if (descriptor < 0) return -1;
+    if (descriptor < 0)
+        return -1;
     const int result = tunix_namespace_enter(descriptor), error = errno;
     close(descriptor);
     errno = error;
@@ -2191,22 +2230,27 @@ extern "C" int unshare(int flags) {
 extern "C" int tunix_service_start_provider(uint32_t role, struct tunix_service_launch* output) {
     return int(call(TU_SERVICE_CONTROL, TU_SERVICE_START_PROVIDER, role, pointer(output)));
 }
-extern "C" int tunix_service_restart_provider(uint32_t role, int scope, struct tunix_service_launch* output) {
+
+extern "C" int tunix_service_restart_provider(uint32_t role, int scope,
+                                              struct tunix_service_launch* output) {
     return int(call(TU_SERVICE_CONTROL, TU_SERVICE_RESTART_PROVIDER, role, pointer(output), scope));
 }
 
 extern "C" int tunix_namespace_compat(int scope) {
     return int(call(TU_NAMESPACE, TU_NS_COMPAT, scope));
 }
+
 extern "C" int tunix_compat_control(unsigned operation, void* request) {
     return int(call(TU_COMPATIBILITY, operation, pointer(request)));
 }
 
 extern "C" int tunix_stream_open(int scope, unsigned flags) {
     const auto result = call(TU_SERVICE_CONTROL, TU_SERVICE_STREAM, TU_STREAM_OPEN, flags, scope);
-    if (result >= 0) __tunix_service_reset(int(result));
+    if (result >= 0)
+        __tunix_service_reset(int(result));
     return int(result);
 }
+
 extern "C" long tunix_stream_service(unsigned operation, struct tunix_stream_message* message) {
     return call(TU_SERVICE_CONTROL, TU_SERVICE_STREAM, operation, pointer(message));
 }
@@ -2220,18 +2264,20 @@ extern "C" int tunix_nic_queue_control(unsigned operation, struct tunix_nic_queu
 }
 
 int tunix_service_start_network(const struct tunix_network_launch* input,
-                                           struct tunix_service_launch* output) {
-    return int(call(TU_SERVICE_CONTROL, TU_SERVICE_START_NETWORK, TU_ROLE_NETWORK,
-                    pointer(output), pointer(input)));
+                                struct tunix_service_launch* output) {
+    return int(call(TU_SERVICE_CONTROL, TU_SERVICE_START_NETWORK, TU_ROLE_NETWORK, pointer(output),
+                    pointer(input)));
 }
 
 int tunix_service_start_network_vector(const struct tunix_network_launch_vector* input,
-                                        struct tunix_service_launch* output) {
-    return int(call(TU_SERVICE_CONTROL, TU_SERVICE_START_NETWORK, TU_ROLE_NETWORK,
-                    pointer(output), pointer(input)));
+                                       struct tunix_service_launch* output) {
+    return int(call(TU_SERVICE_CONTROL, TU_SERVICE_START_NETWORK, TU_ROLE_NETWORK, pointer(output),
+                    pointer(input)));
 }
 
-extern "C" int tunix_sysctl(tunix_sysctl_request* request) { return call(TU_SYSCTL, pointer(request)); }
+extern "C" int tunix_sysctl(tunix_sysctl_request* request) {
+    return call(TU_SYSCTL, pointer(request));
+}
 
 extern "C" int uname(struct utsname* out) {
     return call(TU_UNAME, uintptr_t(out));
@@ -2257,9 +2303,10 @@ extern "C" unsigned alarm(unsigned seconds) {
     return unsigned(call(TU_ALARM, seconds));
 }
 
-extern "C" int tunix_service_start_storage(const tunix_storage_launch* request, tunix_service_launch* output) {
-    return int(call(TU_SERVICE_CONTROL, TU_SERVICE_START_STORAGE, TU_ROLE_STORAGE,
-                    pointer(output), pointer(request)));
+extern "C" int tunix_service_start_storage(const tunix_storage_launch* request,
+                                           tunix_service_launch* output) {
+    return int(call(TU_SERVICE_CONTROL, TU_SERVICE_START_STORAGE, TU_ROLE_STORAGE, pointer(output),
+                    pointer(request)));
 }
 
 extern "C" int tunix_storage_control(const tunix_storage_request* request) {

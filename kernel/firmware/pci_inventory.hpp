@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <kernel/pci.hpp>
 #include <kernel/drivers/intel_stolen.hpp>
@@ -144,7 +147,7 @@ inline bool sleeping_unassigned_bar(const pci::Function& f, uint32_t command, ui
 // policy. Only the low decoding/master bits have a fixed board requirement.
 inline bool configuration_host_master(const pci::Function& f, uint32_t command) {
     const auto* d = profile(f);
-    return d && d->kind == Kind::host && device::intel_gop::matches_host(f) &&
-           (command & 7) == 6 && command == f.command;
+    return d && d->kind == Kind::host && device::intel_gop::matches_host(f) && (command & 7) == 6 &&
+           command == f.command;
 }
 }

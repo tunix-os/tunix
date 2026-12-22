@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Keep the cross sysroot out of libarchive's installed linker metadata."""
 from pathlib import Path
 import sys

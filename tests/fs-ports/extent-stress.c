@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 // Test only. Compare the same syscall stream on Linux and Tunix against an
 // independent byte model. No filesystem internals or raw device permissions.
 #define _GNU_SOURCE

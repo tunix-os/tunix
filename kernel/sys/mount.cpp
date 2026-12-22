@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "../proc/user_internal.hpp"
 #include "media.hpp"
 #include <kernel/device_tree.hpp>
@@ -324,9 +327,7 @@ long read_snapshot(vfs::File& file, vfs::Transfer& transfer, size_t bytes) {
     const size_t amount =
         uint64_t(position) < limit ? (bytes < limit - position ? bytes : limit - position) : 0;
     const bool copied =
-        !amount ||
-        transfer.out(transfer.context, 0,
-                     snapshot.payload() + position, amount);
+        !amount || transfer.out(transfer.context, 0, snapshot.payload() + position, amount);
     vfs::position_end(file, position + (copied ? amount : 0));
     return copied ? long(amount) : -TU_EFAULT;
 }
@@ -412,8 +413,8 @@ long read_watch(vfs::File& file, vfs::Transfer& transfer, size_t bytes) {
             return -TU_EFAULT;
         // A concurrent dup reader may already have acknowledged a newer
         // revision. Never move the cursor back or consume a change on fault.
-        if (__atomic_compare_exchange_n(&watch.seen, &before, current, false,
-                                        __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+        if (__atomic_compare_exchange_n(&watch.seen, &before, current, false, __ATOMIC_ACQ_REL,
+                                        __ATOMIC_ACQUIRE))
             return sizeof(current);
     }
 }
@@ -423,17 +424,19 @@ const vfs::Operations watch_operations{
     .write = nullptr,
     .ioctl = nullptr,
     .release = [](vfs::File& f) { destroy(&watch_of(f)); },
-    .ready = [](vfs::File& f) {
-        auto& watch = watch_of(f);
-        const auto seen = __atomic_load_n(&watch.seen, __ATOMIC_ACQUIRE);
-        return seen != vfs::namespace_revision(*watch.space) ? unsigned(TU_POLLIN) : 0u;
-    },
+    .ready =
+        [](vfs::File& f) {
+            auto& watch = watch_of(f);
+            const auto seen = __atomic_load_n(&watch.seen, __ATOMIC_ACQUIRE);
+            return seen != vfs::namespace_revision(*watch.space) ? unsigned(TU_POLLIN) : 0u;
+        },
     .source = [](vfs::File& f) { return &vfs::namespace_changes(*watch_of(f).space); },
-    .stat = [](vfs::File& f, tunix_stat& out) {
-        out.st_ino = watch_of(f).charge.identity();
-        out.st_nlink = 1;
-        out.st_mode = 0400;
-    },
+    .stat =
+        [](vfs::File& f, tunix_stat& out) {
+            out.st_ino = watch_of(f).charge.identity();
+            out.st_nlink = 1;
+            out.st_mode = 0400;
+        },
     .mandatory_cloexec = true,
     .read_empty = true,
 };

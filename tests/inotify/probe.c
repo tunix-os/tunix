@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 // Run the same observable trace on Linux and Tunix. The guest adds tests for
 // delegated paths, mount lifetime, resource accounting and recoverable faults.
 #include <dirent.h>

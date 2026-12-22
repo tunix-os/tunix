@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/block_growing_queue.hpp>
 #include <kernel/scratch.hpp>
 #include <kernel/storage_profile.hpp>
@@ -23,6 +26,7 @@ namespace {
 struct Port;
 struct Controller;
 }
+
 static void contain_controller(Controller&);
 static block::Error submit(Port&, const block::Request&, const void*, block::Ticket&);
 static bool cancel(Port&, block::Ticket);
@@ -75,7 +79,9 @@ struct Controller {
     Controller* next = nullptr;
     device::RegisterRegion region = regions[0];
     device::DevicePolicy profile = policy;
+
     explicit Controller(size_t index) : index(index), lifetime({index + 1, 1}) {}
+
     size_t index;
     uint32_t implemented = 0;
     uint64_t physical;
@@ -168,8 +174,8 @@ bool irq_handler(void* context) {
 // Only this worker/control thread writes command structures; IRQ only acks/wakes.
 bool issue(Port& port, const Command& packet, size_t bytes) {
     auto& c = *port.owner;
-    if (packet.entries > max_segments || (packet.entries && !packet.prdt) ||
-        failed(c) || port.regs[0x38 / 4] || port.regs[0x34 / 4])
+    if (packet.entries > max_segments || (packet.entries && !packet.prdt) || failed(c) ||
+        port.regs[0x38 / 4] || port.regs[0x34 / 4])
         return false;
     auto* base = static_cast<uint8_t*>(port.dma.base);
     auto* header = reinterpret_cast<uint32_t*>(base);
@@ -192,9 +198,8 @@ bool issue(Port& port, const Command& packet, size_t bytes) {
         LockedIrq guard(c.state_lock);
         if (failed(c))
             return false;
-        if (c.live &&
-            (!c.lifetime.enroll(port.command_work, device::Work::active) ||
-             !c.lifetime.publish_hardware(port.command_work)))
+        if (c.live && (!c.lifetime.enroll(port.command_work, device::Work::active) ||
+                       !c.lifetime.publish_hardware(port.command_work)))
             return false;
         port.regs[0x38 / 4] = 1;
     }
@@ -208,8 +213,8 @@ bool issue(Port& port, const Command& packet, size_t bytes) {
         const auto wake = port.interrupt.wait(end);
         port.interrupt.reset();
         if (wake != thread::WaitResult::ready || clock::now() >= end) {
-            KLOG(error, "ahci", "port=%u command=%x wait ended CI=%x TFD=%x",
-                 uint64_t(port.number), uint64_t(packet.fis[2]), uint64_t(port.regs[0x38 / 4]),
+            KLOG(error, "ahci", "port=%u command=%x wait ended CI=%x TFD=%x", uint64_t(port.number),
+                 uint64_t(packet.fis[2]), uint64_t(port.regs[0x38 / 4]),
                  uint64_t(port.regs[0x20 / 4]));
             return false;
         }
@@ -217,8 +222,7 @@ bool issue(Port& port, const Command& packet, size_t bytes) {
     // A device can report completion even when the remapper rejected DMA.
     // Let the single unit fault consumer attribute queued records before this
     // worker publishes success. Unrelated, fully drained faults can then proceed.
-    while (!failed(c) &&
-           (c.engine->fault_pending() || c.engine->fault_intake_active())) {
+    while (!failed(c) && (c.engine->fault_pending() || c.engine->fault_intake_active())) {
         if (clock::now() >= end)
             return false;
         thread::sleep_until(clock::now() + 1000000);
@@ -241,7 +245,8 @@ bool review(void* context, uint64_t record, const pci::Function& f, const pci::C
     if (!exposed || record != c.index + 1 || !device::matches(c.profile, f) ||
         !c.engine->covers(pci::platform_catalog().epoch, f.address.segment, entry.requester) ||
         c.domain.attached || (*command(c) & 4) ||
-        !pci::platform_resources().owns_memory(c.index + 2, {c.physical, c.physical + c.register_bytes}))
+        !pci::platform_resources().owns_memory(c.index + 2,
+                                               {c.physical, c.physical + c.register_bytes}))
         return false;
     // GroupClaims invokes this for every member: blocked or firmware-owned peers
     // are not silently delegated to this controller. Only a singleton is admitted.
@@ -324,8 +329,8 @@ bool claim(size_t index, uint64_t physical, size_t bytes) {
         !pci::platform_resources().owns_memory(index + 2, {physical, physical + bytes}))
         return false;
     const auto& f = pci::platform_inventory().functions[index];
-    if (!device::matches(policy, f) || f.parent == SIZE_MAX ||
-        f.ambiguous_capabilities || f.capabilities[pci::msix])
+    if (!device::matches(policy, f) || f.parent == SIZE_MAX || f.ambiguous_capabilities ||
+        f.capabilities[pci::msix])
         return false;
     for (auto* c = controllers; c; c = c->next)
         if (c->index == index || c->physical == physical)
@@ -350,7 +355,8 @@ static bool enroll_controller(Controller& c, iommu::Engine* engines, size_t coun
     iommu::Scope scope;
     if (!pci::verify_catalog_path(pci::platform_catalog(), inv, config,
                                   pci::platform_catalog().epoch, c.index + 1) ||
-        iommu::resolve_unreserved(acpi::platform().io, inv, config, c.index, scope) != iommu::ScopeError::none)
+        iommu::resolve_unreserved(acpi::platform().io, inv, config, c.index, scope) !=
+            iommu::ScopeError::none)
         return false;
     for (size_t u = 0; u < count; ++u) {
         const auto& s = plan.unit(u)->scope;
@@ -420,8 +426,8 @@ static bool start_controller(Controller& c) {
     device::GroupAuthority authority{catalog.epoch, 0x41484349, catalog.records[c.index].group,
                                      &c.profile, limits};
     if (!device::initialize_platform_group_claims() ||
-        device::platform_group_claims().acquire(authority, c.index + 1, limits,
-                                                {&c, review}, c.lifetime,
+        device::platform_group_claims().acquire(authority, c.index + 1, limits, {&c, review},
+                                                c.lifetime,
                                                 c.group) != device::AdmissionError::none)
         return startup_failed(c, __LINE__);
     // Source remains quiet throughout initialization. Existing MSI is explicitly disabled.
@@ -529,20 +535,23 @@ static bool start_controller(Controller& c) {
         port.regs[0x14 / 4] = 0x40000001; // Task-file errors and device-to-host FIS.
         port.regs[0x18 / 4] = (1u << 4) | 1;
         if (!wait_clear(c, port.regs + 0x20 / 4, 0x88) || port.regs[0x24 / 4] != 0x101)
-            return startup_failed(c, __LINE__); // Signature is valid only after initial FIS reception.
+            return startup_failed(c,
+                                  __LINE__); // Signature is valid only after initial FIS reception.
         Command identify_packet{};
         identify_packet.flags = 5;
         identify_packet.entries = 1;
         identify_packet.fis[0] = 0x27;
         identify_packet.fis[1] = 0x80;
         identify_packet.fis[2] = 0xec;
-        const Prdt identify_data{uint32_t(port.iova + 4096), uint32_t((port.iova + 4096) >> 32), 0, 511};
+        const Prdt identify_data{uint32_t(port.iova + 4096), uint32_t((port.iova + 4096) >> 32), 0,
+                                 511};
         identify_packet.prdt = &identify_data;
         if (!issue(port, identify_packet, 512) ||
             !identify(static_cast<uint8_t*>(port.dma.base) + 4096, 512, port.identity))
             return startup_failed(c, __LINE__);
         port.identity.geometry.max_sectors = data_bytes / port.identity.geometry.sector_bytes;
-        void* storage = memory::allocate(sizeof(block::GrowingQueue<Pending>), alignof(block::GrowingQueue<Pending>));
+        void* storage = memory::allocate(sizeof(block::GrowingQueue<Pending>),
+                                         alignof(block::GrowingQueue<Pending>));
         if (!storage)
             return startup_failed(c, __LINE__);
         port.queue = new (storage) block::GrowingQueue<Pending>(port.identity.geometry);
@@ -807,8 +816,7 @@ bool release(Port& port, block::Ticket ticket) {
         staging = (*port.queue)[ticket.slot].staging;
         (*port.queue)[ticket.slot] = {};
     }
-    return port.queue->reserved(ticket.slot) || !staging.base ||
-           memory::release_scratch(staging);
+    return port.queue->reserved(ticket.slot) || !staging.base || memory::release_scratch(staging);
 }
 
 bool statistics(unsigned disk, Statistics& out) {

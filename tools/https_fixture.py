@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Local TLS peer and real native curl/wget checks; no external network required."""
 import contextlib
 import hashlib

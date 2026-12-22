@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/diagnostic.hpp>
 #include <kernel/diagnostic_log.hpp>
 #include <kernel/display.hpp>
@@ -12,6 +15,7 @@
 
 namespace kernel::diagnostic {
 extern BootLog transcript;
+
 namespace {
 // Freeze a bounded copy, not the producer: later error output still reaches
 // the live transcript and fatal band. Replay never feeds its text back into it.
@@ -22,6 +26,7 @@ void text(char*& out, const char* value) {
     while (*value)
         *out++ = *value++;
 }
+
 void number(char*& out, uint64_t value) {
     char digits[20];
     unsigned count = 0;
@@ -48,32 +53,68 @@ void hardware_overview() {
     const auto& caps = cpu.capabilities;
     const auto& pci = pci::platform_discovery();
     auto* out = overview;
-    text(out, "Firmware: "); text(out, boot.efi() ? "UEFI" : "BIOS");
-    text(out, "  CPU vendor: "); text(out, caps.vendor); text(out, "\n");
-    text(out, "Online CPUs: "); number(out, smp::online_count());
-    text(out, "  BSP CET active: "); number(out, cpu.cet_active != 0); text(out, "\n");
-    text(out, "BSP PCID active: "); number(out, cpu.pcid_mode);
-    text(out, "  INVPCID available: "); number(out, caps.invpcid); text(out, "\n");
-    text(out, "WAITPKG (advertised): "); number(out, caps.waitpkg);
-    text(out, "  MWAITX (advertised): "); number(out, caps.mwaitx); text(out, "\n");
+    text(out, "Firmware: ");
+    text(out, boot.efi() ? "UEFI" : "BIOS");
+    text(out, "  CPU vendor: ");
+    text(out, caps.vendor);
+    text(out, "\n");
+    text(out, "Online CPUs: ");
+    number(out, smp::online_count());
+    text(out, "  BSP CET active: ");
+    number(out, cpu.cet_active != 0);
+    text(out, "\n");
+    text(out, "BSP PCID active: ");
+    number(out, cpu.pcid_mode);
+    text(out, "  INVPCID available: ");
+    number(out, caps.invpcid);
+    text(out, "\n");
+    text(out, "WAITPKG (advertised): ");
+    number(out, caps.waitpkg);
+    text(out, "  MWAITX (advertised): ");
+    number(out, caps.mwaitx);
+    text(out, "\n");
     text(out, "Advertisement does not establish CPL3 wait qualification.\n");
-    text(out, "Common TSC qualified: "); number(out, clock::common_tsc());
-    text(out, "  Hz: "); number(out, clock::common_tsc_frequency()); text(out, "\n");
-    text(out, "RAM address ceiling (not total bytes): "); hex(out, boot.ram_end()); text(out, "\n");
-    text(out, "Framebuffer: "); number(out, boot.framebuffer().width); text(out, "x");
-    number(out, boot.framebuffer().height); text(out, "  bpp=");
-    number(out, boot.framebuffer().bpp); text(out, "\n");
-    text(out, "Framebuffer physical: "); hex(out, boot.framebuffer().address); text(out, "\n");
-    text(out, "ACPI root: "); text(out, firmware.used_xsdt ? "XSDT" : "RSDT");
-    text(out, "  IOAPICs: "); number(out, firmware.io_apic_count); text(out, "\n");
-    text(out, "MCFG ECAM windows: "); number(out, firmware.io.ecam_count);
-    text(out, "  DMAR present: "); number(out, firmware.io.dmar.length != 0);
-    text(out, "  IVRS present: "); number(out, firmware.io.ivrs.length != 0); text(out, "\n");
-    text(out, "PCI discovery: "); text(out, pci::discovery_state_string(pci.state));
-    text(out, "  roots: "); number(out, pci.count);
-    text(out, "  functions: "); number(out, pci.inventory.count); text(out, "\n");
-    text(out, "DMA remapping active: "); number(out, iommu::platform_dma_active());
-    text(out, "  IRQ remapping active: "); number(out, iommu::platform_interrupts_active());
+    text(out, "Common TSC qualified: ");
+    number(out, clock::common_tsc());
+    text(out, "  Hz: ");
+    number(out, clock::common_tsc_frequency());
+    text(out, "\n");
+    text(out, "RAM address ceiling (not total bytes): ");
+    hex(out, boot.ram_end());
+    text(out, "\n");
+    text(out, "Framebuffer: ");
+    number(out, boot.framebuffer().width);
+    text(out, "x");
+    number(out, boot.framebuffer().height);
+    text(out, "  bpp=");
+    number(out, boot.framebuffer().bpp);
+    text(out, "\n");
+    text(out, "Framebuffer physical: ");
+    hex(out, boot.framebuffer().address);
+    text(out, "\n");
+    text(out, "ACPI root: ");
+    text(out, firmware.used_xsdt ? "XSDT" : "RSDT");
+    text(out, "  IOAPICs: ");
+    number(out, firmware.io_apic_count);
+    text(out, "\n");
+    text(out, "MCFG ECAM windows: ");
+    number(out, firmware.io.ecam_count);
+    text(out, "  DMAR present: ");
+    number(out, firmware.io.dmar.length != 0);
+    text(out, "  IVRS present: ");
+    number(out, firmware.io.ivrs.length != 0);
+    text(out, "\n");
+    text(out, "PCI discovery: ");
+    text(out, pci::discovery_state_string(pci.state));
+    text(out, "  roots: ");
+    number(out, pci.count);
+    text(out, "  functions: ");
+    number(out, pci.inventory.count);
+    text(out, "\n");
+    text(out, "DMA remapping active: ");
+    number(out, iommu::platform_dma_active());
+    text(out, "  IRQ remapping active: ");
+    number(out, iommu::platform_interrupts_active());
     text(out, "\nPhysical device handoff remains unqualified.\n");
     text(out, "Detailed ACPI/PCI evidence follows in the transcript pages.\n");
     *out = 0;
@@ -141,8 +182,11 @@ static void run(void*) {
         auto* heading = page;
         for (unsigned row = 0; row < 20; ++row)
             *heading++ = '\n';
-        text(heading, "HARDWARE OVERVIEW cycle "); number(heading, cycle);
-        text(heading, "\n"); text(heading, overview); *heading = 0;
+        text(heading, "HARDWARE OVERVIEW cycle ");
+        number(heading, cycle);
+        text(heading, "\n");
+        text(heading, overview);
+        *heading = 0;
         display::write(page);
         thread::sleep_until(clock::now() + 5000000000ull);
         size_t offset = 0;
@@ -152,23 +196,31 @@ static void run(void*) {
             auto* out = page;
             for (unsigned row = 0; row < 20; ++row)
                 *out++ = '\n';
-            text(out, "BOOT REPLAY page "); number(out, index);
-            text(out, "/"); number(out, pages);
-            text(out, " cycle "); number(out, cycle); text(out, "\n");
-            text(out, "Snapshot start="); number(out, window.begin);
-            text(out, " dropped="); number(out, window.dropped_spans);
-            text(out, " limited="); number(out, window.limited_spans); text(out, "\n");
+            text(out, "BOOT REPLAY page ");
+            number(out, index);
+            text(out, "/");
+            number(out, pages);
+            text(out, " cycle ");
+            number(out, cycle);
+            text(out, "\n");
+            text(out, "Snapshot start=");
+            number(out, window.begin);
+            text(out, " dropped=");
+            number(out, window.dropped_spans);
+            text(out, " limited=");
+            number(out, window.limited_spans);
+            text(out, "\n");
             offset = body(snapshot.data, offset, length, out);
-            text(out, length == available
-                          ? "[fixed snapshot; later events are not replayed]"
-                          : allocated ? "[PARTIAL snapshot; capture changed during copy]"
-                                      : "[PARTIAL snapshot; allocation failed]");
+            text(out, length == available ? "[fixed snapshot; later events are not replayed]"
+                      : allocated         ? "[PARTIAL snapshot; capture changed during copy]"
+                                          : "[PARTIAL snapshot; allocation failed]");
             *out = 0;
             display::write(page);
             thread::sleep_until(clock::now() + 3000000000ull);
         }
     }
 }
+
 void replay() {
     // The bootstrap continuation is an idle context and cannot sleep. Give
     // presentation its own ordinary schedulable thread.

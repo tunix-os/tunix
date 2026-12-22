@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "../userspace/services/notification.hpp"
 #include <assert.h>
 #include <atomic>
@@ -27,10 +30,12 @@ int main() {
 
     // A saturated pipe is already a persistent wake obligation.
     char fill[256]{};
-    while (write(event.writer(), fill, sizeof(fill)) > 0) {}
+    while (write(event.writer(), fill, sizeof(fill)) > 0) {
+    }
     assert(errno == EAGAIN);
     assert(!event.publish(saturated) && saturated);
-    while (read(event.reader(), fill, sizeof(fill)) > 0) {}
+    while (read(event.reader(), fill, sizeof(fill)) > 0) {
+    }
     assert(!event.prepare_scan());
 
     // Exercise publication racing drain, queue scan and poll enrollment. Real
@@ -44,7 +49,8 @@ int main() {
                 completed.fetch_add(1, std::memory_order_release);
                 bool full;
                 assert(!event.publish(full));
-                if (!(i % 31)) std::this_thread::yield();
+                if (!(i % 31))
+                    std::this_thread::yield();
             }
         });
     for (;;) {
@@ -55,6 +61,7 @@ int main() {
         assert(poll(&ready, 1, 5000) == 1);
         assert(ready.revents & POLLIN);
     }
-    for (auto& worker : workers) worker.join();
+    for (auto& worker : workers)
+        worker.join();
     puts("PASS: service notification coalescing, saturation and concurrent poll enrollment");
 }

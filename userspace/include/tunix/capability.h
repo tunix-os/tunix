@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 /** @file
  * Descriptor and ambient-authority controls for native applications.
  * Rights queries report authority, not liveness or successful future I/O. Limits

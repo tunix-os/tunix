@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <kernel/debug.hpp>
 #include <kernel/memory.hpp>
@@ -10,8 +13,8 @@ inline constexpr size_t ipc_name_bytes = TU_NAME_MAX + 2; // Slash and terminato
 
 /** Copy only within the current page. A valid terminator may precede a hole. */
 template <bool leading_slash = true>
-inline long read_ipc_name(user::Space& space, uintptr_t address,
-                         char (&name)[ipc_name_bytes], size_t prefix_bytes = 0) {
+inline long read_ipc_name(user::Space& space, uintptr_t address, char (&name)[ipc_name_bytes],
+                          size_t prefix_bytes = 0) {
     const size_t limit = ipc_name_bytes - prefix_bytes - (leading_slash ? 0 : 1);
     size_t done = 0;
     while (done < limit) {

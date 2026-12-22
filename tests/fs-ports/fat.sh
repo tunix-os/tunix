@@ -1,4 +1,7 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 # The runner attaches a fresh scratch namespace after the mounted boot root.
 set -eu
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin

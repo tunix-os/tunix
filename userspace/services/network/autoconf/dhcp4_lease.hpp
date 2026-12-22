@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include "dhcp4_wire.hpp"
 
@@ -35,8 +38,8 @@ inline bool make_lease(const Reply& reply, uint32_t expected_address, bool renew
                        uint64_t request_sent, uint64_t now, Lease& output) {
     if (reply.message != Message::ack || !physical_unicast(reply.server) ||
         !physical_unicast(expected_address) || !reply.lifetime || !reply.has_mask ||
-        (reply.address != expected_address && !(renewal && !reply.address)) ||
-        request_sent > now || now == UINT64_MAX)
+        (reply.address != expected_address && !(renewal && !reply.address)) || request_sent > now ||
+        now == UINT64_MAX)
         return false;
 
     const unsigned prefix = __builtin_popcount(reply.mask);

@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Independent TCP peer for the isolated NIC fixture, not a general TCP stack.
 
 The fixture loses the first SYN and two data segments, reports selective ACKs,

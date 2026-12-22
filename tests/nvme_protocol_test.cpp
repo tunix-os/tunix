@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/nvme_protocol.hpp>
 #include <assert.h>
 #include <string.h>
@@ -103,13 +106,13 @@ int main() {
     uint32_t full_page[nvme::namespace_ids_per_page]{};
     for (unsigned i = 0; i < nvme::namespace_ids_per_page; ++i)
         put(bytes + i * 4, 2 * (i + 1), 4);
-    assert(nvme::namespace_list(bytes, sizeof(bytes), 0, full_page,
-                                nvme::namespace_ids_per_page, count));
+    assert(nvme::namespace_list(bytes, sizeof(bytes), 0, full_page, nvme::namespace_ids_per_page,
+                                count));
     assert(count == nvme::namespace_ids_per_page && full_page[count - 1] == 2048);
     put(bytes + sizeof(bytes) - 4, 2046, 4);
     full_page[0] = 91;
-    assert(!nvme::namespace_list(bytes, sizeof(bytes), 0, full_page,
-                                 nvme::namespace_ids_per_page, count));
+    assert(!nvme::namespace_list(bytes, sizeof(bytes), 0, full_page, nvme::namespace_ids_per_page,
+                                 count));
     assert(count == nvme::namespace_ids_per_page && full_page[0] == 91);
 
     static_assert(nvme::list_pages(2 * 4096) == 0);
@@ -124,7 +127,8 @@ int main() {
     assert(nvme::prps(window, lists, nvme::max_transfer, nvme::max_transfer, data));
     assert(data.second == window && data.first == window + sizeof(lists));
     unsigned page = 1;
-    for (unsigned i = 0; i < sizeof(lists) / sizeof(*lists) && page < nvme::max_transfer / 4096; ++i) {
+    for (unsigned i = 0; i < sizeof(lists) / sizeof(*lists) && page < nvme::max_transfer / 4096;
+         ++i) {
         if (i % 512 == 511 && page + 1 < nvme::max_transfer / 4096)
             assert(lists[i] == window + (i / 512 + 1) * 4096);
         else {

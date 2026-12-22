@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Prepare the hash-pinned Bash source without replacing an existing worktree."""
 import argparse
 import fcntl

@@ -1,11 +1,14 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "desktop.h"
 #include <wlr/util/transform.h>
 #include <png.h>
 #include <pthread.h>
 
 struct Region {
-    struct Output *output;
-    struct wlr_scene_rect *selection;
+    struct Output* output;
+    struct wlr_scene_rect* selection;
     struct wlr_box box;
     int x, y;
     bool dragging;
@@ -14,7 +17,7 @@ struct Region {
 struct Screenshot {
     pthread_t worker;
     int done[2];
-    char *directory;
+    char* directory;
     enum wl_output_transform transform;
     int width, height;
     bool success;
@@ -23,9 +26,9 @@ struct Screenshot {
 
 // This worker never accesses the Wayland display, output or a driver
 // buffer. It owns a tightly packed crop and rotates just that rectangle.
-static bool encode(const struct Screenshot *shot, FILE *file) {
+static bool encode(const struct Screenshot* shot, FILE* file) {
     int width = shot->width, height = shot->height;
-    uint8_t *rgb = calloc((size_t)width * height, 3);
+    uint8_t* rgb = calloc((size_t)width * height, 3);
     if (!rgb)
         return false;
     png_image image = {.version = PNG_IMAGE_VERSION, .format = PNG_FORMAT_RGB};
@@ -50,10 +53,10 @@ static bool encode(const struct Screenshot *shot, FILE *file) {
     return success;
 }
 
-static void *write_png(void *arg) {
-    struct Screenshot *shot = arg;
+static void* write_png(void* arg) {
+    struct Screenshot* shot = arg;
     struct timespec now;
-    char *path = NULL;
+    char* path = NULL;
     if ((mkdir(shot->directory, 0700) && errno != EEXIST) || clock_gettime(CLOCK_REALTIME, &now) ||
         asprintf(&path, "%s/Screenshot-%lld-%09ld.png", shot->directory, (long long)now.tv_sec,
                  now.tv_nsec) < 0)
@@ -61,7 +64,7 @@ static void *write_png(void *arg) {
     int fd = open(path, O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0600);
     if (fd < 0)
         goto done;
-    FILE *file = fdopen(fd, "wb");
+    FILE* file = fdopen(fd, "wb");
     if (file) {
         shot->success = encode(shot, file);
         if (fclose(file))
@@ -77,8 +80,8 @@ done:
     return NULL;
 }
 
-void finish_screenshots(struct Desktop *desktop) {
-    struct Screenshot *shot = desktop->saving;
+void finish_screenshots(struct Desktop* desktop) {
+    struct Screenshot* shot = desktop->saving;
     if (!shot)
         return;
     pthread_join(shot->worker, NULL);
@@ -93,21 +96,21 @@ void finish_screenshots(struct Desktop *desktop) {
     free(shot);
 }
 
-static int completed(int fd, uint32_t mask, void *data) {
+static int completed(int fd, uint32_t mask, void* data) {
     (void)fd;
     (void)mask;
     finish_screenshots(data);
     return 0;
 }
 
-bool save_shot(struct Desktop *desktop, const uint32_t *pixels, size_t pitch, struct wlr_box box,
+bool save_shot(struct Desktop* desktop, const uint32_t* pixels, size_t pitch, struct wlr_box box,
                enum wl_output_transform transform) {
-    const char *home = getenv("HOME");
+    const char* home = getenv("HOME");
     if (desktop->saving || !home || *home != '/' || box.x < 0 || box.y < 0 || box.width <= 0 ||
         box.height <= 0 || (size_t)box.x + box.width > pitch)
         return false;
     size_t bytes = (size_t)box.width * box.height * sizeof(*pixels);
-    struct Screenshot *shot = malloc(sizeof(*shot) + bytes);
+    struct Screenshot* shot = malloc(sizeof(*shot) + bytes);
     if (!shot)
         return false;
     *shot = (struct Screenshot){.width = box.width, .height = box.height, .transform = transform};
@@ -133,7 +136,7 @@ fail:
     return false;
 }
 
-void cancel_region(struct Desktop *desktop) {
+void cancel_region(struct Desktop* desktop) {
     if (!desktop->region)
         return;
     wlr_scene_node_destroy(&desktop->region->selection->node);
@@ -150,11 +153,11 @@ static int clamp(double coordinate, int extent) {
     return coordinate <= 0 ? 0 : coordinate >= extent ? extent - 1 : (int)coordinate;
 }
 
-void move_region(struct Desktop *desktop) {
-    struct Region *region = desktop->region;
+void move_region(struct Desktop* desktop) {
+    struct Region* region = desktop->region;
     if (!region->dragging)
         return;
-    struct Output *out = region->output;
+    struct Output* out = region->output;
     int x = clamp(desktop->input.cursor->x - out->root->node.x, out->bounds.width);
     int y = clamp(desktop->input.cursor->y - out->root->node.y, out->bounds.height);
     region->box = (struct wlr_box){x < region->x ? x : region->x, y < region->y ? y : region->y,
@@ -164,12 +167,12 @@ void move_region(struct Desktop *desktop) {
     wlr_scene_rect_set_size(region->selection, region->box.width, region->box.height);
 }
 
-bool select_region(struct Desktop *desktop, bool press) {
-    struct Region *region = desktop->region;
+bool select_region(struct Desktop* desktop, bool press) {
+    struct Region* region = desktop->region;
     if (press) {
-        struct wlr_cursor *cursor = desktop->input.cursor;
-        struct wlr_output *wlr = wlr_output_layout_output_at(desktop->layout, cursor->x, cursor->y);
-        struct Output *out = wlr ? wlr->data : NULL;
+        struct wlr_cursor* cursor = desktop->input.cursor;
+        struct wlr_output* wlr = wlr_output_layout_output_at(desktop->layout, cursor->x, cursor->y);
+        struct Output* out = wlr ? wlr->data : NULL;
         if (!out || !out->native)
             return false;
         region->output = out;
@@ -184,7 +187,7 @@ bool select_region(struct Desktop *desktop, bool press) {
     move_region(desktop);
     // Scale both edges once, then invert the monitor transform. Clip the
     // far edge to the same output even if the drag ended on a neighbour.
-    struct Output *out = region->output;
+    struct Output* out = region->output;
     struct wlr_box b = region->box;
     int width, height;
     wlr_output_transformed_resolution(out->wlr, &width, &height);
@@ -198,9 +201,9 @@ bool select_region(struct Desktop *desktop, bool press) {
     return !wlr_box_empty(&box) && !request_shot(out, box);
 }
 
-int screenshot(struct Desktop *desktop, bool select) {
-    struct Output *output = desktop->current;
-    struct Input *input = &desktop->input;
+int screenshot(struct Desktop* desktop, bool select) {
+    struct Output* output = desktop->current;
+    struct Input* input = &desktop->input;
     if (!output || !output->wlr || !output->native)
         return ENOTSUP;
     if (desktop->prompt || desktop->overview || desktop->region || desktop->saving ||
@@ -212,7 +215,7 @@ int screenshot(struct Desktop *desktop, bool select) {
     if (input->grab || input->grab_button || input->seat->pointer_state.button_count ||
         wlr_seat_pointer_has_grab(input->seat) || wlr_seat_keyboard_has_grab(input->seat))
         return EBUSY;
-    struct Region *region = calloc(1, sizeof(*region));
+    struct Region* region = calloc(1, sizeof(*region));
     if (!region)
         return ENOMEM;
     const float tint[] = {0.11f, 0.21f, 0.31f, 0.35f};

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "userspace/services/network/nic_ring.hpp"
 #include "userspace/services/network/nic_control.hpp"
 #include "userspace/services/network/nic_receive_target.hpp"
@@ -245,7 +248,8 @@ void segmentation_admission() {
         Registry buffers{16};
         assert(buffers.add_bank({1, 2}, 1, 11, tso_stride));
         Ledger ledger(identity, Operation::transmit, 1514, buffers, 16);
-        if (trial) ledger.enable_tso();
+        if (trial)
+            ledger.enable_tso();
         auto sq = submission(1, 1);
         sq.flags = tcp4_segmentation;
         sq.length = trial == 2 ? tso_stride + 1 : 8192;

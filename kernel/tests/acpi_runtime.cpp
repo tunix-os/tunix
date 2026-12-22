@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/acpi_runtime.hpp>
 #include <kernel/acpi.hpp>
 #include <kernel/device_ownership.hpp>
@@ -40,7 +43,7 @@ bool runtime_memory_self_test() {
         ok &= memory::query({reinterpret_cast<uintptr_t>(mapping.base)}, leaf) &&
               leaf.physical.value == page && !leaf.executable &&
               leaf.access == (mapping.base == read_only.base ? memory::Access::read_only
-                                                            : memory::Access::read_write) &&
+                                                             : memory::Access::read_write) &&
               (leaf.cache == memory::Cache::write_back) == policy.write_back;
         const auto* bytes = static_cast<const volatile uint8_t*>(mapping.base) + (physical & 4095);
         for (unsigned i = 0; i < sizeof(header) && (physical & 4095) + i < 4096; ++i) {

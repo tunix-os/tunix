@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <sched.h>
 
@@ -7,7 +10,8 @@ inline bool valid_policy(int policy) {
 }
 
 inline bool valid_parameters(int policy, int priority) {
-    return policy == SCHED_OTHER ? priority == 0 :
-           valid_policy(policy) && priority >= TU_SCHED_RT_MIN && priority <= TU_SCHED_RT_MAX;
+    return policy == SCHED_OTHER
+               ? priority == 0
+               : valid_policy(policy) && priority >= TU_SCHED_RT_MIN && priority <= TU_SCHED_RT_MAX;
 }
 }

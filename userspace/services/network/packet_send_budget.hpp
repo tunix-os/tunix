@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <errno.h>
 #include <stddef.h>
@@ -31,10 +34,19 @@ public:
     PacketSendBudget() = default;
     PacketSendBudget(const PacketSendBudget&) = delete;
     PacketSendBudget& operator=(const PacketSendBudget&) = delete;
-    ~PacketSendBudget() { if (account_) account_->put(); }
 
-    size_t limit() const { return limit_; }
-    void limit(size_t bytes) { limit_ = bytes; }
+    ~PacketSendBudget() {
+        if (account_)
+            account_->put();
+    }
+
+    size_t limit() const {
+        return limit_;
+    }
+
+    void limit(size_t bytes) {
+        limit_ = bytes;
+    }
 
     bool writable() const {
         return !account_ || __atomic_load_n(&account_->bytes, __ATOMIC_ACQUIRE) < limit_;

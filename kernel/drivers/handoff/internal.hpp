@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <kernel/drivers/handoff.hpp>
 
@@ -7,7 +10,8 @@ enum class AllOnes { inaccessible, valid_bitmap };
 inline bool read(ControllerReader io, uint32_t offset, uint32_t& value,
                  AllOnes ones = AllOnes::inaccessible) {
     return io.read && io.bytes >= 4 && !(offset & 3) && offset <= io.bytes - 4 &&
-           io.read(io.context, offset, value) && (value != UINT32_MAX || ones == AllOnes::valid_bitmap);
+           io.read(io.context, offset, value) &&
+           (value != UINT32_MAX || ones == AllOnes::valid_bitmap);
 }
 
 // Fast MMIO must not shorten a hardware deadline. Bound stationary samples

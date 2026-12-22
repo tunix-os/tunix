@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Native scoped-storage admission on disposable VM disks only."""
 import re
 import struct

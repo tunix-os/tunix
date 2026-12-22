@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/cpu_bitmap.hpp>
 #include <kernel/owned_array.hpp>
 #include <kernel/virtual_memory.hpp>
@@ -26,10 +29,12 @@ void require(bool ok, unsigned line = __builtin_LINE()) {
 struct Shared {
     thread::Completion start;
     unsigned ready[8]{};
+
     struct Cpu {
         void* object = nullptr;
         void* remote[16]{};
     };
+
     OwnedArray<Cpu> cpus;
     unsigned heap_ready[3]{}, heap_done[3]{};
 };

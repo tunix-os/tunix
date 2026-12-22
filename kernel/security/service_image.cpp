@@ -1,7 +1,12 @@
-#include <kernel/service_image.hpp>
-extern "C" const uint8_t tunix_rtl8169_elf_start[], tunix_rtl8169_elf_end[], tunix_rtl8169_record_start[], tunix_rtl8169_record_end[];
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
 
-extern "C" const uint8_t tunix_virtio_net_elf_start[], tunix_virtio_net_elf_end[], tunix_virtio_net_record_start[], tunix_virtio_net_record_end[];
+#include <kernel/service_image.hpp>
+extern "C" const uint8_t tunix_rtl8169_elf_start[], tunix_rtl8169_elf_end[],
+    tunix_rtl8169_record_start[], tunix_rtl8169_record_end[];
+
+extern "C" const uint8_t tunix_virtio_net_elf_start[], tunix_virtio_net_elf_end[],
+    tunix_virtio_net_record_start[], tunix_virtio_net_record_end[];
 
 #include <kernel/console.hpp>
 #include <kernel/driver_contract.hpp>
@@ -18,7 +23,8 @@ extern const uint8_t tunix_intel_gpu_record_start[], tunix_intel_gpu_record_end[
 extern const uint8_t tunix_display_policy_start[], tunix_display_policy_end[];
 extern const uint8_t tunix_device_policy_start[], tunix_device_policy_end[];
 extern const uint8_t tunix_device_policy_record_start[], tunix_device_policy_record_end[];
-extern const uint8_t tunix_service_display_policy_record_start[], tunix_service_display_policy_record_end[];
+extern const uint8_t tunix_service_display_policy_record_start[],
+    tunix_service_display_policy_record_end[];
 extern const uint8_t tunix_storage_start[], tunix_storage_end[];
 extern const uint8_t tunix_gpu_start[], tunix_gpu_end[];
 extern const uint8_t tunix_service_storage_record_start[], tunix_service_storage_record_end[];
@@ -57,14 +63,17 @@ const Entry entries[] = {
      tunix_intel_gpu_record_end, Role::gpu_driver, &device::intel_display::policy},
     {tunix_device_policy_start, tunix_device_policy_end, tunix_device_policy_record_start,
      tunix_device_policy_record_end, Role::device_policy},
-    {tunix_display_policy_start, tunix_display_policy_end, tunix_service_display_policy_record_start,
-     tunix_service_display_policy_record_end, Role::display_policy},
+    {tunix_display_policy_start, tunix_display_policy_end,
+     tunix_service_display_policy_record_start, tunix_service_display_policy_record_end,
+     Role::display_policy},
 #if !TUNIX_DISPLAY_DISK_ONLY_TEST
-    {tunix_gpu_start, tunix_gpu_end, tunix_service_gpu_record_start,
-     tunix_service_gpu_record_end, Role::gpu_driver, &device::gpu::virtio_policy},
+    {tunix_gpu_start, tunix_gpu_end, tunix_service_gpu_record_start, tunix_service_gpu_record_end,
+     Role::gpu_driver, &device::gpu::virtio_policy},
 #endif
-    {tunix_virtio_net_elf_start, tunix_virtio_net_elf_end, tunix_virtio_net_record_start, tunix_virtio_net_record_end, Role::nic_driver, &device::nic::virtio_policy},
-    {tunix_rtl8169_elf_start, tunix_rtl8169_elf_end, tunix_rtl8169_record_start, tunix_rtl8169_record_end, Role::nic_driver, &device::nic::rtl8169_policy},
+    {tunix_virtio_net_elf_start, tunix_virtio_net_elf_end, tunix_virtio_net_record_start,
+     tunix_virtio_net_record_end, Role::nic_driver, &device::nic::virtio_policy},
+    {tunix_rtl8169_elf_start, tunix_rtl8169_elf_end, tunix_rtl8169_record_start,
+     tunix_rtl8169_record_end, Role::nic_driver, &device::nic::rtl8169_policy},
     {tunix_storage_start, tunix_storage_end, tunix_service_storage_record_start,
      tunix_service_storage_record_end, Role::storage},
     {tunix_user_start, tunix_user_end, tunix_service_user_record_start,
@@ -89,10 +98,12 @@ const Entry entries[] = {
 #include "catalog.inc"
 
 bool compatible(const Entry& entry) {
-    if (!entry.device_policy) return true;
+    if (!entry.device_policy)
+        return true;
     for (const auto& contract : contracts)
         if (contract_named(contract.name, entry.device_policy->sdk))
-            return matches_contract(entry.image, entry.end - entry.image, contract.bytes, contract.size);
+            return matches_contract(entry.image, entry.end - entry.image, contract.bytes,
+                                    contract.size);
     return false;
 }
 
@@ -123,7 +134,8 @@ bool initialize() {
             return false;
         }
         if (!compatible(entry)) {
-            console::printf("driver: incompatible embedded contract role=%u\n", uint64_t(entry.role));
+            console::printf("driver: incompatible embedded contract role=%u\n",
+                            uint64_t(entry.role));
             return false;
         }
     }
@@ -133,7 +145,8 @@ bool initialize() {
     console::write("service-image: Ed25519/SHA-512 verified NIC drivers; identity only\n");
     console::write("service-image: Ed25519/SHA-512 verified terminal-srv; identity only\n");
     console::write("service-image: Ed25519/SHA-512 verified input-srv; identity only\n");
-    console::write("service-image: Ed25519/SHA-512 verified compatibility and stream services; identity only\n");
+    console::write(
+        "service-image: Ed25519/SHA-512 verified compatibility and stream services; identity only\n");
     console::write("service-image: Ed25519/SHA-512 verified network-srv; identity only\n");
     return true;
 }

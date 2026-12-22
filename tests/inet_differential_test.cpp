@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <initializer_list>
 #include <arpa/inet.h>
 #include <sys/mman.h>

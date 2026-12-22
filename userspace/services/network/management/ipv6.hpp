@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include "../ipv6/controller.hpp"
 #include <tunix/network_management.h>
@@ -18,10 +21,9 @@ unsigned replace_ipv6(const tunix_net_ipv6_record* records, size_t count, uint64
     for (unsigned pass = 0; pass < 2; ++pass)
         for (size_t i = 0; i < count; ++i) {
             const auto& record = records[i];
-            if (record.interface_id != interface_id ||
-                record.attachment != attachment || record.flags ||
-                record.preferred_until || record.valid_until || record.mtu || record.reserved ||
-                record.prefix > 128)
+            if (record.interface_id != interface_id || record.attachment != attachment ||
+                record.flags || record.preferred_until || record.valid_until || record.mtu ||
+                record.reserved || record.prefix > 128)
                 return EINVAL;
             network::ipv6::Address address, gateway;
             memcpy(address.bytes, record.address, 16);

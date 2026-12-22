@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
@@ -39,8 +42,15 @@ public:
     ~Keyboard();
     bool parse(const uint8_t*, size_t);
     Result report(const uint8_t*, size_t, Keys&);
-    bool has_keyboard() const { return valid_ && count_; }
-    bool has_pointer() const { return valid_ && pointer_count_; }
+
+    bool has_keyboard() const {
+        return valid_ && count_;
+    }
+
+    bool has_pointer() const {
+        return valid_ && pointer_count_;
+    }
+
     Result pointer(const uint8_t*, size_t, PointerReport&);
     void reset();
     size_t leds_size(uint8_t id) const;
@@ -56,10 +66,12 @@ private:
         bool variable = false;
         uint16_t first_usage = 0, usage_count = 0;
         uint16_t* usages = nullptr; // Explicit list; ranges need only first_usage.
+
         unsigned usage(unsigned index) const {
             return usages ? usages[index] : first_usage + index;
         }
     };
+
     Field* fields_ = nullptr;
     size_t field_capacity_ = 0;
 
@@ -67,6 +79,7 @@ private:
         uint32_t offset = 0;
         uint8_t id = 0, usage = 0;
     };
+
     Led* leds_ = nullptr;
     size_t led_capacity_ = 0;
 
@@ -90,6 +103,7 @@ private:
         PointerUsage usage;
         uint8_t bits, id, button;
     };
+
     PointerField* pointer_ = nullptr;
     size_t pointer_count_ = 0, pointer_capacity_ = 0;
     uint8_t pointer_buttons_[256]{};

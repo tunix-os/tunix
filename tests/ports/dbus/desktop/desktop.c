@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 // A regular GIO desktop application. The only input is a D-Bus method call
 // or signal from the real shell. Truecolor markers let QMP check each reply
 // through the terminal without giving the application the panel's channel.
@@ -24,21 +26,27 @@
 static const char introspection[] =
     "<node>"
     "<interface name='" TRAY "'>"
-    "<method name='Activate'><arg type='i'/><arg type='i'/></method>"
-    PROPERTY("Id", "s") PROPERTY("Title", "s") PROPERTY("Status", "s")
-    PROPERTY("Category", "s") PROPERTY("IconPixmap", "a(iiay)")
-    "</interface>"
-    "<interface name='" PLAYER "'>" PROPERTY("Identity", "s") "</interface>"
-    "<interface name='" PLAYER ".Player'>"
-    "<method name='Play'/><method name='PlayPause'/>"
-    PROPERTY("PlaybackStatus", "s") PROPERTY("CanPlay", "b") PROPERTY("CanControl", "b")
-    PROPERTY("CanPause", "b") PROPERTY("CanSeek", "b") PROPERTY("CanGoNext", "b")
-    PROPERTY("CanGoPrevious", "b") PROPERTY("Metadata", "a{sv}") PROPERTY("Position", "x")
-    "</interface></node>";
+    "<method name='Activate'><arg type='i'/><arg type='i'/></method>" PROPERTY("Id", "s")
+        PROPERTY("Title", "s") PROPERTY("Status", "s") PROPERTY("Category", "s")
+            PROPERTY("IconPixmap",
+                     "a(iiay)") "</interface>"
+                                "<interface name='" PLAYER "'>" PROPERTY(
+                                    "Identity",
+                                    "s") "</interface>"
+                                         "<interface name='" PLAYER ".Player'>"
+                                         "<method name='Play'/><method name='PlayPause'/>" PROPERTY(
+                                             "PlaybackStatus", "s") PROPERTY("CanPlay", "b")
+                                             PROPERTY("CanControl", "b") PROPERTY("CanPause", "b")
+                                                 PROPERTY("CanSeek", "b") PROPERTY("CanGoNext", "b")
+                                                     PROPERTY("CanGoPrevious", "b")
+                                                         PROPERTY("Metadata", "a{sv}") PROPERTY(
+                                                             "Position", "x") "</interface></node>";
 
-static GMainLoop *loop;
+static GMainLoop* loop;
 static guint32 notice;
-enum { TRAY_CLICK=1, PLAY_CLICK=2, NOTE_CLICK=4, NOTE_CLOSED=8 };
+
+enum { TRAY_CLICK = 1, PLAY_CLICK = 2, NOTE_CLICK = 4, NOTE_CLOSED = 8 };
+
 static unsigned received;
 static unsigned color_base;
 
@@ -51,7 +59,9 @@ static void mark(unsigned part) {
         struct timespec now;
         if (clock_gettime(CLOCK_MONOTONIC, &now))
             abort();
-        arrived[part == TRAY_CLICK ? 0 : part == PLAY_CLICK ? 1 : 2] =
+        arrived[part == TRAY_CLICK   ? 0
+                : part == PLAY_CLICK ? 1
+                                     : 2] =
             (unsigned long long)now.tv_sec * 1000000000 + now.tv_nsec;
     }
     received |= part;
@@ -61,8 +71,9 @@ static void mark(unsigned part) {
         g_main_loop_quit(loop);
 }
 
-static void method(GDBusConnection *bus, const char *sender, const char *path, const char *iface,
-                   const char *name, GVariant *params, GDBusMethodInvocation *invocation, gpointer data) {
+static void method(GDBusConnection* bus, const char* sender, const char* path, const char* iface,
+                   const char* name, GVariant* params, GDBusMethodInvocation* invocation,
+                   gpointer data) {
     if (!strcmp(name, "Activate"))
         mark(TRAY_CLICK);
     else if (!strcmp(name, "Play") || !strcmp(name, "PlayPause"))
@@ -72,8 +83,8 @@ static void method(GDBusConnection *bus, const char *sender, const char *path, c
     g_dbus_method_invocation_return_value(invocation, NULL);
 }
 
-static GVariant *property(GDBusConnection *bus, const char *sender, const char *path,
-                          const char *iface, const char *name, GError **error, gpointer data) {
+static GVariant* property(GDBusConnection* bus, const char* sender, const char* path,
+                          const char* iface, const char* name, GError** error, gpointer data) {
     if (!strcmp(name, "Title") || !strcmp(name, "Identity") || !strcmp(name, "Id"))
         return g_variant_new_string("Tunix player");
     if (!strcmp(name, "Status"))
@@ -95,8 +106,9 @@ static GVariant *property(GDBusConnection *bus, const char *sender, const char *
             memcpy(pixels + i, "\xff\x19\xcf\x85", 4);
         GVariantBuilder b;
         g_variant_builder_init(&b, G_VARIANT_TYPE("a(iiay)"));
-        g_variant_builder_add(&b, "(ii@ay)", 16, 16,
-                              g_variant_new_fixed_array(G_VARIANT_TYPE_BYTE, pixels, sizeof(pixels), 1));
+        g_variant_builder_add(
+            &b, "(ii@ay)", 16, 16,
+            g_variant_new_fixed_array(G_VARIANT_TYPE_BYTE, pixels, sizeof(pixels), 1));
         return g_variant_builder_end(&b);
     }
     if (!strcmp(name, "Position"))
@@ -104,14 +116,14 @@ static GVariant *property(GDBusConnection *bus, const char *sender, const char *
     return g_variant_new_boolean(!strcmp(name, "CanPlay") || !strcmp(name, "CanControl"));
 }
 
-static void notified(GDBusConnection *bus, const char *sender, const char *path, const char *iface,
-                     const char *signal, GVariant *params, gpointer data) {
+static void notified(GDBusConnection* bus, const char* sender, const char* path, const char* iface,
+                     const char* signal, GVariant* params, gpointer data) {
     guint32 id;
     g_variant_get_child(params, 0, "u", &id);
     if (id != notice)
         return;
     if (!strcmp(signal, "ActionInvoked")) {
-        const char *key;
+        const char* key;
         g_variant_get_child(params, 1, "&s", &key);
         if (!strcmp(key, "default"))
             mark(NOTE_CLICK);
@@ -123,10 +135,10 @@ static void notified(GDBusConnection *bus, const char *sender, const char *path,
     }
 }
 
-static GVariant *call(GDBusConnection *bus, const char *dest, const char *path, const char *name,
-                      GVariant *params) {
-    GError *error = NULL;
-    GVariant *reply = g_dbus_connection_call_sync(bus, dest, path, dest, name, params, NULL,
+static GVariant* call(GDBusConnection* bus, const char* dest, const char* path, const char* name,
+                      GVariant* params) {
+    GError* error = NULL;
+    GVariant* reply = g_dbus_connection_call_sync(bus, dest, path, dest, name, params, NULL,
                                                   G_DBUS_CALL_FLAGS_NONE, 5000, NULL, &error);
     if (!reply) {
         fprintf(stderr, "%s: %s\n", name, error->message);
@@ -135,11 +147,11 @@ static GVariant *call(GDBusConnection *bus, const char *dest, const char *path, 
     return reply;
 }
 
-static guint32 announce(GDBusConnection *bus, guint32 replace, const char *summary) {
-    const char *actions[] = { "default", "Open", NULL };
-    GVariant *args = g_variant_new("(susss^asa{sv}i)", "Player", replace, "", summary,
-                                  "<b>Plain text</b>", actions, NULL, 0);
-    GVariant *result = call(bus, NOTIFY, NOTIFY_PATH, "Notify", args);
+static guint32 announce(GDBusConnection* bus, guint32 replace, const char* summary) {
+    const char* actions[] = {"default", "Open", NULL};
+    GVariant* args = g_variant_new("(susss^asa{sv}i)", "Player", replace, "", summary,
+                                   "<b>Plain text</b>", actions, NULL, 0);
+    GVariant* result = call(bus, NOTIFY, NOTIFY_PATH, "Notify", args);
     guint32 id;
     g_variant_get(result, "(u)", &id);
     g_variant_unref(result);
@@ -151,6 +163,7 @@ static guint32 announce(GDBusConnection *bus, guint32 replace, const char *summa
 // (even on probe failure) always stops both children. Fork before GIO.
 static pid_t workers[2];
 static int stop;
+
 static int compete(int io, int control, int ready) {
     static unsigned char scratch[64 * 1024];
     int fd = -1;
@@ -176,7 +189,7 @@ static int compete(int io, int control, int ready) {
         } else {
             for (unsigned i = 0; i < 1000000; ++i)
                 state = state * 6364136223846793005ULL + 1;
-            __asm__ volatile ("" : "+r"(state));
+            __asm__ volatile("" : "+r"(state));
         }
         if (rounds == 0) {
             if (write(ready, "r", 1) != 1)
@@ -219,27 +232,28 @@ static void finish_load(void) {
     close(stop);
     for (int i = 0; i < 2; ++i) {
         int status;
-        if (waitpid(workers[i], &status, 0) != workers[i] ||
-            !WIFEXITED(status) || WEXITSTATUS(status))
+        if (waitpid(workers[i], &status, 0) != workers[i] || !WIFEXITED(status) ||
+            WEXITSTATUS(status))
             exit(1);
     }
 }
 
-int main(int argc, char **argv) {
+int main(int argc, char** argv) {
     alarm(30);
     int loaded = argc == 2 && !strcmp(argv[1], "--load");
     color_base = loaded ? 200 : 100;
     if (loaded)
         start_load();
-    GDBusConnection *bus = g_bus_get_sync(G_BUS_TYPE_SESSION, NULL, NULL);
-    GDBusNodeInfo *node = g_dbus_node_info_new_for_xml(introspection, NULL);
-    static const GDBusInterfaceVTable vtable = {.method_call=method, .get_property=property};
+    GDBusConnection* bus = g_bus_get_sync(G_BUS_TYPE_SESSION, NULL, NULL);
+    GDBusNodeInfo* node = g_dbus_node_info_new_for_xml(introspection, NULL);
+    static const GDBusInterfaceVTable vtable = {.method_call = method, .get_property = property};
     loop = g_main_loop_new(NULL, FALSE);
     if (!bus || !node)
         return 1;
     for (size_t i = 0; node->interfaces[i]; ++i)
-        if (!g_dbus_connection_register_object(bus, i ? "/org/mpris/MediaPlayer2" : "/StatusNotifierItem",
-                                               node->interfaces[i], &vtable, NULL, NULL, NULL))
+        if (!g_dbus_connection_register_object(
+                bus, i ? "/org/mpris/MediaPlayer2" : "/StatusNotifierItem", node->interfaces[i],
+                &vtable, NULL, NULL, NULL))
             return 1;
     g_variant_unref(call(bus, "org.freedesktop.DBus", "/org/freedesktop/DBus", "RequestName",
                          g_variant_new("(su)", APP, 4u)));
@@ -250,14 +264,14 @@ int main(int argc, char **argv) {
     notice = announce(bus, 0, "Starting");
     if (!notice || announce(bus, notice, "Playback ready") != notice)
         return 1;
-    GIOStream *stream = g_dbus_connection_get_stream(bus);
+    GIOStream* stream = g_dbus_connection_get_stream(bus);
     if (!G_IS_SOCKET_CONNECTION(stream))
         return 1;
     int fd = g_socket_get_fd(g_socket_connection_get_socket(G_SOCKET_CONNECTION(stream)));
     struct tunix_unix_stream_info info;
     socklen_t length = sizeof(info);
-    if (getsockopt(fd, SOL_SOCKET, SO_TUNIX_STREAM_INFO, &info, &length) ||
-        !info.active || !info.sent || !info.received) {
+    if (getsockopt(fd, SOL_SOCKET, SO_TUNIX_STREAM_INFO, &info, &length) || !info.active ||
+        !info.sent || !info.received) {
         fputs("GDBus transport was not active\n", stderr);
         return 1;
     }
@@ -270,9 +284,8 @@ int main(int argc, char **argv) {
     if (loaded)
         finish_load();
     // Only the timing harness supplies a log descriptor.
-    if (getenv("TUNIX_DBUS_TIMING") &&
-        dprintf(3, "bus-arrived %u %llu %llu %llu\n", color_base, arrived[0],
-                arrived[1], arrived[2]) < 0)
+    if (getenv("TUNIX_DBUS_TIMING") && dprintf(3, "bus-arrived %u %llu %llu %llu\n", color_base,
+                                               arrived[0], arrived[1], arrived[2]) < 0)
         return 1;
     mark(16);
     return 0;

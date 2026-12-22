@@ -1,4 +1,7 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 # Run inside a disposable OpenSSH fixture after provisioning its ordinary
 # login and the matching host key. Both clients talk to the real SSH server.
 set -eu

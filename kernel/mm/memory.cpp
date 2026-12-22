@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <tunix_build_version.h>
 #include <kernel/console.hpp>
 #include <kernel/display.hpp>
@@ -53,7 +56,8 @@ bool initialize(uintptr_t boot_info) {
                           reinterpret_cast<uintptr_t>(bootstrap_end)};
     const Range info{boot_info, boot_info + boot.size()};
     boot_range = info;
-    if (boot.overlaps_framebuffer(bootstrap) || boot.overlaps_framebuffer(kernel) || boot.overlaps_framebuffer(info))
+    if (boot.overlaps_framebuffer(bootstrap) || boot.overlaps_framebuffer(kernel) ||
+        boot.overlaps_framebuffer(info))
         return false;
     diagnostic::checkpoint("03 bootstrap page allocator");
     if (!pages.initialize(boot, kernel, info, bootstrap))

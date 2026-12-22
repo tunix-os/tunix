@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <semaphore.h>
 #include <stdarg.h>
 #include <stdlib.h>
@@ -13,6 +16,7 @@ struct Entry {
     sem_t* semaphore;
     unsigned references;
 };
+
 Entry* entries;
 
 struct Guard {

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include "dhcp4_wire.hpp"
 #include "../udp/wire.hpp"
@@ -15,7 +18,8 @@ inline bool request_frame(const Request& request, Mac next_hop,
     uint8_t payload[client_size];
     if (!encode(request, payload, sizeof(payload)))
         return false;
-    const bool unicast = request.exchange == Exchange::renew || request.exchange == Exchange::release;
+    const bool unicast =
+        request.exchange == Exchange::renew || request.exchange == Exchange::release;
     const bool bound = unicast || request.exchange == Exchange::rebind;
     if (unicast && !next_hop.unicast())
         return false;
@@ -56,10 +60,10 @@ inline void arp_frame(Mac mac, uint32_t address, bool announce, uint8_t (&frame)
 }
 
 inline Decode receive_reply(const internet::Ethernet& ethernet, const internet::IPv4& ip,
-                            const udp::Datagram& udp, const Identity& identity,
-                            uint32_t bound, Reply& reply) {
-    if (udp.source != server_port || udp.destination != client_port ||
-        !ethernet.source.unicast() || ethernet.source == identity.mac ||
+                            const udp::Datagram& udp, const Identity& identity, uint32_t bound,
+                            Reply& reply) {
+    if (udp.source != server_port || udp.destination != client_port || !ethernet.source.unicast() ||
+        ethernet.source == identity.mac ||
         !(ethernet.destination == identity.mac || ethernet.destination == broadcast_mac) ||
         !ip.ttl || !ip.destination || ip.substantive_options || !physical_unicast(ip.source))
         return Decode::unrelated;

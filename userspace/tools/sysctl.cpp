@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <unistd.h>
 #ifndef NETWORK_TUNING_HOST_TEST
 #include <tunix.h>
@@ -50,7 +53,10 @@ int query(tunix_sysctl_request& r) {
 int load_network_file(const char* path) {
     using network::configuration::TuningFile;
     auto* file = fopen(path, "r");
-    if (!file) { perror(path); return 1; }
+    if (!file) {
+        perror(path);
+        return 1;
+    }
     TuningFile parsed;
     const bool valid = parsed.load(file);
     fclose(file);
@@ -59,13 +65,20 @@ int load_network_file(const char* path) {
         return 1;
     }
     const int fd = tunix_network_management_open(TUNIX_NET_INSPECT | TUNIX_NET_CONFIGURE);
-    if (fd < 0) { perror("sysctl: network tuning capability"); return 1; }
+    if (fd < 0) {
+        perror("sysctl: network tuning capability");
+        return 1;
+    }
     tunix_net_message m{};
     auto prepare = [&](unsigned operation, const TuningFile::Entry& e) {
         m = {};
-        m.version = TUNIX_NET_VERSION; m.size = sizeof(m); m.operation = TU_NET_TUNING;
-        m.tuning.version = TUNIX_SYSCTL_VERSION; m.tuning.bytes = sizeof(m.tuning);
-        m.tuning.operation = operation; strcpy(m.tuning.name, e.name);
+        m.version = TUNIX_NET_VERSION;
+        m.size = sizeof(m);
+        m.operation = TU_NET_TUNING;
+        m.tuning.version = TUNIX_SYSCTL_VERSION;
+        m.tuning.bytes = sizeof(m.tuning);
+        m.tuning.operation = operation;
+        strcpy(m.tuning.name, e.name);
         m.tuning.value = e.value;
     };
     bool okay = true;
@@ -73,23 +86,35 @@ int load_network_file(const char* path) {
         prepare(TU_SYSCTL_READ, parsed[i]);
         if (tunix_network_management(fd, &m) || !(m.tuning.flags & TU_SYSCTL_WRITABLE) ||
             parsed[i].value < m.tuning.minimum || parsed[i].value > m.tuning.maximum) {
-            fprintf(stderr, "sysctl: preflight failed for %s; no settings applied\n", parsed[i].name);
-            okay = false; break;
+            fprintf(stderr, "sysctl: preflight failed for %s; no settings applied\n",
+                    parsed[i].name);
+            okay = false;
+            break;
         }
     }
     size_t applied = 0;
     while (okay && applied < parsed.size()) {
         const auto& e = parsed[applied];
         prepare(TU_SYSCTL_READ, e);
-        if (tunix_network_management(fd, &m)) { okay = false; break; }
+        if (tunix_network_management(fd, &m)) {
+            okay = false;
+            break;
+        }
         const auto generation = m.generation;
-        prepare(TU_SYSCTL_WRITE, e); m.generation = generation;
-        if (tunix_network_management(fd, &m)) { okay = false; break; }
+        prepare(TU_SYSCTL_WRITE, e);
+        m.generation = generation;
+        if (tunix_network_management(fd, &m)) {
+            okay = false;
+            break;
+        }
         ++applied;
     }
     close(fd);
     if (!okay) {
-        fprintf(stderr, "sysctl: network tuning stopped after %zu acknowledged writes; inspect current values\n", applied);
+        fprintf(
+            stderr,
+            "sysctl: network tuning stopped after %zu acknowledged writes; inspect current values\n",
+            applied);
         return 1;
     }
     printf("sysctl: applied %zu network settings from %s\n", applied, path);
@@ -111,7 +136,10 @@ void print(const tunix_sysctl_request& r, bool numeric, bool describe) {
 
 int sysctl_main(int argc, char** argv) {
     if (argc >= 2 && !strcmp(argv[1], "-p")) {
-        if (argc > 3) { fputs("usage: sysctl -p [NETWORK_FILE]\n", stderr); return 2; }
+        if (argc > 3) {
+            fputs("usage: sysctl -p [NETWORK_FILE]\n", stderr);
+            return 2;
+        }
         return load_network_file(argc == 3 ? argv[2] : "/etc/network/network-srv.conf");
     }
     bool numeric = false, describe = false;

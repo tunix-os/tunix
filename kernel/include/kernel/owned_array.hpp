@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <kernel/heap.hpp>
 #include <new>
@@ -5,12 +8,13 @@
 
 namespace kernel {
 /// Exclusive heap storage. Fixed-size users call allocate, growing owners use ensure.
-template<class T> struct OwnedArray {
+template <class T> struct OwnedArray {
     T* data = nullptr;
     size_t size = 0;
     OwnedArray() = default;
     OwnedArray(const OwnedArray&) = delete;
     OwnedArray& operator=(const OwnedArray&) = delete;
+
     OwnedArray(OwnedArray&& other) noexcept : data(other.data), size(other.size) {
         other.data = nullptr;
         other.size = 0;
@@ -27,7 +31,9 @@ template<class T> struct OwnedArray {
         return *this;
     }
 
-    ~OwnedArray() { reset(); }
+    ~OwnedArray() {
+        reset();
+    }
 
     void reset() {
         for (size_t i = 0; i < size; ++i)
@@ -36,6 +42,7 @@ template<class T> struct OwnedArray {
         data = nullptr;
         size = 0;
     }
+
     bool allocate(size_t count) {
         if (data || !count || count > SIZE_MAX / sizeof(T))
             return false;
@@ -48,6 +55,7 @@ template<class T> struct OwnedArray {
         size = count;
         return true;
     }
+
     // Parser scratch may grow until publication. Callers must drop borrows
     // before growing. DMA/IRQ owners allocate once for address stability.
     bool ensure(size_t count) {
@@ -63,11 +71,28 @@ template<class T> struct OwnedArray {
         return true;
     }
 
-    T& operator[](size_t i) { return data[i]; }
-    const T& operator[](size_t i) const { return data[i]; }
-    T* begin() { return data; }
-    T* end() { return size ? data + size : data; }
-    const T* begin() const { return data; }
-    const T* end() const { return size ? data + size : data; }
+    T& operator[](size_t i) {
+        return data[i];
+    }
+
+    const T& operator[](size_t i) const {
+        return data[i];
+    }
+
+    T* begin() {
+        return data;
+    }
+
+    T* end() {
+        return size ? data + size : data;
+    }
+
+    const T* begin() const {
+        return data;
+    }
+
+    const T* end() const {
+        return size ? data + size : data;
+    }
 };
 }

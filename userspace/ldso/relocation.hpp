@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <tunix/loader_object.hpp>
 #include "ifunc.hpp"
@@ -10,8 +13,7 @@ struct Definition {
     bool tls = false, static_tls = false, indirect = false;
 };
 
-// Resolution supplies scope/lifetime policy. This routine only applies checked
-// eager native RELA relocations to a private staging image, before W^X/RELRO.
+/// Default for callers that cannot run an IFUNC resolver during relocation.
 struct RejectIndirect {
     bool operator()(uintptr_t, uintptr_t&, const char*& error) const {
         error = "indirect resolver unavailable";
@@ -19,6 +21,11 @@ struct RejectIndirect {
     }
 };
 
+/// Apply a RELA table of the given byte length to a private staging image.
+/// The caller supplies symbol scope and lifetime through resolve. Run ordinary
+/// relocations first, then indirect resolvers after their dependencies are ready.
+/// On failure error identifies the rejected operation. Earlier writes remain
+/// in the image, so discard it instead of publishing a partially relocated object.
 template <class Resolve, class Invoke = RejectIndirect>
 bool relocate(Object& object, const Rela* entries, size_t bytes, uint64_t tls_id, bool static_tls,
               Resolve resolve, const char*& error, bool indirect_phase = false, Invoke invoke = {},

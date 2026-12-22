@@ -1,4 +1,7 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 # Probe the installed payload before emitting a boot entry.
 set -eu
 /usr/bin/grub-file --is-x86-multiboot2 "${GRUB_INSTALL_ROOT%/}/boot/tunix.elf"

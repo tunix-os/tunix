@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "../userspace/services/user/auth.hpp"
 #include <assert.h>
 #include <errno.h>
@@ -31,7 +34,8 @@ int main() {
     test_settings(*db, auth, alice, bob);
     Context login{0, 11, 1, 1, 0, true};
     auto decision = auth.authenticate(*db, login, Purpose::login, "alice", "test-alice", 1, 21000);
-    assert(!decision.error && decision.uid == db->accounts[alice].uid && decision.groups.size() == 2);
+    assert(!decision.error && decision.uid == db->accounts[alice].uid &&
+           decision.groups.size() == 2);
     assert(auth.authenticate(*db, login, Purpose::login, "alice", "wrong", 1, 21000).error ==
            EACCES);
     assert(auth.authenticate(*db, login, Purpose::login, "nobody", "tunix dummy verification input",
@@ -43,9 +47,12 @@ int main() {
     auto ssh = Authenticator::ssh_account(*db, "alice", 21000);
     assert(!ssh.error && ssh.uid == decision.uid && ssh.groups.size() == decision.groups.size());
     Context remote{1001, 19, 0, 0, 0, false};
-    assert(!auth.authenticate(*db, remote, Purpose::remote_login, "alice", "test-alice", 1, 21000).error);
-    assert(auth.authenticate(*db, remote, Purpose::remote_login, "root", "", 1, 21000).error == EACCES);
-    assert(auth.authenticate(*db, remote, Purpose::login, "alice", "test-alice", 1, 21000).error == EPERM);
+    assert(!auth.authenticate(*db, remote, Purpose::remote_login, "alice", "test-alice", 1, 21000)
+                .error);
+    assert(auth.authenticate(*db, remote, Purpose::remote_login, "root", "", 1, 21000).error ==
+           EACCES);
+    assert(auth.authenticate(*db, remote, Purpose::login, "alice", "test-alice", 1, 21000).error ==
+           EPERM);
     Context caller{db->accounts[alice].uid, 12, 1, 1, 44, false};
     // A valid hash for the demo greeter is not permission for a different
     // user to switch to the demo account with an empty password.

@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "results.hpp"
 #include "calculate.hpp"
 #include "match.hpp"
@@ -16,10 +18,10 @@ QString expand(const QString& text) {
 }
 
 void settings(QList<Entry>& entries) {
-    entries.emplaceBack(Kind::Setting, "Desktop appearance",
-                        "Panel, accent, frames and lock screen", "preferences-desktop-theme",
-                        "desktop",
-                        "theme fonts typography icons cursor wallpaper border decoration vector trace night");
+    entries.emplaceBack(
+        Kind::Setting, "Desktop appearance", "Panel, accent, frames and lock screen",
+        "preferences-desktop-theme", "desktop",
+        "theme fonts typography icons cursor wallpaper border decoration vector trace night");
     entries.emplaceBack(Kind::Setting, "Big Terminal", "Fonts, colors, cursor and scrollback",
                         "preferences-desktop-font", "terminal",
                         "terminal appearance font antialiasing");
@@ -30,7 +32,8 @@ void settings(QList<Entry>& entries) {
     entries.emplaceBack(Kind::Setting, "Screen sharing", "Review capture permissions",
                         "preferences-system-privacy", "sharing", "screenshot capture privacy");
     entries.emplaceBack(Kind::Setting, "Date & Time", "Time zone, clock format and network time",
-                        "preferences-system-time", "datetime", "timezone clock sync ntp sntp 12h 24h");
+                        "preferences-system-time", "datetime",
+                        "timezone clock sync ntp sntp 12h 24h");
     entries.emplaceBack(Kind::Setting, "User Management", "Local accounts and administrators",
                         "system-users", "users", "password sudo login useradd admin");
 }

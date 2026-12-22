@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Publish only the release driver public key into the kernel image."""
 import argparse
 import fcntl

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include "../services/network/configuration/buffer.hpp"
 #include <tunix/network_management.h>
@@ -10,7 +13,7 @@
 
 namespace network_admin {
 /** Freeze the exact prepared bytes before the broker maps them. */
-template<class Record>
+template <class Record>
 inline bool replace(int fd, tunix_net_vector request,
                     const network::configuration::Buffer<Record>& records) {
     request.count = records.count;

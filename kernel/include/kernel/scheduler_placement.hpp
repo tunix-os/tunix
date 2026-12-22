@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <stdint.h>
 #include <stddef.h>
@@ -8,16 +11,18 @@ struct PlacementCpu {
     uint64_t siblings = 0;
 };
 
-// Hints only: callers revalidate affinity/pins under Thread ownership. Prefer
-// unused physical cores, then idle logical CPUs. Locality may cost at most one
-// additional runnable task, and never overrides an idle eligible CPU.
+/// Hints only: callers revalidate affinity/pins under Thread ownership. Prefer
+/// unused physical cores, then idle logical CPUs. Locality may cost at most one
+/// additional runnable task, and never overrides an idle eligible CPU.
 template <typename Cpus, typename Allowed, typename Preferred, typename Siblings>
-unsigned place(const Cpus& cpus, unsigned count, const Allowed& allowed,
-               const Preferred& preferred, unsigned previous, Siblings sibling_word) {
+unsigned place(const Cpus& cpus, unsigned count, const Allowed& allowed, const Preferred& preferred,
+               unsigned previous, Siblings sibling_word) {
     const unsigned words = count / 64 + bool(count % 64);
+
     struct Candidate {
         unsigned cpu = UINT32_MAX, category = UINT32_MAX, load = UINT32_MAX;
     };
+
     Candidate nearest[2]; // Best outside and inside the preferred LLC.
     uint64_t eligible = 0, local_word = 0;
     for (unsigned cpu = 0; cpu < count; ++cpu) {
@@ -64,12 +69,11 @@ inline unsigned place(const PlacementCpu* cpus, unsigned count, uint64_t allowed
                  [cpus](unsigned cpu, unsigned) { return cpus[cpu].siblings; });
 }
 
-// Refine the normal winner only within its LLC. Keep the previous-CPU tie and
-// the whole-idle-core preference. Owner observations may change after selection.
+/// Refine the normal winner only within its LLC. Keep the previous-CPU tie and
+/// the whole-idle-core preference. Owner observations may change after selection.
 template <typename Cpus, typename Allowed, typename Local, typename Siblings, typename Matches>
-unsigned pair_on_tie(const Cpus& cpus, unsigned count, const Allowed& allowed,
-                     const Local& llc, unsigned previous, unsigned best,
-                     Siblings sibling_word, Matches matches) {
+unsigned pair_on_tie(const Cpus& cpus, unsigned count, const Allowed& allowed, const Local& llc,
+                     unsigned previous, unsigned best, Siblings sibling_word, Matches matches) {
     if (best >= count || best == previous)
         return best;
     const unsigned words = count / 64 + bool(count % 64);
@@ -105,24 +109,24 @@ unsigned pair_on_tie(const Cpus& cpus, unsigned count, const Allowed& allowed,
 }
 
 template <typename Matches>
-unsigned pair_on_tie(const PlacementCpu* cpus, unsigned count, uint64_t allowed,
-                     uint64_t llc, unsigned previous, unsigned best, Matches matches) {
+unsigned pair_on_tie(const PlacementCpu* cpus, unsigned count, uint64_t allowed, uint64_t llc,
+                     unsigned previous, unsigned best, Matches matches) {
     if (count > 64)
         return best;
-    return pair_on_tie(cpus, count, &allowed, &llc, previous, best,
-                       [cpus](unsigned cpu, unsigned) { return cpus[cpu].siblings; }, matches);
+    return pair_on_tie(
+        cpus, count, &allowed, &llc, previous, best,
+        [cpus](unsigned cpu, unsigned) { return cpus[cpu].siblings; }, matches);
 }
 
-// A push has already found an eligible idle destination. Preserve the peer
-// rotation and LLC reach; refine only an equal, local choice on known cores.
+/// A push has already found an eligible idle destination. Preserve the peer
+/// rotation and LLC reach; refine only an equal, local choice on known cores.
 template <typename Empty>
 bool prefer_idle_core(unsigned candidate, unsigned selected, uint64_t llc, Empty empty) {
-    return (llc & (1ull << candidate)) && (llc & (1ull << selected)) &&
-           empty(candidate) && !empty(selected);
+    return (llc & (1ull << candidate)) && (llc & (1ull << selected)) && empty(candidate) &&
+           !empty(selected);
 }
 
-template <typename Busy>
-bool any_cpu_busy(uint64_t cpus, Busy busy) {
+template <typename Busy> bool any_cpu_busy(uint64_t cpus, Busy busy) {
     while (cpus) {
         if (busy(unsigned(__builtin_ctzll(cpus))))
             return true;
@@ -174,8 +178,9 @@ unsigned idle_peer_core(unsigned count, Candidates candidates_of, Siblings sibli
 
 template <typename Siblings, typename Busy>
 unsigned idle_peer_core(uint64_t candidates, Siblings siblings_of, Busy busy) {
-    return idle_peer_core(64, [=](unsigned) { return candidates; },
-                          [&](unsigned cpu, unsigned) { return siblings_of(cpu); }, busy);
+    return idle_peer_core(
+        64, [=](unsigned) { return candidates; },
+        [&](unsigned cpu, unsigned) { return siblings_of(cpu); }, busy);
 }
 
 // Embedded in an owning process group, never a user address space. Dispatch
@@ -233,7 +238,8 @@ public:
             unsigned first = 0;
             while (first < words && !llc(leader, first))
                 ++first;
-            if (first == words || first * 64 + unsigned(__builtin_ctzll(llc(leader, first))) != leader)
+            if (first == words ||
+                first * 64 + unsigned(__builtin_ctzll(llc(leader, first))) != leader)
                 continue;
             uint64_t score = 0;
             for (unsigned w = first; w < words; ++w) {

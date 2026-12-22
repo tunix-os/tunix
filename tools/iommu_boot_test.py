@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Normal Q35 boot with no test devices: remapping, PS/2 and live SCI evidence."""
 import argparse
 import json

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <stdint.h>
 #include <tunix/terminal_cursor.h>
@@ -18,8 +21,7 @@ struct GraphicalCell {
 /** Owner-confined VT parser and grid. Parser state survives write boundaries.
  * Physical VTs retain the packed four-bit VGA ABI. The graphical VT can
  * independently use a palette index or direct RGB for each color. */
-template<typename Cell, unsigned ColorBits>
-struct ScreenCells {
+template <typename Cell, unsigned ColorBits> struct ScreenCells {
     static constexpr unsigned color_mask = (1u << ColorBits) - 1;
     static constexpr bool graphical = ColorBits == 25;
     static constexpr uint32_t direct_color = 0x1000000;
@@ -28,27 +30,37 @@ struct ScreenCells {
     static constexpr uint32_t presentation_mask = emoji_presentation | text_presentation;
     static constexpr uint32_t continuation = 0x110000;
     static constexpr uint32_t bold_glyph = 0x1000000; // Graphical decoration; outside the scalar.
-    static constexpr uint32_t bold_background = 0x2000000; // SGR reverse video moved the logical foreground.
+    static constexpr uint32_t bold_background =
+        0x2000000; // SGR reverse video moved the logical foreground.
+
     static constexpr Cell make_cell(uint32_t character, uint64_t attribute) {
         if constexpr (graphical)
             return {character, uint32_t(attribute & color_mask), uint32_t(attribute >> ColorBits)};
         else
             return Cell(character) | (Cell(attribute) << 24);
     }
+
     static constexpr uint64_t colors(Cell cell) {
         if constexpr (graphical)
             return uint64_t(cell.background) << ColorBits | cell.foreground;
         else
             return cell >> 24;
     }
+
     static constexpr uint32_t character(Cell cell) {
         if constexpr (graphical)
             return cell.character;
         else
             return cell & 0xffffff;
     }
-    static constexpr uint32_t scalar(Cell cell) { return character(cell) & 0x1fffff; }
-    static constexpr bool wrapped(Cell cell) { return character(cell) & soft_wrap; }
+
+    static constexpr uint32_t scalar(Cell cell) {
+        return character(cell) & 0x1fffff;
+    }
+
+    static constexpr bool wrapped(Cell cell) {
+        return character(cell) & soft_wrap;
+    }
 
     static constexpr void mark_wrapped(Cell& cell) {
         if constexpr (graphical)
@@ -109,7 +121,9 @@ struct ScreenCells {
 
     /** Apply the current preference at draw time, including to saved cells.
      * Reverse video moves the logical foreground and its intensity together. */
-    static constexpr Cell display_colors(Cell cell, bool bold_is_bright) requires graphical {
+    static constexpr Cell display_colors(Cell cell, bool bold_is_bright)
+        requires graphical
+    {
         if (bold_is_bright && (cell.character & bold_glyph)) {
             auto& color = cell.character & bold_background ? cell.background : cell.foreground;
             if (color < 8)
@@ -164,14 +178,26 @@ struct ScreenCells {
                     grid[area + y * w + w - 1] = styled_cell(' ');
             }
         }
-        auto clamp = [](unsigned& n, unsigned limit) { if (n >= limit) n = limit - 1; };
-        clamp(row, h); clamp(saved_row, h); clamp(cursor_row, h);
-        clamp(column, w); clamp(saved_column, w); clamp(cursor_column, w);
-        if (bottom == height - 1) bottom = h - 1;
-        if (saved_bottom == height - 1) saved_bottom = h - 1;
-        clamp(bottom, h); clamp(saved_bottom, h);
-        if (top >= bottom) top = 0;
-        if (saved_top >= saved_bottom) saved_top = 0;
+        auto clamp = [](unsigned& n, unsigned limit) {
+            if (n >= limit)
+                n = limit - 1;
+        };
+        clamp(row, h);
+        clamp(saved_row, h);
+        clamp(cursor_row, h);
+        clamp(column, w);
+        clamp(saved_column, w);
+        clamp(cursor_column, w);
+        if (bottom == height - 1)
+            bottom = h - 1;
+        if (saved_bottom == height - 1)
+            saved_bottom = h - 1;
+        clamp(bottom, h);
+        clamp(saved_bottom, h);
+        if (top >= bottom)
+            top = 0;
+        if (saved_top >= saved_bottom)
+            saved_top = 0;
         wrap = saved_wrap = false;
         width = w;
         height = h;
@@ -182,8 +208,7 @@ struct ScreenCells {
     }
 
     constexpr bool continued(unsigned at) const {
-        return wide_cells && at < width * height && at % width &&
-               scalar(cells[at]) == continuation;
+        return wide_cells && at < width * height && at % width && scalar(cells[at]) == continuation;
     }
 
     constexpr void clear(unsigned begin, unsigned end) {
@@ -524,7 +549,8 @@ struct ScreenCells {
 
     void put(uint32_t scalar) {
         if constexpr (graphical)
-            if (scalar != continuation) last_printed = scalar;
+            if (scalar != continuation)
+                last_printed = scalar;
         if (wrap) {
             if (wide_cells)
                 mark_wrapped(cells[(row + 1) * width - 1]);
@@ -553,10 +579,12 @@ struct ScreenCells {
                 if constexpr (graphical) {
                     if ((scalar == 0xfe0e || scalar == 0xfe0f) && ScreenCells::scalar(cell) != ' ')
                         combined = ScreenCells::scalar(cell) |
-                            (scalar == 0xfe0f ? emoji_presentation : text_presentation);
+                                   (scalar == 0xfe0f ? emoji_presentation : text_presentation);
                 }
                 if (combined) {
-                    cells[at] = make_cell(combined | (character(cell) & (soft_wrap | bold_glyph | bold_background)), colors(cell));
+                    cells[at] = make_cell(
+                        combined | (character(cell) & (soft_wrap | bold_glyph | bold_background)),
+                        colors(cell));
                     dirty[row] = true;
                 }
             }
@@ -614,8 +642,7 @@ struct ScreenCells {
             // the string without buffering it until its terminator or cancel.
             if constexpr (graphical) {
                 if (state >= 3) {
-                    if (state == 5 || c == 0x18 || c == 0x1a || c == 7 ||
-                        (state == 4 && c == '\\'))
+                    if (state == 5 || c == 0x18 || c == 0x1a || c == 7 || (state == 4 && c == '\\'))
                         state = 0;
                     else
                         state = c == 27 ? 4 : 3;
@@ -651,7 +678,8 @@ struct ScreenCells {
                     else if (row)
                         --row;
                 } else if (c == 'D' || c == 'E') {
-                    if (c == 'E') column = 0;
+                    if (c == 'E')
+                        column = 0;
                     newline();
                 }
                 if (!graphical || state != 2)
@@ -736,6 +764,7 @@ struct ScreenCells {
         }
     }
 };
+
 using Screen = ScreenCells<tunix_terminal_cell, 4>;
 using GraphicalScreen = ScreenCells<GraphicalCell, 25>;
 }

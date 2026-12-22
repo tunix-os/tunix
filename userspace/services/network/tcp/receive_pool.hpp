@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <new>
 #include <stddef.h>
@@ -36,6 +39,7 @@ class ReceiveBudget {
 
 public:
     explicit ReceiveBudget(uint64_t bytes) : limit_(bytes) {}
+
     ReceiveBudget(const ReceiveBudget&) = delete;
     ReceiveBudget& operator=(const ReceiveBudget&) = delete;
 
@@ -47,8 +51,8 @@ public:
                 __atomic_fetch_add(&denied_, 1ull, __ATOMIC_RELAXED);
                 return false;
             }
-        } while (!__atomic_compare_exchange_n(&charged_, &used, used + sizeof(ReceiveChunk),
-                                              false, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED));
+        } while (!__atomic_compare_exchange_n(&charged_, &used, used + sizeof(ReceiveChunk), false,
+                                              __ATOMIC_ACQ_REL, __ATOMIC_RELAXED));
         return true;
     }
 
@@ -58,12 +62,26 @@ public:
         return used <= limit && sizeof(ReceiveChunk) <= limit - used;
     }
 
-    void release() { __atomic_fetch_sub(&charged_, sizeof(ReceiveChunk), __ATOMIC_RELEASE); }
-    uint64_t charged() const { return __atomic_load_n(&charged_, __ATOMIC_ACQUIRE); }
-    uint64_t limit() const { return __atomic_load_n(&limit_, __ATOMIC_ACQUIRE); }
-    uint64_t denied() const { return __atomic_load_n(&denied_, __ATOMIC_RELAXED); }
+    void release() {
+        __atomic_fetch_sub(&charged_, sizeof(ReceiveChunk), __ATOMIC_RELEASE);
+    }
+
+    uint64_t charged() const {
+        return __atomic_load_n(&charged_, __ATOMIC_ACQUIRE);
+    }
+
+    uint64_t limit() const {
+        return __atomic_load_n(&limit_, __ATOMIC_ACQUIRE);
+    }
+
+    uint64_t denied() const {
+        return __atomic_load_n(&denied_, __ATOMIC_RELAXED);
+    }
+
     /// Target reduction does not revoke existing charges or in-flight claims.
-    void limit(uint64_t bytes) { __atomic_store_n(&limit_, bytes, __ATOMIC_RELEASE); }
+    void limit(uint64_t bytes) {
+        __atomic_store_n(&limit_, bytes, __ATOMIC_RELEASE);
+    }
 };
 
 /** One logical owner's chunk cache and its refill-worker mailbox.
@@ -78,7 +96,7 @@ class ReceivePool {
     ReceiveChunk *free_{}, *incoming_{}, *retiring_{};
     unsigned cached_{}, borrowed_{}, requested_{};
     bool closed_{}, refill_outstanding_{}; // Owner-only through collection.
-    bool refill_complete_{}; // Helper releases after publishing the whole batch.
+    bool refill_complete_{};               // Helper releases after publishing the whole batch.
     void (*notify_)(void*){};
     void* context_{};
     uint64_t growth_{}, growth_denied_{}, zero_windows_{};
@@ -94,8 +112,8 @@ class ReceivePool {
         auto* old = __atomic_load_n(&mailbox, __ATOMIC_RELAXED);
         do {
             tail->next = old;
-        } while (!__atomic_compare_exchange_n(&mailbox, &old, list, false,
-                                              __ATOMIC_RELEASE, __ATOMIC_RELAXED));
+        } while (!__atomic_compare_exchange_n(&mailbox, &old, list, false, __ATOMIC_RELEASE,
+                                              __ATOMIC_RELAXED));
     }
 
     unsigned retire(ReceiveChunk* list) {
@@ -120,8 +138,10 @@ public:
 
     public:
         Reservation() = default;
+
         Reservation(ReceivePool& pool, unsigned chunks) {
-            if (!chunks || pool.closed_) return;
+            if (!chunks || pool.closed_)
+                return;
             if (pool.cached() < chunks) {
                 pool.request(chunks - pool.cached());
                 return;
@@ -133,9 +153,14 @@ public:
                 list_ = chunk;
             }
         }
+
         Reservation(const Reservation&) = delete;
         Reservation& operator=(const Reservation&) = delete;
-        Reservation(Reservation&& other) { *this = static_cast<Reservation&&>(other); }
+
+        Reservation(Reservation&& other) {
+            *this = static_cast<Reservation&&>(other);
+        }
+
         Reservation& operator=(Reservation&& other) {
             if (this != &other) {
                 reset();
@@ -146,8 +171,15 @@ public:
             }
             return *this;
         }
-        ~Reservation() { reset(); }
-        explicit operator bool() const { return pool_ != nullptr; }
+
+        ~Reservation() {
+            reset();
+        }
+
+        explicit operator bool() const {
+            return pool_ != nullptr;
+        }
+
         void reset() {
             while (list_) {
                 auto* chunk = list_;
@@ -159,9 +191,11 @@ public:
     };
 
     using Allocate = void* (*)(size_t);
+
     explicit ReceivePool(ReceiveBudget& budget, void (*notify)(void*) = nullptr,
                          void* context = nullptr, uint64_t (*clock)(void*) = nullptr)
         : budget_(budget), notify_(notify), context_(context), clock_(clock) {}
+
     ReceivePool(const ReceivePool&) = delete;
     ReceivePool& operator=(const ReceivePool&) = delete;
 
@@ -201,7 +235,8 @@ public:
         if (clock_)
             __atomic_store_n(&requested_at_, clock_(context_), __ATOMIC_RELAXED);
         __atomic_store_n(&requested_, chunks, __ATOMIC_RELEASE);
-        if (notify_) notify_(context_);
+        if (notify_)
+            notify_(context_);
     }
 
     /// No allocation or wait. Only the receiving owner touches borrowed chunks.
@@ -213,7 +248,8 @@ public:
         --cached_;
         ++borrowed_;
         chunk->next = nullptr;
-        if (chunk->borrowed) __builtin_trap();
+        if (chunk->borrowed)
+            __builtin_trap();
         chunk->borrowed = true;
         memset(chunk->present, 0, sizeof(chunk->present));
         return chunk;
@@ -240,7 +276,8 @@ public:
             --cached_;
         }
         publish(retiring_, list);
-        if (list && notify_ && !closed_) notify_(context_);
+        if (list && notify_ && !closed_)
+            notify_(context_);
     }
 
     /** Refill-worker context only. Allocation and prefaulting are outside packet
@@ -253,10 +290,12 @@ public:
         uint64_t requested_at = 0;
         while (count) {
             requested_at = __atomic_load_n(&requested_at_, __ATOMIC_RELAXED);
-            if (__atomic_compare_exchange_n(&requested_, &count, 0u, false,
-                                             __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) break;
+            if (__atomic_compare_exchange_n(&requested_, &count, 0u, false, __ATOMIC_ACQ_REL,
+                                            __ATOMIC_ACQUIRE))
+                break;
         }
-        if (!retired && !count) return false;
+        if (!retired && !count)
+            return false;
         const auto began = clock_ ? clock_(context_) : 0;
         if (count && clock_ && began >= requested_at) {
             const auto delay = began - requested_at;
@@ -292,7 +331,8 @@ public:
             __atomic_store_n(&refill_complete_, true, __ATOMIC_RELEASE);
         if (clock_) {
             const auto end = clock_(context_);
-            if (end >= began) __atomic_fetch_add(&refill_work_ns_, end - began, __ATOMIC_RELAXED);
+            if (end >= began)
+                __atomic_fetch_add(&refill_work_ns_, end - began, __ATOMIC_RELAXED);
         }
         return changed;
     }
@@ -310,15 +350,44 @@ public:
     }
 
     /// Owner-local accounting; management reads only at the owner barrier.
-    void growth(bool admitted) { ++(admitted ? growth_ : growth_denied_); }
-    uint64_t growth() const { return growth_; }
-    uint64_t growth_denied() const { return growth_denied_; }
-    void zero_window() { ++zero_windows_; }
-    uint64_t zero_windows() const { return zero_windows_; }
-    uint64_t refill_work_ns() const { return __atomic_load_n(&refill_work_ns_, __ATOMIC_RELAXED); }
-    uint64_t refill_max_delay_ns() const { return __atomic_load_n(&refill_max_delay_ns_, __ATOMIC_RELAXED); }
-    uint64_t reclaimed() const { return __atomic_load_n(&reclaimed_, __ATOMIC_RELAXED); }
-    unsigned cached() const { return cached_; }
-    unsigned borrowed() const { return borrowed_; }
+    void growth(bool admitted) {
+        ++(admitted ? growth_ : growth_denied_);
+    }
+
+    uint64_t growth() const {
+        return growth_;
+    }
+
+    uint64_t growth_denied() const {
+        return growth_denied_;
+    }
+
+    void zero_window() {
+        ++zero_windows_;
+    }
+
+    uint64_t zero_windows() const {
+        return zero_windows_;
+    }
+
+    uint64_t refill_work_ns() const {
+        return __atomic_load_n(&refill_work_ns_, __ATOMIC_RELAXED);
+    }
+
+    uint64_t refill_max_delay_ns() const {
+        return __atomic_load_n(&refill_max_delay_ns_, __ATOMIC_RELAXED);
+    }
+
+    uint64_t reclaimed() const {
+        return __atomic_load_n(&reclaimed_, __ATOMIC_RELAXED);
+    }
+
+    unsigned cached() const {
+        return cached_;
+    }
+
+    unsigned borrowed() const {
+        return borrowed_;
+    }
 };
 }

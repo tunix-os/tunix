@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <tunix/vm.h>
 #include <tunix/memfd.h>
 #include <tunix/scheduling.h>
@@ -46,8 +49,8 @@ SocketBackend socket_backend(int fd) {
     if (vfs::get(*current_task()->process->files, fd, 0, file))
         return SocketBackend::anonymous;
     const auto backend = network_socket::matches(*file) ? SocketBackend::internet
-                       : local_socket::matches(*file) ? SocketBackend::pathname
-                                                      : SocketBackend::anonymous;
+                         : local_socket::matches(*file) ? SocketBackend::pathname
+                                                        : SocketBackend::anonymous;
     vfs::put(file);
     return backend;
 }
@@ -66,9 +69,9 @@ long sleep(uintptr_t request, uintptr_t remainder, unsigned clock_id = TU_CLOCK_
     if (!wait_deadline(duration, absolute ? 0 : clock::now(), absolute, deadline))
         return -TU_EINVAL;
     const auto never = [](void*) { return false; };
-    const auto result = absolute && clock_id == TU_CLOCK_REALTIME ?
-        task.thread->sleep_queue.wait_realtime(never, nullptr, deadline, true) :
-        task.thread->sleep_queue.wait(never, nullptr, deadline, true);
+    const auto result = absolute && clock_id == TU_CLOCK_REALTIME
+                            ? task.thread->sleep_queue.wait_realtime(never, nullptr, deadline, true)
+                            : task.thread->sleep_queue.wait(never, nullptr, deadline, true);
     if (result == thread::WaitResult::clock_unavailable)
         return -TU_EIO;
     if (result == thread::WaitResult::interrupted) {
@@ -83,8 +86,8 @@ long sleep(uintptr_t request, uintptr_t remainder, unsigned clock_id = TU_CLOCK_
     return result == thread::WaitResult::timed_out ? 0 : -TU_EINVAL;
 }
 
-long map_request(Process& p, uintptr_t address, size_t length, unsigned prot,
-                 uint64_t flags, uint64_t descriptor, uint64_t offset) {
+long map_request(Process& p, uintptr_t address, size_t length, unsigned prot, uint64_t flags,
+                 uint64_t descriptor, uint64_t offset) {
     constexpr uint64_t fixed = TU_MAP_FIXED | TU_MAP_FIXED_NOREPLACE;
     const unsigned placement = flags & fixed;
     flags &= ~(fixed | TU_MAP_NORESERVE | TU_MAP_POPULATE);
@@ -95,11 +98,12 @@ long map_request(Process& p, uintptr_t address, size_t length, unsigned prot,
             return result;
         auto& file = *description.file;
         if (const auto* image = vfs::file_image(file)) {
-            result = flags != TU_MAP_PRIVATE ? -TU_ENOTSUP
-                     : (description.rights & (TU_RIGHT_READ | TU_RIGHT_MAP_READ)) !=
-                             (TU_RIGHT_READ | TU_RIGHT_MAP_READ)
-                         ? -TU_EPERM
-                         : map_image_view(*p.space, address, length, prot, *image, offset, placement);
+            result =
+                flags != TU_MAP_PRIVATE ? -TU_ENOTSUP
+                : (description.rights & (TU_RIGHT_READ | TU_RIGHT_MAP_READ)) !=
+                        (TU_RIGHT_READ | TU_RIGHT_MAP_READ)
+                    ? -TU_EPERM
+                    : map_image_view(*p.space, address, length, prot, *image, offset, placement);
             vfs::put(description.file);
             return result;
         }
@@ -112,8 +116,7 @@ long map_request(Process& p, uintptr_t address, size_t length, unsigned prot,
             const auto rights = description.rights;
             const auto restrictions = vfs::mount_restrictions(file.entry);
             unsigned allowed = 0;
-            if (mode != TU_O_WRONLY && (rights & TU_RIGHT_READ) &&
-                (rights & TU_RIGHT_MAP_READ)) {
+            if (mode != TU_O_WRONLY && (rights & TU_RIGHT_READ) && (rights & TU_RIGHT_MAP_READ)) {
                 allowed = user::read;
                 // Mutable file pages can have shared writable aliases.
                 // Executable mappings use the separately admitted immutable
@@ -131,10 +134,9 @@ long map_request(Process& p, uintptr_t address, size_t length, unsigned prot,
             vfs::put(description.file);
             return result;
         }
-        result = !(prot & ~3u)
-                     ? ipc::shared_map(description, address, length, prot, offset, placement,
-                                       flags == TU_MAP_PRIVATE)
-                     : -TU_ENOTSUP;
+        result = !(prot & ~3u) ? ipc::shared_map(description, address, length, prot, offset,
+                                                 placement, flags == TU_MAP_PRIVATE)
+                               : -TU_ENOTSUP;
         vfs::put(description.file);
         return result;
     }
@@ -144,8 +146,8 @@ long map_request(Process& p, uintptr_t address, size_t length, unsigned prot,
         if (!length || length > top - bottom || (prot & ~3u))
             return -TU_EINVAL;
         long result;
-        auto* object = create_shared((length + 4095) & ~size_t(4095), credentials(p).user.real,
-                                     result, true);
+        auto* object =
+            create_shared((length + 4095) & ~size_t(4095), credentials(p).user.real, result, true);
         if (object) {
             result = map_shared(*p.space, address, length, prot, *object, 0, read | write, nullptr,
                                 false, placement);
@@ -155,11 +157,20 @@ long map_request(Process& p, uintptr_t address, size_t length, unsigned prot,
     }
     Arena arena;
     switch (flags) {
-    case TU_MAP_PRIVATE | TU_MAP_ANONYMOUS: arena = Arena::mapping; break;
-    case TU_MAP_PRIVATE | TU_MAP_ANONYMOUS | TU_MAP_HEAP: arena = Arena::heap; break;
-    case TU_MAP_PRIVATE | TU_MAP_ANONYMOUS | TU_MAP_STACK: arena = Arena::stack; break;
-    case TU_MAP_PRIVATE | TU_MAP_ANONYMOUS | TU_MAP_TLS: arena = Arena::tls; break;
-    default: return -TU_EINVAL;
+    case TU_MAP_PRIVATE | TU_MAP_ANONYMOUS:
+        arena = Arena::mapping;
+        break;
+    case TU_MAP_PRIVATE | TU_MAP_ANONYMOUS | TU_MAP_HEAP:
+        arena = Arena::heap;
+        break;
+    case TU_MAP_PRIVATE | TU_MAP_ANONYMOUS | TU_MAP_STACK:
+        arena = Arena::stack;
+        break;
+    case TU_MAP_PRIVATE | TU_MAP_ANONYMOUS | TU_MAP_TLS:
+        arena = Arena::tls;
+        break;
+    default:
+        return -TU_EINVAL;
     }
     return map_anonymous_checked(*p.space, address, length, prot, arena, placement);
 }
@@ -176,7 +187,8 @@ long dispatch(x86::InterruptFrame& frame) {
             return -TU_EINVAL;
         return confinement::control(unsigned(a), b);
     case TU_UNAME: {
-        if (b || c || d || e || frame.r9) return -TU_EINVAL;
+        if (b || c || d || e || frame.r9)
+            return -TU_EINVAL;
         // A private label is informational. Service identity and discovery
         // always use the existing kernel-owned peer and namespace records.
         tunix_utsname identity{"Tunix", "tunix", TUNIX_BUILD_VERSION, TUNIX_BUILD_VERSION,
@@ -202,10 +214,12 @@ long dispatch(x86::InterruptFrame& frame) {
             return -TU_EINVAL;
         return compatibility::control(unsigned(a), b);
     case TU_STORAGE_CONTROL:
-        if (b || c || d || e || frame.r9) return -TU_EINVAL;
+        if (b || c || d || e || frame.r9)
+            return -TU_EINVAL;
         return storage_control(a);
     case TU_MOUNT_CONTROL:
-        if (b || c || d || e || frame.r9) return -TU_EINVAL;
+        if (b || c || d || e || frame.r9)
+            return -TU_EINVAL;
         return mount_control(a);
     case TU_USERFS:
         if (a > UINT32_MAX || int64_t(b) < -1 || int64_t(b) > INT32_MAX || e || frame.r9)
@@ -230,8 +244,8 @@ long dispatch(x86::InterruptFrame& frame) {
             return -TU_EINVAL;
         return hardware_query(a);
     case TU_FAIR_PRIORITY:
-        if (a > UINT32_MAX || b > UINT32_MAX || c > UINT32_MAX ||
-            int64_t(d) < INT32_MIN || int64_t(d) > INT32_MAX || e || frame.r9)
+        if (a > UINT32_MAX || b > UINT32_MAX || c > UINT32_MAX || int64_t(d) < INT32_MIN ||
+            int64_t(d) > INT32_MAX || e || frame.r9)
             return -TU_EINVAL;
         return fair_priority(unsigned(a), unsigned(b), uint32_t(c), int(d));
     case TU_THREAD_SCHEDULE:
@@ -774,8 +788,8 @@ long dispatch(x86::InterruptFrame& frame) {
         // Demand paging already provides NORESERVE. Prefaulting is a best
         // effort hint and never destroys an admitted mapping on pressure.
         if (result > 0 && (d & TU_MAP_POPULATE) && (c & (user::read | user::write)))
-            memory_advice(*p.space, result, b, c & user::write ? TU_MADV_POPULATE_WRITE
-                                                               : TU_MADV_POPULATE_READ);
+            memory_advice(*p.space, result, b,
+                          c & user::write ? TU_MADV_POPULATE_WRITE : TU_MADV_POPULATE_READ);
         return result;
     }
     case TU_MUNMAP:
@@ -807,7 +821,8 @@ long dispatch(x86::InterruptFrame& frame) {
             if (!current || !thread::run_statistics(*current, sample))
                 return -TU_ENOTSUP;
             if (a == TU_ARCH_LAST_WAKE) {
-                const tunix_wake_interval interval{sample.last_notification_ns, sample.last_dispatch_ns};
+                const tunix_wake_interval interval{sample.last_notification_ns,
+                                                   sample.last_dispatch_ns};
                 return copy_to(*p.space, b, &interval, sizeof(interval)) ? 0 : -TU_EFAULT;
             }
             const tunix_wake_stats stats{1,
@@ -921,11 +936,11 @@ void syscall(x86::InterruptFrame& frame) {
     task->terminal_retry = false;
     x86::enable_interrupts();
     if (task->syscall_cancel_point) {
-        const auto before = __atomic_fetch_or(&task->cancellation, Task::cancel_active,
-                                              __ATOMIC_ACQ_REL);
+        const auto before =
+            __atomic_fetch_or(&task->cancellation, Task::cancel_active, __ATOMIC_ACQ_REL);
         auto result = (before & Task::cancel_pending) ? -TU_ECANCELED : dispatch(frame);
-        const auto after = __atomic_fetch_and(&task->cancellation, ~Task::cancel_active,
-                                              __ATOMIC_ACQ_REL);
+        const auto after =
+            __atomic_fetch_and(&task->cancellation, ~Task::cancel_active, __ATOMIC_ACQ_REL);
         // Committed results, including partial I/O, retain their meaning.
         if (result == -TU_EINTR && (after & Task::cancel_pending)) {
             signal_cancel_wait(*task);

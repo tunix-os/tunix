@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/device_ownership.hpp>
 #include <kernel/wait.hpp>
 
@@ -8,7 +11,7 @@ SpinLock lock;
 
 // The caller supplies any outer serialization needed by the operation. Allocate
 // after releasing both gates; a different writer can claim the slot meanwhile.
-template<class Try> bool admit(Try attempt) {
+template <class Try> bool admit(Try attempt) {
     for (;;) {
         size_t needed = SIZE_MAX;
         if (attempt(needed))
@@ -18,7 +21,7 @@ template<class Try> bool admit(Try attempt) {
     }
 }
 
-template<class Edit> bool update(size_t& needed, Edit edit) {
+template <class Edit> bool update(size_t& needed, Edit edit) {
     LockedIrq guard(lock);
     if (edit())
         return true;

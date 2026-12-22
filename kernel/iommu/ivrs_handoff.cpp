@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/ahci_protocol.hpp>
 #include <kernel/iommu_platform.hpp>
 #include <kernel/acpi_runtime.hpp>
@@ -12,10 +15,10 @@
 #include <kernel/pci_transport.hpp>
 #include <kernel/usb/xhci_retirement.hpp>
 
-
 namespace kernel::iommu {
 namespace {
 pci::Config boot_config{}; // The boot worker holds the transport through takeover.
+
 bool same_unit(const Scope& a, const Scope& b) {
     return a.registers == b.registers && a.segment == b.segment && a.unit_id == b.unit_id;
 }
@@ -59,8 +62,8 @@ const char* stop_endpoint(size_t index, pci::Config config, const Scope& planned
         return "bridge path";
     Scope source{};
     if (resolve(fw, inventory, config, index, source) != ScopeError::none ||
-        source.vendor != Vendor::amd || source.requester != requester || !same_unit(source, planned) ||
-        !cold_unit(source))
+        source.vendor != Vendor::amd || source.requester != requester ||
+        !same_unit(source, planned) || !cold_unit(source))
         return "AMD-Vi route or active engine";
     auto check = [&](unsigned at, unsigned width, uint32_t mask, uint32_t expected) {
         uint32_t value;
@@ -122,8 +125,8 @@ const char* stop_endpoint(size_t index, pci::Config config, const Scope& planned
 
     if (!usb::xhci::claim_firmware_registers(index, base, bytes))
         return "firmware xHCI capability extent";
-    if (const auto* reason = usb::xhci::retire_firmware_xhci(address, base, bytes, requester,
-                                                        msi, msix, pcie))
+    if (const auto* reason =
+            usb::xhci::retire_firmware_xhci(address, base, bytes, requester, msi, msix, pcie))
         return reason;
     if (!enrollable(f, config))
         return nullptr;
@@ -162,8 +165,8 @@ bool fabric(const pci::Function& f) {
     // Configuration-only root functions can lie outside the IVHD requester
     // ranges. Verify that decoding and mastering are still off before treating
     // one as fabric. An active host function needs its own handoff protocol.
-    if (f.parent != SIZE_MAX || (f.header & 0x7f) ||
-        (f.class_revision >> 8) != 0x060000 || f.ambiguous_capabilities)
+    if (f.parent != SIZE_MAX || (f.header & 0x7f) || (f.class_revision >> 8) != 0x060000 ||
+        f.ambiguous_capabilities)
         return false;
     for (auto bar : f.bars)
         if (bar)
@@ -209,8 +212,8 @@ bool enrollable(const pci::Function& f, pci::Config config) {
     const auto msi = f.capabilities[pci::msi];
     uint32_t control;
     return xhci_controller(f) && !f.ambiguous_capabilities && msi &&
-           config.read(config.context, f.address, msi + 2, 2, control) &&
-           control != UINT16_MAX && (control & 128);
+           config.read(config.context, f.address, msi + 2, 2, control) && control != UINT16_MAX &&
+           (control & 128);
 }
 
 // Linux AMD-Vi early_enable_iommu() programs remapper state independently
@@ -229,8 +232,8 @@ bool storage_controller(const pci::Function& f) {
 bool review(void* ctx, const pci::Function& f, const Scope& scope, const ReservedMemory*,
             size_t n) {
     auto& config = *static_cast<pci::Config*>(ctx);
-    if (n || f.ambiguous_capabilities || f.address.segment != scope.segment || scope.vendor != Vendor::amd ||
-        scope.requester != rid(f))
+    if (n || f.ambiguous_capabilities || f.address.segment != scope.segment ||
+        scope.vendor != Vendor::amd || scope.requester != rid(f))
         return false;
 
     struct Control {
@@ -260,7 +263,7 @@ bool review(void* ctx, const pci::Function& f, const Scope& scope, const Reserve
     return !(value & 4) || fabric(f) || isa_bridge(f) || xhci_controller(f) ||
            storage_controller(f) ||
            ((value & 2) && pci::firmware_display_aperture(inventory, &f - inventory.functions.data,
-                                                         fb.address, fb.bytes));
+                                                          fb.address, fb.bytes));
 }
 
 bool quiet_platform(void*, const Scope& scope) {
@@ -270,17 +273,19 @@ bool quiet_platform(void*, const Scope& scope) {
     for (size_t i = 0; i < platform.hpet_count; ++i) {
         const auto& hpet = platform.hpets[i];
         const auto& regs = hpet.registers;
-        auto route = inspect_amd_special(platform.io, scope, AmdSpecial::hpet, hpet.number, source, flags);
+        auto route =
+            inspect_amd_special(platform.io, scope, AmdSpecial::hpet, hpet.number, source, flags);
         if (route == ScopeError::absent)
             continue; // The read-only plan found the owner on another unit.
-        if (route != ScopeError::none || flags || regs.space || regs.offset ||
-            !regs.address || (regs.address & 4095))
+        if (route != ScopeError::none || flags || regs.space || regs.offset || !regs.address ||
+            (regs.address & 4095))
             return false;
         auto map = memory::map_device({regs.address}, 1);
         if (!map.base)
             return false;
         device::ControllerStop result;
-        const bool stopped = device::stop_hpet_interrupts(device::mapped_controller(map.base, 4096), result);
+        const bool stopped =
+            device::stop_hpet_interrupts(device::mapped_controller(map.base, 4096), result);
         if (!memory::unmap_device(map) || !stopped)
             return false;
     }
@@ -298,9 +303,9 @@ bool stop_storage(size_t index, const pci::Function& f, pci::Config config) {
         !pci::assigned_memory_bar(f, bar, base) ||
         !config.read(config.context, f.address, 4, 2, command) || command == UINT16_MAX ||
         !(command & 2) || !config.read(config.context, f.address, 0x10 + bar * 4, 4, raw) ||
-        raw != f.bars[bar] || ((raw & 7) == 4 &&
-            (!config.read(config.context, f.address, 0x14 + bar * 4, 4, raw) ||
-             raw != f.bars[bar + 1])))
+        raw != f.bars[bar] ||
+        ((raw & 7) == 4 && (!config.read(config.context, f.address, 0x14 + bar * 4, 4, raw) ||
+                            raw != f.bars[bar + 1])))
         return false;
 
     // NVMe retirement uses only CAP through CSTS. AHCI exposes its port
@@ -323,8 +328,8 @@ bool stop_storage(size_t index, const pci::Function& f, pci::Config config) {
         auto header = map_registers(bytes);
         if (!header.base)
             return false;
-        const uint32_t ports = *reinterpret_cast<volatile uint32_t*>(
-            uintptr_t(header.base) + offset + 0x0c);
+        const uint32_t ports =
+            *reinterpret_cast<volatile uint32_t*>(uintptr_t(header.base) + offset + 0x0c);
         if (!memory::unmap_device(header))
             return false;
         if (ports) {
@@ -430,11 +435,15 @@ bool plan_amd_usb(TakeoverPlan& plan, pci::Config config) {
     }
     if (!plan.prepare_physical(
             acpi::platform().io, pci::platform_discovery(), pci::platform_catalog(), config,
-            {&boot_config, review, [](void*, const pci::Function& f) {
-                 return isa_bridge(f) || fabric(f);
-             }, root_function, special_source, isa_bridge}) || !plan.count()) {
+            {&boot_config, review,
+             [](void*, const pci::Function& f) { return isa_bridge(f) || fabric(f); },
+             root_function, special_source, isa_bridge}) ||
+        !plan.count()) {
         KLOG(error, "handoff", "whole-unit planning refused RID=%x scope-error=%u",
-             uint64_t(plan.failed_at() < inventory.count ? rid(inventory.functions[plan.failed_at()]) : UINT32_MAX), uint64_t(plan.scope_error()));
+             uint64_t(plan.failed_at() < inventory.count
+                          ? rid(inventory.functions[plan.failed_at()])
+                          : UINT32_MAX),
+             uint64_t(plan.scope_error()));
         return false;
     }
     // Every described remapper and platform interrupt source must have an
@@ -470,8 +479,8 @@ bool plan_amd_usb(TakeoverPlan& plan, pci::Config config) {
             auto route = inspect_amd_special(fw, unit, type, id, source, flags);
             if (route == ScopeError::absent)
                 continue;
-            if (route != ScopeError::none || (type == AmdSpecial::hpet ? flags != 0 :
-                !special_source(unit, id, source, flags)))
+            if (route != ScopeError::none ||
+                (type == AmdSpecial::hpet ? flags != 0 : !special_source(unit, id, source, flags)))
                 return false;
             ++owners;
         }
@@ -494,7 +503,10 @@ bool retire_amd_usb(TakeoverPlan& plan, pci::Config config) {
     for (size_t u = 0; u < plan.count(); ++u) {
         if (!plan.quiesce(u, {&config, quiet_platform, quiet_function})) {
             KLOG(error, "handoff", "whole-unit quiescence failed; last PCI index=%u RID=%x",
-                 uint64_t(plan.failed_at()), uint64_t(plan.failed_at() < inventory.count ? rid(inventory.functions[plan.failed_at()]) : UINT32_MAX));
+                 uint64_t(plan.failed_at()),
+                 uint64_t(plan.failed_at() < inventory.count
+                              ? rid(inventory.functions[plan.failed_at()])
+                              : UINT32_MAX));
             return false;
         }
     }

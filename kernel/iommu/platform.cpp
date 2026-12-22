@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/iommu_platform.hpp>
 #include <kernel/iommu_survey.hpp>
 #include <kernel/dmar_handoff.hpp>
@@ -99,8 +102,8 @@ void fault_worker(void* p) {
 bool enable_usb_path(Engine& engine, pci::Config config, size_t index) {
     const auto& inventory = pci::platform_inventory();
     const auto& catalog = pci::platform_catalog();
-    if (index >= inventory.count || !pci::verify_catalog_path(catalog, inventory, config,
-                                                               catalog.epoch, index + 1))
+    if (index >= inventory.count ||
+        !pci::verify_catalog_path(catalog, inventory, config, catalog.epoch, index + 1))
         return false;
     const auto& endpoint = inventory.functions[index];
     const auto* record = catalog.lookup(catalog.epoch, index + 1);
@@ -114,7 +117,8 @@ bool enable_usb_path(Engine& engine, pci::Config config, size_t index) {
         const auto& bridge = inventory.functions[i];
         const auto* port = catalog.lookup(catalog.epoch, i + 1);
         uint64_t address;
-        auto* ecam = pci::ecam_for_bus(fw.ecam, fw.ecam_count, bridge.address.segment, bridge.address.bus);
+        auto* ecam =
+            pci::ecam_for_bus(fw.ecam, fw.ecam_count, bridge.address.segment, bridge.address.bus);
         if (!port || (port->pcie_type != 4 && port->pcie_type != 5 && port->pcie_type != 6) ||
             (bridge.header & 0x7f) != 1 || (bridge.class_revision >> 8) != 0x060400 ||
             !device::owns_resource({device::SpaceKind::configuration, bridge.address.segment},
@@ -189,7 +193,8 @@ void initialize(void*) {
     // pointers into these arrays, so finish allocation before starting any unit.
     const auto units = takeover.count();
     auto* engine_storage = memory::allocate_zeroed(units, sizeof(Engine), alignof(Engine));
-    auto* fault_storage = memory::allocate_zeroed(units, sizeof(FaultConsumer), alignof(FaultConsumer));
+    auto* fault_storage =
+        memory::allocate_zeroed(units, sizeof(FaultConsumer), alignof(FaultConsumer));
     if (!engine_storage || !fault_storage) {
         memory::deallocate(engine_storage);
         memory::deallocate(fault_storage);
@@ -201,11 +206,13 @@ void initialize(void*) {
     if (!Engine::initialize_all(engines, takeover))
         return;
     count = takeover.count();
+
     struct Candidate {
         size_t index;
         uint64_t physical;
         const device::Provider* provider;
     };
+
     OwnedArray<Candidate> candidates;
     size_t eligible = 0;
     for (size_t i = 0; i < inventory.count; ++i) {
@@ -220,9 +227,10 @@ void initialize(void*) {
             continue;
         const auto epoch = pci::platform_catalog().epoch;
         const auto* acquired = pci::retained_acquisition(epoch, i + 1);
-        const bool retained = provider->retained_firmware
-            ? provider->retained_firmware(i, physical, provider->register_bytes)
-            : acquired && provider->accepts_register_extent(*acquired, physical);
+        const bool retained =
+            provider->retained_firmware
+                ? provider->retained_firmware(i, physical, provider->register_bytes)
+                : acquired && provider->accepts_register_extent(*acquired, physical);
         if (!retained)
             continue;
         if (!candidates.ensure(eligible + 1))
@@ -290,9 +298,11 @@ void initialize(void*) {
         device::intel_display::enroll(engines, takeover, inventory, config);
     const auto& catalog = pci::platform_catalog();
     if (!bindings && device::intel_display::count() &&
-        !user::prepare_service_devices(catalog.epoch, catalog.count, 0, device::intel_display::count()))
+        !user::prepare_service_devices(catalog.epoch, catalog.count, 0,
+                                       device::intel_display::count()))
         return;
-    if (bindings && !device::initialize(owners.data, domains.data, io, functions.data, device_mmio.data, bindings)) {
+    if (bindings && !device::initialize(owners.data, domains.data, io, functions.data,
+                                        device_mmio.data, bindings)) {
         return;
     }
     for (size_t i = 0; i < count; ++i) {
@@ -327,7 +337,8 @@ void initialize(void*) {
     if (TUNIX_AHCI_TEST) {
         ahci::test();
     }
-    if ((TUNIX_USB_START_TEST || TUNIX_USB_BOOT) && !usb::xhci::startup_test(config, enable_usb_path)) {
+    if ((TUNIX_USB_START_TEST || TUNIX_USB_BOOT) &&
+        !usb::xhci::startup_test(config, enable_usb_path)) {
         KLOG(error, "xhci", "protected controller startup or device enumeration failed");
         return;
     }
@@ -381,7 +392,8 @@ bool initialize_platform() {
     if (fixture) {
         if (!TUNIX_ACPI_HARDWARE ||
             pci::platform_discovery().state != pci::DiscoveryState::complete ||
-            !pci::platform_resources().ready() || !io.ecam_count || !pci::valid_ecam_layout(io.ecam, io.ecam_count) ||
+            !pci::platform_resources().ready() || !io.ecam_count ||
+            !pci::valid_ecam_layout(io.ecam, io.ecam_count) ||
             !q35_supported(pci::platform_inventory(), false)) {
             KLOG(warning, "iommu",
                  "activation refused: incomplete or unsupported platform ownership");
@@ -420,8 +432,8 @@ void survey_platform() {
     // when a native revision remains unsupported for ownership transfer.
     const auto& ivrs = fw.ivrs;
     if (ivrs.length)
-        KLOG(info, "survey", "IVRS bytes=%u records=%u fully decoded=%u",
-             uint64_t(ivrs.length), uint64_t(ivrs.count), uint64_t(ivrs.understood));
+        KLOG(info, "survey", "IVRS bytes=%u records=%u fully decoded=%u", uint64_t(ivrs.length),
+             uint64_t(ivrs.count), uint64_t(ivrs.understood));
     auto field = [](const uint8_t* bytes, unsigned count) {
         uint64_t value = 0;
         for (unsigned i = 0; i < count; ++i)
@@ -436,9 +448,11 @@ void survey_platform() {
                  uint64_t(record.type), uint64_t(record.offset), uint64_t(record.length),
                  field(bytes + 16, 2), field(bytes + 4, 2), field(bytes + 8, 8));
         } else if (record.type >= 0x20 && record.type <= 0x22) {
-            KLOG(info, "survey", "IVMD type=%x offset=%x first=%x auxiliary=%x base=%x length=%x flags=%x",
+            KLOG(info, "survey",
+                 "IVMD type=%x offset=%x first=%x auxiliary=%x base=%x length=%x flags=%x",
                  uint64_t(record.type), uint64_t(record.offset), field(bytes + 4, 2),
-                 field(bytes + 6, 2), field(bytes + 16, 8), field(bytes + 24, 8), uint64_t(bytes[1]));
+                 field(bytes + 6, 2), field(bytes + 16, 8), field(bytes + 24, 8),
+                 uint64_t(bytes[1]));
         } else {
             KLOG(info, "survey", "unknown IVRS record type=%x offset=%x bytes=%u",
                  uint64_t(record.type), uint64_t(record.offset), uint64_t(record.length));
@@ -450,8 +464,8 @@ void survey_platform() {
     const auto& inventory = pci::platform_inventory();
     pci::EcamTransport reader{fw.ecam, fw.ecam_count};
     const pci::Config config{&reader, pci::EcamTransport::read, 4096};
-    constexpr const char* errors[]{"resolved", "absent", "unsupported", "ambiguous",
-                                  "topology", "reserved"};
+    constexpr const char* errors[]{"resolved",  "absent",   "unsupported",
+                                   "ambiguous", "topology", "reserved"};
     static_assert(unsigned(ScopeError::reserved) + 1 == sizeof(errors) / sizeof(*errors));
     for (size_t i = 0; i < inventory.count; ++i) {
         const auto& f = inventory.functions[i];

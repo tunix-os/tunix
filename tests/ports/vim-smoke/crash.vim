@@ -1,3 +1,6 @@
+" SPDX-License-Identifier: GPL-2.0-or-later
+" Copyright (c) 2026 Tunix contributors
+
 set nocompatible nomore updatecount=1
 edit /home/vim-recover.txt
 call setline(1, ['original saved line'])

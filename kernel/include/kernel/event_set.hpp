@@ -1,8 +1,13 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
 
-namespace kernel::vfs { struct Files; }
+namespace kernel::vfs {
+struct Files;
+}
 
 namespace kernel::ipc {
 struct EventDomain;

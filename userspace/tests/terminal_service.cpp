@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <tunix.h>
 #include <tunix/service.h>
 #include <tunix/terminal_service.h>
@@ -119,12 +122,12 @@ extern "C" void terminal_service_tests(pid_t* service) {
           "old PTY never retargets replacement provider");
     int fresh_master, fresh_slave;
     check(!openpty(&fresh_master, &fresh_slave, nullptr, nullptr, nullptr) &&
-          write(fresh_slave, "f", 1) == 1 && read(fresh_master, &stale, 1) == 1 && stale == 'f',
+              write(fresh_slave, "f", 1) == 1 && read(fresh_master, &stale, 1) == 1 && stale == 'f',
           "fresh provider admits an independent status slab");
     for (auto fd : retired_masters) {
         pollfd event{fd, POLLIN, 0};
-        check(poll(&event, 1, 0) == 1 && (event.revents & POLLHUP) &&
-              read(fd, &stale, 1) == -1 && errno == EIO,
+        check(poll(&event, 1, 0) == 1 && (event.revents & POLLHUP) && read(fd, &stale, 1) == -1 &&
+                  errno == EIO,
               "every retained old PTY stays closed across replacement");
         close(fd);
     }

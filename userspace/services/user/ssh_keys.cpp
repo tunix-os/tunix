@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "auth.hpp"
 #include <tunix/crypto/sha256.hpp>
 #include <errno.h>
@@ -12,8 +15,9 @@ namespace {
 // Keep every checked directory pinned through the next open. The account DB
 // supplies home and UID; the remote monitor never supplies filesystem paths.
 int open_member(int parent, const char* name, uid_t uid, bool directory) {
-    const int fd = openat(parent, name, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK |
-                                       (directory ? O_DIRECTORY : 0));
+    const int fd =
+        openat(parent, name,
+               O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK | (directory ? O_DIRECTORY : 0));
     if (fd < 0)
         return -1;
     struct stat st{};
@@ -55,27 +59,47 @@ int authorized_file(int root, const Account& account) {
 // cannot match. Ignore the trailing comment. Storage is independent of line size.
 class KeyLine {
     enum Field { leading, algorithm, separator, blob, comment } field_ = leading;
+
     tunix::crypto::Sha256 hash_{};
+
+    static bool space(char c) {
+        return c == ' ' || c == '\t' || c == '\r' || c == '\n';
+    }
+
+    bool matches(const char* wanted) {
+        unsigned char digest[32];
+        hash_.finish(digest);
+        constexpr char hex[] = "0123456789abcdef";
+        bool matched = true;
+        for (unsigned i = 0; i < sizeof(digest); ++i)
+            if (wanted[2 * i] != hex[digest[i] >> 4] || wanted[2 * i + 1] != hex[digest[i] & 15])
+                matched = false;
+        return matched;
+    }
+
 public:
-    bool feed(unsigned char c, const char* wanted) {
-        const bool newline = c == '\n', space = newline || c == ' ' || c == '\t' || c == '\r';
-        bool matched = false;
-        if (space) {
-            if (field_ == blob) {
-                unsigned char digest[32];
-                hash_.finish(digest);
-                constexpr char hex[] = "0123456789abcdef";
-                matched = true;
-                for (unsigned i = 0; i < sizeof(digest); ++i)
-                    if (wanted[2*i] != hex[digest[i] >> 4] || wanted[2*i+1] != hex[digest[i] & 15])
-                        matched = false;
-                field_ = comment;
-            } else if (field_ == algorithm) {
-                field_ = separator;
+    bool feed(const char* data, size_t size, const char* wanted) {
+        // A read may split any field. Hash each contiguous token fragment in
+        // place, and normalize only the whitespace between type and blob.
+        for (size_t i = 0; i < size;) {
+            if (space(data[i])) {
+                if (field_ == blob) {
+                    if (matches(wanted))
+                        return true;
+                    field_ = comment;
+                } else if (field_ == algorithm) {
+                    field_ = separator;
+                }
+                if (data[i++] == '\n')
+                    field_ = leading;
+                continue;
             }
-            if (newline)
-                field_ = leading;
-        } else if (field_ != comment) {
+
+            const size_t start = i++;
+            while (i < size && !space(data[i]))
+                ++i;
+            if (field_ == comment)
+                continue;
             if (field_ == leading) {
                 hash_.init();
                 field_ = algorithm;
@@ -83,9 +107,9 @@ public:
                 hash_.update(" ", 1);
                 field_ = blob;
             }
-            hash_.update(&c, 1);
+            hash_.update(data + start, i - start);
         }
-        return matched;
+        return false;
     }
 };
 }
@@ -109,11 +133,10 @@ bool authorized_ssh_key_at(int root, const Account& account, const char* digest)
         while (!found && !clock_gettime(CLOCK_MONOTONIC, &now) && now.tv_sec - start.tv_sec < 2) {
             const auto n = read(fd, buffer, sizeof(buffer));
             if (n <= 0) {
-                found = n == 0 && line.feed('\n', digest);
+                found = n == 0 && line.feed("\n", 1, digest);
                 break;
             }
-            for (ssize_t i = 0; i < n && !found; ++i)
-                found = line.feed(buffer[i], digest);
+            found = line.feed(buffer, size_t(n), digest);
         }
     close(fd);
     return found;

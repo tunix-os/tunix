@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <aio.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -45,8 +48,13 @@ int make_request(const aiocb& cb, unsigned operation, tunix_aio_request& request
         return EINVAL;
     const bool data = operation == TU_AIO_READ || operation == TU_AIO_WRITE;
     request = {
-        reinterpret_cast<uintptr_t>(&cb), data ? reinterpret_cast<uintptr_t>(cb.aio_buf) : 0,
-        data ? cb.aio_nbytes : 0, data ? cb.aio_offset : 0, cb.aio_fildes, operation, {},
+        reinterpret_cast<uintptr_t>(&cb),
+        data ? reinterpret_cast<uintptr_t>(cb.aio_buf) : 0,
+        data ? cb.aio_nbytes : 0,
+        data ? cb.aio_offset : 0,
+        cb.aio_fildes,
+        operation,
+        {},
     };
     return make_notice(cb.aio_sigevent, request.completion);
 }
@@ -65,8 +73,9 @@ int submit(const aiocb* cb, unsigned operation) {
 
 long wait(unsigned operation, uintptr_t list, int count, const timespec* timeout = nullptr) {
     const auto number = __tunix_cancel_begin(TU_AIO);
-    const auto result = number < 0 ? number : invoke(operation, list, count,
-                                                     reinterpret_cast<uintptr_t>(timeout), number);
+    const auto result =
+        number < 0 ? number
+                   : invoke(operation, list, count, reinterpret_cast<uintptr_t>(timeout), number);
     if (result == -ECANCELED)
         __tunix_cancel_complete();
     return result;
@@ -105,7 +114,6 @@ int aio_cancel(int fd, aiocb* cb) {
     return checked(invoke(TU_AIO_CANCEL, fd, reinterpret_cast<uintptr_t>(cb)));
 }
 
-
 int lio_listio(int mode, aiocb* const list[], int count, sigevent* event) {
     if ((mode != LIO_NOWAIT && mode != LIO_WAIT) || count < 0 || (count && !list))
         return checked(-EINVAL);
@@ -127,8 +135,8 @@ int lio_listio(int mode, aiocb* const list[], int count, sigevent* event) {
             status = -EINVAL;
             break;
         }
-        if (const auto error = make_request(*cb, op == LIO_READ ? TU_AIO_READ : TU_AIO_WRITE,
-                                            requests[ready])) {
+        if (const auto error =
+                make_request(*cb, op == LIO_READ ? TU_AIO_READ : TU_AIO_WRITE, requests[ready])) {
             status = -error;
             break;
         }
@@ -138,9 +146,9 @@ int lio_listio(int mode, aiocb* const list[], int count, sigevent* event) {
     if (!status && mode == LIO_NOWAIT && event)
         status = -make_notice(*event, completion);
     if (!status)
-        status = invoke(TU_AIO_SUBMIT, reinterpret_cast<uintptr_t>(requests), ready,
-                        completion.notify != SIGEV_NONE ? reinterpret_cast<uintptr_t>(&completion)
-                                                         : 0);
+        status =
+            invoke(TU_AIO_SUBMIT, reinterpret_cast<uintptr_t>(requests), ready,
+                   completion.notify != SIGEV_NONE ? reinterpret_cast<uintptr_t>(&completion) : 0);
     if (status < 0) {
         for (int i = 0; i < ready; ++i)
             forget(requests[i].completion);

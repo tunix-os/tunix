@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 
 #include <stddef.h>
@@ -22,7 +24,9 @@ struct Timing {
 
     uint32_t refresh_mhz() const {
         const auto total = uint64_t(htotal) * vtotal;
-        return total ? (uint64_t(clock_khz) * 1000000 * (flags & interlaced ? 2 : 1) + total / 2) / total : 0;
+        return total ? (uint64_t(clock_khz) * 1000000 * (flags & interlaced ? 2 : 1) + total / 2) /
+                           total
+                     : 0;
     }
 };
 
@@ -40,8 +44,8 @@ inline bool checksum(const uint8_t* data, size_t bytes) {
 
 inline bool inspect(const uint8_t* base, Sink& sink) {
     constexpr uint8_t signature[]{0, 255, 255, 255, 255, 255, 255, 0};
-    if (__builtin_memcmp(base, signature, sizeof(signature)) ||
-        !checksum(base, block_size) || base[18] != 1 || base[19] > 4)
+    if (__builtin_memcmp(base, signature, sizeof(signature)) || !checksum(base, block_size) ||
+        base[18] != 1 || base[19] > 4)
         return false;
     sink = {uint16_t(base[21] * 10), uint16_t(base[22] * 10), base[126]};
     // EDID 1.4 can encode aspect ratio in this pair if one dimension is zero.
@@ -53,19 +57,19 @@ inline bool inspect(const uint8_t* base, Sink& sink) {
 namespace detail {
 #include "timing_tables.hpp"
 
-inline uint32_t le16(const uint8_t* p) { return uint32_t(p[0]) | (uint32_t(p[1]) << 8); }
+inline uint32_t le16(const uint8_t* p) {
+    return uint32_t(p[0]) | (uint32_t(p[1]) << 8);
+}
 
-template<class Visitor>
-bool emit(const Timing& t, bool preferred, Visitor& visit) {
+template <class Visitor> bool emit(const Timing& t, bool preferred, Visitor& visit) {
     if (!t.clock_khz || !t.width || !t.height || t.width > t.hsync_start ||
-        t.hsync_start >= t.hsync_end || t.hsync_end > t.htotal ||
-        t.height > t.vsync_start || t.vsync_start >= t.vsync_end || t.vsync_end > t.vtotal)
+        t.hsync_start >= t.hsync_end || t.hsync_end > t.htotal || t.height > t.vsync_start ||
+        t.vsync_start >= t.vsync_end || t.vsync_end > t.vtotal)
         return true;
     return visit(t, preferred);
 }
 
-template<class Visitor>
-bool detailed(const uint8_t* d, bool preferred, Visitor& visit) {
+template <class Visitor> bool detailed(const uint8_t* d, bool preferred, Visitor& visit) {
     // Only digital separate sync can be represented by this timing model.
     const auto clock = le16(d) * 10;
     if (!clock || (d[17] & 0x18) != 0x18 || (d[17] & 0x60))
@@ -75,13 +79,14 @@ bool detailed(const uint8_t* d, bool preferred, Visitor& visit) {
     const auto hs = w + d[8] + (uint32_t(d[11] & 0xc0) << 2);
     const auto vs = h + (d[10] >> 4) + (uint32_t(d[11] & 0x0c) << 2);
     return emit({clock, w, hs, hs + d[9] + (uint32_t(d[11] & 0x30) << 4),
-                 w + d[3] + (uint32_t(d[4] & 15) << 8), h,
-                 vs, vs + (d[10] & 15u) + (uint32_t(d[11] & 3) << 4),
+                 w + d[3] + (uint32_t(d[4] & 15) << 8), h, vs,
+                 vs + (d[10] & 15u) + (uint32_t(d[11] & 3) << 4),
                  h + d[6] + (uint32_t(d[7] & 15) << 8),
-                 uint32_t((d[17] >> 1) & 3) | (d[17] & 0x80 ? interlaced : 0u)}, preferred, visit);
+                 uint32_t((d[17] >> 1) & 3) | (d[17] & 0x80 ? interlaced : 0u)},
+                preferred, visit);
 }
 
-template<class Visitor>
+template <class Visitor>
 bool standard(const uint8_t* pair, bool modern_aspect, bool supports_rb, Visitor& visit) {
     if ((!pair[0] && !pair[1]) || (pair[0] == 1 && pair[1] == 1) ||
         (pair[0] == 0x20 && pair[1] == 0x20))
@@ -109,8 +114,7 @@ bool standard(const uint8_t* pair, bool modern_aspect, bool supports_rb, Visitor
 
 /** CTA includes both integer and 1000/1001 rates for several VICs.
  * Its 240- and 480-line entries use the fractional reference clock. */
-template<class Visitor>
-bool cta_timing(Timing timing, bool preferred, Visitor& visit) {
+template <class Visitor> bool cta_timing(Timing timing, bool preferred, Visitor& visit) {
     if (!visit(timing, preferred))
         return false;
     const auto nominal_refresh = (timing.refresh_mhz() + 500) / 1000;
@@ -123,8 +127,7 @@ bool cta_timing(Timing timing, bool preferred, Visitor& visit) {
     return visit(timing, false);
 }
 
-template<class Visitor>
-bool cta_extension(const uint8_t* data, Visitor& visit) {
+template <class Visitor> bool cta_extension(const uint8_t* data, Visitor& visit) {
     const size_t offset = data[2];
     if (!offset || offset < 4 || offset > 127)
         return true;
@@ -162,12 +165,10 @@ bool cta_extension(const uint8_t* data, Visitor& visit) {
     return true;
 }
 
-template<class Visitor>
-bool displayid_extension(const uint8_t* data, Visitor& visit) {
+template <class Visitor> bool displayid_extension(const uint8_t* data, Visitor& visit) {
     const bool type2 = data[1] == 0x20;
     const size_t end = 5 + data[2];
-    if ((data[1] != 0x12 && data[1] != 0x13 && !type2) ||
-        end >= 127 || !checksum(data + 1, end))
+    if ((data[1] != 0x12 && data[1] != 0x13 && !type2) || end >= 127 || !checksum(data + 1, end))
         return true;
     for (size_t i = 5; i + 3 <= end;) {
         const bool timings = data[i] == (type2 ? 0x22 : 3);
@@ -182,11 +183,12 @@ bool displayid_extension(const uint8_t* data, Visitor& visit) {
                 const auto hs = w + (le16(d + 8) & 0x7fff) + 1;
                 const auto vs = h + (le16(d + 16) & 0x7fff) + 1;
                 const auto clock = (le16(d) + (uint32_t(d[2]) << 16) + 1) * (type2 ? 1 : 10);
-                if (!emit({clock, w, hs, hs + le16(d + 10) + 1, w + le16(d + 6) + 1,
-                           h, vs, vs + le16(d + 18) + 1, h + le16(d + 14) + 1,
+                if (!emit({clock, w, hs, hs + le16(d + 10) + 1, w + le16(d + 6) + 1, h, vs,
+                           vs + le16(d + 18) + 1, h + le16(d + 14) + 1,
                            (d[9] & 0x80 ? positive_hsync : 0u) |
-                           (d[17] & 0x80 ? positive_vsync : 0u) |
-                           (d[3] & 0x10 ? interlaced : 0u)}, d[3] & 0x80, visit))
+                               (d[17] & 0x80 ? positive_vsync : 0u) |
+                               (d[3] & 0x10 ? interlaced : 0u)},
+                          d[3] & 0x80, visit))
                     return false;
             }
         }
@@ -199,8 +201,7 @@ bool displayid_extension(const uint8_t* data, Visitor& visit) {
 /** Walk one checksummed EDID block. The callback controls allocation,
  * duplicate elimination and backend admission. Extensions must belong to
  * the same connector snapshot as a separately validated base block. */
-template<class Visitor>
-bool timings(const uint8_t* data, unsigned block, Visitor&& visit) {
+template <class Visitor> bool timings(const uint8_t* data, unsigned block, Visitor&& visit) {
     using namespace detail;
     if (block) {
         if (!checksum(data, block_size))
@@ -231,7 +232,8 @@ bool timings(const uint8_t* data, unsigned block, Visitor&& visit) {
     for (size_t i = 38; i < 54; i += 2)
         if (!standard(data + i, data[19] >= 3, supports_rb, visit))
             return false;
-    const auto established_bits = data[35] | (uint32_t(data[36]) << 8) | (uint32_t(data[37] & 128) << 9);
+    const auto established_bits =
+        data[35] | (uint32_t(data[36]) << 8) | (uint32_t(data[37] & 128) << 9);
     for (size_t i = 0; i < sizeof(established) / sizeof(*established); ++i)
         if ((established_bits & (1u << i)) && !visit(established[i], false))
             return false;

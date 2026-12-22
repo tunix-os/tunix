@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/interactive_profile.hpp>
 #include <kernel/debug.hpp>
 #include <kernel/object_index.hpp>
@@ -42,7 +45,12 @@ Request* active_requests = nullptr;
 Request *first_pending[lanes]{}, *last_pending[lanes]{};
 thread::WaitQueue events[lanes], completions;
 ipc::PollSource polls[TU_TERMINAL_VT_COUNT];
-void notify_all() { for (auto& poll : polls) poll.notify(); }
+
+void notify_all() {
+    for (auto& poll : polls)
+        poll.notify();
+}
+
 user::Process* owner = nullptr;
 uint64_t next_id = 1;
 bool pending[lanes]{};
@@ -171,7 +179,11 @@ void discard_input_loss(unsigned vt) {
 }
 
 long wait_input(uint64_t epoch, unsigned vt) {
-    struct Wait { uint64_t epoch; unsigned vt; } context{epoch, vt};
+    struct Wait {
+        uint64_t epoch;
+        unsigned vt;
+    } context{epoch, vt};
+
     user::InterruptWait registration(completions);
     const auto predicate = [](void* pointer) {
         const auto& wait = *static_cast<Wait*>(pointer);
@@ -250,12 +262,14 @@ void kick_direct() {
 }
 
 void kick_direct_for(uint64_t terminal) {
-    const auto lane = !tunix_terminal_is_vt(terminal) ? 1 + unsigned((terminal - 2) % TU_TERMINAL_PTY_LANES) : 0;
+    const auto lane =
+        !tunix_terminal_is_vt(terminal) ? 1 + unsigned((terminal - 2) % TU_TERMINAL_PTY_LANES) : 0;
     __atomic_store_n(&direct_kicked[lane], true, __ATOMIC_RELEASE);
     events[lane].wake_one();
 }
 
-static long call_with_file(tunix_terminal_message& message, uint64_t expected_incarnation, vfs::File* delegation) {
+static long call_with_file(tunix_terminal_message& message, uint64_t expected_incarnation,
+                           vfs::File* delegation) {
     if (!preempt::can_block())
         return -TU_EINVAL;
     const auto lane = !tunix_terminal_is_vt(message.terminal)
@@ -264,8 +278,7 @@ static long call_with_file(tunix_terminal_message& message, uint64_t expected_in
     Request request{message, delegation};
     {
         LockedIrq guard(lock);
-        if (!connected || !next_id ||
-            (expected_incarnation && expected_incarnation != incarnation))
+        if (!connected || !next_id || (expected_incarnation && expected_incarnation != incarnation))
             return -TU_EIO;
         request.generation = incarnation;
         message.lane = lane;
@@ -305,7 +318,8 @@ long rebind_display(int scope) {
     uint64_t generation;
     {
         LockedIrq guard(lock);
-        if (!connected || !owner) return -TU_ENOTCONN;
+        if (!connected || !owner)
+            return -TU_ENOTCONN;
         recipient = owner;
         user::retain(*recipient);
         generation = incarnation;
@@ -407,19 +421,23 @@ long control(uint64_t operation, uintptr_t buffer) {
         return 0;
     }
     const bool vt_block = operation == TU_TERMINAL_VT_BLOCK;
-    const bool next = vt_block || operation == TU_TERMINAL_NEXT || operation == TU_TERMINAL_NEXT_NOWAIT ||
-                      operation == TU_TERMINAL_NEXT_TIMED || operation == TU_TERMINAL_PTY_NEXT ||
-                      operation == TU_TERMINAL_PTY_NOWAIT || operation == TU_TERMINAL_PTY_BLOCK;
+    const bool next = vt_block || operation == TU_TERMINAL_NEXT ||
+                      operation == TU_TERMINAL_NEXT_NOWAIT || operation == TU_TERMINAL_NEXT_TIMED ||
+                      operation == TU_TERMINAL_PTY_NEXT || operation == TU_TERMINAL_PTY_NOWAIT ||
+                      operation == TU_TERMINAL_PTY_BLOCK;
     if (!next && operation != TU_TERMINAL_REPLY && operation != TU_TERMINAL_EMIT &&
         operation != TU_TERMINAL_CELLS && operation != TU_TERMINAL_SIGNAL)
         return -TU_EINVAL;
     tunix_terminal_message message{};
     const bool pty_next = operation == TU_TERMINAL_PTY_NEXT ||
                           operation == TU_TERMINAL_PTY_NOWAIT || operation == TU_TERMINAL_PTY_BLOCK;
-    if ((!next || pty_next || vt_block) && !user::copy_from(*process.space, &message, buffer, sizeof(message)))
+    if ((!next || pty_next || vt_block) &&
+        !user::copy_from(*process.space, &message, buffer, sizeof(message)))
         return -TU_EFAULT;
     const unsigned lane = pty_next ? message.argument : 0;
-    const auto park_until = (operation == TU_TERMINAL_PTY_BLOCK || vt_block) && message.token ? message.token : UINT64_MAX;
+    const auto park_until = (operation == TU_TERMINAL_PTY_BLOCK || vt_block) && message.token
+                                ? message.token
+                                : UINT64_MAX;
     if (lane > TU_TERMINAL_PTY_LANES || (pty_next && !lane))
         return -TU_EINVAL;
     if (message.size > TU_TERMINAL_TRANSFER || message.readable > 0x55)
@@ -479,7 +497,8 @@ long control(uint64_t operation, uintptr_t buffer) {
                     message = request->message;
                     request->fetched = true;
                     delivery = request->delegation;
-                    if (delivery) __atomic_add_fetch(&delivery->references, 1u, __ATOMIC_RELAXED);
+                    if (delivery)
+                        __atomic_add_fetch(&delivery->references, 1u, __ATOMIC_RELAXED);
                     first_pending[lane] = request->queue_next;
                     if (!first_pending[lane]) {
                         last_pending[lane] = nullptr;
@@ -507,16 +526,25 @@ long control(uint64_t operation, uintptr_t buffer) {
                 // A failed worker copy cannot silently lose a fetched operation.
                 bool copied;
                 if (delivery) {
-                    struct Output { user::Space& space; uintptr_t address; tunix_terminal_message& message; };
+                    struct Output {
+                        user::Space& space;
+                        uintptr_t address;
+                        tunix_terminal_message& message;
+                    };
+
                     Output destination{*process.space, buffer, message};
                     const vfs::Descriptor entry{delivery, TU_RIGHT_LOOKUP | TU_RIGHT_STAT, true};
-                    const auto installed = vfs::install_received(*process.files, &entry, 1, true,
+                    const auto installed = vfs::install_received(
+                        *process.files, &entry, 1, true,
                         [](void* context, const int* slots, unsigned count) {
                             auto& out = *static_cast<Output*>(context);
-                            if (count != 1) return false;
+                            if (count != 1)
+                                return false;
                             out.message.argument = slots[0];
-                            return user::copy_to(out.space, out.address, &out.message, sizeof(out.message));
-                        }, &destination);
+                            return user::copy_to(out.space, out.address, &out.message,
+                                                 sizeof(out.message));
+                        },
+                        &destination);
                     copied = installed == 1;
                     if (!copied && installed != -TU_EFAULT) {
                         // Descriptor pressure rejects this reconnect only.
@@ -525,7 +553,8 @@ long control(uint64_t operation, uintptr_t buffer) {
                         copied = user::copy_to(*process.space, buffer, &message, sizeof(message));
                     }
                     vfs::put(delivery);
-                } else copied = user::copy_to(*process.space, buffer, &message, sizeof(message));
+                } else
+                    copied = user::copy_to(*process.space, buffer, &message, sizeof(message));
                 if (!copied) {
                     retire(process);
                     return -TU_EFAULT;
@@ -538,7 +567,8 @@ long control(uint64_t operation, uintptr_t buffer) {
                 if (!tunix_terminal_is_vt(message.terminal))
                     pty::signal(message.terminal, int(message.argument));
                 else
-                    signal_foreground(int(message.argument), tunix_terminal_vt_index(message.terminal));
+                    signal_foreground(int(message.argument),
+                                      tunix_terminal_vt_index(message.terminal));
             } else if (operation == TU_TERMINAL_CELLS) {
                 const unsigned total = display::width() * display::height();
                 const unsigned count = message.size / sizeof(tunix_terminal_cell);
@@ -549,8 +579,8 @@ long control(uint64_t operation, uintptr_t buffer) {
                 tunix_terminal_cell cells[TU_TERMINAL_TRANSFER / sizeof(tunix_terminal_cell)];
                 __builtin_memcpy(cells, message.data, message.size);
                 console::Record record;
-                return display::update_cells(message.argument, cells, count,
-                                             message.token, message.readable)
+                return display::update_cells(message.argument, cells, count, message.token,
+                                             message.readable)
                            ? 0
                            : -TU_EAGAIN;
             } else if (operation == TU_TERMINAL_EMIT) {

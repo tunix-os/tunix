@@ -1,4 +1,7 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 # Run in a dedicated configured Unix Makefiles tree. -B rebuilds the same
 # objects each time without forcing a global cache drop or rebuilding GCC.
 set -eu

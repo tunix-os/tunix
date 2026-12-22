@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include "../ip_address.hpp"
 #include <pthread.h>
@@ -61,8 +64,7 @@ template <unsigned Shards = 16, unsigned PerShard = 64, class Family = IPv4Famil
                 continue;
             if (entry.endpoint == value.endpoint)
                 return EINVAL;
-            if (Family::overlap(entry.address, value.address) &&
-                (!entry.reuse || !value.reuse))
+            if (Family::overlap(entry.address, value.address) && (!entry.reuse || !value.reuse))
                 return EADDRINUSE;
         }
         if (!free)

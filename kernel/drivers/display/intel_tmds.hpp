@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 
 #include "intel_clock.hpp"
@@ -11,7 +13,9 @@ struct InheritedPlane;
 /** Gen13 combo HDMI/DVI backend. One exclusively owned linear plane on an
  * already powered pipe. The saved firmware state remains a retirement target. */
 class ComboTmds {
-    struct Scaler { uint32_t control{}, position{}, extent{}; };
+    struct Scaler {
+        uint32_t control{}, position{}, extent{};
+    };
 
     struct State {
         ComboDpll pll;
@@ -50,10 +54,14 @@ class ComboTmds {
 public:
     enum class Switch { confirmed, refused, uncertain };
 
-    void discover(const InheritedPlane&, volatile uint32_t* pipe_regs, uint64_t bar, unsigned max_tmds);
+    void discover(const InheritedPlane&, volatile uint32_t* pipe_regs, uint64_t bar,
+                  unsigned max_tmds);
     unsigned refresh_mhz() const;
     bool firmware_timing(tunix_intel_mode&) const;
-    bool modified() const { return modified_; }
+
+    bool modified() const {
+        return modified_;
+    }
 
     /** Return the required linear stride for a validated timing. */
     bool check(tunix_intel_mode&) const;

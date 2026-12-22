@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/iommu_platform.hpp>
 #include <kernel/acpi_runtime.hpp>
 #include <kernel/console.hpp>
@@ -21,7 +24,8 @@ bool resolve_routes(const TakeoverPlan& plan, Owner* routes) {
             uint8_t flags;
             const auto& scope = plan.unit(u)->scope;
             const auto id = platform.io_apics[i].id;
-            const auto result = inspect_ioapic(platform.io, scope, id, candidate, flags, &pci::platform_inventory());
+            const auto result = inspect_ioapic(platform.io, scope, id, candidate, flags,
+                                               &pci::platform_inventory());
             if (result == ScopeError::none && !plan.accepts_ioapic(scope, id, candidate, flags))
                 return false;
             if (result == ScopeError::none && owner.unit == SIZE_MAX)
@@ -43,23 +47,27 @@ bool resolve_routes(const TakeoverPlan& plan, Owner* routes) {
 }
 
 bool preflight_interrupt_routes(const TakeoverPlan& plan) {
-    auto* routes = static_cast<Owner*>(memory::allocate_zeroed(acpi::platform().io_apic_count,
-                                                               sizeof(Owner)));
+    auto* routes =
+        static_cast<Owner*>(memory::allocate_zeroed(acpi::platform().io_apic_count, sizeof(Owner)));
     const bool resolved = routes && resolve_routes(plan, routes);
     memory::deallocate(routes);
     return resolved;
 }
 
-bool initialize_interrupts(Engine* engines, size_t count, const TakeoverPlan& plan, bool runtime_paused) {
+bool initialize_interrupts(Engine* engines, size_t count, const TakeoverPlan& plan,
+                           bool runtime_paused) {
     const auto& platform = acpi::platform();
+
     struct Routing {
         Owner* sources = nullptr;
         Engine* engines = nullptr;
     };
+
     static Routing routing;
     if (routing.engines || count != plan.count())
         return false;
-    routing.sources = static_cast<Owner*>(memory::allocate_zeroed(platform.io_apic_count, sizeof(Owner)));
+    routing.sources =
+        static_cast<Owner*>(memory::allocate_zeroed(platform.io_apic_count, sizeof(Owner)));
     if (!routing.sources || !resolve_routes(plan, routing.sources)) {
         memory::deallocate(routing.sources);
         routing.sources = nullptr;
@@ -81,7 +89,9 @@ bool initialize_interrupts(Engine* engines, size_t count, const TakeoverPlan& pl
         size_t n = 0;
         for (size_t i = 0; i < platform.io_apic_count; ++i)
             n += routing.sources[i].unit == u;
-        auto* sources = n ? static_cast<Engine::IoApicSource*>(memory::allocate_zeroed(n, sizeof(Engine::IoApicSource))) : nullptr;
+        auto* sources = n ? static_cast<Engine::IoApicSource*>(
+                                memory::allocate_zeroed(n, sizeof(Engine::IoApicSource)))
+                          : nullptr;
         if (n && !sources)
             return false;
         size_t used = 0;
@@ -99,7 +109,8 @@ bool initialize_interrupts(Engine* engines, size_t count, const TakeoverPlan& pl
                irq::PreparedRoute& entry) {
                 const auto& routing = *static_cast<Routing*>(p);
                 const auto& route = routing.sources[index];
-                return routing.engines[route.unit].prepare_ioapic(route.requester, pin, dest, vector, level, entry);
+                return routing.engines[route.unit].prepare_ioapic(route.requester, pin, dest,
+                                                                  vector, level, entry);
             },
             &routing, ioapic->vendor() == Vendor::amd)) {
         console::write("iommu: interrupt transition failed\n");

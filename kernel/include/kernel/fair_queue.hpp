@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <stdint.h>
 #include <stddef.h>
@@ -21,6 +24,7 @@ struct FairNode {
     bool tie_before(const FairNode& other) const {
         return identity == other.identity ? group < other.group : identity < other.identity;
     }
+
     FairNode* left = nullptr;
     FairNode* right = nullptr;
     unsigned height = 1;

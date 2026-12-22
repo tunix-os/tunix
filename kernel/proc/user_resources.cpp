@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "user_internal.hpp"
 #include <kernel/heap.hpp>
 #include <kernel/frame_cache.hpp>
@@ -428,8 +431,8 @@ unsigned descriptor_limit(const vfs::Files& files) {
     auto* task = current_task();
     if (!task || task->process->files != &files)
         return TU_OPEN_MAX;
-    return unsigned(__atomic_load_n(&task->process->resource_limits.nofile.current,
-                                     __ATOMIC_ACQUIRE));
+    return unsigned(
+        __atomic_load_n(&task->process->resource_limits.nofile.current, __ATOMIC_ACQUIRE));
 }
 
 uint64_t file_size_limit(const Process& process) {
@@ -526,7 +529,8 @@ long resource_syscall(int operation, uint64_t resource, uintptr_t address) {
                 return -TU_EPERM;
             if (resource == TU_RLIMIT_NOFILE || resource == TU_RLIMIT_MEMLOCK ||
                 resource == TU_RLIMIT_FSIZE) {
-                if (resource == TU_RLIMIT_NOFILE && value.maximum > tuning::get(tuning::descriptor_ceiling))
+                if (resource == TU_RLIMIT_NOFILE &&
+                    value.maximum > tuning::get(tuning::descriptor_ceiling))
                     return -TU_EPERM;
                 limit->maximum = value.maximum;
                 __atomic_store_n(&limit->current, value.current, __ATOMIC_RELEASE);

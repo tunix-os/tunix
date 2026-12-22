@@ -1,2 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 # Tunix synchronizes an input stream by seeking back across unread buffered bytes.
 gl_cv_func_fflush_stdin=yes

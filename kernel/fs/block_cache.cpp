@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/storage_profile.hpp>
 #include <kernel/tuning.hpp>
 #include <kernel/block_cache.hpp>
@@ -31,8 +34,9 @@ size_t page_bytes(const Backing& backing, uint64_t page) {
     const auto& geometry = backing.device->geometry;
     const auto sectors = page_size / geometry.sector_bytes;
     const auto full_pages = geometry.sectors / sectors;
-    return page < full_pages ? page_size :
-           page == full_pages ? (geometry.sectors % sectors) * geometry.sector_bytes : 0;
+    return page < full_pages    ? page_size
+           : page == full_pages ? (geometry.sectors % sectors) * geometry.sector_bytes
+                                : 0;
 }
 
 long bytes_io(Backing& backing, uint64_t offset, void* data, size_t bytes, bool write,
@@ -76,8 +80,8 @@ long bytes_io(Backing& backing, uint64_t offset, void* data, size_t bytes, bool 
     return retry;
 }
 
-template<class Write> long writable_runs(Backing& backing, uint64_t page, const void* data,
-                                         size_t bytes, Write write) {
+template <class Write>
+long writable_runs(Backing& backing, uint64_t page, const void* data, size_t bytes, Write write) {
     const auto owned = backing.object.owned_sectors
                            ? backing.object.owned_sectors(backing.object.mask_context, page)
                            : 0;
@@ -95,9 +99,9 @@ template<class Write> long writable_runs(Backing& backing, uint64_t page, const 
             ++slice;
         if ((slice - first) % stride)
             return -TU_EIO;
-        if (auto error = write(page * page_size + first * 512,
-                               static_cast<const uint8_t*>(data) + first * 512,
-                               (slice - first) * 512))
+        if (auto error =
+                write(page * page_size + first * 512,
+                      static_cast<const uint8_t*>(data) + first * 512, (slice - first) * 512))
             return error;
     }
     return 0;
@@ -108,11 +112,10 @@ long io(Backing& backing, uint64_t page, void* data, block::Operation operation)
     if (!bytes)
         return -TU_EIO;
     if (operation == block::Operation::write)
-        return writable_runs(backing, page, data, bytes,
-                             [&](uint64_t at, const uint8_t* source, size_t count) {
-                                 return bytes_io(backing, at, const_cast<uint8_t*>(source), count,
-                                                 true);
-                             });
+        return writable_runs(
+            backing, page, data, bytes, [&](uint64_t at, const uint8_t* source, size_t count) {
+                return bytes_io(backing, at, const_cast<uint8_t*>(source), count, true);
+            });
     const auto error = bytes_io(backing, page * page_size, data, bytes, false);
     if (!error && bytes < page_size)
         __builtin_memset(static_cast<uint8_t*>(data) + bytes, 0, page_size - bytes);
@@ -135,8 +138,7 @@ long range_io(Backing& backing, uint64_t page, void* const* output, const void* 
     } unlock{mutex};
 
     const auto& device = *backing.device;
-    if (!count || count > (write ? write_io_pages : io_pages) ||
-        page > UINT64_MAX - (count - 1))
+    if (!count || count > (write ? write_io_pages : io_pages) || page > UINT64_MAX - (count - 1))
         return -TU_EIO;
     const auto tail_bytes = page_bytes(backing, page + count - 1);
     if (!tail_bytes)
@@ -145,14 +147,14 @@ long range_io(Backing& backing, uint64_t page, void* const* output, const void* 
     if (write) {
         unsigned spans = 0;
         for (unsigned i = 0; i < count; ++i) {
-            if (auto failed = writable_runs(backing, page + i, input[i],
-                                            i + 1 == count ? tail_bytes : page_size,
-                                            [&](uint64_t at, const uint8_t* data, size_t bytes) -> long {
-                                                if (spans == block::read_span_limit)
-                                                    return -TU_EIO;
-                                                backing.write_spans[spans++] = {at, data, bytes};
-                                                return 0;
-                                            }))
+            if (auto failed = writable_runs(
+                    backing, page + i, input[i], i + 1 == count ? tail_bytes : page_size,
+                    [&](uint64_t at, const uint8_t* data, size_t bytes) -> long {
+                        if (spans == block::read_span_limit)
+                            return -TU_EIO;
+                        backing.write_spans[spans++] = {at, data, bytes};
+                        return 0;
+                    }))
                 return failed;
         }
         if (!spans)
@@ -317,8 +319,8 @@ long device_read_ranges(Object& object, const block::ReadSpan* spans, unsigned c
     }
     const auto& buffer = private_buffer.base ? static_cast<memory::PageAllocation&>(private_buffer)
                                              : backing.read_buffer;
-    const auto service = admission == ReadAdmission::progress ? block::Service::writeback
-                                                              : block::Service::ordinary;
+    const auto service =
+        admission == ReadAdmission::progress ? block::Service::writeback : block::Service::ordinary;
     block::detail::RangeWindow<false, block::ReadSpan> window(
         *backing.device, spans, count, direct.data ? direct.data : buffer.base,
         direct.data ? direct.bytes : buffer.count * page_size, depth,

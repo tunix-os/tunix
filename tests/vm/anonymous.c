@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 /* Anonymous VM qualification. Counters include the entire guest, including
  * fork and teardown. Measure the data loop separately from serial output. */
 #include "measure.h"
@@ -203,8 +206,8 @@ static void shared_folios(unsigned trial, int large) {
     pmd = setting("vm.thp.shared_pmd", 0, 0) - pmd;
     CHECK(a[0] == 1 && !a[1] && !b[1] && (large || !pmd));
     CHECK(!munmap((void*)a, bytes) && !munmap((void*)b, bytes) && !close(fd));
-    printf("vm shared trial=%u huge=%u pmd=%llu fill_ns=%llu alias_ns=%llu shrink_ns=%llu\n",
-           trial, large, pmd, filled - start, mapped - filled, shrunk - mapped);
+    printf("vm shared trial=%u huge=%u pmd=%llu fill_ns=%llu alias_ns=%llu shrink_ns=%llu\n", trial,
+           large, pmd, filled - start, mapped - filled, shrunk - mapped);
 }
 
 // Each variant starts with a different, equally sized part of the file.

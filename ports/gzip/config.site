@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 # Installed scripts target the POSIX BusyBox shell, not the build host's Bash.
 # test-userland-tools executes zcat/zgrep/zdiff/zcmp through that shell.
 ac_cv_path_shell=/bin/sh

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/scheduler_placement.hpp>
 #include <cassert>
 #include <cstdio>
@@ -70,7 +73,8 @@ int main() {
     assert(!any_sibling(1, 130, split_core, [](unsigned cpu) { return cpu != 129; }));
     auto high_only = [](unsigned word) -> uint64_t { return word == 2 ? 2 : 0; };
     assert(idle_peer_core(130, high_only, split_core, [](unsigned) { return false; }) == 129);
-    assert(idle_peer_core(130, high_only, split_core, [](unsigned i) { return i == 1; }) == UINT32_MAX);
+    assert(idle_peer_core(130, high_only, split_core, [](unsigned i) { return i == 1; }) ==
+           UINT32_MAX);
     // Both eligible logical CPUs have a busy sibling outside the allowed mask.
     assert(!busy(1) && any_cpu_busy(siblings(1) & ~(1ull << 1), busy));
     assert(!any_cpu_busy(siblings(0) & ~(1ull << 0), busy));
@@ -111,9 +115,9 @@ int main() {
     assert(group.preferred_cpu() == 2);
     CacheGroup::Sample large_samples[129]{};
     group.reset();
-    group.observe(128, 700000000, 50000000, 129,
-                  [&](unsigned i) -> auto& { return large_samples[i]; },
-                  [](unsigned i, unsigned w) { return i / 64 == w ? 1ull << (i % 64) : 0ull; });
+    group.observe(
+        128, 700000000, 50000000, 129, [&](unsigned i) -> auto& { return large_samples[i]; },
+        [](unsigned i, unsigned w) { return i / 64 == w ? 1ull << (i % 64) : 0ull; });
     assert(group.preferred_cpu() == 128);
     puts("Placement: idle cores, affinity, bounded locality penalty and group decay/reset passed");
 }

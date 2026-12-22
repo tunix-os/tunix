@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 /* Real packaged programs on a writable Tunix root. No target code runs on Linux. */
 #include <stdio.h>
 #include <stdlib.h>

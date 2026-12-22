@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 all: wave3-smoke wave3-bench wave3-static
 wave3-smoke: main.c
 	$(CC) $(CFLAGS) -o $@ $< -lz -lbz2 -llzma -pthread

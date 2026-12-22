@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "client.hpp"
 #include "prompt.hpp"
 #include <tunix/login.h>
@@ -48,6 +51,7 @@ bool response(const char* label, char* output, size_t capacity, bool secret) {
     errno = EIO;
     return false;
 }
+
 using service::users::signals;
 
 bool reset_terminal() {
@@ -267,7 +271,8 @@ extern "C" int main(int argc, char** argv) {
             utsname host{};
             char prompt[96];
             snprintf(prompt, sizeof(prompt), "%s login: ", !uname(&host) ? host.nodename : "tunix");
-            if (!response(graphical ? "login: " : prompt, request.name, sizeof(request.name), false) ||
+            if (!response(graphical ? "login: " : prompt, request.name, sizeof(request.name),
+                          false) ||
                 !response("Password: ", request.password, sizeof(request.password), true)) {
                 explicit_bzero(&request, sizeof(request));
                 if (interrupted == SIGINT)
@@ -284,7 +289,8 @@ extern "C" int main(int argc, char** argv) {
         const bool connected = !client.connect(scope());
         if (!connected)
             perror("login service");
-        const bool transported = connected && exchange(client, request, reply, &authentication_groups);
+        const bool transported =
+            connected && exchange(client, request, reply, &authentication_groups);
         if (authentication_groups >= 0)
             close(authentication_groups);
         explicit_bzero(&request, sizeof(request));
@@ -330,8 +336,8 @@ extern "C" int main(int argc, char** argv) {
         if (graphical) {
             const char finish = TU_GREETER_FINISH;
             char ack;
-            if (send(dialog, &finish, 1, MSG_NOSIGNAL) != 1 ||
-                recv(8, &ack, 1, MSG_TRUNC) != 1 || ack != TU_GREETER_RETIRED)
+            if (send(dialog, &finish, 1, MSG_NOSIGNAL) != 1 || recv(8, &ack, 1, MSG_TRUNC) != 1 ||
+                ack != TU_GREETER_RETIRED)
                 return 1;
             close(dialog);
             close(8);

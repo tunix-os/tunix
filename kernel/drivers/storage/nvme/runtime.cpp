@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "internal.hpp"
 #include <kernel/storage_profile.hpp>
 #include <kernel/ram_copy.hpp>
@@ -268,7 +271,8 @@ void worker(void* context) {
             return; // Flight records and every hardware-visible allocation retained.
         }
         bool completed = false, barrier_progress = false;
-        auto* cq = reinterpret_cast<volatile Completion*>(uintptr_t(q.dma.base) + q.layout.cq_page * page_bytes);
+        auto* cq = reinterpret_cast<volatile Completion*>(uintptr_t(q.dma.base) +
+                                                          q.layout.cq_page * page_bytes);
         for (unsigned n = 0; n < depth; ++n) {
             const auto& entry = cq[q.ring.head()];
             if (bool(entry.status & 1) != q.ring.phase())
@@ -311,7 +315,10 @@ void worker(void* context) {
                     flight.request.operation == block::Operation::read)
                     copy(lane.pending[flight.ticket.slot].staging.base,
                          reinterpret_cast<void*>(uintptr_t(q.dma.base) +
-                                                 (q.layout.staging_page + list_pages(c.identity.transfer_bytes) + result.cid * c.slot_pages) * uint64_t(page_bytes)),
+                                                 (q.layout.staging_page +
+                                                  list_pages(c.identity.transfer_bytes) +
+                                                  result.cid * c.slot_pages) *
+                                                     uint64_t(page_bytes)),
                          flight.request.bytes);
                 LockedIrq guard(c.state);
                 if (!failed(c) && c.lifetime.finish(flight.publication)) {
@@ -382,12 +389,14 @@ void worker(void* context) {
             if (flight.profile_bank)
                 storage_profile::event(storage_profile::Phase::nvme_queue, flight.profile_bank,
                                        flight.request.bytes, clock::now() - pending.profile_queued);
-            const uint64_t offset = (q.layout.staging_page + cid * c.slot_pages) * uint64_t(page_bytes);
+            const uint64_t offset =
+                (q.layout.staging_page + cid * c.slot_pages) * uint64_t(page_bytes);
             auto* area = reinterpret_cast<uint8_t*>(q.dma.base) + offset;
             Prps data;
             Command cmd;
-            if ((flight.request.bytes && !prps(q.iova + offset, reinterpret_cast<uint64_t*>(area),
-                                               c.identity.transfer_bytes, flight.request.bytes, data)) ||
+            if ((flight.request.bytes &&
+                 !prps(q.iova + offset, reinterpret_cast<uint64_t*>(area),
+                       c.identity.transfer_bytes, flight.request.bytes, data)) ||
                 !encode_io(flight.ns->id, cid, flight.ns->identity.geometry, flight.request, data,
                            cmd)) {
                 contain(c.engine);

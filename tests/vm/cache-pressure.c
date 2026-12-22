@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 /* The fixture file is installed offline so the first guest read is cold.
  * Check the stored 64-bit offset as well as the byte pattern on every page. */
 #include <tunix/sysctl.h>

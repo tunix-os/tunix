@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Sequential functional scheduler matrix; timing is not a performance measurement."""
 from qemu_platform import GUEST_MEMORY_MIB
 import argparse

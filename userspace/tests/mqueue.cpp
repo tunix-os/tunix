@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <mqueue.h>
 #include <poll.h>
 #include <semaphore.h>
@@ -71,8 +74,7 @@ void capacity_checks() {
     reduced.rlim_cur = 32768;
     check(!setrlimit(RLIMIT_MSGQUEUE, &reduced), "lower queue accounting limit");
     mq_attr reservation{0, 2, 8192, 0};
-    const int retained =
-        mq_open("/queue-retained", O_CREAT | O_EXCL | O_RDWR, 0600u, &reservation);
+    const int retained = mq_open("/queue-retained", O_CREAT | O_EXCL | O_RDWR, 0600u, &reservation);
     check(retained >= 0 && !mq_unlink("/queue-retained"), "unlinked queue retains reservation");
     check(mq_open("/queue-other", O_CREAT | O_EXCL | O_RDWR, 0600u, &reservation) == -1 &&
               errno == EMFILE,
@@ -92,7 +94,8 @@ void capacity_checks() {
     name[NAME_MAX + 1] = 'x';
     name[NAME_MAX + 2] = 0;
     check(mq_open(name, O_CREAT | O_EXCL | O_RDWR, 0600u, &reservation) == -1 &&
-              errno == ENAMETOOLONG, "reject oversized name component");
+              errno == ENAMETOOLONG,
+          "reject oversized name component");
 
     const auto unprivileged = fork();
     check(unprivileged >= 0, "queue capacity credentials");
@@ -136,24 +139,35 @@ void notification_checks(mqd_t queue) {
           "only one notification per queue");
     check(!mq_send(queue, "a", 1, 0) && !mq_send(queue, "b", 1, 0) &&
               sigwaitinfo(&mask, &info) == signal && info.si_code == SI_MESGQ &&
-              info.si_value.sival_int == 85 &&
-              sigtimedwait(&mask, &info, &expired) == -1 && errno == EAGAIN,
+              info.si_value.sival_int == 85 && sigtimedwait(&mask, &info, &expired) == -1 &&
+              errno == EAGAIN,
           "empty-to-nonempty sends one payload");
     check(mq_receive(queue, buffer, sizeof(buffer), nullptr) == 1 &&
               mq_receive(queue, buffer, sizeof(buffer), nullptr) == 1,
           "drain the notified queue");
-    struct Receiver { mqd_t queue; sem_t ready; } receiver{queue, {}};
+
+    struct Receiver {
+        mqd_t queue;
+        sem_t ready;
+    } receiver{queue, {}};
+
     check(!sem_init(&receiver.ready, 0, 0) && !mq_notify(queue, &event),
           "rearm one-shot notification");
     pthread_t worker;
-    check(!pthread_create(&worker, nullptr, [](void* argument) -> void* {
-              auto& receiver = *static_cast<Receiver*>(argument);
-              check(!sem_post(&receiver.ready), "receiver ready");
-              char bytes[16];
-              check(mq_receive(receiver.queue, bytes, sizeof(bytes), nullptr) == 1 &&
-                        bytes[0] == 'c', "waiting receiver consumes without notification");
-              return nullptr;
-          }, &receiver) && !sem_wait(&receiver.ready), "create blocked receiver");
+    check(!pthread_create(
+              &worker, nullptr,
+              [](void* argument) -> void* {
+                  auto& receiver = *static_cast<Receiver*>(argument);
+                  check(!sem_post(&receiver.ready), "receiver ready");
+                  char bytes[16];
+                  check(mq_receive(receiver.queue, bytes, sizeof(bytes), nullptr) == 1 &&
+                            bytes[0] == 'c',
+                        "waiting receiver consumes without notification");
+                  return nullptr;
+              },
+              &receiver) &&
+              !sem_wait(&receiver.ready),
+          "create blocked receiver");
     const timespec settle{0, 5000000};
     check(!nanosleep(&settle, nullptr) && !mq_send(queue, "c", 1, 0) &&
               !pthread_join(worker, nullptr) && !sem_destroy(&receiver.ready) &&
@@ -188,7 +202,8 @@ void thread_notifications(mqd_t queue) {
     };
     event.sigev_value.sival_int = 417;
     check(!mq_notify(queue, &event) && mq_notify(queue, &event) == -1 && errno == EBUSY &&
-              !mq_notify(queue, nullptr), "exclusive thread notification and withdrawal");
+              !mq_notify(queue, nullptr),
+          "exclusive thread notification and withdrawal");
     const auto duplicate = dup(queue);
     check(duplicate >= 0 && !mq_notify(duplicate, &event) && !mq_close(duplicate),
           "closing description withdraws callback");

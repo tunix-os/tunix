@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/pager.hpp>
 #include <kernel/resident_page.hpp>
 #include <kernel/user_memory.hpp>
@@ -152,10 +155,10 @@ void worker(void* context) {
         if (!index) {
             // Wake other encoders before doing clean-cache work, which may
             // sleep. Helpers cannot consume a coordinator wake.
-            const auto concurrency = unsigned(
-                free_pages < floor / 2 && tuning::get(tuning::compression_enabled)
-                    ? tuning::get(tuning::compression_workers)
-                    : 1);
+            const auto concurrency =
+                unsigned(free_pages < floor / 2 && tuning::get(tuning::compression_enabled)
+                             ? tuning::get(tuning::compression_workers)
+                             : 1);
             const auto previous =
                 __atomic_exchange_n(&active_workers, concurrency, __ATOMIC_RELEASE);
             if (concurrency > previous)
@@ -180,7 +183,8 @@ void worker(void* context) {
             // Give each queued account at most one turn per pass. Requeued
             // entries go to the tail, so the next pass resumes at the first
             // account we could not visit within this worker's time budget.
-            const auto budget_end = clock::now() + tuning::get(tuning::compression_budget_us) * 1000;
+            const auto budget_end =
+                clock::now() + tuning::get(tuning::compression_budget_us) * 1000;
             for (auto turns = user::workload::pending_pressure(); turns; --turns) {
                 auto* owner = user::workload::next_pressure();
                 if (!owner)

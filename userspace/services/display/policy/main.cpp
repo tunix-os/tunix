@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "../../build_version.hpp"
 
 #include <stdio.h>
@@ -42,14 +45,17 @@ extern "C" int main(int argc, char** argv) {
     // Init already selected their exact GPU and hands off that single scope.
     if (argc == 2 && !strcmp(argv[1], "--service-display-policy"))
         return tunix::display::policy::serve(0);
-    if (argc != 2 || strcmp(argv[1], "--display-candidates")) return 1;
+    if (argc != 2 || strcmp(argv[1], "--display-candidates"))
+        return 1;
     // The bootstrap VT has first preference. A stale candidate or missing
     // connector can be skipped without reconnecting to a different incarnation.
     for (int scope = 0; fcntl(scope, F_GETFD) >= 0; scope = scope ? scope + 1 : 3) {
-        if (tunix_display_bind_seat(scope)) continue;
+        if (tunix_display_bind_seat(scope))
+            continue;
         tunix_seat_guard guard{};
         if (scope && tunix_seat_guard_control(TU_GUARD_INSPECT, &guard) &&
-            (errno != ENOENT || tunix_rebind_display_terminal(scope))) continue;
+            (errno != ENOENT || tunix_rebind_display_terminal(scope)))
+            continue;
         return tunix::display::policy::serve(scope);
     }
     return 1;

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "../userspace/ldso/registry.hpp"
 #include <cassert>
 #include <cstdio>
@@ -14,8 +17,8 @@ static void symbol_index() {
     load.flags = 4;
     load.memory_bytes = sizeof(words);
     const Dynamic dynamic[] = {{4, 0}, {0, 0}};
-    Symbol symbols[] = {{}, {1, 16, 0, 0, 0, 0}, {1, 16, 2, 1, 0, 0},
-                        {6, 16, 0, 1, 0, 0}, {1, 16, 0, 1, 0, 0}};
+    Symbol symbols[] = {
+        {}, {1, 16, 0, 0, 0, 0}, {1, 16, 2, 1, 0, 0}, {6, 16, 0, 1, 0, 0}, {1, 16, 0, 1, 0, 0}};
     const char strings[] = "\0name\0other";
     Object image{};
     image.base = reinterpret_cast<uintptr_t>(words);
@@ -125,6 +128,5 @@ int main() {
     assert(!cohort);
     r.dispose();
     full.dispose();
-    puts(
-        "loader registry: 192 modules, dependency order, TLS pins and stale handles passed");
+    puts("loader registry: 192 modules, dependency order, TLS pins and stale handles passed");
 }

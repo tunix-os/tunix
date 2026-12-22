@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <cassert>
 #include <cstdarg>
 #include <cstdio>
@@ -30,14 +33,17 @@ std::string native(const char* format, ...) {
 }
 
 int native_wide(std::wstring& output, const wchar_t* format, ...) {
-    tunix_wformat_sink sink{&output, [](void* context, const wchar_t* text, size_t size) {
-        static_cast<std::wstring*>(context)->append(text, size);
-        return 0;
-    }, [](void*, wchar_t* value, const char* text) {
-        std::mbstate_t state{};
-        const auto bytes = std::mbrtowc(value, text, MB_LEN_MAX, &state);
-        return bytes <= MB_LEN_MAX ? int(bytes) : -1;
-    }, nullptr};
+    tunix_wformat_sink sink{&output,
+                            [](void* context, const wchar_t* text, size_t size) {
+                                static_cast<std::wstring*>(context)->append(text, size);
+                                return 0;
+                            },
+                            [](void*, wchar_t* value, const char* text) {
+                                std::mbstate_t state{};
+                                const auto bytes = std::mbrtowc(value, text, MB_LEN_MAX, &state);
+                                return bytes <= MB_LEN_MAX ? int(bytes) : -1;
+                            },
+                            nullptr};
     va_list args;
     va_start(args, format);
     const int result = __tunix_wformat(&sink, format, args);

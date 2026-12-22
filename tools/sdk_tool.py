@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """SDK-relative native C compiler and dependency-tool entry points.
 
 The host compiler supplies instruction generation and compiler-owned headers;

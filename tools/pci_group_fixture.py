@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Explicit Q35 preboot fixture; no guest discovery or production PCI policy here."""
 import socket
 import time

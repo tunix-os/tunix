@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include "pci_msix.hpp"
 #include <stddef.h>
@@ -24,8 +27,8 @@ enum class Function : uint16_t { network = 0x1041, gpu = 0x1050 };
 
 inline bool parse(const uint8_t (&config)[256], const Bar (&bars)[6], Layout& output,
                   Function function = Function::network) {
-    if (little(config, 2) != 0x1af4 || little(config + 2, 2) != uint16_t(function) || !(config[6] & 16) ||
-        (config[14] & 127))
+    if (little(config, 2) != 0x1af4 || little(config + 2, 2) != uint16_t(function) ||
+        !(config[6] & 16) || (config[14] & 127))
         return false;
     Layout result{};
     unsigned found = 0;
@@ -47,8 +50,8 @@ inline bool parse(const uint8_t (&config)[256], const Bar (&bars)[6], Layout& ou
                 covered |= bit;
             }
             result.msix_capability = uint8_t(cursor);
-            if (!pci::message_table::decode(config, cursor, bars, result.vectors,
-                                            result.msix_table, result.msix_pending))
+            if (!pci::message_table::decode(config, cursor, bars, result.vectors, result.msix_table,
+                                            result.msix_pending))
                 return false;
         }
         if (c[0] == 9) {
@@ -96,8 +99,8 @@ inline bool parse(const uint8_t (&config)[256], const Bar (&bars)[6], Layout& ou
         return false;
     // A descriptor table, ISR or MSI-X table aliasing a different control
     // region changes the meaning of even a kernel-only register access.
-    const Region regions[]{result.common, result.notify, result.isr, result.device,
-                           result.msix_table, result.msix_pending};
+    const Region regions[]{result.common, result.notify,     result.isr,
+                           result.device, result.msix_table, result.msix_pending};
     for (size_t i = 0; i < sizeof(regions) / sizeof(regions[0]); ++i)
         for (size_t j = 0; j < i; ++j)
             if (overlap(regions[i], regions[j]))
@@ -123,20 +126,22 @@ inline bool parse(const uint8_t (&config)[256], const Bar (&bars)[6], Layout& ou
  * Call only after parse() proved capability chains and complete BAR bounds. */
 inline bool reviewed_net_layout(const Layout& layout) {
     return layout.common.bar == 4 && !layout.common.offset && layout.common.bytes <= 4096 &&
-        layout.isr.bar == 4 && layout.isr.offset == 0x1000 && layout.isr.bytes <= 4096 &&
-        layout.device.bar == 4 && layout.device.offset == 0x2000 && layout.device.bytes <= 4096 &&
-        layout.notify.bar == 4 && layout.notify.offset == 0x3000 && layout.notify.bytes == 4096 &&
-        layout.notify_multiplier == 4 && layout.msix_table.bar == 1 &&
-        !layout.msix_table.offset && layout.msix_table.bytes <= 4096 &&
-        layout.msix_pending.bar == 1 &&
-        uint64_t(layout.msix_pending.offset) + layout.msix_pending.bytes <= 4096;
+           layout.isr.bar == 4 && layout.isr.offset == 0x1000 && layout.isr.bytes <= 4096 &&
+           layout.device.bar == 4 && layout.device.offset == 0x2000 &&
+           layout.device.bytes <= 4096 && layout.notify.bar == 4 &&
+           layout.notify.offset == 0x3000 && layout.notify.bytes == 4096 &&
+           layout.notify_multiplier == 4 && layout.msix_table.bar == 1 &&
+           !layout.msix_table.offset && layout.msix_table.bytes <= 4096 &&
+           layout.msix_pending.bar == 1 &&
+           uint64_t(layout.msix_pending.offset) + layout.msix_pending.bytes <= 4096;
 }
 
 /** A userspace virtqueue doorbell must occupy precisely the reviewed mapping.
  * The PCI message table has already been independently decoded by its owner. */
-template<class Policy>
+template <class Policy>
 inline bool delegated_notify(const Layout& layout, unsigned msix_cap, const Policy& policy) {
-    if (layout.msix_capability != msix_cap || policy.region_count != 1) return false;
+    if (layout.msix_capability != msix_cap || policy.region_count != 1)
+        return false;
     const auto& region = policy.regions[0];
     return region.writable && layout.notify.bar == region.bar &&
            layout.notify.offset == region.offset && layout.notify.bytes == region.bytes;
@@ -146,11 +151,10 @@ inline bool delegated_notify(const Layout& layout, unsigned msix_cap, const Poli
  * the start of BAR2. Only the aligned notify page may reach the driver. */
 inline bool reviewed_gpu_layout(const Layout& l) {
     return l.common.bar == 2 && l.common.offset == 0x1000 && l.common.bytes <= 0x800 &&
-           l.isr.bar == 2 && l.isr.offset == 0x1800 && l.isr.bytes <= 0x800 &&
-           l.device.bar == 2 && l.device.offset == 0x2000 && l.device.bytes <= 4096 &&
-           l.notify.bar == 2 && l.notify.offset == 0x3000 && l.notify.bytes == 4096 &&
-           l.msix_table.bar == 4 && !l.msix_table.offset &&
-           l.msix_table.bytes <= 4096 && l.msix_pending.bar == 4 &&
+           l.isr.bar == 2 && l.isr.offset == 0x1800 && l.isr.bytes <= 0x800 && l.device.bar == 2 &&
+           l.device.offset == 0x2000 && l.device.bytes <= 4096 && l.notify.bar == 2 &&
+           l.notify.offset == 0x3000 && l.notify.bytes == 4096 && l.msix_table.bar == 4 &&
+           !l.msix_table.offset && l.msix_table.bytes <= 4096 && l.msix_pending.bar == 4 &&
            uint64_t(l.msix_pending.offset) + l.msix_pending.bytes <= 4096;
 }
 
@@ -176,7 +180,8 @@ struct Features {
  * Single queue remains a deliberate fallback when MQ/CTRL_VQ are unavailable. */
 inline bool negotiate(uint64_t offered, unsigned maximum, unsigned requested, Features& out) {
     constexpr auto required = modern | platform | mac;
-    if ((offered & required) != required || !requested || requested > tunix::virtio_net::maximum_pairs)
+    if ((offered & required) != required || !requested ||
+        requested > tunix::virtio_net::maximum_pairs)
         return false;
     Features result{required | (offered & status), 1};
     if ((offered & (control_queue | multiqueue)) == (control_queue | multiqueue)) {

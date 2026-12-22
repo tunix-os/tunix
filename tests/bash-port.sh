@@ -1,4 +1,7 @@
 #!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 set -Ee -o pipefail
 trap 'printf "Bash fixture failed at line %s\n" "$LINENO" >&2' ERR
 

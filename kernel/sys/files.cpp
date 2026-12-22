@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "../proc/user_internal.hpp"
 #include "../proc/worker.hpp"
 #include <kernel/vfs.hpp>
@@ -234,8 +237,8 @@ long file_syscall(int operation, uint64_t a, uint64_t b, uint64_t c, uint64_t d,
             return error;
         char name[TU_PATH_MAX];
         vfs::Path base, target;
-        if (auto error = at_base(at ? int(b) : TU_AT_FDCWD, at ? c : b, name, base,
-                                 TU_RIGHT_READDIR))
+        if (auto error =
+                at_base(at ? int(b) : TU_AT_FDCWD, at ? c : b, name, base, TU_RIGHT_READDIR))
             return error;
         // Admission and registration form one read-side transaction. An
         // unlink, replacement or final detach cannot slip between them.
@@ -559,9 +562,9 @@ long file_syscall(int operation, uint64_t a, uint64_t b, uint64_t c, uint64_t d,
     }
     const bool access_check = operation == TU_ACCESS || operation == TU_FACCESSAT;
     const bool path_operation = access_check || operation == TU_OPEN || operation == TU_OPENAT ||
-                                operation == TU_STAT || operation == TU_STATFS || operation == TU_FSTATAT ||
-                                operation == TU_GETCWD || operation == TU_CHDIR ||
-                                operation == TU_FCHDIR;
+                                operation == TU_STAT || operation == TU_STATFS ||
+                                operation == TU_FSTATAT || operation == TU_GETCWD ||
+                                operation == TU_CHDIR || operation == TU_FCHDIR;
     const bool confined = path_operation && capability;
     if (confined && (operation == TU_GETCWD || operation == TU_CHDIR || operation == TU_FCHDIR))
         return -TU_EPERM;
@@ -641,7 +644,8 @@ long file_syscall(int operation, uint64_t a, uint64_t b, uint64_t c, uint64_t d,
         }
         if (operation == TU_STATFS) {
             tunix_fs_info info;
-            if (auto error = vfs::information(node, info)) return error;
+            if (auto error = vfs::information(node, info))
+                return error;
             return copy_to(*process.space, b, &info, sizeof(info)) ? 0 : -TU_EFAULT;
         }
         tunix_stat status;
@@ -694,10 +698,11 @@ long file_syscall(int operation, uint64_t a, uint64_t b, uint64_t c, uint64_t d,
         if (b == TU_F_GETPIPE_SZ || b == TU_F_SETPIPE_SZ) {
             const bool resize = b == TU_F_SETPIPE_SZ;
             Pin pin{};
-            if (const auto error = vfs::get(files, int(a), resize ? TU_RIGHT_SETFL : TU_RIGHT_STAT,
-                                            pin.file))
+            if (const auto error =
+                    vfs::get(files, int(a), resize ? TU_RIGHT_SETFL : TU_RIGHT_STAT, pin.file))
                 return error;
-            return ipc::pipe_capacity(*pin.file, resize, c, resize && may_administer_machine(process));
+            return ipc::pipe_capacity(*pin.file, resize, c,
+                                      resize && may_administer_machine(process));
         }
         if (b != TU_F_GETLK && b != TU_F_SETLK && b != TU_F_SETLKW)
             return vfs::fcntl(files, int(a), int(b), c);
@@ -826,8 +831,8 @@ long file_syscall(int operation, uint64_t a, uint64_t b, uint64_t c, uint64_t d,
             transfer.file_size);
     case TU_FSYNC:
     case TU_FDATASYNC:
-        return vfs::sync(*pin.file, operation == TU_FDATASYNC ? vfs::SyncIntent::data
-                                                              : vfs::SyncIntent::full);
+        return vfs::sync(*pin.file,
+                         operation == TU_FDATASYNC ? vfs::SyncIntent::data : vfs::SyncIntent::full);
     case TU_FCHMOD:
     case TU_FCHOWN: {
         if (!pin.file->node)
@@ -877,7 +882,8 @@ long file_syscall(int operation, uint64_t a, uint64_t b, uint64_t c, uint64_t d,
     }
     case TU_FSTATFS: {
         tunix_fs_info info;
-        if (auto error = vfs::information(pin.file->entry, info)) return error;
+        if (auto error = vfs::information(pin.file->entry, info))
+            return error;
         return copy_to(*process.space, b, &info, sizeof(info)) ? 0 : -TU_EFAULT;
     }
     default:

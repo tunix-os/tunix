@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Exercise real ELF, source, split-output and cache transitions without a guest."""
 import contextlib
 import io
@@ -74,6 +77,7 @@ class Fixture:
         directory.mkdir(parents=True)
         source = self.root / ('source-' + name)
         source.mkdir()
+        (source / 'COPYING').write_text('Fixture redistribution notice\n')
         (source / 'Makefile').write_text(makefile)
         recipe = dict(version=1, name=name, build_system='make',
                       source=dict(kind='local', path=str(source.relative_to(ROOT))), **options)
@@ -320,6 +324,8 @@ def native_product(root):
         build_system='native-product', build_dependencies=['compiler'])))
     product = host.build / 'native-products/perl'
     (product / 'usr/bin').mkdir(parents=True)
+    (product / 'usr/share/licenses/perl').mkdir(parents=True)
+    (product / 'usr/share/licenses/perl/Artistic').write_text('Fixture license')
     (product / 'usr/bin/perl').write_text('saved guest build')
     receipt = dict(tree=ports.digest(product), inputs=dict(
         recipe=ports.digest(recipe), source=pin, sdk=tpkg.file_hash(sdk / 'sdk.json'),

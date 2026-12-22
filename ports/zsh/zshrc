@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 # The native terminal is described by Tunix's terminfo, not an xterm profile.
 # /bin/sh and the embedded recovery environment remain BusyBox.
 # Bold selects the bright foreground palette on TERM=tunix. Prompt escapes keep

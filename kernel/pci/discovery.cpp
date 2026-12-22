@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/pci.hpp>
 
 namespace kernel::pci {
@@ -39,29 +42,30 @@ bool exclusive_bar_start(const Inventory& inventory, size_t index, unsigned bar,
         for (unsigned b = 0; b < 6; ++b) {
             if (i == index && b == bar)
                 continue;
-            if (assigned_memory_bar(inventory.functions[i], b, assigned) &&
-                assigned >= base && assigned - base < bytes)
+            if (assigned_memory_bar(inventory.functions[i], b, assigned) && assigned >= base &&
+                assigned - base < bytes)
                 return false;
         }
     return true;
 }
 
-bool firmware_display_in_bar(const Inventory& inventory, size_t index, unsigned bar, uint64_t extent,
-                             uint64_t address, uint64_t bytes) {
+bool firmware_display_in_bar(const Inventory& inventory, size_t index, unsigned bar,
+                             uint64_t extent, uint64_t address, uint64_t bytes) {
     if (index >= inventory.count || inventory.count > inventory.functions.size || bar >= 6 ||
         !extent || (extent & (extent - 1)) || !bytes)
         return false;
     const auto& f = inventory.functions[index];
     uint64_t base;
     return (f.class_revision >> 16) == 0x0300 && !(f.header & 0x7f) && (f.command & 2) &&
-           (f.bars[bar] & 8) && assigned_memory_bar(f, bar, base) &&
-           address >= base && address - base < extent && bytes <= extent - (address - base) &&
+           (f.bars[bar] & 8) && assigned_memory_bar(f, bar, base) && address >= base &&
+           address - base < extent && bytes <= extent - (address - base) &&
            exclusive_bar_start(inventory, index, bar, base, extent);
 }
 
 bool firmware_display_aperture(const Inventory& inventory, size_t index, uint64_t address,
                                uint64_t bytes) {
-    if (inventory.count > inventory.functions.size || index >= inventory.count || !address || !bytes)
+    if (inventory.count > inventory.functions.size || index >= inventory.count || !address ||
+        !bytes)
         return false;
     const auto& f = inventory.functions[index];
     if ((f.class_revision >> 8) != 0x030000 || (f.header & 0x7f) || !(f.command & 2))
@@ -187,7 +191,7 @@ bool valid_ecam_layout(const acpi::Ecam* entries, size_t count) {
 }
 
 EcamRegion decode_ecam_region(const acpi::Ecam* entries, size_t count, uint64_t physical,
-                             uint64_t bytes, Address& address, uint16_t& offset) {
+                              uint64_t bytes, Address& address, uint16_t& offset) {
     address = {};
     offset = 0;
     if (!bytes || bytes > UINT64_MAX - physical || !valid_ecam_layout(entries, count)) {
@@ -205,8 +209,8 @@ EcamRegion decode_ecam_region(const acpi::Ecam* entries, size_t count, uint64_t 
             return EcamRegion::invalid;
         }
         const auto relative = physical - entries[i].base;
-        address = {entries[i].segment, uint8_t(relative >> 20),
-                   uint8_t((relative >> 15) & 31), uint8_t((relative >> 12) & 7)};
+        address = {entries[i].segment, uint8_t(relative >> 20), uint8_t((relative >> 15) & 31),
+                   uint8_t((relative >> 12) & 7)};
         offset = relative & 4095;
         return EcamRegion::configuration;
     }
@@ -227,8 +231,8 @@ Error validate_roots(const Root* roots, size_t count) {
     if (!ranges.allocate(count))
         return Error::limit;
     for (size_t i = 0; i < count; ++i)
-        ranges[i] = (uint32_t(roots[i].segment) << 16) | (unsigned(roots[i].bus) << 8) |
-                    roots[i].last_bus;
+        ranges[i] =
+            (uint32_t(roots[i].segment) << 16) | (unsigned(roots[i].bus) << 8) | roots[i].last_bus;
 
     // Heap-sort the packed (segment, first bus, last bus) records in place.
     auto sift = [&](size_t parent, size_t end) {
@@ -516,8 +520,7 @@ Error discover(Config config, const Root* roots, size_t count, Inventory& output
     output.count = 0;
     output.stopped_at = {};
     output.last_offset = 0;
-    if (!roots || !count || !config.read ||
-        (config.bytes != 256 && config.bytes != 4096)) {
+    if (!roots || !count || !config.read || (config.bytes != 256 && config.bytes != 4096)) {
         return Error::malformed;
     }
     const auto topology = validate_roots(roots, count);
@@ -561,8 +564,8 @@ void discover_roots(Config config, const Root* roots, size_t count, Discovery& o
         return;
     }
     out.state = DiscoveryState::failed;
-    if (!roots || !config.read ||
-        (config.bytes != 256 && config.bytes != 4096) || &scratch == &out.inventory) {
+    if (!roots || !config.read || (config.bytes != 256 && config.bytes != 4096) ||
+        &scratch == &out.inventory) {
         return;
     }
     if (validate_roots(roots, count) != Error::none || !out.roots.ensure(count))

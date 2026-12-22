@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 # Development versions identify the source commit. Release builders opt in
 # explicitly after selecting the release source tree.
 TUNIX_RELEASE ?= 0

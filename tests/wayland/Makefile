@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 wayland-smoke: wire.c
 	$(CC) $(CFLAGS) $(LDFLAGS) -Wall -Wextra -Werror -o $@ wire.c -lwayland-client -lwayland-server
 

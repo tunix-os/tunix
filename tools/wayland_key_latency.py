@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Measure PS/2 driver entry to a Wayland keyboard callback on guest clocks."""
 import argparse
 from bisect import bisect_right

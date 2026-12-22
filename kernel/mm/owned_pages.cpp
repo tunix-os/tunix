@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/resident_page.hpp>
 #include <kernel/compression.hpp>
 #include <kernel/object_index.hpp>
@@ -36,7 +39,7 @@ struct Managed final : Page {
     uint64_t identity = 0;
     uint64_t young_ns = 0, retry_ns = 0, compressed_ns = 0;
     unsigned refaults = 0; ///< Cold generations and rejected-page backoff.
-    Mapping first{}; ///< Single-alias pages need no separate membership allocation.
+    Mapping first{};       ///< Single-alias pages need no separate membership allocation.
     Mapping* aliases = nullptr;
     Mapping* retired = nullptr; ///< Cursor-visible nodes freed after isolation traversal.
     unsigned mapping_count = 0; ///< Logical aliases, including nonpresent tokens/reservations.

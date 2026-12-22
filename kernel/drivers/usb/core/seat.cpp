@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/vfs.hpp>
 #include <kernel/ipc.hpp>
 #include <kernel/terminal_service.hpp>
@@ -21,6 +24,7 @@ struct Seat {
     uint64_t discard_through = 0;
     uint64_t display_grant = 0;
 };
+
 constinit Seat seat;
 constinit thread::Mutex gate;
 uint64_t published_generation = 1;
@@ -37,6 +41,7 @@ struct LoginWatch {
     user::SeatEpoch epoch{};
     tunix_login_identity principal{};
 };
+
 LoginWatch login;
 
 // Protected independently of the short-lived output and input transports.
@@ -45,10 +50,13 @@ tunix_seat_guard locked;
 uint64_t last_serial, approval;
 bool published_lock;
 
-
 struct Guard {
     const bool owns = gate.lock();
-    ~Guard() { if (owns) gate.unlock(); }
+
+    ~Guard() {
+        if (owns)
+            gate.unlock();
+    }
 };
 
 void publish() {
@@ -115,8 +123,7 @@ long guard_control(user::Process& caller, unsigned op, uintptr_t request) {
         return -TU_EPERM;
 
     tunix_seat_guard state{};
-    if (op >= TU_GUARD_AUTH &&
-        !user::copy_from(*caller.space, &state, request, sizeof(state)))
+    if (op >= TU_GUARD_AUTH && !user::copy_from(*caller.space, &state, request, sizeof(state)))
         return -TU_EFAULT;
     {
         Guard guard;
@@ -208,8 +215,8 @@ long prepare(user::Process& controller, user::Process& compositor, bool session_
     if (prelogin && !terminal::service::selected(0, boot_vt_epoch))
         return -TU_EPERM;
     vfs::File* endpoints[2];
-    const auto error = ipc::create_transport(TU_O_NONBLOCK | TU_O_CLOEXEC,
-                                              ipc::TransportKind::packet, endpoints);
+    const auto error =
+        ipc::create_transport(TU_O_NONBLOCK | TU_O_CLOEXEC, ipc::TransportKind::packet, endpoints);
     if (error)
         return error;
     for (auto* endpoint : endpoints)
@@ -249,6 +256,7 @@ static vfs::File* detach_login_locked() {
 
 struct RetiredLogin {
     vfs::File* channel = nullptr;
+
     ~RetiredLogin() {
         if (channel) {
             ipc::shutdown_socket(*channel, 2, true);
@@ -270,7 +278,8 @@ long watch_login(user::Process& controller, user::Process& compositor, vfs::File
     user::SeatEpoch epoch;
     if (__atomic_load_n(&compositor.dying, __ATOMIC_ACQUIRE) ||
         __atomic_load_n(&controller.dying, __ATOMIC_ACQUIRE) ||
-        !user::seat_login_generation(compositor, epoch) || epoch != compositor.seat_offer->terminal_generation) {
+        !user::seat_login_generation(compositor, epoch) ||
+        epoch != compositor.seat_offer->terminal_generation) {
         __atomic_store_n(&published_session, 0, __ATOMIC_RELEASE);
         __atomic_store_n(&watched_controller, uint64_t(0), __ATOMIC_RELEASE);
         return -TU_ESTALE;
@@ -317,7 +326,7 @@ void revalidate_login(int32_t changed_process) {
         auto* process = user::lookup(published_session);
         user::SeatEpoch epoch;
         const bool valid = process && process->incarnation == login.consumer &&
-            user::seat_login_generation(*process, epoch) && epoch == login.epoch;
+                           user::seat_login_generation(*process, epoch) && epoch == login.epoch;
         if (process)
             user::put(*process);
         if (valid)
@@ -361,7 +370,8 @@ long set_idle(user::Process& controller, bool text) {
             return -TU_EOVERFLOW;
         // Init can restore the console after a policy crash without taking
         // ownership away from the next signed display policy.
-        const bool recovery = text && user::active_service_role(controller) == service_image::Role::init;
+        const bool recovery =
+            text && user::active_service_role(controller) == service_image::Role::init;
         seat.controller = recovery ? 0 : controller.incarnation;
         seat.supervisor = recovery ? 0 : controller.pid;
         reset(next);
@@ -371,7 +381,8 @@ long set_idle(user::Process& controller, bool text) {
 
 uint64_t display_grant(const user::Process& controller, const user::Process& compositor) {
     Guard guard;
-    if (!guard.owns || seat.controller != controller.incarnation || seat.consumer != compositor.incarnation)
+    if (!guard.owns || seat.controller != controller.incarnation ||
+        seat.consumer != compositor.incarnation)
         return 0;
     return seat.display_grant;
 }
@@ -416,7 +427,8 @@ long take(user::Process& input, uintptr_t request) {
     observation.input_sequence = runtime::sequence();
     if (observation.generation == __atomic_load_n(&published_generation, __ATOMIC_ACQUIRE)) {
         observation.fd = TU_SEAT_RETAIN;
-        return user::copy_to(*input.space, request, &observation, sizeof(observation)) ? 0 : -TU_EFAULT;
+        return user::copy_to(*input.space, request, &observation, sizeof(observation)) ? 0
+                                                                                       : -TU_EFAULT;
     }
     Guard guard;
     if (!guard.owns)
@@ -425,7 +437,8 @@ long take(user::Process& input, uintptr_t request) {
     observation.discard_through = seat.discard_through;
     observation.fd = seat.route == Route::text ? TU_SEAT_TERMINAL : TU_SEAT_BLOCKED;
     if (seat.route != Route::active)
-        return user::copy_to(*input.space, request, &observation, sizeof(observation)) ? 0 : -TU_EFAULT;
+        return user::copy_to(*input.space, request, &observation, sizeof(observation)) ? 0
+                                                                                       : -TU_EFAULT;
     if (seat.input)
         return -TU_EBUSY;
 
@@ -437,8 +450,10 @@ long take(user::Process& input, uintptr_t request) {
         tunix_graphical_seat& observation;
         vfs::File& writer;
     } install{input, request, observation, *seat.write};
+
     const vfs::Descriptor sender{seat.write, TU_RIGHT_WRITE | TU_RIGHT_POLL};
-    const auto error = vfs::install_received(*input.files, &sender, 1, true,
+    const auto error = vfs::install_received(
+        *input.files, &sender, 1, true,
         [](void* opaque, const int* descriptors, unsigned count) {
             auto& state = *static_cast<Install*>(opaque);
             if (count != 1)
@@ -451,7 +466,8 @@ long take(user::Process& input, uintptr_t request) {
             // cannot inject events through a retained descriptor.
             ipc::bind_display_transport(state.writer, state.process, 0);
             return true;
-        }, &install);
+        },
+        &install);
     if (error < 0)
         return error;
     seat.input = input.incarnation;
@@ -471,8 +487,8 @@ void retire(user::Process& process) {
     Guard guard;
     if (!guard.owns)
         return;
-    if (login.channel && (login.consumer == identity || watched_controller == identity ||
-                          seat.input == identity))
+    if (login.channel &&
+        (login.consumer == identity || watched_controller == identity || seat.input == identity))
         retired.channel = detach_login_locked();
     if (seat.controller == process.incarnation || seat.consumer == process.incarnation ||
         seat.input == process.incarnation) {

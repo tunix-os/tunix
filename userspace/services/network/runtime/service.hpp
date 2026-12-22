@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include "../tcp/handoff.hpp"
 #include "../../benchmark_wait.hpp"
@@ -62,11 +65,13 @@ public:
     StartupArray() = default;
     StartupArray(const StartupArray&) = delete;
     StartupArray& operator=(const StartupArray&) = delete;
+
     ~StartupArray() {
         for (auto& entry : *this)
             entry.~T();
         free(data_);
     }
+
     bool initialize(unsigned count) {
         if (data_)
             return false;
@@ -83,12 +88,30 @@ public:
         count_ = count;
         return true;
     }
-    T* begin() { return data_; }
-    T* end() { return count_ ? data_ + count_ : data_; }
-    const T* begin() const { return data_; }
-    const T* end() const { return count_ ? data_ + count_ : data_; }
-    T& operator[](unsigned i) { return data_[i]; }
-    const T& operator[](unsigned i) const { return data_[i]; }
+
+    T* begin() {
+        return data_;
+    }
+
+    T* end() {
+        return count_ ? data_ + count_ : data_;
+    }
+
+    const T* begin() const {
+        return data_;
+    }
+
+    const T* end() const {
+        return count_ ? data_ + count_ : data_;
+    }
+
+    T& operator[](unsigned i) {
+        return data_[i];
+    }
+
+    const T& operator[](unsigned i) const {
+        return data_[i];
+    }
 };
 
 /** A single worker sets and drains hints for its own destinations. */
@@ -96,15 +119,24 @@ class OwnerBits {
     StartupArray<uint64_t> words_;
 
 public:
-    bool initialize(unsigned owners) { return words_.initialize((owners + 63) / 64); }
-    void set(unsigned owner) { words_[owner / 64] |= uint64_t(1) << (owner % 64); }
-    void clear(unsigned owner) { words_[owner / 64] &= ~(uint64_t(1) << (owner % 64)); }
+    bool initialize(unsigned owners) {
+        return words_.initialize((owners + 63) / 64);
+    }
+
+    void set(unsigned owner) {
+        words_[owner / 64] |= uint64_t(1) << (owner % 64);
+    }
+
+    void clear(unsigned owner) {
+        words_[owner / 64] &= ~(uint64_t(1) << (owner % 64));
+    }
+
     void clear_all() {
         for (auto& word : words_)
             word = 0;
     }
 
-    template<class Visit> void each(Visit visit) {
+    template <class Visit> void each(Visit visit) {
         unsigned first = 0;
         for (auto word : words_) {
             for (; word; word &= word - 1)
@@ -155,14 +187,16 @@ class Runtime {
     static constexpr const char* slaac_limit_name = "net.ipv6.slaac_max_addresses";
     static constexpr const char* quote_bytes_name = "net.icmp.quote_history_bytes";
     static constexpr const char* tx_frames_name = "net.ipv4.tx_queue_len";
+
     inline static constexpr struct {
         const char* name;
-        size_t internet::NeighborSettings::*value;
+        size_t internet::NeighborSettings::* value;
     } arp_controls[]{
         {"net.ipv4.neigh.gc_thresh2", &internet::NeighborSettings::soft},
         {"net.ipv4.neigh.gc_thresh3", &internet::NeighborSettings::hard},
         {"net.ipv4.neigh.unres_qlen_bytes", &internet::NeighborSettings::queue_bytes},
     };
+
     static_assert(tx_frames_key == arp_key + sizeof(arp_controls) / sizeof(*arp_controls));
     static constexpr const char* ipv6_fragment_budget_name = "net.ipv6.ip6frag_high_thresh";
     static constexpr const char* ipv4_fragment_budget_name = "net.ipv4.ipfrag_high_thresh";
@@ -406,7 +440,8 @@ class Runtime {
                 network::internet::Ethernet ethernet;
                 if (ipv6 &&
                     network::internet::ethernet(bytes, ethernet) == network::internet::Decode::okay)
-                    ipv6->receive(ethernet, worker->receiving_batch ? worker->ingress_now : nic::Client::now());
+                    ipv6->receive(ethernet, worker->receiving_batch ? worker->ingress_now
+                                                                    : nic::Client::now());
             }
 
             bool send(dhcp4::Request request, internet::Mac hop) {
@@ -462,6 +497,7 @@ class Runtime {
                 }
             }
         };
+
         StartupArray<Link> links;
         StartupArray<pollfd> control_descriptors;
         StartupArray<tunix::service::DirectionalEvent*> wait_peers;
@@ -475,12 +511,14 @@ class Runtime {
         Worker(Runtime& r, unsigned i)
             : runtime(r), index(i),
               pool(
-                  packet_budget, [](void* p) {
+                  packet_budget,
+                  [](void* p) {
                       auto& owner = *static_cast<Worker*>(p);
                       if (profile::active)
                           ++profile::active->values[profile::packet_retire_hints];
                       owner.notify();
-                  }, this),
+                  },
+                  this),
               routes(r.configuration_.routes), loopback(r.configuration_.loopback),
               server(i, r.bindings_, *this, r.tokens_),
               receive_pool(
@@ -492,13 +530,15 @@ class Runtime {
               streams6(i, r.tcp_directory6_, *this, r.tokens_, &receive_pool),
               resolver(*this, r.resolver_policy_) {
             const auto event_peers = r.count_ < TUNIX_EVENT_VECTOR_MAX_WORDS
-                                         ? r.count_ : TUNIX_EVENT_VECTOR_MAX_WORDS - 1;
+                                         ? r.count_
+                                         : TUNIX_EVENT_VECTOR_MAX_WORDS - 1;
             if (!links.initialize(r.count_) || !configuration6.initialize(r.count_) ||
-                !wait_peers.initialize(event_peers) ||
-                !control_descriptors.initialize(r.count_) || !pending.initialize(r.worker_count_) ||
-                !input6_turn.initialize(r.worker_count_) || !incoming_tcp.initialize(r.worker_count_) ||
-                !backlog.initialize(r.worker_count_) || !awaiting_space.initialize(r.worker_count_) ||
-                !pending_tcp.initialize(r.worker_count_) || !pending_hints.initialize(r.worker_count_) ||
+                !wait_peers.initialize(event_peers) || !control_descriptors.initialize(r.count_) ||
+                !pending.initialize(r.worker_count_) || !input6_turn.initialize(r.worker_count_) ||
+                !incoming_tcp.initialize(r.worker_count_) || !backlog.initialize(r.worker_count_) ||
+                !awaiting_space.initialize(r.worker_count_) ||
+                !pending_tcp.initialize(r.worker_count_) ||
+                !pending_hints.initialize(r.worker_count_) ||
                 !ids.initialize(i, r.worker_count_,
                                 TUNIX_NIC_MULTI_TEST ? 0 : internet::DatagramIds::lifetime))
                 fatal();
@@ -520,7 +560,8 @@ class Runtime {
             bool kernel_call = false;
             if (event.publish(saturated, profile::active ? &kernel_call : nullptr))
                 fatal();
-            if (kernel_call) ++profile::active->values[profile::kernel_wake_calls];
+            if (kernel_call)
+                ++profile::active->values[profile::kernel_wake_calls];
         }
 
         void publish_hint(unsigned owner) {
@@ -739,7 +780,8 @@ class Runtime {
                 const auto result = udp::route(
                     packet, interface + 2, 1, pool, runtime.bindings6_, [&](unsigned to) {
                         destination = to;
-                        return to < runtime.layout_.count() ? runtime.input6_.producer(index, to) : nullptr;
+                        return to < runtime.layout_.count() ? runtime.input6_.producer(index, to)
+                                                            : nullptr;
                     });
                 if (result == Input::delivered)
                     runtime.workers_[destination]->notify();
@@ -776,8 +818,10 @@ class Runtime {
                 }
                 return true;
             }
-            const auto owner = binding.listener
-                ? runtime.tcp_directory6_.flow_owner(tuple, runtime.layout_.count()) : binding.owner;
+            const auto owner =
+                binding.listener
+                    ? runtime.tcp_directory6_.flow_owner(tuple, runtime.layout_.count())
+                    : binding.owner;
             if (local_ingress(owner, binding.listener)) {
                 streams6.input(binding.endpoint, tuple, segment, now);
                 return true;
@@ -921,7 +965,8 @@ class Runtime {
 
         int send_atomic(unsigned route, uint32_t source, uint32_t destination, uint16_t source_port,
                         uint16_t destination_port, internet::Bytes bytes) {
-            return send(route, source, destination, source_port, destination_port, bytes, nullptr, true);
+            return send(route, source, destination, source_port, destination_port, bytes, nullptr,
+                        true);
         }
 
         uint32_t random() {
@@ -929,23 +974,29 @@ class Runtime {
         }
 
         uint8_t train_scratch[8 * 1460]; // One non-reentrant TCP flush per owner.
+
         uint8_t* train_buffer(uint32_t source, uint32_t destination, unsigned& capacity) {
             // Check local NIC credit or space in the cross-owner handoff
             // before copying bytes from TCP retransmission storage.
             unsigned route, slot;
             uint32_t selected;
-            if (!select(destination, source, selected, route) || local(destination)) return nullptr;
+            if (!select(destination, source, selected, route) || local(destination))
+                return nullptr;
             const unsigned owner = index % runtime.groups_[route];
-            if (!__atomic_load_n(&runtime.tso_[route].tso[owner], __ATOMIC_ACQUIRE)) return nullptr;
+            if (!__atomic_load_n(&runtime.tso_[route].tso[owner], __ATOMIC_ACQUIRE))
+                return nullptr;
             if (owner != index) {
                 // Leave room in one immutable handoff pin for all TCP options.
                 capacity = tcp_batch_bytes - 60;
                 return runtime.stream_output_[index][owner].available() ? train_scratch : nullptr;
             }
-            if (pending[index].stream.packet || !runtime.stream_output_[index][index].empty()) return nullptr;
+            if (pending[index].stream.packet || !runtime.stream_output_[index][index].empty())
+                return nullptr;
             auto& link = links[route];
             return link.internet && !link.internet->pending_count() && !link.internet->output() &&
-                   link.transport && link.transport->train_buffer(slot) ? train_scratch : nullptr;
+                           link.transport && link.transport->train_buffer(slot)
+                       ? train_scratch
+                       : nullptr;
         }
 
         // Complete and publish one private lease. A pre-publication refusal
@@ -954,7 +1005,8 @@ class Runtime {
                           uint32_t destination, unsigned size, unsigned header, unsigned mss) {
             if (!link.internet->tcp_train(source, destination, frame, size, header, mss))
                 return false;
-            if (!link.transport->commit_train(slot, 34 + size, mss)) fatal();
+            if (!link.transport->commit_train(slot, 34 + size, mss))
+                fatal();
             if (profile::active) {
                 ++profile_local.values[profile::tcp_tx_trains];
                 profile_local.values[profile::tcp_tx_segments] += (size - header + mss - 1) / mss;
@@ -966,23 +1018,28 @@ class Runtime {
                         tcp::Options options, internet::Bytes bytes, unsigned mss) {
             unsigned route, slot;
             uint32_t selected;
-            if (!select(destination, source, selected, route) || local(destination)) return false;
+            if (!select(destination, source, selected, route) || local(destination))
+                return false;
             const unsigned owner = index % runtime.groups_[route];
             if (owner != index) {
                 uint8_t packet[tcp_batch_bytes];
                 const auto size = tcp::encode(source, destination, header, options, bytes, packet,
                                               sizeof(packet), true);
-                if (!size) return false;
+                if (!size)
+                    return false;
                 auto pin = pool.create(packet, size);
-                if (!pin) return false;
+                if (!pin)
+                    return false;
                 Output out{source, destination, static_cast<Pool::Pin&&>(pin), 6, route};
                 out.train_mss = mss;
                 return queue_output(out, owner);
             }
             auto& link = links[route];
-            if (!link.transport || !link.internet) return false;
+            if (!link.transport || !link.internet)
+                return false;
             auto* frame = link.transport->train_buffer(slot);
-            if (!frame) return false;
+            if (!frame)
+                return false;
             const auto size = tcp::encode(source, destination, header, options, bytes, frame + 34,
                                           nic::tso_stride - 34, true);
             return size && submit_train(link, slot, frame, source, destination, size,
@@ -1027,8 +1084,8 @@ class Runtime {
             if (receiving_batch && !listener && profile::active)
                 ++profile_local.values[owner == index ? profile::tcp_nic_same_owner
                                                       : profile::tcp_nic_cross_owner];
-            return receiving_batch && owner == index && !listener &&
-                   !incoming_tcp[index].packet && backlog[index].empty() && !building_tcp.count &&
+            return receiving_batch && owner == index && !listener && !incoming_tcp[index].packet &&
+                   backlog[index].empty() && !building_tcp.count &&
                    runtime.tcp_input_[index][index].empty();
         }
 
@@ -1044,13 +1101,16 @@ class Runtime {
                 if (receive_pool.cached() < demand / 2)
                     receive_pool.request(demand - receive_pool.cached());
             }
-            if (!lane->available()) return false;
+            if (!lane->available())
+                return false;
             profile::Stamp start{};
             const bool timed = owner != index && profile::active;
             profile::CpuSample sample(profile::peer_publish_samples, timed);
-            if (timed) start = profile::stamp();
+            if (timed)
+                start = profile::stamp();
             batch.packet = pool.create(data, size);
-            if (!batch.packet) return false;
+            if (!batch.packet)
+                return false;
             // Overflow backing can lose its funding race to another owner.
             // Release the packet pin and let the existing retry path retain bytes.
             if (!lane->push(batch)) {
@@ -1062,20 +1122,25 @@ class Runtime {
                 profile::active->values[profile::tcp_peer_segments] += batch.count;
             }
             hint(owner);
-            if (timed) profile::elapsed(profile_local, profile::tcp_peer_publish_ticks, start, profile::stamp());
+            if (timed)
+                profile::elapsed(profile_local, profile::tcp_peer_publish_ticks, start,
+                                 profile::stamp());
             return true;
         }
 
         void publish_tcp(unsigned owner, TcpInput& batch, internet::Bytes bytes) {
             auto& queue = backlog[owner];
-            if (queue.empty() && try_publish_tcp(owner, batch, bytes.data, bytes.size)) return;
+            if (queue.empty() && try_publish_tcp(owner, batch, bytes.data, bytes.size))
+                return;
             // Refill ahead of exhaustion, outside the packet callback. A deeper
             // burst asks for proportionally more spare chunks next turn.
             const auto spare = receive_pool.cached();
             const auto demand = 8u + retained_batches / 2;
-            if (spare < demand) receive_pool.request(demand - spare);
+            if (spare < demand)
+                receive_pool.request(demand - spare);
             if (queue.retain(receive_pool, batch, bytes.data, bytes.size)) {
-                if (profile::active) ++profile_local.values[profile::tcp_deferred];
+                if (profile::active)
+                    ++profile_local.values[profile::tcp_deferred];
                 ++retained_batches;
                 pending_tcp.set(owner);
                 return;
@@ -1093,29 +1158,36 @@ class Runtime {
                 // Arm before checking space: a racing pop either sees the arm
                 // or its released slot is visible to this producer's recheck.
                 (void)__atomic_exchange_n(&awaiting_space[owner], true, __ATOMIC_ACQ_REL);
-                for (unsigned i = 0; i < 8 && q.retry(receive_pool,
-                        [&](TcpInput& batch, const uint8_t* data, unsigned bytes) {
-                            return try_publish_tcp(owner, batch, data, bytes);
-                        }); ++i) {
-                    if (profile::active) ++profile_local.values[profile::tcp_retried];
+                for (unsigned i = 0;
+                     i < 8 && q.retry(
+                                  receive_pool,
+                                  [&](TcpInput& batch, const uint8_t* data, unsigned bytes) {
+                                      return try_publish_tcp(owner, batch, data, bytes);
+                                  });
+                     ++i) {
+                    if (profile::active)
+                        ++profile_local.values[profile::tcp_retried];
                     --retained_batches;
                     progress = true;
                 }
-                if (q.empty()) pending_tcp.clear(owner);
+                if (q.empty())
+                    pending_tcp.clear(owner);
             });
             return progress;
         }
 
         void discard_backlog() {
             for (auto& q : backlog)
-                while (!q.empty()) q.release(receive_pool);
+                while (!q.empty())
+                    q.release(receive_pool);
             pending_tcp.clear_all();
             retained_batches = 0;
         }
 
         void flush_tcp() {
             auto& b = building_tcp;
-            if (!b.count) return;
+            if (!b.count)
+                return;
             publish_tcp(building_owner, b, {building_bytes, b.ends[b.count - 1]});
             b = {};
         }
@@ -1179,8 +1251,10 @@ class Runtime {
                 w.emit(tuple.local, tuple.peer, reset, {}, {});
                 return;
             }
-            const auto owner = binding.listener
-                ? w.runtime.tcp_directory_.flow_owner(tuple, w.runtime.layout_.count()) : binding.owner;
+            const auto owner =
+                binding.listener
+                    ? w.runtime.tcp_directory_.flow_owner(tuple, w.runtime.layout_.count())
+                    : binding.owner;
             if (w.local_ingress(owner, binding.listener)) {
                 w.streams.input(binding.endpoint, tuple, segment, w.ingress_now);
                 return;
@@ -1196,7 +1270,8 @@ class Runtime {
             unsigned destination = 0;
             const auto result = udp::route(ip, 1, w.pool, w.runtime.bindings_, [&](unsigned to) {
                 destination = to;
-                return to < w.runtime.layout_.count() ? w.runtime.input_.producer(w.index, to) : nullptr;
+                return to < w.runtime.layout_.count() ? w.runtime.input_.producer(w.index, to)
+                                                      : nullptr;
             });
             if (result == Input::delivered)
                 w.runtime.workers_[destination]->notify();
@@ -1385,7 +1460,8 @@ class Runtime {
             if (!m.state_sequence || resolver.observe(m))
                 return;
             profile::Stamp start{};
-            if (profile::active) start = profile::stamp();
+            if (profile::active)
+                start = profile::stamp();
             const auto result = control(socket::Control::readiness, &m);
             if (profile::active) {
                 ++profile_local.values[profile::readiness_calls];
@@ -1396,8 +1472,8 @@ class Runtime {
         }
 
         void socket_request(socket::Message& m, bool direct_request = false,
-                            const uint8_t* window = nullptr,
-                            internet::Bytes bulk_send = {}, const uint8_t** bulk_receive = nullptr) {
+                            const uint8_t* window = nullptr, internet::Bytes bulk_send = {},
+                            const uint8_t** bulk_receive = nullptr) {
             const bool listener =
                 streams.is_listener(m.request.endpoint) || streams6.is_listener(m.request.endpoint);
             if ((m.request.operation == socket::Operation::create &&
@@ -1551,14 +1627,16 @@ class Runtime {
             v[profile::wait_changed_scan] += o.changed_at_scan;
             v[profile::wait_briefs] += o.brief;
             v[profile::wait_changed_after_brief] += o.changed_after_brief;
-            if (o.calibration && o.entry >= o.calibration && o.scanned >= o.entry && o.monitored >= o.scanned &&
-                o.finished >= o.monitored && (!kernel_call ||
-                (o.armed >= o.monitored && o.returned >= o.armed && o.finished >= o.returned))) {
+            if (o.calibration && o.entry >= o.calibration && o.scanned >= o.entry &&
+                o.monitored >= o.scanned && o.finished >= o.monitored &&
+                (!kernel_call ||
+                 (o.armed >= o.monitored && o.returned >= o.armed && o.finished >= o.returned))) {
                 ++v[profile::wait_phase_samples];
                 v[profile::wait_phase_clock_ns] += o.entry - o.calibration;
                 v[profile::wait_scan_ns] += o.scanned - o.entry;
                 v[profile::wait_brief_ns] += o.monitored - o.scanned;
-                v[profile::wait_rescan_arm_ns] += (kernel_call ? o.armed : o.finished) - o.monitored;
+                v[profile::wait_rescan_arm_ns] +=
+                    (kernel_call ? o.armed : o.finished) - o.monitored;
                 if (kernel_call) {
                     ++v[profile::wait_syscall_samples];
                     v[profile::wait_syscall_ns] += o.returned - o.armed;
@@ -1600,9 +1678,11 @@ class Runtime {
             case 1: {
                 auto& stream = incoming_tcp[from];
                 if (!stream.packet) {
-                    if (!runtime.tcp_input_[from][index].pop(stream)) return false;
+                    if (!runtime.tcp_input_[from][index].pop(stream))
+                        return false;
                     auto* producer = runtime.workers_[from];
-                    if (__atomic_exchange_n(&producer->awaiting_space[index], false, __ATOMIC_ACQ_REL))
+                    if (__atomic_exchange_n(&producer->awaiting_space[index], false,
+                                            __ATOMIC_ACQ_REL))
                         hint(from);
                 }
                 // The producer verified the checksum on its private snapshot.
@@ -1610,7 +1690,8 @@ class Runtime {
                 profile::Stamp begin{};
                 const bool timed = profile::active && from != index;
                 profile::CpuSample sample(profile::peer_consume_samples, timed);
-                if (timed) begin = profile::stamp();
+                if (timed)
+                    begin = profile::stamp();
                 tcp::Segment segment;
                 const unsigned start = stream.next ? stream.ends[stream.next - 1] : 0;
                 const unsigned length = stream.ends[stream.next++] - start;
@@ -1624,8 +1705,11 @@ class Runtime {
                 const unsigned origin = runtime.layout_.owner(stream.endpoint);
                 if (origin != index && origin < runtime.layout_.count())
                     runtime.workers_[origin]->notify();
-                if (stream.next == stream.count) stream.packet.reset();
-                if (timed) profile::elapsed(profile_local, profile::tcp_peer_consume_ticks, begin, profile::stamp());
+                if (stream.next == stream.count)
+                    stream.packet.reset();
+                if (timed)
+                    profile::elapsed(profile_local, profile::tcp_peer_consume_ticks, begin,
+                                     profile::stamp());
 
                 return true;
             }
@@ -1664,8 +1748,8 @@ class Runtime {
                     fatal();
                 const network::internet::Bytes bytes{frame.packet.data(), frame.packet.size()};
                 if (frame.datagram && frame.ipv6) {
-                    links[frame.interface].ipv6->receive_reassembled_error(
-                        bytes, nic::Client::now());
+                    links[frame.interface].ipv6->receive_reassembled_error(bytes,
+                                                                           nic::Client::now());
                     frame.packet.reset();
                     return true;
                 }
@@ -1729,7 +1813,8 @@ class Runtime {
                     out.packet.reset();
                     return true;
                 }
-                if (!out.packet) return work;
+                if (!out.packet)
+                    return work;
                 internet::Bytes bytes{out.packet.data(), out.packet.size()};
                 uint8_t segment[1500];
                 unsigned consumed = 0;
@@ -1758,16 +1843,20 @@ class Runtime {
                     consumed = remaining < out.train_mss ? remaining : out.train_mss;
                     memcpy(segment, bytes.data, header);
                     memcpy(segment + header, bytes.data + header + out.train_offset, consumed);
-                    internet::write32(segment + 4, internet::read32(bytes.data + 4) + out.train_offset);
-                    if (consumed < remaining) segment[13] &= ~tcp::push;
+                    internet::write32(segment + 4,
+                                      internet::read32(bytes.data + 4) + out.train_offset);
+                    if (consumed < remaining)
+                        segment[13] &= ~tcp::push;
                     bytes = {segment, header + consumed};
-                    internet::write16(segment + 16, tcp::checksum(out.source, out.destination, bytes));
+                    internet::write16(segment + 16,
+                                      tcp::checksum(out.source, out.destination, bytes));
                 }
                 auto finish_segment = [&] {
                     if (out.train_mss) {
                         out.train_offset += consumed;
                         const unsigned header = (out.packet.data()[12] >> 4) * 4;
-                        if (out.train_offset < out.packet.size() - header) return;
+                        if (out.train_offset < out.packet.size() - header)
+                            return;
                     }
                     out.packet.reset();
                 };
@@ -1802,9 +1891,9 @@ class Runtime {
                     // A descheduled owner may have an old timer snapshot.
                     // Age prior work before assigning a new packet deadline.
                     internet->tick(nic::Client::now());
-                    const auto result = internet->send(
-                        out.destination, out.protocol, {bytes.data, bytes.size},
-                        out.protocol == 6 || out.atomic, {}, out.source);
+                    const auto result =
+                        internet->send(out.destination, out.protocol, {bytes.data, bytes.size},
+                                       out.protocol == 6 || out.atomic, {}, out.source);
                     if (result != internet::Owner::Send::full) {
                         if (result != internet::Owner::Send::accepted) {
                             if (result != internet::Owner::Send::too_large)
@@ -1876,21 +1965,21 @@ class Runtime {
                 link.interface = device;
                 // Reserve one wait word for cross-owner work. Further interfaces
                 // use their existing copied readiness hints on the control FD.
-                const bool shared = TUNIX_NIC_SHARED_EVENTS &&
-                                    notifications < TUNIX_EVENT_VECTOR_MAX_WORDS - 1;
+                const bool shared =
+                    TUNIX_NIC_SHARED_EVENTS && notifications < TUNIX_EVENT_VECTOR_MAX_WORDS - 1;
                 if (!link.client.open(6 + device, nullptr, 0, index, 0, true, shared))
                     fatal();
                 if (link.client.notification().active())
                     wait_peers[notifications++] = &link.client.notification();
-                __atomic_store_n(&runtime.tso_[device].tso[index], link.client.tso, __ATOMIC_RELEASE);
+                __atomic_store_n(&runtime.tso_[device].tso[index], link.client.tso,
+                                 __ATOMIC_RELEASE);
                 const auto interface = runtime.configuration_.primary(device);
                 internet::Mac mac;
                 for (unsigned i = 0; i < 6; ++i)
                     mac.bytes[i] = uint8_t(link.client.mac >> (8 * i));
-                link.internet = allocate<internet::Owner>(interface, mac, routes,
-                                                          runtime.ipv4_fragment_budget_,
-                                                          runtime.quote_budget_, runtime.arp_settings_,
-                                                          runtime.ipv4_tx_queue_len_);
+                link.internet = allocate<internet::Owner>(
+                    interface, mac, routes, runtime.ipv4_fragment_budget_, runtime.quote_budget_,
+                    runtime.arp_settings_, runtime.ipv4_tx_queue_len_);
                 link.transport = allocate<internet::Transport>(link.client);
                 if (!link.internet || !link.transport ||
                     !link.internet->partition_ids(index, runtime.groups_[device]) ||
@@ -1898,10 +1987,9 @@ class Runtime {
                     fatal();
                 link.internet->seed_ipv4_indexes(random());
                 {
-                    link.ipv6 = allocate<ipv6::Controller<Link>>(link, runtime.ipv6_fragment_budget_,
-                                                                 runtime.quote_budget_, !index,
-                                                                 runtime.slaac_limit_,
-                                                                 runtime.ipv6_egress_);
+                    link.ipv6 = allocate<ipv6::Controller<Link>>(
+                        link, runtime.ipv6_fragment_budget_, runtime.quote_budget_, !index,
+                        runtime.slaac_limit_, runtime.ipv6_egress_);
                     if (!link.ipv6)
                         fatal();
                     internet::Mac first;
@@ -2024,22 +2112,40 @@ class Runtime {
                         streams6.detach_window(r.endpoint, r.cookie, r.argument[0]);
                     }
                     if (funding_failed) {
-                        command->reply = {socket::version, r.operation, socket::Outcome::completed,
-                            r.request, r.endpoint, r.incarnation, r.cookie, ENOMEM, 0, 0, 0};
+                        command->reply = {socket::version,
+                                          r.operation,
+                                          socket::Outcome::completed,
+                                          r.request,
+                                          r.endpoint,
+                                          r.incarnation,
+                                          r.cookie,
+                                          ENOMEM,
+                                          0,
+                                          0,
+                                          0};
                         command->readiness = command->state_endpoint = command->state_sequence = 0;
                     } else if (r.operation == socket::Operation::attach_receive_window) {
                         receive::Attachment a{};
                         if (r.payload_bytes == sizeof(a))
                             memcpy(&a, command->data, sizeof(a));
                         const bool attached = r.payload_bytes == sizeof(a) &&
-                            (streams.attach_window(r.endpoint, r.cookie, a) ||
-                             streams6.attach_window(r.endpoint, r.cookie, a));
-                        command->reply = {socket::version, r.operation, socket::Outcome::completed,
-                            r.request, r.endpoint, r.incarnation, r.cookie,
-                            attached ? 0u : unsigned(EBUSY), 0, 0, 0};
+                                              (streams.attach_window(r.endpoint, r.cookie, a) ||
+                                               streams6.attach_window(r.endpoint, r.cookie, a));
+                        command->reply = {socket::version,
+                                          r.operation,
+                                          socket::Outcome::completed,
+                                          r.request,
+                                          r.endpoint,
+                                          r.incarnation,
+                                          r.cookie,
+                                          attached ? 0u : unsigned(EBUSY),
+                                          0,
+                                          0,
+                                          0};
                     } else if (!direct.control(*command, run))
                         socket_request(*command, false, nullptr,
-                                       {datagram.entries, large ? r.payload_bytes : 0}, &bulk_receive);
+                                       {datagram.entries, large ? r.payload_bytes : 0},
+                                       &bulk_receive);
                     if (control(socket::Control::reply, command, uintptr_t(bulk_receive)) < 0)
                         fatal();
                     dispose(command);
@@ -2051,7 +2157,8 @@ class Runtime {
                 const auto cross_ns =
                     uint64_t(runtime.work_settings_.load(runtime::WorkSettings::cross_us)) * 1000;
                 batching_hints = true;
-                const bool consume_batch = runtime.work_settings_.load(runtime::WorkSettings::tcp_consume_batch);
+                const bool consume_batch =
+                    runtime.work_settings_.load(runtime::WorkSettings::tcp_consume_batch);
                 const auto cross = cross_schedule.run(
                     runtime.worker_count_ * 6,
                     runtime.work_settings_.load(runtime::WorkSettings::cross_items),
@@ -2060,9 +2167,11 @@ class Runtime {
                         const unsigned kind = lane % 6, from = lane / 6;
                         unsigned used = 0;
                         do {
-                            if (!cross_step(kind, from, pending.begin(), batch_now)) break;
+                            if (!cross_step(kind, from, pending.begin(), batch_now))
+                                break;
                             ++used;
-                        } while (consume_batch && used < budget && kind == 1 && incoming_tcp[from].packet);
+                        } while (consume_batch && used < budget && kind == 1 &&
+                                 incoming_tcp[from].packet);
                         return used;
                     },
                     [&] {
@@ -2167,7 +2276,9 @@ class Runtime {
                     if (all_egress_retired)
                         ids.quiescent(nic::Client::now());
                 }
-                auto run = [&](socket::Message& m, const uint8_t* window = nullptr) { socket_request(m, true, window); };
+                auto run = [&](socket::Message& m, const uint8_t* window = nullptr) {
+                    socket_request(m, true, window);
+                };
                 bool wake_waiters = false;
                 if (direct.poll([] { return nic::Client::now(); }, run,
                                 [&](socket::Message& m) { publish(m); },
@@ -2176,12 +2287,14 @@ class Runtime {
                     work = true;
                 if (wake_waiters) {
                     profile::Stamp start{};
-                    if (profile::active) start = profile::stamp();
+                    if (profile::active)
+                        start = profile::stamp();
                     if (control(socket::Control::direct_complete) < 0)
                         fatal();
                     if (profile::active) {
                         ++profile_local.values[profile::direct_wakes];
-                        profile::elapsed(profile_local, profile::direct_wake_ticks, start, profile::stamp());
+                        profile::elapsed(profile_local, profile::direct_wake_ticks, start,
+                                         profile::stamp());
                     }
                 }
                 measurement.phase(profile::maintenance_ticks);
@@ -2216,8 +2329,8 @@ class Runtime {
                 streams.tick(maintenance_now, [&](socket::Message& m) { publish(m); });
                 // Both protocol families must see the refill before cached surplus is retired.
                 if (receive_pool.cached() > 65 ||
-                         (runtime.receive_budget_.charged() > runtime.receive_budget_.limit() &&
-                          receive_pool.cached() > cache_target))
+                    (runtime.receive_budget_.charged() > runtime.receive_budget_.limit() &&
+                     receive_pool.cached() > cache_target))
                     receive_pool.trim(cache_target);
                 // An idle owner observes closure in its combined wait. Under
                 // sustained traffic, bound lifetime checks too: one busy NIC
@@ -2292,19 +2405,22 @@ class Runtime {
                     tunix::service::WaitObservation observation{};
                     observation.sample = profile::active && waits % 256 == 127;
                     {
-                        profile::CpuSample sample(profile::worker_wait_samples, profile::active != nullptr);
+                        profile::CpuSample sample(profile::worker_wait_samples,
+                                                  profile::active != nullptr);
                         if (event.wait_many(wait_peers.begin(), notifications, descriptors,
-                                            runtime.count_, deadline, ready, true, profile::active ? &kernel_call : nullptr,
+                                            runtime.count_, deadline, ready, true,
+                                            profile::active ? &kernel_call : nullptr,
                                             profile::active ? &parked : nullptr,
-                                            profile::active ? &observation : nullptr) <
-                                0 &&
+                                            profile::active ? &observation : nullptr) < 0 &&
                             errno != EINTR)
                             fatal();
                     }
                     if (profile::active)
                         record_wait_cost(observation, kernel_call);
-                    if (parked) ++profile_local.values[profile::kernel_parked_waits];
-                    if (kernel_call) ++profile_local.values[profile::kernel_wait_calls];
+                    if (parked)
+                        ++profile_local.values[profile::kernel_parked_waits];
+                    if (kernel_call)
+                        ++profile_local.values[profile::kernel_wait_calls];
                     for (unsigned i = 0; i < runtime.count_; ++i)
                         if (links[i].internet && links[i].client.notification().active() &&
                             (descriptors[i].revents & POLLIN))
@@ -2362,7 +2478,11 @@ class Runtime {
     bool common_ingress_{};
     unsigned worker_count_;
     StartupArray<unsigned> groups_;
-    struct QueueFeatures { StartupArray<bool> tso; };
+
+    struct QueueFeatures {
+        StartupArray<bool> tso;
+    };
+
     StartupArray<QueueFeatures> tso_; // Negotiated per NIC queue and published to packet owners.
     StartupArray<internet::Attachment> attachments_;
     const uint32_t fragment_seed_ = arc4random();
@@ -2427,8 +2547,8 @@ class Runtime {
     unsigned receive_cache_target() const {
         // Keep a small batch prefaulted on each owner. This is a refill
         // target, independent of the number of active or admitted sockets.
-        const auto spare = receive_budget_.limit() /
-                           (2 * uint64_t(worker_count_) * sizeof(tcp::ReceiveChunk));
+        const auto spare =
+            receive_budget_.limit() / (2 * uint64_t(worker_count_) * sizeof(tcp::ReceiveChunk));
         return spare < receive_reserve ? receive_reserve : spare > 16 ? 16 : unsigned(spare);
     }
 
@@ -2476,8 +2596,7 @@ class Runtime {
 
     bool stop_{}, dispatcher_stop_{};
 
-    static long control(socket::Control operation, void* m = nullptr,
-                        uint64_t scope = 0) {
+    static long control(socket::Control operation, void* m = nullptr, uint64_t scope = 0) {
         const long result = tunix_syscall6(TU_SERVICE_CONTROL, TU_SERVICE_NETWORK_SOCKET,
                                            unsigned(operation), (uintptr_t)m, scope, 0, 0);
         if (result < 0) {
@@ -2509,8 +2628,7 @@ class Runtime {
         }
     }
 
-    int publish_configuration(management::Configuration* new_base,
-                              const dhcp4::Lease* leases,
+    int publish_configuration(management::Configuration* new_base, const dhcp4::Lease* leases,
                               management::Configuration& prepared, bool withdrawal,
                               bool keep_paused = false) {
         if (configuration_generation_ == UINT64_MAX)
@@ -2571,13 +2689,14 @@ class Runtime {
                     if (!lease.address || lease.expires_at <= now || n >= lease.dns.size())
                         continue;
                     const auto* link = base.link(i + 2);
-                    if (!learned.append({lease.dns[n], 53, link->interface_id,
-                                         link->attachment, lease.address})) {
+                    if (!learned.append({lease.dns[n], 53, link->interface_id, link->attachment,
+                                         lease.address})) {
                         okay = false;
                         break;
                     }
                 }
-            dns_prepared = okay &&
+            dns_prepared =
+                okay &&
                 dns.replace(static_cast<configuration::Buffer<resolver::Server>&&>(learned));
             if (!dns_prepared && !withdrawal)
                 error = ENOMEM;
@@ -2614,8 +2733,7 @@ class Runtime {
         auto& request = message.ipv6;
         constexpr auto records = sizeof(request.records) / sizeof(request.records[0]);
         if (request.operation > TU_NET_IPV6_REPLACE_MANUAL || request.count > records ||
-            message.count ||
-            message.flags || message.reserved || request.interface_id > count_ + 1)
+            message.count || message.flags || message.reserved || request.interface_id > count_ + 1)
             return EINVAL;
         const bool mutation = request.operation != TU_NET_IPV6_SHOW;
         if (mutation &&
@@ -2707,9 +2825,9 @@ class Runtime {
                         break;
                     }
                 if (available)
-                    okay = learned.append({0, 53, attachments_[i].interface,
-                                           attachments_[i].generation, 0,
-                                           lease.dns[n], source, true});
+                    okay =
+                        learned.append({0, 53, attachments_[i].interface,
+                                        attachments_[i].generation, 0, lease.dns[n], source, true});
             }
         auto suffix = [&](unsigned i, const resolver::Name& name) {
             if (!okay)
@@ -2734,8 +2852,14 @@ class Runtime {
                 for (const auto& server : learned)
                     if (server.link == attachments_[i].interface && server.address6 == address)
                         return;
-                okay = learned.append({0, 53, attachments_[i].interface,
-                                       attachments_[i].generation, 0, address, {}, true});
+                okay = learned.append({0,
+                                       53,
+                                       attachments_[i].interface,
+                                       attachments_[i].generation,
+                                       0,
+                                       address,
+                                       {},
+                                       true});
             });
             controller->router_dns().searches(now,
                                               [&](const resolver::Name& name) { suffix(i, name); });
@@ -2744,7 +2868,8 @@ class Runtime {
         configuration::SharedArray<resolver::Policy::LearnedSuffix> suffixes;
         if (!okay ||
             !servers.replace(static_cast<configuration::Buffer<resolver::Server>&&>(learned)) ||
-            !suffixes.replace(static_cast<configuration::Buffer<resolver::Policy::LearnedSuffix>&&>(domains))) {
+            !suffixes.replace(
+                static_cast<configuration::Buffer<resolver::Policy::LearnedSuffix>&&>(domains))) {
             if (dns6_retry_ == UINT64_MAX)
                 dprintf(2, "network-srv: unable to publish learned IPv6 DNS\n");
             dns6_retry_ = now + 1000000000ull;
@@ -2789,8 +2914,7 @@ class Runtime {
             if (!error && update.lease.address && update.lease.expires_at <= nic::Client::now())
                 error = ETIMEDOUT;
             if (!error && (update.lease.address || leases_[i].address))
-                error =
-                    publish_configuration(nullptr, proposed, effective, !update.lease.address);
+                error = publish_configuration(nullptr, proposed, effective, !update.lease.address);
             if (error && !update.lease.address)
                 workers_[0]->fatal(); // Removing a contribution must fit its admitted base.
             if (error)
@@ -2806,9 +2930,8 @@ class Runtime {
         auto& d = m.dhcp4;
         const bool dns_page = d.operation == TU_NET_DHCP4_SHOW_DNS;
         if (m.count || (!dns_page && m.cursor) || m.quiet_remaining_ns ||
-            d.operation > TU_NET_DHCP4_SHOW_DNS ||
-            d.state || d.address || d.server || d.prefix || d.mtu || d.renew_at || d.rebind_at ||
-            d.expires_at || d.dns_count || d.reserved)
+            d.operation > TU_NET_DHCP4_SHOW_DNS || d.state || d.address || d.server || d.prefix ||
+            d.mtu || d.renew_at || d.rebind_at || d.expires_at || d.dns_count || d.reserved)
             return EINVAL;
         for (auto address : d.dns)
             if (address)
@@ -2862,8 +2985,7 @@ class Runtime {
 
     unsigned replace4(const tunix_net_record* records, size_t count, bool keep_paused) {
         management::Configuration base, prepared;
-        auto error = management::Configuration::prepare(records, count, configured_,
-                                                        count_, base);
+        auto error = management::Configuration::prepare(records, count, configured_, count_, base);
         if (error)
             return error;
         auto* proposed = proposed_leases_.begin();
@@ -2881,18 +3003,26 @@ class Runtime {
     void manage_vector(socket::Message& message) {
         const auto& request = message.request;
         auto& reply = message.reply;
-        reply = {socket::version, request.operation, socket::Outcome::completed,
-                 request.request, request.endpoint, request.incarnation, request.cookie,
-                 EINVAL, 0, 0, 0};
+        reply = {socket::version,
+                 request.operation,
+                 socket::Outcome::completed,
+                 request.request,
+                 request.endpoint,
+                 request.incarnation,
+                 request.cookie,
+                 EINVAL,
+                 0,
+                 0,
+                 0};
         if (request.payload_bytes != sizeof(socket::ManagementVector))
             return;
         socket::ManagementVector vector;
         memcpy(&vector, message.data, sizeof(vector));
         if (vector.kind == TU_NET_VECTOR_IPV4) {
             reply.error = vector.generation == configuration_generation_
-                ? replace4(reinterpret_cast<const tunix_net_record*>(vector.address),
-                           vector.count, false)
-                : EAGAIN;
+                              ? replace4(reinterpret_cast<const tunix_net_record*>(vector.address),
+                                         vector.count, false)
+                              : EAGAIN;
             return;
         }
         if (vector.kind == TU_NET_VECTOR_DNS) {
@@ -2920,7 +3050,8 @@ class Runtime {
             configuration_phase(2);
             reply.error = management::replace_ipv6(
                 reinterpret_cast<const tunix_net_ipv6_record*>(vector.address), vector.count,
-                vector.interface_id, vector.attachment, vector.mode, *controller, nic::Client::now());
+                vector.interface_id, vector.attachment, vector.mode, *controller,
+                nic::Client::now());
         } else
             reply.error = ENODEV;
         configuration_phase(0);
@@ -3117,7 +3248,8 @@ class Runtime {
                     (key == delay_key && t.value > 200000) ||
                     ((key == rx_key || key == tx_key) && t.value > nic::max_entries) ||
                     (key == receive_key && (t.value < 32768 || t.value > receive_max_)) ||
-                    (key == receive_max_key && (t.value < receive_window_ || t.value > tcp::wire_receive_ceiling)) ||
+                    (key == receive_max_key &&
+                     (t.value < receive_window_ || t.value > tcp::wire_receive_ceiling)) ||
                     (key == receive_auto_key && t.value > 1) ||
                     (key == receive_pool_key && t.value < pool_minimum())) {
                     result.error = ERANGE;
@@ -3143,7 +3275,8 @@ class Runtime {
                 else if (key >= arp_key)
                     arp_settings_.*arp_controls[key - arp_key].value = t.value;
                 else if (key == ipv6_fragment_key || key == ipv4_fragment_key)
-                    (key == ipv6_fragment_key ? ipv6_fragment_budget_ : ipv4_fragment_budget_).limit(t.value);
+                    (key == ipv6_fragment_key ? ipv6_fragment_budget_ : ipv4_fragment_budget_)
+                        .limit(t.value);
                 else if (key >= work_key)
                     (void)work_settings_.set(key - work_key, t.value);
                 else if (key == 1)
@@ -3330,11 +3463,13 @@ class Runtime {
                 strcpy(t.unit, key == arp_key + 2 ? "bytes" : "entries");
             } else if (key == ipv6_fragment_key || key == ipv4_fragment_key) {
                 t.flags = TU_SYSCTL_WRITABLE;
-                t.value = (key == ipv6_fragment_key ? ipv6_fragment_budget_ : ipv4_fragment_budget_).limit();
+                t.value = (key == ipv6_fragment_key ? ipv6_fragment_budget_ : ipv4_fragment_budget_)
+                              .limit();
                 t.minimum = 0;
                 t.maximum = UINT64_MAX;
                 t.initial = FragmentBudget::default_bytes;
-                strcpy(t.name, key == ipv6_fragment_key ? ipv6_fragment_budget_name : ipv4_fragment_budget_name);
+                strcpy(t.name, key == ipv6_fragment_key ? ipv6_fragment_budget_name
+                                                        : ipv4_fragment_budget_name);
                 strcpy(t.unit, "bytes");
             } else if (key >= work_key) {
                 const auto i = key - work_key;
@@ -3414,7 +3549,8 @@ class Runtime {
             } else {
                 const auto& view =
                     (m.operation == TU_NET_CONFIG_SNAPSHOT || m.operation == TU_NET_CONFIG_DUMP)
-                        ? configured_ : configuration_;
+                        ? configured_
+                        : configuration_;
                 const auto capacity = management::Configuration::page_capacity;
                 if (m.operation == TU_NET_CONFIG_SNAPSHOT && view.records.count > capacity) {
                     result.error = E2BIG;
@@ -3460,7 +3596,8 @@ class Runtime {
                 const auto work = control(socket::Control::take_work);
                 if (work < 0)
                     r.workers_[0]->fatal();
-                for (unsigned lanes = unsigned(work) & (socket::copied_work - 1); lanes; lanes &= lanes - 1)
+                for (unsigned lanes = unsigned(work) & (socket::copied_work - 1); lanes;
+                     lanes &= lanes - 1)
                     r.workers_[__builtin_ctz(lanes)]->notify();
                 copied = work & socket::copied_work;
             } else {
@@ -3508,8 +3645,8 @@ class Runtime {
             // at creation; every subsequent call retains the encoded identity.
             const auto& request = message->request;
             if (!request.endpoint && request.operation == socket::Operation::create &&
-                (request.argument[0] == 1 || request.argument[0] == 5) &&
-                r.common_ingress_ && r.layout_.count() > 1 &&
+                (request.argument[0] == 1 || request.argument[0] == 5) && r.common_ingress_ &&
+                r.layout_.count() > 1 &&
                 r.work_settings_.load(runtime::WorkSettings::tcp_queue_placement)) {
                 const unsigned peer = 1 + request.cookie % (r.layout_.count() - 1);
                 auto load = [&](unsigned i) {
@@ -3551,12 +3688,10 @@ public:
     explicit Runtime(unsigned count, unsigned owners = 2)
         : bindings_(arc4random()), tcp_directory_((uint64_t(arc4random()) << 32) | arc4random()),
           bindings6_(arc4random()), tcp_directory6_((uint64_t(arc4random()) << 32) | arc4random()),
-          tokens_(1, owners), layout_(owners), count_(count),
-          worker_count_(owners) {}
+          tokens_(1, owners), layout_(owners), count_(count), worker_count_(owners) {}
 
     void start() {
-        if (!layout_.count() ||
-            !groups_.initialize(count_) || !tso_.initialize(count_) ||
+        if (!layout_.count() || !groups_.initialize(count_) || !tso_.initialize(count_) ||
             !attachments_.initialize(count_) || !macs_.initialize(count_) ||
             !configuration6_.initialize(count_) || !leases_.initialize(count_) ||
             !proposed_leases_.initialize(count_) || !leases6_.initialize(count_) ||
@@ -3593,8 +3728,8 @@ public:
         // Translate Linux's 1,000-packet backlog per CPU into a metadata
         // allowance per logical worker. Packet backing has separate budgets.
         constexpr unsigned normal_backlog = 1000;
-        constexpr size_t record_bytes = sizeof(TcpInput) > sizeof(Output)
-                                            ? sizeof(TcpInput) : sizeof(Output);
+        constexpr size_t record_bytes =
+            sizeof(TcpInput) > sizeof(Output) ? sizeof(TcpInput) : sizeof(Output);
         default_handoff_bytes_ = uint64_t(worker_count_) * normal_backlog * record_bytes;
         handoff_budget_.limit(default_handoff_bytes_);
         if (!workers_.initialize(worker_count_) || !commands_.initialize(worker_count_) ||
@@ -3605,8 +3740,8 @@ public:
             !output_.initialize(worker_count_, handoff_budget_) ||
             !stream_output_.initialize(worker_count_, handoff_budget_) ||
             !errors_.initialize(worker_count_, handoff_budget_) ||
-            !frames_.initialize(worker_count_, handoff_budget_) || dispatcher_event_.initialize(true) ||
-            refiller_event_.initialize(true))
+            !frames_.initialize(worker_count_, handoff_budget_) ||
+            dispatcher_event_.initialize(true) || refiller_event_.initialize(true))
             _exit(1);
         // Stable MAC-derived labels survive driver/process restart. Duplicate
         // labels are refused, never silently matched by changing enumeration order.
@@ -3665,14 +3800,14 @@ public:
 #endif
         }
         if (management::Configuration::prepare(configuration_.records.entries,
-                                               configuration_.records.count, configuration_,
-                                               count_, configured_) ||
+                                               configuration_.records.count, configuration_, count_,
+                                               configured_) ||
             management::with_leases(configured_, leases_.begin(), count_, configuration_))
             _exit(1);
         const auto pages = sysconf(_SC_PHYS_PAGES);
         const auto page_bytes = sysconf(_SC_PAGESIZE);
-        const auto proposed = tcp::default_receive_budget(pages > 0 ? uint64_t(pages) : 0,
-                                                          page_bytes > 0 ? uint64_t(page_bytes) : 0);
+        const auto proposed = tcp::default_receive_budget(
+            pages > 0 ? uint64_t(pages) : 0, page_bytes > 0 ? uint64_t(page_bytes) : 0);
         const auto minimum = pool_minimum();
         receive_budget_default_ = proposed < minimum ? minimum : proposed;
         receive_budget_.limit(receive_budget_default_);

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "funded.hpp"
 #include "local_socket_internal.hpp"
 
@@ -55,6 +58,7 @@ long send_with_rights(vfs::File& file, vfs::Transfer& transfer, size_t bytes, un
         return -TU_EPROTOTYPE;
     const size_t allocation = sizeof(Packet) + bytes;
     const size_t reserved = metadata + bytes;
+
     struct Admission {
         Socket& peer;
         const Socket& sender;
@@ -79,6 +83,7 @@ long send_with_rights(vfs::File& file, vfs::Transfer& transfer, size_t bytes, un
             return state.result != -TU_EAGAIN;
         }
     } admission{peer, socket, reserved};
+
     if (!Admission::admit(&admission) && !nonblocking(file, flags)) {
         user::InterruptWait waiting(peer.writer);
         const auto outcome = peer.writer.wait(Admission::admit, &admission, UINT64_MAX, true);
@@ -95,9 +100,11 @@ long send_with_rights(vfs::File& file, vfs::Transfer& transfer, size_t bytes, un
     if (ipc::local_socket_accounting.charge(allocation)) {
         if (auto* memory = ipc::funded::allocate(allocation, alignof(Packet))) {
             const auto credentials = user::credentials(caller());
-            packet = new (memory) Packet{nullptr, bytes, source,
-                                          {int32_t(caller().pid), credentials.user.real,
-                                           credentials.group.real}};
+            packet = new (memory)
+                Packet{nullptr,
+                       bytes,
+                       source,
+                       {int32_t(caller().pid), credentials.user.real, credentials.group.real}};
             if (bytes && !transfer.in(transfer.context, 0, packet->payload(), bytes)) {
                 result = -TU_EFAULT;
             } else {
@@ -150,6 +157,7 @@ long send_data(vfs::File& file, vfs::Transfer& transfer, size_t bytes, unsigned 
 long read_data(vfs::File& file, vfs::Transfer& transfer, size_t size, unsigned flags,
                Delivery delivery) {
     auto& socket = *static_cast<Socket*>(file.context);
+
     struct Claim {
         Socket& socket;
         Packet* packet = nullptr;
@@ -168,6 +176,7 @@ long read_data(vfs::File& file, vfs::Transfer& transfer, size_t size, unsigned f
             return true;
         }
     } claim{socket};
+
     if (!Claim::acquire(&claim)) {
         if (nonblocking(file, flags))
             return -TU_EAGAIN;
@@ -185,10 +194,10 @@ long read_data(vfs::File& file, vfs::Transfer& transfer, size_t size, unsigned f
     auto& packet = *claim.packet;
     const size_t count = size < packet.bytes ? size : packet.bytes;
     const size_t returned = flags & TU_MSG_TRUNC ? packet.bytes : count;
-    const long result = delivery.out
-                            ? delivery.out(delivery.context, packet, count, claim.credentials)
-                            : (!count || transfer.out(transfer.context, 0, packet.payload(), count))
-                                  ? 0 : -TU_EFAULT;
+    const long result =
+        delivery.out ? delivery.out(delivery.context, packet, count, claim.credentials)
+        : (!count || transfer.out(transfer.context, 0, packet.payload(), count)) ? 0
+                                                                                 : -TU_EFAULT;
     const bool consume = result >= 0 && !(flags & TU_MSG_PEEK);
     Packet* abandoned = nullptr;
     bool signal_credit = false;
@@ -251,6 +260,7 @@ long deliver_message(void* context, Packet& packet, size_t count, bool credentia
     auto& msg = *static_cast<Message*>(context);
     ipc::ReceivedControl control(msg.header.controllen, credentials ? &packet.sender : nullptr,
                                  packet.rights);
+
     struct Output {
         Message& msg;
         Packet& packet;
@@ -297,8 +307,7 @@ long datagram_message(vfs::File& file, uintptr_t address, unsigned flags, bool s
             return -TU_EMSGSIZE;
         size += msg.vectors[i].length;
     }
-    vfs::Transfer transfer{&msg, nullptr,
-                           [](void* p, size_t offset, void* data, size_t size) {
+    vfs::Transfer transfer{&msg, nullptr, [](void* p, size_t offset, void* data, size_t size) {
                                return static_cast<Message*>(p)->copy(offset, data, size, false);
                            }};
     if (!send)
@@ -310,7 +319,7 @@ long datagram_message(vfs::File& file, uintptr_t address, unsigned flags, bool s
             return error;
     ipc::SocketRights* attached = nullptr;
     if (auto error = ipc::collect_socket_rights(caller(), msg.header.control, msg.header.controllen,
-                                              attached))
+                                                attached))
         return error;
     const auto result = send_with_rights(file, transfer, size, flags,
                                          msg.header.name ? &destination : nullptr, attached);

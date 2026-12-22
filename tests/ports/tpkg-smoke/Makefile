@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 PREFIX ?= /usr
 all: tpkg-smoke tpkg-interrupt cap-bind libcap-fixture.so
 tpkg-smoke: main.c record-locks.c wal.c fixture.h

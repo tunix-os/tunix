@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/service_policy.hpp>
 #include <kernel/edu_policy.hpp>
 #include <kernel/virtio_gpu_policy.hpp>
@@ -26,7 +29,7 @@ int main() {
     assert(!strcmp(launch(Role::nic_driver)->executable, "/usr/libexec/drivers/rtl8169-drv"));
 #endif
     const auto* rtl = eligible_device(*lookup(Role::nic_driver), device::nic::rtl8169_policy.id,
-                                     device::nic::rtl8169_policy.limits);
+                                      device::nic::rtl8169_policy.limits);
     assert(rtl && rtl->policy == &device::nic::rtl8169_policy);
     assert(lookup(Role::nic_driver)->per_instance.dma_bytes >= rtl->limits.dma_bytes);
     assert(!lookup(Role::none) && !lookup(Role(0xffffffff)));
@@ -61,9 +64,8 @@ int main() {
     assert(!may_launch(storage, Role::users) && !may_launch(storage, Role::storage));
     const auto& users = *lookup(Role::users);
     auto user_entry = *launch(Role::users);
-    assert(valid_launch(users, user_entry) && users.instances == 1 &&
-           !users.device_count && !users.launch_count && !users.endpoint_count &&
-           !users.total.device_grants);
+    assert(valid_launch(users, user_entry) && users.instances == 1 && !users.device_count &&
+           !users.launch_count && !users.endpoint_count && !users.total.device_grants);
     assert(!user_entry.uid && !user_entry.gid);
     user_entry.uid = 1;
     assert(!valid_launch(users, user_entry));
@@ -71,7 +73,8 @@ int main() {
     nonroot_entry.uid = 0;
     assert(!valid_launch(*lookup(Role::terminal), nonroot_entry));
     auto init = *lookup(Role::init);
-    assert(may_launch(init, Role::users) && may_launch(init, Role::storage) && !may_launch(users, Role::users));
+    assert(may_launch(init, Role::users) && may_launch(init, Role::storage) &&
+           !may_launch(users, Role::users));
     assert(may_launch(init, Role::nic_driver));
     assert(valid_launch(*lookup(Role::nic_driver), *launch(Role::nic_driver)));
     assert(may_launch(init, Role::terminal));
@@ -285,7 +288,8 @@ int main() {
     }
     entries[1].endpoints = services;
     entries[1].endpoint_count = sizeof(services) / sizeof(services[0]);
-    entries[1].per_instance.publications = entries[1].total.publications = entries[1].endpoint_count;
+    entries[1].per_instance.publications = entries[1].total.publications =
+        entries[1].endpoint_count;
     assert(valid());
     assert(may_use_endpoint(entries[1], services[23]));
     services[23] = services[0];

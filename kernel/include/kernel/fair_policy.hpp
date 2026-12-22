@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <kernel/fair_account.hpp>
 #include <kernel/fair_queue.hpp>
@@ -12,8 +15,15 @@ struct FairLane;
 enum class FairState : uint8_t { detached, ready, running, delayed, sleeping };
 enum class FairStop : uint8_t { ready, blocked, retired };
 #if TUNIX_KEY_LATENCY_PROFILE
-enum class WakeDecision : uint8_t { selected, deferred, idle, protected_dispatch, ineligible,
-                                    later_deadline, realtime };
+enum class WakeDecision : uint8_t {
+    selected,
+    deferred,
+    idle,
+    protected_dispatch,
+    ineligible,
+    later_deadline,
+    realtime
+};
 #endif
 
 // An owning lease spans ALL attached states, including neutral sleeping tasks.
@@ -41,8 +51,14 @@ public:
     WakeDecision wake_decision = WakeDecision::deferred;
 #endif
 
-    tunix_latency_hint latency_hint() const { return latency_; }
-    void latency_hint(tunix_latency_hint hint) { latency_ = hint; }
+    tunix_latency_hint latency_hint() const {
+        return latency_;
+    }
+
+    void latency_hint(tunix_latency_hint hint) {
+        latency_ = hint;
+    }
+
     bool detached_weight(uint32_t weight);
 
     const FairEntity& account() const {
@@ -90,8 +106,10 @@ public:
     static constexpr uint64_t expedited_interval_ns = 1000000;
 
     /// Optional lock-free tuning read at expiry. The callback must return a valid request length.
-    explicit constexpr FairPolicy(uint64_t (*renewal_length)(bool short_burst, tunix_latency_hint) = nullptr)
+    explicit constexpr FairPolicy(uint64_t (*renewal_length)(bool short_burst,
+                                                             tunix_latency_hint) = nullptr)
         : renewal_length_(renewal_length) {}
+
     bool admit(FairTask& task, uint64_t now, int64_t lag = 0);
     bool wake(FairTask& task, uint64_t now);
     /// Called after enqueue. Only a kernel-admitted wait supplies an expiry.

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <tunix.h>
 #include <tunix/service.h>
 #include <string.h>
@@ -36,7 +39,8 @@ void wait_report() {
     }
     const auto usable = tunix_sync_usable_waits();
     char line[192];
-    snprintf(line, sizeof(line), "diagnostic: wait advertised=%llu CPL3-usable=%llu TSC-Hz=%llu\r\n",
+    snprintf(line, sizeof(line),
+             "diagnostic: wait advertised=%llu CPL3-usable=%llu TSC-Hz=%llu\r\n",
              (unsigned long long)info.features, (unsigned long long)usable,
              (unsigned long long)info.tsc_hz);
     print(line);
@@ -84,15 +88,14 @@ extern "C" int main(int argc, char** argv, char**) {
         fail("init identity or authenticated role");
 
     struct stat root{}, console{};
-    if (stat("/", &root) || !S_ISDIR(root.st_mode) ||
-        fstat(1, &console) || !S_ISCHR(console.st_mode))
+    if (stat("/", &root) || !S_ISDIR(root.st_mode) || fstat(1, &console) ||
+        !S_ISCHR(console.st_mode))
         fail("embedded root or console descriptor");
     print("diagnostic: embedded root and console ready\r\n");
 
     timespec before{}, after{};
     if (clock_gettime(CLOCK_MONOTONIC, &before) || !sleep_once() ||
-        clock_gettime(CLOCK_MONOTONIC, &after) ||
-        after.tv_sec < before.tv_sec ||
+        clock_gettime(CLOCK_MONOTONIC, &after) || after.tv_sec < before.tv_sec ||
         (after.tv_sec == before.tv_sec && after.tv_nsec <= before.tv_nsec))
         fail("monotonic clock or timer sleep");
     print("diagnostic: monotonic clock and timer sleep ready\r\n");

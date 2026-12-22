@@ -1,8 +1,16 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <fnmatch.h>
 #include <regex.h>
 #include <string.h>
 #include <stdio.h>
-#define CHECK(x) do { if (!(x)) return __LINE__; } while (0)
+#define CHECK(x)                                                                                   \
+    do {                                                                                           \
+        if (!(x))                                                                                  \
+            return __LINE__;                                                                       \
+    } while (0)
+
 int main(void) {
     CHECK(fnmatch("a*[[:digit:]][[:digit:]]", "abc42", 0) == 0);
     CHECK(fnmatch("*", ".hidden", FNM_PERIOD) == FNM_NOMATCH);
@@ -13,7 +21,10 @@ int main(void) {
     CHECK(fnmatch("[!a-c]", "z", 0) == 0);
     CHECK(fnmatch("[", "[", 0) == 0);
     CHECK(fnmatch("[A-Z]*", "abc", FNM_CASEFOLD) == 0);
-    CHECK(fnmatch("\xc3\xa9*", "\xc3\xa9" "clair", 0) == 0);
+    CHECK(fnmatch("\xc3\xa9*",
+                  "\xc3\xa9"
+                  "clair",
+                  0) == 0);
     regex_t regex;
     regmatch_t match[3];
     CHECK(regcomp(&regex, "(ab)+([0-9]{2})", REG_EXTENDED) == 0);

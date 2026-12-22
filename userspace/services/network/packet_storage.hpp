@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include "byte_budget.hpp"
 #include "packet_send_budget.hpp"
@@ -19,11 +22,18 @@ class PacketStorage {
         Packet* next{};
         unsigned length{}, order{};
         PacketSendBudget::Account* sender{};
-        uint8_t* bytes() { return reinterpret_cast<uint8_t*>(this + 1); }
+
+        uint8_t* bytes() {
+            return reinterpret_cast<uint8_t*>(this + 1);
+        }
+
         static size_t charge(unsigned order) {
             return sizeof(Packet) + (order == last_order ? largest_packet : (size_t(1) << order));
         }
-        size_t charge() const { return charge(order); }
+
+        size_t charge() const {
+            return charge(order);
+        }
     };
 
 public:
@@ -33,6 +43,7 @@ public:
         Packet* packet_{};
 
         Pin(PacketStorage& pool, Packet& packet) : pool_(&pool), packet_(&packet) {}
+
         void take(Pin& source) {
             pool_ = source.pool_;
             packet_ = source.packet_;
@@ -43,7 +54,11 @@ public:
         Pin() = default;
         Pin(const Pin&) = delete;
         Pin& operator=(const Pin&) = delete;
-        Pin(Pin&& source) { take(source); }
+
+        Pin(Pin&& source) {
+            take(source);
+        }
+
         Pin& operator=(Pin&& source) {
             if (this != &source) {
                 reset();
@@ -51,11 +66,26 @@ public:
             }
             return *this;
         }
-        ~Pin() { reset(); }
-        explicit operator bool() const { return packet_; }
-        const uint8_t* data() const { return packet_ ? packet_->bytes() : nullptr; }
-        unsigned size() const { return packet_ ? packet_->length : 0; }
-        size_t allocation_bytes() const { return packet_ ? packet_->charge() : 0; }
+
+        ~Pin() {
+            reset();
+        }
+
+        explicit operator bool() const {
+            return packet_;
+        }
+
+        const uint8_t* data() const {
+            return packet_ ? packet_->bytes() : nullptr;
+        }
+
+        unsigned size() const {
+            return packet_ ? packet_->length : 0;
+        }
+
+        size_t allocation_bytes() const {
+            return packet_ ? packet_->charge() : 0;
+        }
 
         /** Charge before publishing the packet to another worker. */
         int account(PacketSendBudget& budget) {
@@ -96,8 +126,8 @@ private:
         auto* head = __atomic_load_n(&retired_, __ATOMIC_RELAXED);
         do {
             packet.next = head;
-        } while (!__atomic_compare_exchange_n(&retired_, &head, &packet, true,
-                                              __ATOMIC_RELEASE, __ATOMIC_RELAXED));
+        } while (!__atomic_compare_exchange_n(&retired_, &head, &packet, true, __ATOMIC_RELEASE,
+                                              __ATOMIC_RELAXED));
         __atomic_fetch_sub(&live_, 1, __ATOMIC_RELAXED);
         if (!head && notify_)
             notify_(context_);
@@ -117,8 +147,8 @@ private:
     }
 
     Packet* allocate(unsigned length) {
-        const unsigned order = length > (1u << first_order)
-            ? 32 - unsigned(__builtin_clz(length - 1)) : first_order;
+        const unsigned order =
+            length > (1u << first_order) ? 32 - unsigned(__builtin_clz(length - 1)) : first_order;
         if (closed_ || length > largest_packet)
             return nullptr;
         auto& head = free_[order - first_order];
@@ -144,11 +174,17 @@ private:
     }
 
 public:
-    explicit PacketStorage(ByteBudget& budget, void (*notify)(void*) = nullptr, void* context = nullptr)
+    explicit PacketStorage(ByteBudget& budget, void (*notify)(void*) = nullptr,
+                           void* context = nullptr)
         : budget_(budget), notify_(notify), context_(context) {}
+
     PacketStorage(const PacketStorage&) = delete;
     PacketStorage& operator=(const PacketStorage&) = delete;
-    ~PacketStorage() { close(); collect(); }
+
+    ~PacketStorage() {
+        close();
+        collect();
+    }
 
     /** The owner fills a private buffer before the move-only pin is published. */
     template <class Fill> Pin build(unsigned length, Fill fill) {
@@ -196,11 +232,17 @@ public:
 
     bool available() const {
         const auto used = budget_.used(), limit = budget_.limit();
-        return !closed_ && (cached_ || (used <= limit && sizeof(Packet) + (1u << first_order) <= limit - used));
+        return !closed_ &&
+               (cached_ || (used <= limit && sizeof(Packet) + (1u << first_order) <= limit - used));
     }
 
-    size_t live() const { return __atomic_load_n(&live_, __ATOMIC_RELAXED); }
+    size_t live() const {
+        return __atomic_load_n(&live_, __ATOMIC_RELAXED);
+    }
+
     /// Allocation has stopped. All outstanding pins must retire before destruction.
-    void close() { closed_ = true; }
+    void close() {
+        closed_ = true;
+    }
 };
 }

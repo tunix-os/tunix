@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/task_budget.hpp>
 #include <cassert>
 #include <mutex>
@@ -15,8 +18,8 @@ int main() {
                   desktop.processes == desktop.threads && desktop.threads > 5000);
     static_assert(large.bytes == 8 * gib && large.threads == 8 * gib / typical_thread);
     static_assert(boot_limits(SIZE_MAX, typical_thread, 1ull << 20).threads == 1ull << 20);
-    constexpr auto pressure = boot_limits(8 * gib, typical_thread, 1ull << 20,
-                                         {512, 256, 16 * 1024 * 1024, 0, 0, 0});
+    constexpr auto pressure =
+        boot_limits(8 * gib, typical_thread, 1ull << 20, {512, 256, 16 * 1024 * 1024, 0, 0, 0});
     static_assert(pressure.threads == 512 && pressure.processes == 256 &&
                   pressure.bytes == 16 * 1024 * 1024 && pressure.kernel_bytes == 4 * 1024 * 1024);
 

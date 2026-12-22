@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/driver_contract.hpp>
 #include <cassert>
 #include <cstring>
@@ -18,8 +21,9 @@ int main(int argc, char** argv) {
     assert(contract.back() == '\n');
     contract.pop_back();
     const auto accepted = [&] {
-        return kernel::service_image::matches_contract(elf.data(), elf.size(),
-            reinterpret_cast<const char*>(contract.data()), contract.size());
+        return kernel::service_image::matches_contract(
+            elf.data(), elf.size(), reinterpret_cast<const char*>(contract.data()),
+            contract.size());
     };
     assert(accepted());
     contract.front() ^= 1;

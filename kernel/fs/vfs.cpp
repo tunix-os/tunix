@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #if !__STDC_HOSTED__
 #include <kernel/storage_profile.hpp>
 #endif
@@ -35,7 +38,8 @@ extern "C" const uint8_t tunix_init_start[], tunix_init_end[], tunix_child_start
     tunix_terminal_start[], tunix_terminal_end[], tunix_input_start[], tunix_input_end[];
 
 #if TUNIX_ROOT_DISK
-extern "C" const uint8_t tunix_boot_ext_start[], tunix_boot_ext_end[], tunix_boot_fat_start[], tunix_boot_fat_end[];
+extern "C" const uint8_t tunix_boot_ext_start[], tunix_boot_ext_end[], tunix_boot_fat_start[],
+    tunix_boot_fat_end[];
 #endif
 
 #if TUNIX_BASH
@@ -57,8 +61,10 @@ extern "C" const uint8_t tunix_display_policy_start[], tunix_display_policy_end[
 extern "C" const uint8_t tunix_device_policy_start[], tunix_device_policy_end[],
     tunix_devctl_start[], tunix_devctl_end[], tunix_deviceso_start[], tunix_deviceso_end[],
     tunix_device_rules_start[], tunix_device_rules_end[];
-extern "C" const uint8_t tunix_virtio_net_elf_start[], tunix_virtio_net_elf_end[], tunix_virtio_net_record_start[], tunix_virtio_net_record_end[];
-extern "C" const uint8_t tunix_rtl8169_elf_start[], tunix_rtl8169_elf_end[], tunix_rtl8169_record_start[], tunix_rtl8169_record_end[];
+extern "C" const uint8_t tunix_virtio_net_elf_start[], tunix_virtio_net_elf_end[],
+    tunix_virtio_net_record_start[], tunix_virtio_net_record_end[];
+extern "C" const uint8_t tunix_rtl8169_elf_start[], tunix_rtl8169_elf_end[],
+    tunix_rtl8169_record_start[], tunix_rtl8169_record_end[];
 extern "C" const uint8_t tunix_intel_gpu_start[], tunix_intel_gpu_end[];
 extern "C" const uint8_t tunix_gpu_start[], tunix_gpu_end[];
 extern "C" const uint8_t tunix_login_start[], tunix_login_end[];
@@ -164,8 +170,9 @@ void drop_slot(File* file) {
         if (!state || (state >> 63)) {
             debug::panic("vfs", "invalid descriptor slot ownership");
         }
-        const bool final_notification = state == 1 && (file->operations->close_last ||
-            __atomic_load_n(&file->flock_participating, __ATOMIC_ACQUIRE));
+        const bool final_notification =
+            state == 1 && (file->operations->close_last ||
+                           __atomic_load_n(&file->flock_participating, __ATOMIC_ACQUIRE));
         const auto next = final_notification ? 1ull << 63 : state - 1;
         if (__atomic_compare_exchange_n(&file->slots, &state, next, false, __ATOMIC_ACQ_REL,
                                         __ATOMIC_ACQUIRE)) {
@@ -225,11 +232,13 @@ long tty_read(File& file, Transfer& transfer, size_t bytes) {
 }
 
 long tty_write(File& file, Transfer& transfer, size_t bytes) {
-    return terminal::write(terminal::instance(file), transfer, bytes, terminal::description_epoch(file));
+    return terminal::write(terminal::instance(file), transfer, bytes,
+                           terminal::description_epoch(file));
 }
 
 long tty_ioctl(File& file, uint64_t command, Transfer& transfer, uint64_t argument) {
-    return terminal::ioctl(terminal::instance(file), command, transfer, argument, false, terminal::description_epoch(file));
+    return terminal::ioctl(terminal::instance(file), command, transfer, argument, false,
+                           terminal::description_epoch(file));
 }
 
 long image_read_at(File& file, Transfer& transfer, size_t bytes, uint64_t offset);
@@ -324,11 +333,18 @@ void tty_opened(File& file, unsigned flags) {
 }
 
 long tty_open(File& file, unsigned flags, const security::Credentials& credentials) {
-    return terminal::open_description(file, terminal::console(file.node->device >> 32 == 4 ? unsigned(file.node->device) : 0), flags, credentials);
+    return terminal::open_description(
+        file, terminal::console(file.node->device >> 32 == 4 ? unsigned(file.node->device) : 0),
+        flags, credentials);
 }
-constexpr Operations tty_ops{.read = tty_read, .write = tty_write, .ioctl = tty_ioctl,
-                             .release = terminal::close_description, .ready = tty_ready,
-                             .source = tty_source, .open_unlocked = tty_open};
+
+constexpr Operations tty_ops{.read = tty_read,
+                             .write = tty_write,
+                             .ioctl = tty_ioctl,
+                             .release = terminal::close_description,
+                             .ready = tty_ready,
+                             .source = tty_source,
+                             .open_unlocked = tty_open};
 
 constexpr Operations make_tty_ops(bool alias) {
     auto operations = tty_ops;
@@ -494,14 +510,17 @@ long immutable_readlink(const Node& node, char* target, size_t bytes) {
     __builtin_memcpy(target, node.data, node.bytes);
     return long(node.bytes);
 }
-const Filesystem embedded_fs{"embedded", immutable_lookup, immutable_entry, false, true,
-                             nullptr, nullptr, immutable_readlink};
+
+const Filesystem embedded_fs{"embedded", immutable_lookup, immutable_entry, false,
+                             true,       nullptr,          nullptr,         immutable_readlink};
+
 // Static devices keep their immutable metadata. Physical terminal ownership is
 // published by its retained instance, so stat/open see coherent UID/GID/mode
 // without changing the immutable bootstrap node table or a global devfs lock.
 void device_metadata(const Node& node, tunix_stat& result) {
     if (node.operations == &tty_device_ops || node.operations == &tty_ops)
-        terminal::metadata(terminal::console(node.device >> 32 == 4 ? unsigned(node.device) : 0), result);
+        terminal::metadata(terminal::console(node.device >> 32 == 4 ? unsigned(node.device) : 0),
+                           result);
 }
 
 bool device_authorize(const Node& node, const security::Credentials& credentials, unsigned access) {
@@ -545,7 +564,7 @@ long dev_entry(File& file, int64_t cursor, tunix_dirent& out) {
     return devtree::next(dir, cursor, out);
 }
 
-const Filesystem dev_fs{"devfs", dev_lookup, dev_entry, false,
+const Filesystem dev_fs{"devfs", dev_lookup,       dev_entry,       false,
                         true,    device_authorize, device_metadata, immutable_readlink};
 
 struct Device {
@@ -566,7 +585,7 @@ const Device devices[] = {
     {"ptmx", 5, 2, &terminal::pty::master_operations, base_nodes + busybox_names_count + 2}};
 
 // Prepare only the missing path to a slot. Published branches never move.
-template<class Child>
+template <class Child>
 long prepare_slot(Files& files, DescriptorBranch<Child>& parent, unsigned index) {
     auto& published = parent.children[index / Child::span];
     Child* child;
@@ -593,8 +612,7 @@ long prepare_slot(Files& files, DescriptorBranch<Child>& parent, unsigned index)
     return 0;
 }
 
-template<class Child>
-void release_branches(DescriptorBranch<Child>& parent) {
+template <class Child> void release_branches(DescriptorBranch<Child>& parent) {
     for (auto* child : parent.children) {
         if (!child)
             continue;
@@ -683,20 +701,21 @@ bool initialize() {
         const auto& device = devices[i];
         const auto slot = device.slot;
         nodes[slot] = {&dev_mount,
-                        2 + i,
-                        TU_S_IFCHR | (i < 2 ? 0600u : 0666u),
-                        (uint64_t(device.major) << 32) | device.minor,
-                        nullptr,
-                        0,
-                        device.operations};
+                       2 + i,
+                       TU_S_IFCHR | (i < 2 ? 0600u : 0666u),
+                       (uint64_t(device.major) << 32) | device.minor,
+                       nullptr,
+                       0,
+                       device.operations};
         dentries[slot] = {device.name, &dentries[2], &nodes[slot]};
     }
     terminal::initialize_consoles();
     for (unsigned index = 1; index < TU_TERMINAL_VT_COUNT; ++index) {
         const auto slot = other_ttys + index - 1;
-        nodes[slot] = {&dev_mount, 100 + index, TU_S_IFCHR | 0600u,
-                       (uint64_t(4) << 32) | index, nullptr, 0, &tty_device_ops};
-        dentries[slot] = {terminal::console(index).authority.device_name, &dentries[2], &nodes[slot]};
+        nodes[slot] = {&dev_mount, 100 + index, TU_S_IFCHR | 0600u, (uint64_t(4) << 32) | index,
+                       nullptr,    0,           &tty_device_ops};
+        dentries[slot] = {terminal::console(index).authority.device_name, &dentries[2],
+                          &nodes[slot]};
     }
     directory_node(fd_directory, "fd", 2, dev_mount, 11000);
     using Dir = devtree::Directory;
@@ -736,21 +755,33 @@ bool initialize() {
     // filesystem before publication. Adding a recovery file also installs it
     // on fresh disk roots, including native tools and signed-service images.
 #define DIRECTORY(slot, inode, parent, name) directory_node(slot, name, parent, root_mount, inode);
-#define IMAGE(slot, inode, parent, name, symbol, artifact) \
-    nodes[slot] = {&root_mount, inode, TU_S_IFREG | 0555, 0, symbol##_start, \
-                   size_t(symbol##_end - symbol##_start), &regular_ops}; \
+#define IMAGE(slot, inode, parent, name, symbol, artifact)                                         \
+    nodes[slot] = {&root_mount, inode,          TU_S_IFREG | 0555,                                 \
+                   0,           symbol##_start, size_t(symbol##_end - symbol##_start),             \
+                   &regular_ops};                                                                  \
     dentries[slot] = {name, &dentries[parent], &nodes[slot]};
-#define DATA(slot, inode, parent, name, symbol, artifact) \
-    nodes[slot] = {&root_mount, inode, TU_S_IFREG | 0444, 0, symbol##_start, \
-                   size_t(symbol##_end - symbol##_start), &regular_ops}; \
+#define DATA(slot, inode, parent, name, symbol, artifact)                                          \
+    nodes[slot] = {&root_mount, inode,          TU_S_IFREG | 0444,                                 \
+                   0,           symbol##_start, size_t(symbol##_end - symbol##_start),             \
+                   &regular_ops};                                                                  \
     dentries[slot] = {name, &dentries[parent], &nodes[slot]};
-#define TEXT(slot, inode, parent, name, text) \
-    nodes[slot] = {&root_mount, inode, TU_S_IFREG | 0444, 0, \
-                   reinterpret_cast<const uint8_t*>(text), sizeof(text) - 1, &regular_ops}; \
+#define TEXT(slot, inode, parent, name, text)                                                      \
+    nodes[slot] = {&root_mount,                                                                    \
+                   inode,                                                                          \
+                   TU_S_IFREG | 0444,                                                              \
+                   0,                                                                              \
+                   reinterpret_cast<const uint8_t*>(text),                                         \
+                   sizeof(text) - 1,                                                               \
+                   &regular_ops};                                                                  \
     dentries[slot] = {name, &dentries[parent], &nodes[slot]};
-#define LINK(slot, inode, parent, name, target) \
-    nodes[slot] = {&root_mount, inode, TU_S_IFLNK | 0777, 0, \
-                   reinterpret_cast<const uint8_t*>(target), sizeof(target) - 1, &regular_ops}; \
+#define LINK(slot, inode, parent, name, target)                                                    \
+    nodes[slot] = {&root_mount,                                                                    \
+                   inode,                                                                          \
+                   TU_S_IFLNK | 0777,                                                              \
+                   0,                                                                              \
+                   reinterpret_cast<const uint8_t*>(target),                                       \
+                   sizeof(target) - 1,                                                             \
+                   &regular_ops};                                                                  \
     dentries[slot] = {name, &dentries[parent], &nodes[slot]};
 #include <kernel/embedded_images.def>
 #undef DIRECTORY
@@ -761,7 +792,8 @@ bool initialize() {
 #if TUNIX_BUSYBOX
     // Immutable hard-link aliases share one inode and one ELF backing. argv[0]
     // selects the applet; no duplicate binary payloads or runtime installation.
-    nodes[base_nodes] = {&root_mount, 100, TU_S_IFREG | 0555, 0,
+    nodes[base_nodes] = {&root_mount,         100,
+                         TU_S_IFREG | 0555,   0,
                          tunix_busybox_start, size_t(tunix_busybox_end - tunix_busybox_start),
                          &regular_ops};
     nodes[base_nodes].links = busybox_names_count;
@@ -1062,8 +1094,8 @@ static long resolve_view_locked(const MountTopology* views, const Path& base, co
         const auto error = walk ? walk->lookup(node, component, child)
                                 : node->node->mount->filesystem->lookup(*node, component, child);
         if (error) {
-            if (error == -TU_ENOENT && !*name && !expansion.has_remainder() &&
-                missing_parent && leaf) {
+            if (error == -TU_ENOENT && !*name && !expansion.has_remainder() && missing_parent &&
+                leaf) {
                 *missing_parent = node;
                 for (unsigned i = 0; (leaf[i] = component[i]); ++i) {
                 }
@@ -1155,7 +1187,8 @@ long path_scoped(const MountTopology& views, const Path& node, char* output, siz
     return path_scoped_locked(views, node, output, capacity);
 }
 
-long path_scoped_locked(const MountTopology& views, const Path& node, char* output, size_t capacity) {
+long path_scoped_locked(const MountTopology& views, const Path& node, char* output,
+                        size_t capacity) {
     if (!node || !node.view())
         return -TU_EINVAL;
     if (!output || !capacity)
@@ -1237,7 +1270,8 @@ long path(const Path& node, char* output, size_t capacity, MountNamespace* space
 }
 
 long image(const Path& base, const char* name, Image& output,
-           const security::Credentials* credentials, bool secure, MountNamespace* space, Path* resolved) {
+           const security::Credentials* credentials, bool secure, MountNamespace* space,
+           Path* resolved) {
     Path entry;
     {
         NamespaceRead topology(space, base);
@@ -1274,8 +1308,7 @@ long trusted_snapshot(const Path& root, MountNamespace* space, const char* name,
     return snapshot(entry, 0, result, nullptr, executable ? 1 : 4, false, true);
 }
 
-long executable_image(const Path& entry, Image& output,
-                      const security::Credentials* credentials) {
+long executable_image(const Path& entry, Image& output, const security::Credentials* credentials) {
     if (!entry || (mount_restrictions(entry) & mount_noexec))
         return -TU_EACCES;
     auto* node = entry->node;
@@ -1295,8 +1328,7 @@ long executable_image(const Path& entry, Image& output,
     return snapshot(entry, credentials ? credentials->user.effective : 0, output, credentials, 1);
 }
 
-long executable_image(const File& file, Image& output,
-                      const security::Credentials* credentials) {
+long executable_image(const File& file, Image& output, const security::Credentials* credentials) {
     if (launch_executable(file)) {
         output = *static_cast<const Image*>(file.context);
         return 0;
@@ -1419,7 +1451,8 @@ void put(File* file) {
     }
     if (file->notify_close)
         fsnotify::location(file->entry, (file->flags & TU_O_ACCMODE) == TU_O_RDONLY
-                                         ? TU_IN_CLOSE_NOWRITE : TU_IN_CLOSE_WRITE);
+                                            ? TU_IN_CLOSE_NOWRITE
+                                            : TU_IN_CLOSE_WRITE);
     if (file->operations->release)
         file->operations->release(*file);
     file->~File();
@@ -1441,12 +1474,12 @@ void release(Files* files) {
 
 bool attach_console(Files& files, MountNamespace* space) {
     auto base = space ? namespace_root(*space) : root();
-    const bool opened = open(files, base, "/dev/console", TU_O_RDONLY, nullptr, false, 0666, 0022, false,
-                space) == 0 &&
-           open(files, base, "/dev/console", TU_O_WRONLY, nullptr, false, 0666, 0022, false,
-                space) == 1 &&
-           open(files, base, "/dev/console", TU_O_WRONLY, nullptr, false, 0666, 0022, false,
-                space) == 2;
+    const bool opened = open(files, base, "/dev/console", TU_O_RDONLY, nullptr, false, 0666, 0022,
+                             false, space) == 0 &&
+                        open(files, base, "/dev/console", TU_O_WRONLY, nullptr, false, 0666, 0022,
+                             false, space) == 1 &&
+                        open(files, base, "/dev/console", TU_O_WRONLY, nullptr, false, 0666, 0022,
+                             false, space) == 2;
     if (!opened)
         return false;
     for (int fd = 0; fd < 3; ++fd) {
@@ -1619,8 +1652,9 @@ long install_received(Files& files, const Descriptor* descriptions, unsigned cou
         for (unsigned i = 0; i < found; ++i) {
             if (copied) {
                 retain_file(*descriptions[i].file);
-                files.set(slots[i], {descriptions[i].file, descriptions[i].rights,
-                                     cloexec || descriptions[i].file->operations->mandatory_cloexec});
+                files.set(slots[i],
+                          {descriptions[i].file, descriptions[i].rights,
+                           cloexec || descriptions[i].file->operations->mandatory_cloexec});
             } else {
                 files.set(slots[i], {});
             }
@@ -1864,7 +1898,8 @@ long open(Files& files, const Path& base, const char* name, unsigned flags,
         if (((flags & (TU_O_IMAGE | TU_O_IMAGE_SOURCE | TU_O_EXEC)) &&
              (restrictions & mount_noexec)) ||
             (((node->node->mode & TU_S_IFMT) == TU_S_IFCHR ||
-              (node->node->mode & TU_S_IFMT) == TU_S_IFBLK) && (restrictions & mount_nodev)))
+              (node->node->mode & TU_S_IFMT) == TU_S_IFBLK) &&
+             (restrictions & mount_nodev)))
             return -TU_EACCES;
         if ((flags & TU_O_DIRECTORY) && !directory(*node))
             return -TU_ENOTDIR;
@@ -1881,8 +1916,10 @@ long open(Files& files, const Path& base, const char* name, unsigned flags,
             ((flags & TU_O_ACCMODE) != TU_O_RDONLY || (flags & TU_O_TRUNC)))
             return -TU_EROFS;
         const auto mode = flags & TU_O_ACCMODE;
-        const unsigned access = exec_only ? 1 : mode == TU_O_RDONLY ? 4 :
-                                 mode == TU_O_WRONLY ? 2 : 6;
+        const unsigned access = exec_only             ? 1
+                                : mode == TU_O_RDONLY ? 4
+                                : mode == TU_O_WRONLY ? 2
+                                                      : 6;
         // O_CREAT succeeds with its requested access even if the new mode removes it.
         if (!created && credentials && !permitted(*node->node, authority, access))
             return -TU_EACCES;
@@ -1953,8 +1990,8 @@ long open(Files& files, const Path& base, const char* name, unsigned flags,
     if (!error && file->operations->open_unlocked)
         error = file->operations->open_unlocked(*file, flags, authority);
     const auto fd = reservation.slots()[0];
-    const uint64_t rights = exec_only ? TU_RIGHT_EXEC | TU_RIGHT_STAT | TU_RIGHT_TRANSFER :
-                                      TU_RIGHT_ALL;
+    const uint64_t rights =
+        exec_only ? TU_RIGHT_EXEC | TU_RIGHT_STAT | TU_RIGHT_TRANSFER : TU_RIGHT_ALL;
     // This is a fresh description and an exclusively reserved slot. Publish
     // OPEN before another thread can use it, after every fallible open step.
     if (!error) {
@@ -2167,10 +2204,11 @@ long fcntl(Files& files, int fd, int command, uint64_t value) {
                 return -TU_EPERM;
             if (!lock(file->flags_lock))
                 return -TU_EINTR;
-            __atomic_store_n(&file->flags,
-                             (__atomic_load_n(&file->flags, __ATOMIC_RELAXED) & (TU_O_ACCMODE | TU_O_SYNC)) |
-                                 unsigned(value & (TU_O_NONBLOCK | TU_O_APPEND)),
-                             __ATOMIC_RELEASE);
+            __atomic_store_n(
+                &file->flags,
+                (__atomic_load_n(&file->flags, __ATOMIC_RELAXED) & (TU_O_ACCMODE | TU_O_SYNC)) |
+                    unsigned(value & (TU_O_NONBLOCK | TU_O_APPEND)),
+                __ATOMIC_RELEASE);
             file->flags_lock.unlock();
             return 0;
         };

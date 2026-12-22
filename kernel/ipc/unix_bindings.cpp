@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "unix_lanes.hpp"
 #include "local_socket_internal.hpp"
 #include <kernel/debug.hpp>

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "user_internal.hpp"
 #include <kernel/clock.hpp>
 #include <kernel/heap.hpp>
@@ -12,6 +15,7 @@
 namespace kernel::user {
 namespace {
 struct Request;
+
 struct Observer {
     thread::WaitQueue queue;
     size_t remaining = 1; ///< Setup sentinel prevents premature WAIT_ALL completion.
@@ -45,6 +49,7 @@ struct Group {
 };
 
 enum class RequestState { preparing, queued, running, complete };
+
 struct Request {
     Request(Process& owner, const tunix_aio_request& spec) : owner(owner), spec(spec) {}
 
@@ -74,11 +79,10 @@ uint64_t work_revision;
 thread::Mutex worker_gate;
 unsigned worker_count; ///< Worker creation is serialized separately from dispatch.
 
-template <typename T, typename... Args>
-T* allocate(Args&&... args) {
+template <typename T, typename... Args> T* allocate(Args&&... args) {
     task_resource::Ticket charge;
-    if (task_resource::reserve(charge, task_resource::Kind::metadata,
-                              task_resource::Origin::user, sizeof(T)) != task_resource::Error::none)
+    if (task_resource::reserve(charge, task_resource::Kind::metadata, task_resource::Origin::user,
+                               sizeof(T)) != task_resource::Error::none)
         return nullptr;
     auto* storage = memory::allocate(sizeof(T), alignof(T));
     if (!storage)
@@ -89,8 +93,7 @@ T* allocate(Args&&... args) {
     return object;
 }
 
-template <typename T>
-void dispose(T* object) {
+template <typename T> void dispose(T* object) {
     if (object) {
         object->~T();
         memory::deallocate(object);
@@ -150,8 +153,7 @@ void unlink_ready(Lane& lane) {
 }
 
 void refresh_ready(Lane& lane) {
-    const bool eligible = lane.first && !lane.exclusive &&
-                          (!lane.first->fence || !lane.running);
+    const bool eligible = lane.first && !lane.exclusive && (!lane.first->fence || !lane.running);
     if (eligible == lane.ready)
         return;
     if (!eligible) {
@@ -304,13 +306,13 @@ long execute(Request& request) {
     auto& file = *request.file;
     if (spec.operation == TU_AIO_SYNC || spec.operation == TU_AIO_DATASYNC)
         return vfs::sync(file, spec.operation == TU_AIO_SYNC ? vfs::SyncIntent::full
-                                                           : vfs::SyncIntent::data);
+                                                             : vfs::SyncIntent::data);
     Buffer buffer{*request.space, spec.buffer};
     vfs::Transfer transfer{&buffer, Buffer::out, Buffer::in};
     transfer.file_size.ceiling = request.write_ceiling;
-    const auto result = request.append
-        ? vfs::append_positioned(file, transfer, spec.length)
-        : vfs::positioned(file, transfer, spec.length, spec.offset, spec.operation == TU_AIO_WRITE);
+    const auto result = request.append ? vfs::append_positioned(file, transfer, spec.length)
+                                       : vfs::positioned(file, transfer, spec.length, spec.offset,
+                                                         spec.operation == TU_AIO_WRITE);
     if (transfer.file_size.exceeded)
         post_signal(request.owner, TU_SIGXFSZ, {TU_SIGXFSZ, TU_SI_KERNEL, 0, 0, 0});
     return result;
@@ -409,16 +411,21 @@ long prepare_request(Process& process, const tunix_aio_request& spec, Request*& 
         return -TU_EINVAL;
     const bool io = spec.operation <= TU_AIO_WRITE;
     const bool writing = spec.operation == TU_AIO_WRITE;
-    const auto rights = io ? TU_RIGHT_SEEK | (writing ? TU_RIGHT_WRITE : TU_RIGHT_READ) :
-                             TU_RIGHT_SYNC;
+    const auto rights =
+        io ? TU_RIGHT_SEEK | (writing ? TU_RIGHT_WRITE : TU_RIGHT_READ) : TU_RIGHT_SYNC;
     vfs::Descriptor description{};
     if (const auto error = vfs::pin_description(*process.files, spec.fd, rights, description))
         return error;
     auto& file = *description.file;
+
     struct FilePin {
         vfs::File* file;
-        ~FilePin() { vfs::put(file); }
+
+        ~FilePin() {
+            vfs::put(file);
+        }
     } pin{&file};
+
     if (!file.node || (file.node->mode & TU_S_IFMT) != TU_S_IFREG)
         return -TU_ENOTSUP;
     const auto flags = __atomic_load_n(&file.flags, __ATOMIC_ACQUIRE);
@@ -468,8 +475,7 @@ void publish_request(Request& request) {
 }
 
 long submit(Process& process, uintptr_t array, size_t count, uintptr_t notification) {
-    if (count > INT32_MAX ||
-        (count && !valid_range(array, count * sizeof(tunix_aio_request))))
+    if (count > INT32_MAX || (count && !valid_range(array, count * sizeof(tunix_aio_request))))
         return -TU_EFAULT;
     Group* group = nullptr;
     if (notification) {
@@ -598,7 +604,8 @@ long wait(Process& process, uintptr_t list, size_t count, uintptr_t timeout, boo
     if (count > sizeof(inline_links) / sizeof(*links)) {
         const auto bytes = count * sizeof(WaitLink);
         if (task_resource::reserve(charge, task_resource::Kind::metadata,
-                                  task_resource::Origin::user, bytes) != task_resource::Error::none)
+                                   task_resource::Origin::user,
+                                   bytes) != task_resource::Error::none)
             return -TU_EAGAIN;
         links = static_cast<WaitLink*>(memory::allocate(bytes, alignof(WaitLink)));
         if (!links)
@@ -625,8 +632,7 @@ long wait(Process& process, uintptr_t list, size_t count, uintptr_t timeout, boo
         if (request->state != RequestState::complete) {
             auto* link = new (&links[linked++]) WaitLink;
             subscribe(*link, request->waiters, observer);
-        }
-        else if (all)
+        } else if (all)
             observer.failed |= request->result < 0;
         else {
             __atomic_store_n(&observer.ready, true, __ATOMIC_RELEASE);
@@ -644,10 +650,17 @@ long wait(Process& process, uintptr_t list, size_t count, uintptr_t timeout, boo
             return __atomic_load_n(&static_cast<Observer*>(context)->ready, __ATOMIC_ACQUIRE);
         };
         switch (observer.queue.wait(ready, &observer, deadline, true)) {
-        case thread::WaitResult::ready: break;
-        case thread::WaitResult::timed_out: error = -TU_EAGAIN; break;
-        case thread::WaitResult::interrupted: error = -TU_EINTR; break;
-        default: error = -TU_EINVAL; break;
+        case thread::WaitResult::ready:
+            break;
+        case thread::WaitResult::timed_out:
+            error = -TU_EAGAIN;
+            break;
+        case thread::WaitResult::interrupted:
+            error = -TU_EINTR;
+            break;
+        default:
+            error = -TU_EINVAL;
+            break;
         }
     }
     while (linked) {
@@ -670,8 +683,8 @@ long cancel(Process& process, int fd, uintptr_t key) {
         Request* request = nullptr;
         {
             LockedIrq guard(queue_lock);
-            auto* node = key ? process.aio_active_files.find(cursor) :
-                               process.aio_active_files.lower_bound(cursor);
+            auto* node = key ? process.aio_active_files.find(cursor)
+                             : process.aio_active_files.lower_bound(cursor);
             if (!node || (node->key >> 64) != (prefix >> 64))
                 break;
             request = static_cast<Request*>(node->object);
@@ -702,13 +715,20 @@ long cancel(Process& process, int fd, uintptr_t key) {
 long aio_syscall(uint64_t operation, uint64_t a, uint64_t b, uint64_t c) {
     auto& process = *current_task()->process;
     switch (operation) {
-    case TU_AIO_SUBMIT: return submit(process, a, b, c);
-    case TU_AIO_ERROR: return !b && !c ? result(process, a, false) : -TU_EINVAL;
-    case TU_AIO_RETURN: return !b && !c ? result(process, a, true) : -TU_EINVAL;
-    case TU_AIO_WAIT: return wait(process, a, b, c);
-    case TU_AIO_WAIT_ALL: return !c ? wait(process, a, b, 0, true) : -TU_EINVAL;
-    case TU_AIO_CANCEL: return !c && a <= INT32_MAX ? cancel(process, int(a), b) : -TU_EBADF;
-    default: return -TU_EINVAL;
+    case TU_AIO_SUBMIT:
+        return submit(process, a, b, c);
+    case TU_AIO_ERROR:
+        return !b && !c ? result(process, a, false) : -TU_EINVAL;
+    case TU_AIO_RETURN:
+        return !b && !c ? result(process, a, true) : -TU_EINVAL;
+    case TU_AIO_WAIT:
+        return wait(process, a, b, c);
+    case TU_AIO_WAIT_ALL:
+        return !c ? wait(process, a, b, 0, true) : -TU_EINVAL;
+    case TU_AIO_CANCEL:
+        return !c && a <= INT32_MAX ? cancel(process, int(a), b) : -TU_EBADF;
+    default:
+        return -TU_EINVAL;
     }
 }
 
@@ -737,10 +757,12 @@ void retire_aio(Process& process) {
         if (request)
             finish(*request, -TU_ECANCELED, false, false);
         else
-            process.aio_drain.wait([](void* context) {
-                return __atomic_load_n(&static_cast<Process*>(context)->aio_drained,
-                                       __ATOMIC_ACQUIRE);
-            }, &process);
+            process.aio_drain.wait(
+                [](void* context) {
+                    return __atomic_load_n(&static_cast<Process*>(context)->aio_drained,
+                                           __ATOMIC_ACQUIRE);
+                },
+                &process);
     }
     while (auto* node = process.aio_requests.lower_bound(0)) {
         auto* request = static_cast<Request*>(node->object);

@@ -8,6 +8,7 @@ NamespaceIndentation: None
 PointerAlignment: Left
 DerivePointerAlignment: false
 SortIncludes: Never
+SortUsingDeclarations: Never
 BreakBeforeBraces: Attach
 AllowShortFunctionsOnASingleLine: Empty
 AllowShortIfStatementsOnASingleLine: Never

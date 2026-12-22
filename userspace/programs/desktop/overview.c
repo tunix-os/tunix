@@ -1,14 +1,17 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "desktop.h"
 
 // The overview is modal on this seat. Each live monitor retains its own
 // selection. Cards refer to objects by non-recycled IDs, since outputs,
 // workspaces and clients can disappear between a button press and release.
 struct Overview {
-    struct Output *focus;
-    struct wl_event_source *refresh;
+    struct Output* focus;
+    struct wl_event_source* refresh;
     uint64_t held;
     double down_x, down_y;
-    struct wlr_scene_tree *drag;
+    struct wlr_scene_tree* drag;
 };
 
 struct Deck {
@@ -21,8 +24,8 @@ struct Deck {
 struct Card {
     struct wl_list link;
     struct wlr_box box;
-    struct wlr_scene_rect *border;
-    struct wlr_scene_buffer *preview;
+    struct wlr_scene_rect* border;
+    struct wlr_scene_buffer* preview;
     uint64_t space, view;
 };
 
@@ -31,38 +34,36 @@ static const float outline[] = {.16f, .21f, .27f, 1};
 static const float body[] = {.064f, .088f, .121f, 1};
 static const float highlight[] = {.55f, .71f, .84f, 1};
 
-static struct Workspace *find_space(struct Output *output, uint64_t id) {
-    struct Workspace *space;
-    wl_list_for_each(space, &output->spaces, link)
-        if (space->id == id)
-            return space;
+static struct Workspace* find_space(struct Output* output, uint64_t id) {
+    struct Workspace* space;
+    wl_list_for_each(space, &output->spaces, link) if (space->id == id) return space;
     return NULL;
 }
 
-static struct View *find_view(struct Desktop *desktop, uint64_t id) {
+static struct View* find_view(struct Desktop* desktop, uint64_t id) {
     if (!id)
         return NULL;
-    struct View *view;
-    wl_list_for_each(view, &desktop->views, link)
-        if (view->id == id && view->space && view->toplevel->base->surface->mapped)
-            return view;
+    struct View* view;
+    wl_list_for_each(view, &desktop->views,
+                     link) if (view->id == id && view->space &&
+                               view->toplevel->base->surface->mapped) return view;
     return NULL;
 }
 
-static bool label(struct Output *out, struct wlr_scene_tree *parent, const char *text, uint32_t ink,
+static bool label(struct Output* out, struct wlr_scene_tree* parent, const char* text, uint32_t ink,
                   int x, int y, int width, int height) {
-    struct wlr_scene_buffer *line = wlr_scene_buffer_create(parent, NULL);
+    struct wlr_scene_buffer* line = wlr_scene_buffer_create(parent, NULL);
     if (!line || !label_buffer(out->desktop, line, text, ink, width, height, CLIP_LABEL))
         return false;
     wlr_scene_node_set_position(&line->node, x, y);
     return true;
 }
 
-static struct Card *card(struct Output *out, struct wlr_box box, struct Workspace *space,
-                         struct View *view, const char *title) {
-    struct Deck *deck = out->deck;
-    struct wlr_scene_tree *parent = view ? deck->grid : deck->tree;
-    struct Card *c = calloc(1, sizeof(*c));
+static struct Card* card(struct Output* out, struct wlr_box box, struct Workspace* space,
+                         struct View* view, const char* title) {
+    struct Deck* deck = out->deck;
+    struct wlr_scene_tree* parent = view ? deck->grid : deck->tree;
+    struct Card* c = calloc(1, sizeof(*c));
     if (!c)
         return NULL;
     wl_list_insert(&deck->cards, &c->link);
@@ -70,10 +71,10 @@ static struct Card *card(struct Output *out, struct wlr_box box, struct Workspac
     c->space = space->id;
     c->view = view ? view->id : 0;
     bool marked = view ? view->id == deck->view : deck->space == space->id;
-    const float *ink =
+    const float* ink =
         out->desktop->overview->focus == out ? out->desktop->decor_theme.accent : highlight;
     c->border = wlr_scene_rect_create(parent, box.width, box.height, marked ? ink : outline);
-    struct wlr_scene_rect *base =
+    struct wlr_scene_rect* base =
         wlr_scene_rect_create(parent, box.width - 4, box.height - 4, body);
     if (!c->border || !base)
         return NULL;
@@ -88,7 +89,7 @@ static struct Card *card(struct Output *out, struct wlr_box box, struct Workspac
 // A preview shares the already imported client texture. No readback,
 // output membership or frame callbacks are attached to this extra node.
 // The client may replace its buffer while the overview is visible.
-static void preview(struct Output *out, struct Card *c, struct wlr_surface *surface) {
+static void preview(struct Output* out, struct Card* c, struct wlr_surface* surface) {
     if (!surface->buffer || !surface->buffer->texture)
         return;
     int w = surface->current.width, h = surface->current.height;
@@ -118,19 +119,18 @@ static void preview(struct Output *out, struct Card *c, struct wlr_surface *surf
                                 c->box.y + 9 + (max_h - h) / 2);
 }
 
-void preview_commit(struct View *view) {
-    struct Output *out = view_output(view);
+void preview_commit(struct View* view) {
+    struct Output* out = view_output(view);
     if (!out->deck || !view->space || out->deck->space != view->space->id)
         return;
-    struct Card *c;
-    wl_list_for_each(c, &out->deck->cards, link)
-        if (c->view == view->id) {
-            preview(out, c, view->toplevel->base->surface);
-            break;
-        }
+    struct Card* c;
+    wl_list_for_each(c, &out->deck->cards, link) if (c->view == view->id) {
+        preview(out, c, view->toplevel->base->surface);
+        break;
+    }
 }
 
-static void clear(struct Deck *deck) {
+static void clear(struct Deck* deck) {
     if (deck->tree) {
         wlr_scene_node_destroy(&deck->tree->node);
         deck->tree = deck->grid = NULL;
@@ -142,9 +142,9 @@ static void clear(struct Deck *deck) {
     }
 }
 
-static bool strip(struct Output *out, struct Workspace *selected, int margin) {
+static bool strip(struct Output* out, struct Workspace* selected, int margin) {
     size_t count = 0, index = 0;
-    struct Workspace *space;
+    struct Workspace* space;
     wl_list_for_each(space, &out->spaces, link) {
         if (space == selected)
             index = count;
@@ -167,12 +167,12 @@ static bool strip(struct Output *out, struct Workspace *selected, int margin) {
             continue;
         if (n > first + shown)
             break;
-        char *title = NULL;
+        char* title = NULL;
         if (asprintf(&title, "%zu%s   %s", n, space->pinned ? " *" : "",
                      space->name ?: (space->residents ? "Workspace" : "Empty")) < 0)
             return false;
         struct wlr_box box = {x, 46, pitch - 8, 36};
-        struct Card *entry = card(out, box, space, NULL, title);
+        struct Card* entry = card(out, box, space, NULL, title);
         free(title);
         if (!entry)
             return false;
@@ -181,10 +181,10 @@ static bool strip(struct Output *out, struct Workspace *selected, int margin) {
     return true;
 }
 
-static bool grid(struct Output *out, struct Workspace *space, int margin) {
-    struct Deck *deck = out->deck;
+static bool grid(struct Output* out, struct Workspace* space, int margin) {
+    struct Deck* deck = out->deck;
     size_t count = 0, index = 0;
-    struct View *view;
+    struct View* view;
     bool found = false;
     wl_list_for_each(view, &space->recent, recent) {
         if (view->id == deck->view) {
@@ -222,10 +222,10 @@ static bool grid(struct Output *out, struct Workspace *space, int margin) {
             break;
         if (!found && !i)
             deck->view = view->id;
-        const char *title = view->toplevel->title ?: view->toplevel->app_id ?: "Untitled";
+        const char* title = view->toplevel->title ?: view->toplevel->app_id ?: "Untitled";
         struct wlr_box box = {margin + (int)(i % columns) * dx, 100 + (int)(i / columns) * dy,
                               dx - 10, dy - 10};
-        struct Card *tile = card(out, box, space, view, title);
+        struct Card* tile = card(out, box, space, view, title);
         if (!tile)
             return false;
         preview(out, tile, view->toplevel->base->surface);
@@ -233,10 +233,10 @@ static bool grid(struct Output *out, struct Workspace *space, int margin) {
     return true;
 }
 
-static bool render(struct Output *out) {
-    struct Deck *deck = out->deck;
+static bool render(struct Output* out) {
+    struct Deck* deck = out->deck;
     clear(deck);
-    struct Workspace *space = find_space(out, deck->space) ?: out->active;
+    struct Workspace* space = find_space(out, deck->space) ?: out->active;
     deck->space = space->id;
     int width = out->bounds.width, height = out->bounds.height;
     if (width < 144 || height < 212)
@@ -246,7 +246,7 @@ static bool render(struct Output *out) {
     if (!deck->tree)
         return false;
     wlr_scene_node_set_position(&deck->tree->node, out->root->node.x, out->root->node.y);
-    char *title = NULL;
+    char* title = NULL;
     int spaces = wl_list_length(&out->spaces);
     int windows = wl_list_length(&space->recent);
     if (asprintf(&title,
@@ -268,8 +268,8 @@ static bool render(struct Output *out) {
                  0x9db1ca, margin, height - 38, width - 2 * margin, 30);
 }
 
-void close_overview(struct Desktop *desktop) {
-    struct Overview *overview = desktop->overview;
+void close_overview(struct Desktop* desktop) {
+    struct Overview* overview = desktop->overview;
     if (!overview)
         return;
     desktop->overview = NULL;
@@ -277,7 +277,7 @@ void close_overview(struct Desktop *desktop) {
         wl_event_source_remove(overview->refresh);
     if (overview->drag)
         wlr_scene_node_destroy(&overview->drag->node);
-    struct Output *out;
+    struct Output* out;
     wl_list_for_each(out, &desktop->outputs, link) {
         if (out->deck) {
             clear(out->deck);
@@ -293,8 +293,8 @@ void close_overview(struct Desktop *desktop) {
     }
 }
 
-bool animate_cards(struct Output *output, uint64_t now) {
-    struct Deck *deck = output->deck;
+bool animate_cards(struct Output* output, uint64_t now) {
+    struct Deck* deck = output->deck;
     if (!deck || !deck->start || !deck->grid)
         return false;
     const uint64_t duration = 125000000;
@@ -305,20 +305,19 @@ bool animate_cards(struct Output *output, uint64_t now) {
     distance *= distance;
     deck->shift = 9 * distance;
     wlr_scene_node_set_position(&deck->grid->node, 0, deck->shift);
-    struct Card *c;
-    wl_list_for_each(c, &deck->cards, link)
-        if (c->preview)
-            wlr_scene_buffer_set_opacity(c->preview, 1.f - .4f * distance);
+    struct Card* c;
+    wl_list_for_each(c, &deck->cards, link) if (c->preview)
+        wlr_scene_buffer_set_opacity(c->preview, 1.f - .4f * distance);
     if (!distance)
         deck->start = 0;
     return distance > 0;
 }
 
-static void refresh(void *opaque) {
-    struct Desktop *desktop = opaque;
-    struct Overview *overview = desktop->overview;
+static void refresh(void* opaque) {
+    struct Desktop* desktop = opaque;
+    struct Overview* overview = desktop->overview;
     overview->refresh = NULL;
-    struct Output *out;
+    struct Output* out;
     wl_list_for_each(out, &desktop->outputs, link) {
         if (!out->wlr)
             continue;
@@ -332,8 +331,8 @@ static void refresh(void *opaque) {
         wlr_scene_node_raise_to_top(&overview->drag->node);
 }
 
-void refresh_overview(struct Desktop *desktop) {
-    struct Overview *overview = desktop->overview;
+void refresh_overview(struct Desktop* desktop) {
+    struct Overview* overview = desktop->overview;
     if (overview && !overview->refresh) {
         overview->refresh =
             wl_event_loop_add_idle(wl_display_get_event_loop(desktop->display), refresh, desktop);
@@ -342,12 +341,12 @@ void refresh_overview(struct Desktop *desktop) {
     }
 }
 
-int toggle_overview(struct Desktop *desktop) {
+int toggle_overview(struct Desktop* desktop) {
     if (desktop->overview) {
         close_overview(desktop);
         return 0;
     }
-    struct Input *input = &desktop->input;
+    struct Input* input = &desktop->input;
     if (!desktop->running || !desktop->current || !desktop->current->wlr || desktop->prompt ||
         desktop->region || desktop->idle.blanked || desktop->idle.locking || desktop->idle.parked ||
         input->grab || input->grab_button || input->seat->pointer_state.button_count ||
@@ -358,7 +357,7 @@ int toggle_overview(struct Desktop *desktop) {
         return ENOMEM;
     desktop->overview->focus = desktop->current;
     finish_cycle(desktop);
-    struct Output *out;
+    struct Output* out;
     wl_list_for_each(out, &desktop->outputs, link) {
         if (!out->wlr)
             continue;
@@ -381,10 +380,10 @@ int toggle_overview(struct Desktop *desktop) {
     return desktop->overview ? 0 : ENOMEM;
 }
 
-static void open_card(struct Output *out) {
-    struct Desktop *desktop = out->desktop;
-    struct Workspace *space = find_space(out, out->deck->space);
-    struct View *view = find_view(desktop, out->deck->view);
+static void open_card(struct Output* out) {
+    struct Desktop* desktop = out->desktop;
+    struct Workspace* space = find_space(out, out->deck->space);
+    struct View* view = find_view(desktop, out->deck->view);
     close_overview(desktop);
     if (!space)
         return;
@@ -398,18 +397,18 @@ static void open_card(struct Output *out) {
     }
 }
 
-static struct wl_list *step(struct wl_list *list, struct wl_list *item, bool back) {
-    struct wl_list *next = back ? item->prev : item->next;
+static struct wl_list* step(struct wl_list* list, struct wl_list* item, bool back) {
+    struct wl_list* next = back ? item->prev : item->next;
     if (next == list)
         next = back ? list->prev : list->next;
     return next;
 }
 
-static void choose(struct Output *out, struct Workspace *space, uint64_t move) {
+static void choose(struct Output* out, struct Workspace* space, uint64_t move) {
     if (!space)
         return;
-    struct Desktop *desktop = out->desktop;
-    struct View *view = find_view(desktop, move);
+    struct Desktop* desktop = out->desktop;
+    struct View* view = find_view(desktop, move);
     if (view)
         move_to_space(view, space, false);
     if (out->deck->space != space->id || desktop->overview->focus != out) {
@@ -423,16 +422,16 @@ static void choose(struct Output *out, struct Workspace *space, uint64_t move) {
     refresh_overview(desktop);
 }
 
-static void adjacent(struct Output *out, bool back, bool move) {
-    struct Workspace *space = find_space(out, out->deck->space) ?: out->active;
-    struct wl_list *next = step(&out->spaces, &space->link, back);
-    struct Workspace *target = wl_container_of(next, target, link);
+static void adjacent(struct Output* out, bool back, bool move) {
+    struct Workspace* space = find_space(out, out->deck->space) ?: out->active;
+    struct wl_list* next = step(&out->spaces, &space->link, back);
+    struct Workspace* target = wl_container_of(next, target, link);
     choose(out, target, move ? out->deck->view : 0);
 }
 
-void overview_key(struct Desktop *desktop, xkb_keysym_t key, uint32_t mods) {
-    struct Overview *overview = desktop->overview;
-    struct Output *out = overview->focus;
+void overview_key(struct Desktop* desktop, xkb_keysym_t key, uint32_t mods) {
+    struct Overview* overview = desktop->overview;
+    struct Output* out = overview->focus;
     bool shift = mods & WLR_MODIFIER_SHIFT;
     if (key == XKB_KEY_Escape) {
         close_overview(desktop);
@@ -441,35 +440,35 @@ void overview_key(struct Desktop *desktop, xkb_keysym_t key, uint32_t mods) {
     } else if (key == XKB_KEY_Left || key == XKB_KEY_Right) {
         adjacent(out, key == XKB_KEY_Left, shift);
     } else if (key == XKB_KEY_Tab || key == XKB_KEY_Up || key == XKB_KEY_Down) {
-        struct Workspace *space = find_space(out, out->deck->space);
+        struct Workspace* space = find_space(out, out->deck->space);
         if (!space || wl_list_empty(&space->recent))
             return;
-        struct View *view = find_view(desktop, out->deck->view);
-        struct wl_list *next =
+        struct View* view = find_view(desktop, out->deck->view);
+        struct wl_list* next =
             step(&space->recent, view && view->space == space ? &view->recent : &space->recent,
                  key == XKB_KEY_Up || (key == XKB_KEY_Tab && shift));
         view = wl_container_of(next, view, recent);
         out->deck->view = view->id;
         refresh_overview(desktop);
     } else if (key == XKB_KEY_Page_Up || key == XKB_KEY_Page_Down) {
-        struct Output *target = out;
+        struct Output* target = out;
         do {
-            struct wl_list *next = step(&desktop->outputs, &target->link, key == XKB_KEY_Page_Up);
+            struct wl_list* next = step(&desktop->outputs, &target->link, key == XKB_KEY_Page_Up);
             target = wl_container_of(next, target, link);
         } while (!target->wlr);
         choose(target, find_space(target, target->deck->space), shift ? out->deck->view : 0);
     }
 }
 
-static struct Output *under_cursor(struct Desktop *desktop) {
-    struct wlr_cursor *cursor = desktop->input.cursor;
-    struct wlr_output *wlr = wlr_output_layout_output_at(desktop->layout, cursor->x, cursor->y);
+static struct Output* under_cursor(struct Desktop* desktop) {
+    struct wlr_cursor* cursor = desktop->input.cursor;
+    struct wlr_output* wlr = wlr_output_layout_output_at(desktop->layout, cursor->x, cursor->y);
     return wlr ? wlr->data : NULL;
 }
 
-static struct Card *hit(struct Output *out) {
-    struct wlr_cursor *cursor = out->desktop->input.cursor;
-    struct Card *c;
+static struct Card* hit(struct Output* out) {
+    struct wlr_cursor* cursor = out->desktop->input.cursor;
+    struct Card* c;
     wl_list_for_each(c, &out->deck->cards, link) {
         int dy = c->view ? out->deck->shift : 0;
         if (wlr_box_contains_point(&c->box, cursor->x - out->root->node.x,
@@ -479,15 +478,15 @@ static struct Card *hit(struct Output *out) {
     return NULL;
 }
 
-void overview_scroll(struct Desktop *desktop, bool back) {
-    struct Output *out = under_cursor(desktop);
+void overview_scroll(struct Desktop* desktop, bool back) {
+    struct Output* out = under_cursor(desktop);
     if (out && out->deck)
         adjacent(out, back, false);
 }
 
-void overview_motion(struct Desktop *desktop) {
-    struct Overview *overview = desktop->overview;
-    struct wlr_cursor *cursor = desktop->input.cursor;
+void overview_motion(struct Desktop* desktop) {
+    struct Overview* overview = desktop->overview;
+    struct wlr_cursor* cursor = desktop->input.cursor;
     if (!overview->held)
         return;
     if (!overview->drag) {
@@ -503,10 +502,10 @@ void overview_motion(struct Desktop *desktop) {
     wlr_scene_node_set_position(&overview->drag->node, cursor->x + 10, cursor->y + 10);
 }
 
-void overview_click(struct Desktop *desktop, bool press) {
-    struct Overview *overview = desktop->overview;
-    struct Output *out = under_cursor(desktop);
-    struct Card *c = out && out->deck ? hit(out) : NULL;
+void overview_click(struct Desktop* desktop, bool press) {
+    struct Overview* overview = desktop->overview;
+    struct Output* out = under_cursor(desktop);
+    struct Card* c = out && out->deck ? hit(out) : NULL;
     if (press) {
         if (!c)
             return;

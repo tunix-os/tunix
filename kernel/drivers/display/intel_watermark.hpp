@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 
 #include <tunix/intel_display.h>
@@ -18,7 +20,9 @@ struct PlaneWatermarks {
     uint32_t trans{}, sagv{}, sagv_trans{}, line_time{};
 };
 
-constexpr uint64_t ceil_div(uint64_t n, uint64_t d) { return n / d + (n % d != 0); }
+constexpr uint64_t ceil_div(uint64_t n, uint64_t d) {
+    return n / d + (n % d != 0);
+}
 
 /** Compute the display 13 linear single-plane watermarks using i915 v6.12
  * skl_watermark.c's method selection and 512-byte DDB block geometry.
@@ -41,12 +45,12 @@ constexpr bool plan_watermarks(const tunix_intel_mode& t, DisplayLatency latency
         // Keep the exact rational until final rounding for blocks and lines.
         constexpr unsigned denominator = 512000;
         const uint64_t scaled = us >= line_us || (t.htotal < 128 && t.width < 128)
-            ? wait_lines * line_blocks * denominator : demand * 4 + denominator;
+                                    ? wait_lines * line_blocks * denominator
+                                    : demand * 4 + denominator;
         const auto fetch_blocks = ceil_div(scaled, denominator) + 1;
         const auto rounded = fetch_blocks < line_blocks ? line_blocks : fetch_blocks;
         const auto fetch_lines = ceil_div(scaled, denominator * line_blocks);
-        if (rounded > 4095 || fetch_lines > 255 ||
-            rounded + ceil_div(rounded, 10) + 1 > ddb_blocks)
+        if (rounded > 4095 || fetch_lines > 255 || rounded + ceil_div(rounded, 10) + 1 > ddb_blocks)
             return false;
         blocks = rounded;
         lines = fetch_lines;
@@ -58,8 +62,8 @@ constexpr bool plan_watermarks(const tunix_intel_mode& t, DisplayLatency latency
         unsigned blocks, lines;
         const auto blank = uint64_t(t.vtotal - t.height);
         const auto worst_start_delay = 4; // Transcoder frame-start delay field is 2 bits + 1.
-        const auto sleep = i ? ceil_div(uint64_t(latency.level[i]) * t.clock_khz,
-                                        uint64_t(t.htotal) * 1000) : 0;
+        const auto sleep =
+            i ? ceil_div(uint64_t(latency.level[i]) * t.clock_khz, uint64_t(t.htotal) * 1000) : 0;
         if (!level(latency.level[i], blocks, lines) ||
             worst_start_delay + sleep + (i ? level0_lines : lines) > blank)
             break;

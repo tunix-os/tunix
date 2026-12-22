@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 /** @file
  * Stable process login identity, independent of effective UID and POSIX SID.
  * Fork/exec retain it. Only a privileged, single-threaded login worker may set

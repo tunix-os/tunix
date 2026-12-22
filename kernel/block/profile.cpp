@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/storage_profile.hpp>
 #include <kernel/thread.hpp>
 #include <kernel/irq_state.hpp>
@@ -14,8 +17,8 @@ bool prepare() {
     if (data.rows)
         return true;
     const auto count = smp::online_count();
-    auto* rows = static_cast<decltype(data.rows)>(
-        memory::allocate_zeroed(count, sizeof(*data.rows), 64));
+    auto* rows =
+        static_cast<decltype(data.rows)>(memory::allocate_zeroed(count, sizeof(*data.rows), 64));
     if (!rows)
         return false;
     auto* queues = static_cast<decltype(data.queues)>(

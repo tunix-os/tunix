@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include "../../virtio/split_queue.hpp"
 #include "control.hpp"
@@ -10,10 +13,12 @@ namespace tunix::display::virtio {
  * Device-visible memory never contains free-list links or expected fences. */
 class ControlQueue {
     using Queue = tunix::virtio::SplitQueue;
+
     struct Slot {
         alignas(8) uint8_t command[sizeof(Transfer)];
         alignas(8) uint8_t reply[sizeof(Edid)];
     };
+
     struct Pending {
         unsigned next;
         uint32_t reply_type, context;
@@ -21,6 +26,7 @@ class ControlQueue {
         uint8_t* snapshot;
         const uint8_t* reply;
     };
+
     Queue queue_;
     Slot* slots_{};
     Pending* pending_{};
@@ -53,7 +59,8 @@ public:
     bool initialize(void* memory, uint64_t iova, size_t extent, unsigned depth,
                     size_t private_staging_bytes = 0) {
         const size_t bytes = arena_bytes(depth);
-        if (pending_ || !bytes || bytes > extent || private_staging_bytes > extent - bytes || (iova & 15))
+        if (pending_ || !bytes || bytes > extent || private_staging_bytes > extent - bytes ||
+            (iova & 15))
             return false;
         auto* pending = static_cast<Pending*>(calloc(depth / 2, sizeof(Pending)));
         if (!pending)
@@ -78,11 +85,12 @@ public:
 
     /** Call with the owner's strictly increasing fence. A full queue consumes
      * neither the fence nor the request. Kick once after a batch. */
-    template<class Command>
+    template <class Command>
     bool submit(const Command& cmd, uint64_t fence, uint32_t reply_type, unsigned reply_bytes) {
-        static_assert(sizeof(Command) >= sizeof(Header) && sizeof(Command) <= sizeof(Slot::command));
-        if (failed_ || free_ == count_ || fence <= last_fence_ ||
-            reply_bytes < sizeof(Header) || reply_bytes > sizeof(Slot::reply))
+        static_assert(sizeof(Command) >= sizeof(Header) &&
+                      sizeof(Command) <= sizeof(Slot::command));
+        if (failed_ || free_ == count_ || fence <= last_fence_ || reply_bytes < sizeof(Header) ||
+            reply_bytes > sizeof(Slot::reply))
             return false;
         Header header;
         memcpy(&header, &cmd, sizeof(header));
@@ -114,15 +122,14 @@ public:
     /** Submit from an exclusively leased slice of the driver's private DMA
      * arena. Keep the slice live through completion or confirmed device reset.
      * Reserve the private completion snapshot before publication. */
-    bool submit_staged(size_t offset, const void* command, unsigned bytes,
-                       unsigned reply_bytes, uint32_t reply_type) {
+    bool submit_staged(size_t offset, const void* command, unsigned bytes, unsigned reply_bytes,
+                       uint32_t reply_type) {
         const auto limit = extra_ ? extra_bytes_ : extent_;
         auto* memory = extra_ ? extra_ : arena_;
         const auto iova = extra_ ? extra_iova_ : base_;
         if (failed_ || free_ == count_ || !command || bytes < sizeof(Header) ||
             reply_bytes < sizeof(Header) || (!extra_ && offset < staging_start_) ||
-            offset > limit || bytes > limit - offset ||
-            reply_bytes > limit - offset - bytes)
+            offset > limit || bytes > limit - offset || reply_bytes > limit - offset - bytes)
             return false;
         Header header;
         memcpy(&header, command, sizeof(header));
@@ -134,7 +141,8 @@ public:
                 return false;
         // collect() has inline storage for ordinary fence replies. Only a
         // larger capability payload needs a separately reserved snapshot.
-        auto* snapshot = reply_bytes > sizeof(Edid) ? static_cast<uint8_t*>(malloc(reply_bytes)) : nullptr;
+        auto* snapshot =
+            reply_bytes > sizeof(Edid) ? static_cast<uint8_t*>(malloc(reply_bytes)) : nullptr;
         if (reply_bytes > sizeof(Edid) && !snapshot)
             return false;
         const auto index = free_;
@@ -146,8 +154,8 @@ public:
             return false;
         }
         free_ = pending_[index].next;
-        pending_[index] = {0, reply_type, header.context, offset, end, snapshot,
-                           memory + offset + bytes};
+        pending_[index] = {0,   reply_type, header.context,         offset,
+                           end, snapshot,   memory + offset + bytes};
         last_fence_ = header.fence;
         return true;
     }
@@ -155,7 +163,7 @@ public:
     /** Callback sees the private, aligned reply snapshot only during this
      * invocation. A malformed response or timeout freezes all slot reuse
      * until the outer owner has confirmed whole-device DMA retirement. */
-    template<class Consumer> Result collect(Consumer consume) {
+    template <class Consumer> Result collect(Consumer consume) {
         if (failed_)
             return Result::uncertain;
         Queue::Completion c;
@@ -191,9 +199,20 @@ public:
         return Result::uncertain;
     }
 
-    unsigned capacity() const { return count_; }
-    uint16_t published() const { return queue_.published(); }
-    bool needs_kick(uint16_t before) const { return !failed_ && queue_.needs_kick(before); }
-    bool arm_interrupts() { return !failed_ && queue_.arm_interrupts(); }
+    unsigned capacity() const {
+        return count_;
+    }
+
+    uint16_t published() const {
+        return queue_.published();
+    }
+
+    bool needs_kick(uint16_t before) const {
+        return !failed_ && queue_.needs_kick(before);
+    }
+
+    bool arm_interrupts() {
+        return !failed_ && queue_.arm_interrupts();
+    }
 };
 }

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 // Matching UID and primary GID for fixed local identities. The launcher,
 // empty-store bootstrap and root image builder share this list. A row is
 // never a signed role, an authorization or an instruction to start a service.

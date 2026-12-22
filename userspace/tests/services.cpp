@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <tunix/ipc.h>
 #include <tunix/capability.h>
 #include <tunix/sysctl.h>
@@ -42,8 +45,8 @@ void discovery_growth() {
     char name[257];
     memset(name, 'x', sizeof(name));
     name[256] = 0;
-    check(tunix_service_listen(scope, name, SOCK_SEQPACKET, 1) == -1 &&
-              errno == ENAMETOOLONG, "oversized service name refused");
+    check(tunix_service_listen(scope, name, SOCK_SEQPACKET, 1) == -1 && errno == ENAMETOOLONG,
+          "oversized service name refused");
     name[255] = 0;
 
     tunix_sysctl_request limit{};
@@ -58,8 +61,8 @@ void discovery_growth() {
     limit.flags = 0;
     limit.value = backlog;
     check(!tunix_sysctl(&limit), "set backlog ceiling");
-    const int listener = tunix_service_listen(scope, name, SOCK_SEQPACKET | SOCK_NONBLOCK,
-                                               backlog + 1);
+    const int listener =
+        tunix_service_listen(scope, name, SOCK_SEQPACKET | SOCK_NONBLOCK, backlog + 1);
     check(listener >= 0, "post large FIFO under long service name");
     limit.flags = 0;
     limit.value = saved;

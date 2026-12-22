@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <tunix/usage.h>
 #include <tunix/abi.h>
 #include <tunix/cpu_clock.h>
@@ -31,9 +34,11 @@ static timespec cpu;
 static bool fail;
 static bool realtime = true;
 static long online_cpus = 2;
+
 extern "C" long __tunix_online_cpus() {
     return online_cpus;
 }
+
 extern "C" long __tunix_memory_pages(int available) {
     if (fail) {
         errno = EIO;
@@ -41,6 +46,7 @@ extern "C" long __tunix_memory_pages(int available) {
     }
     return available ? 2345 : 6789;
 }
+
 extern "C" int tested_clock_getcpuclockid(int, int*);
 
 extern "C" long tunix_syscall6(long op, uintptr_t command, uintptr_t address, uintptr_t c,

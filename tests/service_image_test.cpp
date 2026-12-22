@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/service_image.hpp>
 #include <monocypher-ed25519.h>
 #include <array>
@@ -74,16 +77,23 @@ int main(int argc, char** argv) {
         return 0;
     }
     assert(argc == 4 || argc == 5);
+
     static constexpr struct {
         const char* name;
         Role role;
     } roles[]{
-        {"nic", Role::nic_driver},          {"terminal", Role::terminal},
-        {"input", Role::input},             {"compatibility", Role::compatibility},
-        {"network", Role::network},         {"user", Role::users},
-        {"storage", Role::storage},         {"gpu", Role::gpu_driver},
-        {"display-policy", Role::display_policy}, {"device-policy", Role::device_policy},
+        {"nic", Role::nic_driver},
+        {"terminal", Role::terminal},
+        {"input", Role::input},
+        {"compatibility", Role::compatibility},
+        {"network", Role::network},
+        {"user", Role::users},
+        {"storage", Role::storage},
+        {"gpu", Role::gpu_driver},
+        {"display-policy", Role::display_policy},
+        {"device-policy", Role::device_policy},
     };
+
     Role expected = argc == 4 ? Role::init : Role::none;
     if (argc == 5)
         for (const auto& entry : roles)

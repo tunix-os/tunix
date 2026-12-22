@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <kernel/cpu.hpp>
 #include <kernel/process.hpp>
@@ -7,7 +10,9 @@
 #include <tunix/ipc_stats.h>
 #endif
 
-namespace kernel::x86 { class CpuBitmap; }
+namespace kernel::x86 {
+class CpuBitmap;
+}
 
 namespace kernel::thread {
 
@@ -30,19 +35,21 @@ Thread* create_suspended(process::Process& owner, Function function, void* conte
 bool start(Thread& thread); // Publish fully prepared execution state once.
 enum class Policy : uint8_t { other, fifo, round_robin };
 enum class SchedulingChange { policy_and_priority, process_priority, thread_priority };
+
 struct Scheduling {
     Policy policy = Policy::other;
     unsigned priority = 0;
 };
+
 inline constexpr uint64_t realtime_quantum_ns = 5000000;
 /// Authorize the change before calling. A running target applies it at its next handoff.
-long set_scheduling(Thread&, Scheduling,
-                    SchedulingChange = SchedulingChange::policy_and_priority);
+long set_scheduling(Thread&, Scheduling, SchedulingChange = SchedulingChange::policy_and_priority);
 /// Update fair policy under the thread and owning run queue locks.
 void set_fair_weight(Thread&, uint32_t weight);
 long set_latency_hint(Thread&, unsigned hint);
 long get_latency_hint(Thread&);
 long get_scheduling(Thread&, Scheduling&);
+
 /**
  * Intrusive priority source owned by a synchronization object. The protocol
  * retains the target through withdrawal and serializes changes to the source.
@@ -60,6 +67,7 @@ private:
     ObjectNode node_;
     Thread* target_ = nullptr;
 };
+
 long update_priority(Thread&, PrioritySource&, unsigned);
 unsigned effective_priority(Thread&);
 #if TUNIX_SELF_TESTS || TUNIX_PERF_TESTS
@@ -106,6 +114,7 @@ public:
 private:
     Thread* thread_; ///< Borrowed caller; this stack scope cannot outlive its thread.
 };
+
 x86::CpuId assigned_cpu(Thread& thread);
 void reschedule();           // Scheduler checkpoint, including preemptible deferred workers.
 void reschedule_if_needed(); // Reevaluate fair policy for an involuntary checkpoint.
@@ -147,7 +156,7 @@ bool finished(const Thread& thread);
 // Success immediately invalidates the pointer, including object metadata.
 bool reap(Thread& thread);
 bool prepare_secondary_schedulers(size_t count); // BSP, before constructing AP tasks.
-void prepare_cpu_shadows(x86::CpuLocal& cpu); // BSP, before AP startup.
+void prepare_cpu_shadows(x86::CpuLocal& cpu);    // BSP, before AP startup.
 void initialize_local();
 void initialize_domains(); // BSP after immutable topology publication, before persistent workers.
 

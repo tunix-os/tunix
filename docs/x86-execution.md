@@ -18,7 +18,7 @@ SMEP/SMAP
 are required by admission and enabled on every CPU. Always-on KPTI uses paired
 roots, with supervisor-only entry code/data/stacks in the restricted user root.
 
-Production C++ uses `-mgeneral-regs-only`. After admission, the compiler may use
+Ordinary kernel C++ uses `-mgeneral-regs-only`. After admission, the compiler may use
 BMI1/BMI2, POPCNT, LZCNT, and ADX. `KERNEL_TUNE` controls scheduling/tuning without
 changing admission; its default is `generic`. SIMD tests are isolated translation
 units. `make check-gpr` checks the production objects for FP/SIMD instructions.
@@ -122,6 +122,12 @@ state in a private aligned stack image, restores a clean handler environment,
 and restores interrupted state before IRET. Nested explicit SIMD handlers have
 separate images. Entry checks the remaining stack space before reserving each
 spill. New handlers default to the general-register path.
+
+The [SHA-256 assembly routine](crypto-provenance.md#sha-256-execution-paths)
+saves and restores XMM0–8 on the current stack and wipes the spill before
+releasing preemption. Legacy encodings leave the upper YMM/ZMM lanes intact.
+`check-gpr` checks the assembly separately for wider register use, VEX/EVEX
+vector instructions and outgoing calls. IRQs can still interrupt the hash.
 
 All thread switches eagerly save/restore FP/SIMD state regardless of the IRQ
 entry path. IRQ-return preemption leaves the interrupted frame on its thread

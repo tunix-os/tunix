@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 
 /** socketpair(AF_UNIX, SOCK_STREAM | TU_SOCK_DATA_ONLY, 0, pair).

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
@@ -6,7 +9,7 @@
 
 namespace network::configuration {
 /** Owning, fallible storage for control-plane records. */
-template<class T> struct Buffer {
+template <class T> struct Buffer {
     T* entries = nullptr;
     size_t count = 0;
     size_t capacity = 0;
@@ -14,7 +17,11 @@ template<class T> struct Buffer {
     Buffer() = default;
     Buffer(const Buffer&) = delete;
     Buffer& operator=(const Buffer&) = delete;
-    Buffer(Buffer&& other) noexcept { *this = static_cast<Buffer&&>(other); }
+
+    Buffer(Buffer&& other) noexcept {
+        *this = static_cast<Buffer&&>(other);
+    }
+
     Buffer& operator=(Buffer&& other) noexcept {
         if (this != &other) {
             clear();
@@ -26,7 +33,10 @@ template<class T> struct Buffer {
         }
         return *this;
     }
-    ~Buffer() { clear(); }
+
+    ~Buffer() {
+        clear();
+    }
 
     void clear() {
         if constexpr (!__is_trivially_copyable(T))
@@ -37,13 +47,29 @@ template<class T> struct Buffer {
         count = capacity = 0;
     }
 
-    T& operator[](size_t i) { return entries[i]; }
-    const T& operator[](size_t i) const { return entries[i]; }
+    T& operator[](size_t i) {
+        return entries[i];
+    }
 
-    T* begin() { return entries; }
-    T* end() { return count ? entries + count : entries; }
-    const T* begin() const { return entries; }
-    const T* end() const { return count ? entries + count : entries; }
+    const T& operator[](size_t i) const {
+        return entries[i];
+    }
+
+    T* begin() {
+        return entries;
+    }
+
+    T* end() {
+        return count ? entries + count : entries;
+    }
+
+    const T* begin() const {
+        return entries;
+    }
+
+    const T* end() const {
+        return count ? entries + count : entries;
+    }
 
     bool reserve(size_t required) {
         if (required <= capacity)

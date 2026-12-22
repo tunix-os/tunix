@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "discipline.hpp"
 
 namespace terminal_service {
@@ -218,8 +221,9 @@ size_t Discipline::output(uint8_t* destination, size_t size) const {
     const auto tail = size - count < remaining ? size - count : remaining;
     for (size_t i = 0; i < tail; ++i) {
         const auto offset = kill_sent_ + i;
-        destination[count + i] = offset < kill_erase_ ? "\b \b"[offset % 3]
-                                 : kill_newline_ == 2 && offset == kill_erase_ ? '\r' : '\n';
+        destination[count + i] = offset < kill_erase_                          ? "\b \b"[offset % 3]
+                                 : kill_newline_ == 2 && offset == kill_erase_ ? '\r'
+                                                                               : '\n';
     }
     return count + tail;
 }

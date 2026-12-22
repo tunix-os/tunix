@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/drivers/intel_stolen.hpp>
 
 namespace kernel::device::intel_gop {
@@ -62,26 +65,34 @@ bool decode_resources(const GraphicsSnapshot& gpu, Resources& result) {
     if (!r.registers || !r.aperture || (r.registers & (r.register_bytes - 1)) ||
         (r.aperture & (r.aperture_bytes - 1)) || r.registers > UINT64_MAX - r.register_bytes ||
         r.aperture > UINT64_MAX - r.aperture_bytes ||
-        (r.registers < r.aperture + r.aperture_bytes && r.aperture < r.registers + r.register_bytes))
+        (r.registers < r.aperture + r.aperture_bytes &&
+         r.aperture < r.registers + r.register_bytes))
         return false;
     result = r;
     return true;
 }
 
-bool reserved_span(const iommu::ReservedMemory* ranges, size_t count, iommu::ReservedMemory& result) {
-    if (!ranges || !count) return false;
+bool reserved_span(const iommu::ReservedMemory* ranges, size_t count,
+                   iommu::ReservedMemory& result) {
+    if (!ranges || !count)
+        return false;
     uint64_t begin = UINT64_MAX, end = 0, bytes = 0;
     for (size_t i = 0; i < count; ++i) {
         const auto r = ranges[i];
-        if (r.begin >= r.end || ((r.begin | r.end) & 4095) || bytes > UINT64_MAX - (r.end - r.begin))
+        if (r.begin >= r.end || ((r.begin | r.end) & 4095) ||
+            bytes > UINT64_MAX - (r.end - r.begin))
             return false;
         for (size_t j = 0; j < i; ++j)
-            if (ranges[j].begin < r.end && r.begin < ranges[j].end) return false;
-        if (r.begin < begin) begin = r.begin;
-        if (r.end > end) end = r.end;
+            if (ranges[j].begin < r.end && r.begin < ranges[j].end)
+                return false;
+        if (r.begin < begin)
+            begin = r.begin;
+        if (r.end > end)
+            end = r.end;
         bytes += r.end - r.begin;
     }
-    if (end - begin != bytes) return false;
+    if (end - begin != bytes)
+        return false;
     result = {begin, end};
     return true;
 }

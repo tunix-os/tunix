@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/power.hpp>
 #include <kernel/owned_array.hpp>
 #include <kernel/acpi_runtime.hpp>
@@ -39,14 +42,13 @@ bool describe_reset(Reset& reset) {
     if (uacpi_table_find_by_signature("FACP", &table) != UACPI_STATUS_OK)
         return false;
     const auto* fadt = static_cast<const acpi_fadt*>(table.ptr);
-    const bool supported = table.hdr->length >= offsetof(acpi_fadt, reset_value) + 1 &&
-                           (fadt->flags & ACPI_RESET_REG_SUP) && fadt->reset_reg.address &&
-                           (fadt->reset_reg.address_space_id == 0 ||
-                            fadt->reset_reg.address_space_id == 1 ||
-                            fadt->reset_reg.address_space_id == 2);
-    if (supported && fadt->reset_reg.address_space_id == 1 &&
-        fadt->reset_reg.address == 0xcf9 && fadt->reset_reg.register_bit_width == 8 &&
-        !fadt->reset_reg.register_bit_offset)
+    const bool supported =
+        table.hdr->length >= offsetof(acpi_fadt, reset_value) + 1 &&
+        (fadt->flags & ACPI_RESET_REG_SUP) && fadt->reset_reg.address &&
+        (fadt->reset_reg.address_space_id == 0 || fadt->reset_reg.address_space_id == 1 ||
+         fadt->reset_reg.address_space_id == 2);
+    if (supported && fadt->reset_reg.address_space_id == 1 && fadt->reset_reg.address == 0xcf9 &&
+        fadt->reset_reg.register_bit_width == 8 && !fadt->reset_reg.register_bit_offset)
         reset = {true, fadt->reset_value};
     uacpi_table_unref(&table);
     return supported;
@@ -55,7 +57,7 @@ bool describe_reset(Reset& reset) {
 
 // Owners keep entries stable through removal. Reuse vacant positions so mount
 // churn does not grow the vector beyond peak simultaneous participation.
-template<class T> bool enroll(OwnedArray<T*>& participants, T& entry) {
+template <class T> bool enroll(OwnedArray<T*>& participants, T& entry) {
     size_t vacant = participants.size;
     for (size_t i = 0; i < participants.size; ++i) {
         const auto* existing = participants[i];
@@ -89,14 +91,18 @@ long request(unsigned operation) {
         return -TU_EBUSY;
     Reset reset;
     uacpi_namespace_node* s5 = nullptr;
-    const bool supported = operation == TU_POWER_REBOOT ? describe_reset(reset) :
-                           uacpi_namespace_node_find(nullptr, "\\_S5", &s5) == UACPI_STATUS_OK;
+    const bool supported =
+        operation == TU_POWER_REBOOT
+            ? describe_reset(reset)
+            : uacpi_namespace_node_find(nullptr, "\\_S5", &s5) == UACPI_STATUS_OK;
     acpi::end_evaluation();
     if (!supported)
         return -TU_ENOTSUP;
     unsigned idle = 0;
-    return __atomic_compare_exchange_n(&pending_request, &idle, operation, false,
-                                       __ATOMIC_RELEASE, __ATOMIC_RELAXED) ? 0 : -TU_EBUSY;
+    return __atomic_compare_exchange_n(&pending_request, &idle, operation, false, __ATOMIC_RELEASE,
+                                       __ATOMIC_RELAXED)
+               ? 0
+               : -TU_EBUSY;
 #else
     return -TU_ENOTSUP;
 #endif
@@ -107,7 +113,9 @@ long take_request() {
     if (!next || (next & claimed))
         return 0;
     return __atomic_compare_exchange_n(&pending_request, &next, next | claimed, false,
-                                       __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE) ? next : 0;
+                                       __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)
+               ? next
+               : 0;
 }
 
 unsigned active_request() {
@@ -152,24 +160,36 @@ long finish(unsigned operation) {
         return -TU_ENOTSUP;
     if (!mutex.try_lock())
         return -TU_EBUSY;
-    struct Unlock { ~Unlock() { mutex.unlock(); } } unlock;
+
+    struct Unlock {
+        ~Unlock() {
+            mutex.unlock();
+        }
+    } unlock;
+
     if (!acpi::begin_evaluation())
         return -TU_EBUSY;
-    struct Evaluation { ~Evaluation() { acpi::end_evaluation(); } } evaluation;
+
+    struct Evaluation {
+        ~Evaluation() {
+            acpi::end_evaluation();
+        }
+    } evaluation;
 
     Reset reset;
     // Refuse an absent FADT reset interface before freezing or closing disks.
     if (operation == TU_POWER_REBOOT) {
         if (!describe_reset(reset))
             return -TU_ENOTSUP;
-        if (reset.cf9 && !device::reserve_ownership({device::SpaceKind::io, 0},
-                                                   {0xcf9, 0xcfa}, 0))
+        if (reset.cf9 && !device::reserve_ownership({device::SpaceKind::io, 0}, {0xcf9, 0xcfa}, 0))
             return -TU_EBUSY;
     }
 
     size_t prepared = 0;
+
     struct Thaw {
         size_t& prepared;
+
         ~Thaw() {
             while (prepared) {
                 auto* entry = storage[--prepared];
@@ -178,6 +198,7 @@ long finish(unsigned operation) {
             }
         }
     } thaw{prepared};
+
     for (; prepared < storage.size; ++prepared)
         if (auto* entry = storage[prepared])
             if (auto error = entry->prepare(entry->context))

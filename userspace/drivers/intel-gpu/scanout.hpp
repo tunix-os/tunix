@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 
 #include "../../services/display/output_channel.hpp"
@@ -31,7 +33,10 @@ struct Binding {
         return 0;
     }
 
-    ~Binding() { if (reset()) _exit(1); }
+    ~Binding() {
+        if (reset())
+            _exit(1);
+    }
 };
 
 /** Userspace-owned staging and damage state for one scanout generation.
@@ -57,11 +62,16 @@ class Frame {
 
     void copy(unsigned index, const PresentationSnapshot& snap) {
         const LinearPixels pixels{reinterpret_cast<const uint8_t*>(staging_.surface.address),
-            reinterpret_cast<uint8_t*>(scanout_[index].surface.address), timing.pitch, timing.pitch, command_, command_};
+                                  reinterpret_cast<uint8_t*>(scanout_[index].surface.address),
+                                  timing.pitch,
+                                  timing.pitch,
+                                  command_,
+                                  command_};
         const auto update = [&](Damage damage) {
             pixels.copy(damage);
             const auto first = uint64_t(damage.y) * timing.pitch + uint64_t(damage.x) * 4;
-            const auto end = first + uint64_t(damage.height - 1) * timing.pitch + uint64_t(damage.width) * 4;
+            const auto end =
+                first + uint64_t(damage.height - 1) * timing.pitch + uint64_t(damage.width) * 4;
             dirty_[index].include(first, end);
         };
         if (snap.full) {
@@ -87,7 +97,9 @@ public:
         dirty_[0] = dirty_[1] = {};
     }
 
-    ~Frame() { reset(); }
+    ~Frame() {
+        reset();
+    }
 
     int prepare(int fd, const tunix_intel_mode& mode, uint64_t command_pages, uint64_t epoch) {
         constexpr uint64_t page = 4096;
@@ -107,8 +119,8 @@ public:
         scratch_ = static_cast<Damage*>(malloc(capacity_ * sizeof(Damage)));
         if (!scratch_)
             return ENOMEM;
-        tunix_display_surface loan{1, sizeof(loan), TU_DISPLAY_OFFER, fd,
-                                  staging_.surface.identity, bytes_, 0, 0};
+        tunix_display_surface loan{
+            1, sizeof(loan), TU_DISPLAY_OFFER, fd, staging_.surface.identity, bytes_, 0, 0};
         if (ioctl(0, TU_DISPLAY_SURFACE_IOCTL, &loan))
             return errno;
         transfer = loan.identity;
@@ -118,17 +130,20 @@ public:
     bool offer(int fd, int submit_fd = -1) const {
         tunix_display_linear_offer offer{
             {{TU_DISPLAY_LINEAR_SESSION, 0, transfer, command_, bytes_}, timing.pitch, 0},
-            TU_DISPLAY_XRGB8888, 0, 0};
+            TU_DISPLAY_XRGB8888,
+            0,
+            0};
         return ::service::control::send(fd, &offer, sizeof(offer), submit_fd) == sizeof(offer);
     }
 
     bool present(uint64_t sequence, bool switch_mode, unsigned& status) {
-        const auto* slot = reinterpret_cast<const PresentationSlot*>(staging_.surface.address + command_);
+        const auto* slot =
+            reinterpret_cast<const PresentationSlot*>(staging_.surface.address + command_);
         const auto* damage = reinterpret_cast<const Damage*>(slot + 1);
         PresentationSnapshot snapshot{};
         const Mode mode{epoch_, timing.width, timing.height};
-        if (snapshot_presentation(*slot, damage, capacity_, scratch_, capacity_, mode,
-                                  sequence, snapshot) != Result::ok ||
+        if (snapshot_presentation(*slot, damage, capacity_, scratch_, capacity_, mode, sequence,
+                                  snapshot) != Result::ok ||
             ((switch_mode || sequence == 1) && !snapshot.full))
             return false;
 
@@ -138,8 +153,21 @@ public:
         if (switch_mode) {
             auto mode = timing;
             if (id == 1)
-                mode = {TUNIX_INTEL_MODE_VERSION, sizeof(mode), TU_INTEL_MODE_SET_FIRMWARE, 0,
-                        identity, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+                mode = {TUNIX_INTEL_MODE_VERSION,
+                        sizeof(mode),
+                        TU_INTEL_MODE_SET_FIRMWARE,
+                        0,
+                        identity,
+                        0,
+                        0,
+                        0,
+                        0,
+                        0,
+                        0,
+                        0,
+                        0,
+                        0,
+                        0};
             else {
                 mode.operation = TU_INTEL_MODE_SET;
                 mode.identity = identity;

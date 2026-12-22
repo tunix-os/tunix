@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Run the native three-stage rebuild on its own persistent development disk."""
 import argparse
 import json
@@ -12,6 +15,7 @@ import time
 from toolchain_guest_config import bootstrap_memory_mib, default_jobs
 import root_image
 import ports
+import port_notices
 import tpkg
 from native_package_extract import recover
 from smoke import LOCAL_QEMU, SGR
@@ -62,6 +66,9 @@ def qualify_product(build, output, disk, sources, manager, comparison):
     tree = output / 'products/ed'
     recipe = json.loads(Path('ports/ed/package.json').read_text())
     target = json.loads(Path('tools/tpkg-target.json').read_text())
+    # The guest stages COPYING under usr/share/licenses/ed with its executable.
+    notice = port_notices.collect(recipe, recipe['source'], tree, tree)
+    port_notices.install(tree, recipe['name'], notice)
     static_runtime = ports.audit_payload(tree)
     manifest = dict(tpkg.identity(recipe), format='tpkg', version=tpkg.FORMAT, target=target,
                     files=ports.inventory(tree), runtime_dependencies=[], source=recipe['source'],

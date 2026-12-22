@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "shutdown.hpp"
 #include <errno.h>
 #include <signal.h>
@@ -79,7 +82,8 @@ void daemons(pid_t supervisor) {
         perror("shutdown: runsvdir");
     const auto until = deadline(3000);
     do {
-        while (waitpid(-supervisor, nullptr, WNOHANG) > 0) {}
+        while (waitpid(-supervisor, nullptr, WNOHANG) > 0) {
+        }
         if (kill(-supervisor, 0) < 0 && errno == ESRCH)
             return;
         pause();

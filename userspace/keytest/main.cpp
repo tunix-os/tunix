@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 // Compiler-generated static PIE IRELATIVE fixture, also used in production boots.
 extern "C" int static_ifunc_impl() {
     return 73;

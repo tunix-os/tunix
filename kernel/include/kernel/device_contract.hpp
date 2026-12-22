@@ -1,10 +1,13 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
 
 namespace kernel::device {
 
-// Pure helpers: no allocation, MMIO, user copies or implicit synchronization.
+/// Pure helpers: no allocation, MMIO, user copies or implicit synchronization.
 struct Range {
     uint64_t begin = 0, end = 0;
     static bool from_size(uint64_t begin, uint64_t size, Range& output);
@@ -12,16 +15,16 @@ struct Range {
     bool overlaps(const Range& other) const;
 };
 
-// Stable, validated RAM backing only. Firmware readers must copy first; these
-// byte helpers are not MMIO accessors and do not validate raw user pointers.
+/// Stable, validated RAM backing only. Firmware readers must copy first; these
+/// byte helpers are not MMIO accessors and do not validate raw user pointers.
 struct Bytes {
     const uint8_t* data = nullptr;
     size_t size = 0;
     bool little_endian(size_t offset, unsigned width, uint64_t& output) const;
 };
 
-// Table-specific parsers supply a decoded record length. Failed extraction does
-// not advance the cursor or alter output; zero-length records cannot loop.
+/// Table-specific parsers supply a decoded record length. Failed extraction does
+/// not advance the cursor or alter output; zero-length records cannot loop.
 class RecordCursor {
 public:
     explicit RecordCursor(Bytes bytes) : bytes_(bytes) {}
@@ -76,8 +79,8 @@ constexpr uint32_t retirement_known = hardware_retirement | device_reusable;
 
 class Lifecycle;
 
-// Adapter-owned storage must outlive enrollment; its owning grant/resource pins
-// last until finish(). Neither destruction nor a timeout silently finishes work.
+/// Adapter-owned storage must outlive enrollment; its owning grant/resource pins
+/// last until finish(). Neither destruction nor a timeout silently finishes work.
 class Pending {
 public:
     Pending() = default;
@@ -95,10 +98,10 @@ private:
     Work work_ = Work::setup;
 };
 
-// Serialized by the owning grant's short state lock. Evidence is trusted kernel
-// adapter input, never a user request or an assertion supplied by a driver.
-// An adapter must enroll *every* asynchronous hardware publication/completion,
-// including activation, so revoke cannot outrun a late command.
+/// Serialized by the owning grant's short state lock. Evidence is trusted kernel
+/// adapter input, never a user request or an assertion supplied by a driver.
+/// An adapter must enroll *every* asynchronous hardware publication/completion,
+/// including activation, so revoke cannot outrun a late command.
 class Lifecycle {
 public:
     explicit Lifecycle(Stamp initial);
@@ -134,11 +137,11 @@ public:
     bool enroll(Pending& operation, Work work);
     bool may_publish(const Pending& operation) const;
     bool finish(Pending& operation);
-    // Call before the first hardware-visible write, while enrolled.
+    /// Call before the first hardware-visible write, while enrolled.
     bool publish_hardware(const Pending& operation);
     bool begin_activation(Stamp& output);
     bool activate(Stamp transaction, uint32_t evidence);
-    // Repeated revoke keeps its transaction identity, including quarantine.
+    /// Repeated revoke keeps its transaction identity, including quarantine.
     bool revoke(Stamp& output);
     bool record_retirement(Stamp transaction, uint32_t evidence);
     bool retire(Stamp transaction);

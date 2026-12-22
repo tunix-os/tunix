@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <tunix/mount.h>
 #include "fstab_file.hpp"
 #include <unistd.h>

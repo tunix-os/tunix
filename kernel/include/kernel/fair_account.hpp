@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <stdint.h>
 #include <stddef.h>
@@ -6,8 +9,8 @@
 namespace kernel::sched {
 class FairAccount;
 
-// Accounting membership is independent of runnable/tree membership. The
-// scheduler owner must retain delayed sleepers until remove() succeeds.
+/// Accounting membership is independent of runnable/tree membership. The
+/// scheduler owner must retain delayed sleepers until remove() succeeds.
 class FairEntity {
 public:
     FairEntity() = default;
@@ -51,13 +54,13 @@ private:
     uint32_t weight_ = 0, remainder_ = 0;
 };
 
-// Pure bounded integer ledger, not dispatch policy. Caller owns synchronization,
-// current/ready/delayed state and references, and must drain before destruction.
-// No allocation, clock reads, locks or implicit saturation. Failed mutations
-// leave state unchanged. Keep the queue index synchronized with changed keys.
+/// Pure bounded integer ledger, not dispatch policy. Caller owns synchronization,
+/// current/ready/delayed state and references, and must drain before destruction.
+/// No allocation, clock reads, locks or implicit saturation. Failed mutations
+/// leave state unchanged. Keep the queue index synchronized with changed keys.
 class FairAccount {
 public:
-    static constexpr uint64_t scale = 1ull << 16; // Virtual ticks per ns / weight.
+    static constexpr uint64_t scale = 1ull << 16;          // Virtual ticks per ns / weight.
     static constexpr uint32_t maximum_weight = 1024 * 100; // 100x normal at app scope.
     static constexpr size_t maximum_members = 1ull << 20;
     static constexpr uint64_t maximum_request = 1000000000;
@@ -67,9 +70,9 @@ public:
     FairAccount(const FairAccount&) = delete;
     FairAccount& operator=(const FairAccount&) = delete;
 
-    // Lag is physical service in scale/ns units. Empty destinations normalize
-    // lag to zero, preserving request and carried service. Populated placement
-    // rounds runtime upward, never granting more than the imported credit.
+    /// Lag is physical service in scale/ns units. Empty destinations normalize
+    /// lag to zero, preserving request and carried service. Populated placement
+    /// rounds runtime upward, never granting more than the imported credit.
     bool attach(FairEntity& entity, int64_t lag = 0);
     bool remove(FairEntity& entity);
     bool lag(const FairEntity& entity, int64_t& out) const;
@@ -79,17 +82,17 @@ public:
 
     int64_t virtual_time() const;
     bool eligible(const FairEntity& entity) const;
-    // Round an ineligible competitor's crossing conservatively to whole ns,
-    // including at most one extra ns for the running entity's remainder.
-    // Returns zero if already eligible; combine with request/external events.
-    // The target must stay stationary while a different member executes.
+    /// Round an ineligible competitor's crossing conservatively to whole ns,
+    /// including at most one extra ns for the running entity's remainder.
+    /// Returns zero if already eligible; combine with request/external events.
+    /// The target must stay stationary while a different member executes.
     bool eligibility_after(const FairEntity& entity, uint64_t& ns) const;
-    // Same crossing calculation for an index's minimum stationary runtime.
+    /// Same crossing calculation for an index's minimum stationary runtime.
     bool eligibility_after_runtime(int64_t runtime, uint64_t& ns) const;
 
-    // Constant-time epoch translation, preserving ordering and relative lag.
-    // Translate the runnable index epoch in the same critical section.
-    // A failed rebase reports no offset and changes nothing.
+    /// Constant-time epoch translation, preserving ordering and relative lag.
+    /// Translate the runnable index epoch in the same critical section.
+    /// A failed rebase reports no offset and changes nothing.
     bool rebase(int64_t& offset);
 
     size_t count() const {

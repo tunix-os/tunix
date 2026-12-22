@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <kernel/vfs_namespace.hpp>
 #include <tunix/mount.h>
@@ -80,7 +83,8 @@ struct MountNamespaceUsage {
     size_t namespaces, views;
 };
 
-MountNamespaceUsage mount_namespace_usage(); ///< Quiescent accounting; concurrent fields may differ.
+MountNamespaceUsage
+mount_namespace_usage(); ///< Quiescent accounting; concurrent fields may differ.
 
 /**
  * Boot attachment captured while preparing a namespace. PID 1 starts in the

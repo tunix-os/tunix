@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/volume_selector.hpp>
 #include <kernel/storage_control.hpp>
 #include <kernel/partition_media.hpp>
@@ -96,7 +99,8 @@ void partition_id(const partition::Catalog& catalog, const partition::Entry& ent
     }
 }
 
-long filesystem_id(const partition::Reader& reader, const partition::Extent& range, Labels& labels) {
+long filesystem_id(const partition::Reader& reader, const partition::Extent& range,
+                   Labels& labels) {
     uint8_t super[136], boot[90];
     labels = {};
     if (range.bytes < 1024 + sizeof(super))
@@ -116,8 +120,8 @@ long filesystem_id(const partition::Reader& reader, const partition::Extent& ran
     }
     if (!reader.read(reader.context, range.offset, boot, sizeof(boot)))
         return -TU_EIO;
-    if (boot[82] == 'F' && boot[83] == 'A' && boot[84] == 'T' &&
-        boot[85] == '3' && boot[86] == '2') {
+    if (boot[82] == 'F' && boot[83] == 'A' && boot[84] == 'T' && boot[85] == '3' &&
+        boot[86] == '2') {
         constexpr char digits[] = "0123456789abcdef";
         unsigned n = 0;
         for (unsigned j = 4; j; --j) {

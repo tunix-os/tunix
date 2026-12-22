@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 DEMO_PORTS := coreutils zlib1g-dev bzip2 libbz2-dev xz-utils liblzma-dev gzip tar \
 	grep sed gawk diffutils findutils which tree mandoc tunix-manpages libncurses-dev libreadline-dev bc bash zsh vim \
 	openssl libssl-dev openssl-provider-legacy ca-certificates curl libcurl4-openssl-dev wget \

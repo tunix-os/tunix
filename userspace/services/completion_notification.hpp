@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 
 #include "notification.hpp"
@@ -7,10 +10,10 @@
 
 namespace tunix::service {
 
-// Owns the notification for a process's worker completion queues. Only the
-// dispatcher calls prepare_scan/wait; workers call publish after dropping their
-// queue lock. Initialize before starting workers, destroy after joining them.
-// No endpoint is delegated to clients and no live instance may be forked.
+/// Owns the notification for a process's worker completion queues. Only the
+/// dispatcher calls prepare_scan/wait; workers call publish after dropping their
+/// queue lock. Initialize before starting workers, destroy after joining them.
+/// No endpoint is delegated to clients and no live instance may be forked.
 class CompletionNotification {
     Notification pipe_;
     EventState* state_{};
@@ -28,8 +31,8 @@ public:
     }
 
     // The shared backend consumes one page/one existing shared-object quota
-    // charge, with one temporary FD during setup. No silent resource fallback:
-    // callers explicitly select the pipe backend when they need that policy.
+    /// charge, with one temporary FD during setup. No silent resource fallback:
+    /// callers explicitly select the pipe backend when they need that policy.
     int initialize(bool shared) {
         if (initialized_)
             return EBUSY;
@@ -55,8 +58,13 @@ public:
 
     // Borrowed pipe endpoints; -1 for shared events. A negative poll entry is
     // ignored, so callers can retain one fixed descriptor array for both paths.
-    int reader() const { return pipe_.reader(); }
-    int writer() const { return pipe_.writer(); }
+    int reader() const {
+        return pipe_.reader();
+    }
+
+    int writer() const {
+        return pipe_.writer();
+    }
 
     int publish(bool& saturated, bool* kernel_call = nullptr) {
         if (!state_)
@@ -64,7 +72,6 @@ public:
         saturated = false;
         return SharedEvent{*state_}.publish(kernel_call);
     }
-
 
     // Capture BEFORE looking at queues, including terminal response records.
     // A publication between that scan and wait must cause immediate reinspection.
@@ -75,16 +82,16 @@ public:
         return 0;
     }
 
-    int wait_many(DirectionalEvent** peers, unsigned peers_count, pollfd* fds,
-                  unsigned count, uint64_t deadline, bool& event_ready,
-                  bool fast_rescan = false, bool* kernel_call = nullptr, bool* parked = nullptr,
+    int wait_many(DirectionalEvent** peers, unsigned peers_count, pollfd* fds, unsigned count,
+                  uint64_t deadline, bool& event_ready, bool fast_rescan = false,
+                  bool* kernel_call = nullptr, bool* parked = nullptr,
                   WaitObservation* obs = nullptr) {
         if (!state_) {
             errno = EINVAL; // Multi-source peers require the explicitly shared backend.
             return -1;
         }
-        return SharedEvent{*state_}.wait_many(observed_, peers, peers_count, fds,
-                                            count, deadline, event_ready, fast_rescan, kernel_call, parked, obs);
+        return SharedEvent{*state_}.wait_many(observed_, peers, peers_count, fds, count, deadline,
+                                              event_ready, fast_rescan, kernel_call, parked, obs);
     }
 
     int wait(pollfd* fds, unsigned count, uint64_t deadline, bool& event_ready) {

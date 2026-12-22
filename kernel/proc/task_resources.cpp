@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/task_resources.hpp>
 #include <kernel/debug.hpp>
 #include <kernel/fair_account.hpp>
@@ -9,8 +12,8 @@ SpinLock lock;
 constexpr size_t thread_override = TUNIX_TASK_THREAD_LIMIT;
 constexpr size_t process_override = TUNIX_TASK_PROCESS_LIMIT;
 constexpr size_t byte_override = TUNIX_TASK_MEMORY_MIB * size_t(1024 * 1024);
-static_assert(!thread_override || (thread_override >= 128 &&
-                                   thread_override <= sched::FairAccount::maximum_members));
+static_assert(!thread_override ||
+              (thread_override >= 128 && thread_override <= sched::FairAccount::maximum_members));
 static_assert(!process_override || (process_override >= 64 && process_override <= INT32_MAX));
 static_assert(TUNIX_TASK_MEMORY_MIB >= 0 &&
               size_t(TUNIX_TASK_MEMORY_MIB) <= SIZE_MAX / (1024 * 1024));

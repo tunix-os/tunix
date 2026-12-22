@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/drivers/virtio_vga.hpp>
 #include <tunix/device.h>
 #include <kernel/clock.hpp>
@@ -14,6 +17,7 @@ namespace {
 // Discovery data remains immutable across grant restarts.
 struct Transport {
     virtio::Layout layout;
+
     struct {
         unsigned depth, doorbell, scanouts;
         bool edid;
@@ -21,19 +25,39 @@ struct Transport {
         uint32_t capsets;
     } display;
 };
+
 static_assert(__has_trivial_destructor(Transport));
 
 // These offsets are admitted by reviewed_gpu_layout before the first write.
 struct Registers {
     volatile uint8_t* base;
+
     explicit Registers(volatile uint32_t* bar)
         : base(reinterpret_cast<volatile uint8_t*>(bar) + 0x1000) {}
-    uint8_t read8(unsigned i) const { return base[i]; }
-    uint16_t read16(unsigned i) const { return *reinterpret_cast<volatile uint16_t*>(base + i); }
-    uint32_t read32(unsigned i) const { return *reinterpret_cast<volatile uint32_t*>(base + i); }
-    void write8(unsigned i, uint8_t v) { base[i] = v; }
-    void write16(unsigned i, uint16_t v) { *reinterpret_cast<volatile uint16_t*>(base + i) = v; }
-    void write32(unsigned i, uint32_t v) { *reinterpret_cast<volatile uint32_t*>(base + i) = v; }
+
+    uint8_t read8(unsigned i) const {
+        return base[i];
+    }
+
+    uint16_t read16(unsigned i) const {
+        return *reinterpret_cast<volatile uint16_t*>(base + i);
+    }
+
+    uint32_t read32(unsigned i) const {
+        return *reinterpret_cast<volatile uint32_t*>(base + i);
+    }
+
+    void write8(unsigned i, uint8_t v) {
+        base[i] = v;
+    }
+
+    void write16(unsigned i, uint16_t v) {
+        *reinterpret_cast<volatile uint16_t*>(base + i) = v;
+    }
+
+    void write32(unsigned i, uint32_t v) {
+        *reinterpret_cast<volatile uint32_t*>(base + i) = v;
+    }
 };
 
 bool drain(volatile uint32_t* bar) {
@@ -47,12 +71,14 @@ bool drain(volatile uint32_t* bar) {
     } while (clock::now() < deadline);
     return false;
 }
+
 bool discover(volatile uint32_t* bar, QueueGeometry& geometry) {
     Registers r(bar);
     virtio::gpu::Control control;
     auto& transport = *static_cast<Transport*>(geometry.transport);
     const auto& layout = transport.layout;
-    if (!drain(bar) || !virtio::gpu::prepare(r, layout, tunix::virtio::split_maximum_depth, control, true))
+    if (!drain(bar) ||
+        !virtio::gpu::prepare(r, layout, tunix::virtio::split_maximum_depth, control, true))
         return false;
     const auto scanouts = bar[(layout.device.offset + 8) / 4];
     if (!scanouts || scanouts > 16)
@@ -66,8 +92,8 @@ bool discover(volatile uint32_t* bar, QueueGeometry& geometry) {
 #else
     constexpr uint64_t fixtures = 0;
 #endif
-    transport.display = {control.depth, control.doorbell, scanouts, control.has_edid, queue + fixtures,
-                        capsets};
+    transport.display = {control.depth,    control.doorbell, scanouts,
+                         control.has_edid, queue + fixtures, capsets};
     geometry.surfaces = {queue + fixtures, queue, capsets != 0};
     return drain(bar);
 }
@@ -84,7 +110,8 @@ bool sanitize(volatile uint32_t* bar, uint64_t frame, const QueueGeometry& geome
     virtio::gpu::Control control;
     return virtio::gpu::prepare(r, layout, d.depth, control, true) &&
            (control.has_virgl ? bar[(layout.device.offset + 12) / 4] : 0) == d.capsets &&
-           control.depth == d.depth && control.doorbell == d.doorbell && control.has_edid == d.edid &&
+           control.depth == d.depth && control.doorbell == d.doorbell &&
+           control.has_edid == d.edid &&
            virtio::gpu::bind(r, layout, control, gpu::virtio_policy.limits.iova.begin,
                              d.arena_bytes, 0);
 }
@@ -97,20 +124,36 @@ bool start(volatile uint32_t* bar, uint64_t, const QueueGeometry&) {
     r.write8(20, 15);
     return r.read8(20) == 15;
 }
-bool idle(volatile uint32_t* bar) { return Registers(bar).read8(20) == 0; }
-bool readback(volatile uint32_t* bar) { return Registers(bar).read8(20) != 255; }
-bool pending(volatile uint32_t* bar) { return Registers(bar).read8(0x800) & 3; }
-void ack(volatile uint32_t* bar) { (void)pending(bar); }
+
+bool idle(volatile uint32_t* bar) {
+    return Registers(bar).read8(20) == 0;
+}
+
+bool readback(volatile uint32_t* bar) {
+    return Registers(bar).read8(20) != 255;
+}
+
+bool pending(volatile uint32_t* bar) {
+    return Registers(bar).read8(0x800) & 3;
+}
+
+void ack(volatile uint32_t* bar) {
+    (void)pending(bar);
+}
+
 void noop(volatile uint32_t*) {}
+
 bool validate_transport(const uint8_t (&config)[256], const virtio::Bar (&bars)[6],
                         unsigned msix_cap, const DevicePolicy& policy, void* storage) {
     virtio::Layout layout{};
     if (!virtio::parse(config, bars, layout, virtio::Function::gpu) ||
         !virtio::reviewed_gpu_layout(layout) || !virtio::delegated_notify(layout, msix_cap, policy))
         return false;
-    if (storage) (new (storage) Transport{})->layout = layout;
+    if (storage)
+        (new (storage) Transport{})->layout = layout;
     return true;
 }
+
 void describe_gpu(const QueueGeometry& geometry, tunix_device_request& request) {
     const auto& display = static_cast<const Transport*>(geometry.transport)->display;
     request.argument = display.depth;
@@ -134,11 +177,44 @@ bool take_display_change(volatile uint32_t* bar, const QueueGeometry& geometry) 
     return true;
 }
 
-const Provider provider{DriverClass::graphics, "/usr/libexec/drivers/virtio-gpu-drv", &gpu::virtio_policy, 16384, 4, idle, readback, drain, sanitize,
-                        noop, noop, ack, pending, ack, start, nullptr, 2, true, true, true,
-                        0, discover, true, nullptr, validate_transport, describe_gpu, sizeof(Transport), alignof(Transport),
-                        display::virtio_vga::requested, display::virtio_vga::acquire,
-                        false, false, nullptr, nullptr, take_display_change};
+const Provider provider{DriverClass::graphics,
+                        "/usr/libexec/drivers/virtio-gpu-drv",
+                        &gpu::virtio_policy,
+                        16384,
+                        4,
+                        idle,
+                        readback,
+                        drain,
+                        sanitize,
+                        noop,
+                        noop,
+                        ack,
+                        pending,
+                        ack,
+                        start,
+                        nullptr,
+                        2,
+                        true,
+                        true,
+                        true,
+                        0,
+                        discover,
+                        true,
+                        nullptr,
+                        validate_transport,
+                        describe_gpu,
+                        sizeof(Transport),
+                        alignof(Transport),
+                        display::virtio_vga::requested,
+                        display::virtio_vga::acquire,
+                        false,
+                        false,
+                        nullptr,
+                        nullptr,
+                        take_display_change};
 }
-const Provider& virtio_gpu_provider() { return provider; }
+
+const Provider& virtio_gpu_provider() {
+    return provider;
+}
 }

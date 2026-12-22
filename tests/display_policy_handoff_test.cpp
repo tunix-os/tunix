@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "kernel/proc/seat_offer.hpp"
 #include "userspace/services/display/policy/handoff.hpp"
 
@@ -13,8 +16,15 @@ bool fail_park;
 extern "C" int tunix_rebind_display_terminal(int) {
     return ++rebounds == 1 ? 0 : -1;
 }
-extern "C" int tunix_park_display_terminal() { return fail_park ? -1 : 0; }
-extern "C" int tunix_delegate_display(int, int32_t) { return 5; }
+
+extern "C" int tunix_park_display_terminal() {
+    return fail_park ? -1 : 0;
+}
+
+extern "C" int tunix_delegate_display(int, int32_t) {
+    return 5;
+}
+
 extern "C" int tunix_seat_control(unsigned operation, int32_t) {
     if (operation == TU_SEAT_TEXT)
         return ++text_attempts == 1 ? -1 : 0;
@@ -25,8 +35,8 @@ int main() {
     kernel::user::SeatOffer offer{};
     const kernel::user::SeatEpoch first{5, 2};
     assert(offer.issue(2, first) && offer.issue(2, first));
-    assert(!offer.redeem(2, first, 1, 90)); // Superseded ticket.
-    assert(!offer.redeem(3, first, 2, 90)); // Exec.
+    assert(!offer.redeem(2, first, 1, 90));  // Superseded ticket.
+    assert(!offer.redeem(3, first, 2, 90));  // Exec.
     assert(!offer.redeem(2, {6, 2}, 2, 90)); // Foreground job changed.
     assert(!offer.redeem(2, {5, 4}, 2, 90)); // VT switched away and back.
     assert(offer.redeem(2, first, 2, 90));

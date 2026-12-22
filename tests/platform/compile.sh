@@ -1,4 +1,7 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 # Run from a real login in TVVT. Keep the load in its own fair application
 # group. Each successful round compiled and linked a new native executable.
 set -eu

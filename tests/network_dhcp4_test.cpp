@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "userspace/services/network/autoconf/dhcp4_lease.hpp"
 #include "userspace/services/network/autoconf/dhcp4_client.hpp"
 #include "userspace/services/network/autoconf/dhcp4_link.hpp"
@@ -16,6 +19,7 @@ void request_fields() {
         uint8_t type;
         uint16_t flags;
     };
+
     constexpr Case cases[]{
         {Exchange::discover, 0, 0, 0, 0, 0, 1, 0x8000},
         {Exchange::select, address, server, 0, address, server, 3, 0x8000},
@@ -27,7 +31,8 @@ void request_fields() {
     for (const auto& c : cases) {
         uint8_t packet[client_size + 1];
         memset(packet, 0xa5, sizeof(packet));
-        assert(encode({client, c.exchange, c.ip, c.peer, 17}, packet, sizeof(packet)) == client_size);
+        assert(encode({client, c.exchange, c.ip, c.peer, 17}, packet, sizeof(packet)) ==
+               client_size);
         assert(packet[0] == 1 && packet[1] == 1 && packet[2] == 6 && packet[3] == 0);
         assert(read32(packet + 4) == client.xid && read16(packet + 8) == 17);
         assert(read16(packet + 10) == c.flags && read32(packet + 12) == c.ciaddr);
@@ -98,8 +103,8 @@ struct Packet {
 
 Packet ack_header() {
     Packet p;
-    const uint8_t options[]{53, 1, 5, 54, 4, 192, 0, 2, 1, 1, 4, 255, 255, 255, 0,
-                            51, 4, 0, 0, 0, 80};
+    const uint8_t options[]{53,  1,   5,   54, 4,  192, 0, 2, 1, 1, 4,
+                            255, 255, 255, 0,  51, 4,   0, 0, 0, 80};
     p.append(options);
     return p;
 }
@@ -286,7 +291,10 @@ struct Link {
     unsigned sends{}, probes{}, announcements{}, changes{};
     Request last{};
     Lease proposed{};
-    uint32_t random() { return 0x87654321; }
+
+    uint32_t random() {
+        return 0x87654321;
+    }
 
     bool send(Request request, Mac hop) {
         if (!available)
@@ -305,8 +313,8 @@ struct Link {
                              request.exchange == Exchange::select ||
                              request.exchange == Exchange::decline;
         assert(ip.source == (initial ? 0 : address));
-        const bool unicast = request.exchange == Exchange::renew ||
-                             request.exchange == Exchange::release;
+        const bool unicast =
+            request.exchange == Exchange::renew || request.exchange == Exchange::release;
         assert(ip.destination == (unicast ? request.server : broadcast_ip));
         assert(ethernet.destination == (unicast ? hop : broadcast_mac));
         last = request;

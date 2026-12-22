@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "userspace/services/display/virtio/queue.hpp"
 #include <kernel/virtio_gpu.hpp>
 #include "userspace/services/display/virtio/resource.hpp"
@@ -18,23 +21,49 @@ struct Registers {
         assert(fgets(reply, sizeof(reply), stdin));
         return strtoul(reply, nullptr, 10);
     }
+
     void write(char width, unsigned offset, uint32_t value) {
         printf("write %c %u %u\n", width, offset, value);
     }
-    unsigned read8(unsigned offset) { return read('b', offset); }
-    unsigned read16(unsigned offset) { return read('w', offset); }
-    unsigned read32(unsigned offset) { return read('l', offset); }
-    void write8(unsigned o, unsigned v) { write('b', o, v); }
-    void write16(unsigned o, unsigned v) { write('w', o, v); }
-    void write32(unsigned o, unsigned v) { write('l', o, v); }
+
+    unsigned read8(unsigned offset) {
+        return read('b', offset);
+    }
+
+    unsigned read16(unsigned offset) {
+        return read('w', offset);
+    }
+
+    unsigned read32(unsigned offset) {
+        return read('l', offset);
+    }
+
+    void write8(unsigned o, unsigned v) {
+        write('b', o, v);
+    }
+
+    void write16(unsigned o, unsigned v) {
+        write('w', o, v);
+    }
+
+    void write32(unsigned o, unsigned v) {
+        write('l', o, v);
+    }
 };
 
-template<class Submit> struct Owner {
+template <class Submit> struct Owner {
     Submit& submit;
     uint64_t next{};
-    uint64_t fence() { return ++next; }
-    bool definite_refusal() const { return false; }
-    template<class Cmd> bool execute(const Cmd& cmd) {
+
+    uint64_t fence() {
+        return ++next;
+    }
+
+    bool definite_refusal() const {
+        return false;
+    }
+
+    template <class Cmd> bool execute(const Cmd& cmd) {
         submit(cmd);
         return true;
     }

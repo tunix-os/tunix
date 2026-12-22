@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "user_internal.hpp"
 #include "internal.hpp"
 #include <kernel/clock.hpp>
@@ -51,8 +54,8 @@ long system_query(uintptr_t address) {
         }
     };
     if (version == 4) {
-        const unsigned remaining = query.first_cpu < query.online_cpus ?
-                                       query.online_cpus - query.first_cpu : 0;
+        const unsigned remaining =
+            query.first_cpu < query.online_cpus ? query.online_cpus - query.first_cpu : 0;
         query.count = remaining < query.capacity ? remaining : query.capacity;
         if (query.count && query.rows > UINTPTR_MAX - sizeof(tunix_cpu_sample) * query.count)
             return -TU_EFAULT;
@@ -62,7 +65,8 @@ long system_query(uintptr_t address) {
             unsigned n = 0;
             for (; n < 16 && n < query.count - offset; ++n)
                 sample(query.first_cpu + offset + n, rows[n].info, rows[n].times);
-            if (!copy_to(*caller.space, query.rows + offset * sizeof(*rows), rows, n * sizeof(*rows)))
+            if (!copy_to(*caller.space, query.rows + offset * sizeof(*rows), rows,
+                         n * sizeof(*rows)))
                 return -TU_EFAULT;
             offset += n;
         }

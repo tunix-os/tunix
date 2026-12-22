@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/compatibility.hpp>
 #include "../proc/user_internal.hpp"
 #include "../proc/worker.hpp"
@@ -163,17 +166,24 @@ long namespace_control(uint64_t operation, int fd, unsigned flags, uintptr_t out
         auto* source = snapshot(*process.filesystem);
         auto* prepared = create_fs_context();
         if (!source || !prepared) {
-            release_fs_context(source); release_fs_context(prepared); return -TU_ENOMEM;
+            release_fs_context(source);
+            release_fs_context(prepared);
+            return -TU_ENOMEM;
         }
         long result = vfs::clone_mount_namespace(*source->mounts, source->root, source->cwd,
-                        prepared->mounts, prepared->root, prepared->cwd,
-                        credentials(process).user.effective);
-        if (!result) result = vfs::namespace_isolate(*prepared->mounts);
+                                                 prepared->mounts, prepared->root, prepared->cwd,
+                                                 credentials(process).user.effective);
+        if (!result)
+            result = vfs::namespace_isolate(*prepared->mounts);
         uint64_t transaction = 0;
-        if (!result) result = compatibility::populate(fd, *prepared, transaction);
-        if (!result) result = publish(*prepared, TU_NS_RIGHTS, TU_RIGHT_ALL);
-        if (result < 0) compatibility::cancel(transaction);
-        release_fs_context(prepared); release_fs_context(source);
+        if (!result)
+            result = compatibility::populate(fd, *prepared, transaction);
+        if (!result)
+            result = publish(*prepared, TU_NS_RIGHTS, TU_RIGHT_ALL);
+        if (result < 0)
+            compatibility::cancel(transaction);
+        release_fs_context(prepared);
+        release_fs_context(source);
         return result;
     }
     Pin pin;
@@ -218,10 +228,9 @@ long namespace_control(uint64_t operation, int fd, unsigned flags, uintptr_t out
         return -TU_ENOMEM;
     long result;
     if (operation == TU_NS_CLONE) {
-        result =
-            vfs::clone_mount_namespace(*pin.context->mounts, pin.context->root, pin.context->cwd,
-                                       prepared->mounts, prepared->root, prepared->cwd,
-                                       credentials(process).user.effective);
+        result = vfs::clone_mount_namespace(*pin.context->mounts, pin.context->root,
+                                            pin.context->cwd, prepared->mounts, prepared->root,
+                                            prepared->cwd, credentials(process).user.effective);
         if (!result && (flags & TU_NS_ISOLATE))
             result = vfs::namespace_isolate(*prepared->mounts);
         if (!result)

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include "answer.hpp"
 #include <new>
@@ -116,8 +119,8 @@ private:
             link = &(*link)->hash_next;
         *link = e.hash_next;
         unlink_age(e);
-        charged_ -= sizeof(Entry) + e.answer.addresses.backing_bytes() +
-                    e.answer.targets.backing_bytes();
+        charged_ -=
+            sizeof(Entry) + e.answer.addresses.backing_bytes() + e.answer.targets.backing_bytes();
         e.~Entry();
         free(&e);
         --live_;
@@ -158,10 +161,9 @@ private:
             answer.type != Type::cname)
             return false;
         if (answer.kind == AnswerKind::positive) {
-            return answer.count &&
-                   ((answer.type == Type::a || answer.type == Type::aaaa)
-                       ? answer.count == answer.addresses.size()
-                       : answer.count == answer.targets.size());
+            return answer.count && ((answer.type == Type::a || answer.type == Type::aaaa)
+                                        ? answer.count == answer.addresses.size()
+                                        : answer.count == answer.targets.size());
         }
         return (answer.kind == AnswerKind::nodata || answer.kind == AnswerKind::nxdomain) &&
                !answer.count;
@@ -169,7 +171,10 @@ private:
 
 public:
     explicit Cache(uint64_t seed) : seed_(seed) {}
-    ~Cache() { clear(); }
+
+    ~Cache() {
+        clear();
+    }
 
     Cache(const Cache&) = delete;
     Cache& operator=(const Cache&) = delete;
@@ -263,8 +268,8 @@ public:
         const bool positive = answer.kind == AnswerKind::positive;
         const uint32_t ttl = lesser(received_ttl(answer.ttl),
                                     positive ? policy_.positive_ttl : policy_.negative_ttl);
-        const auto charge = sizeof(Entry) + answer.addresses.backing_bytes() +
-                            answer.targets.backing_bytes();
+        const auto charge =
+            sizeof(Entry) + answer.addresses.backing_bytes() + answer.targets.backing_bytes();
         if (!policy_.entries || charge > policy_.bytes || !ttl ||
             (!positive && !answer.negative_proof) || now >= UINT64_MAX - 1) {
             ++statistics_.uncacheable;
@@ -277,9 +282,8 @@ public:
             reclaim(now);
         }
         if (live_ >= policy_.entries || charged_ > policy_.bytes - charge ||
-            (live_ == bucket_count_ &&
-             (bucket_count_ > SIZE_MAX / (2 * sizeof(Entry*)) ||
-              !resize_index(bucket_count_ ? bucket_count_ * 2 : 16)))) {
+            (live_ == bucket_count_ && (bucket_count_ > SIZE_MAX / (2 * sizeof(Entry*)) ||
+                                        !resize_index(bucket_count_ ? bucket_count_ * 2 : 16)))) {
             ++statistics_.pressure;
             trim_index();
             return false;

@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Reject malformed fixture configuration rather than fabricating ACS evidence."""
 import sys
 import unittest

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "display_selection.hpp"
 #include "../services/control_packet.hpp"
 #include "../services/display/lane_event.hpp"
@@ -28,14 +31,17 @@ thread_local uint64_t selected_render_provider;
 
 struct Lease {
     explicit Lease(int descriptor) : fd(descriptor) {}
+
     ~Lease() {
         if (own != MAP_FAILED)
             munmap(own, page_bytes);
         if (peer != MAP_FAILED)
             munmap(peer, page_bytes);
-        if (pool) tunix_display_pool_end(pool);
+        if (pool)
+            tunix_display_pool_end(pool);
         free(staging);
-        if (fd >= 0) close(fd);
+        if (fd >= 0)
+            close(fd);
     }
 
     // Fixed-address pixel clients use staging on a pool-only provider.
@@ -74,15 +80,17 @@ bool readable(int fd) {
     return false;
 }
 
-int select_connector(int fd, unsigned& connector, tunix_display_connector& chosen, uint64_t& provider,
-                     bool may_nominate = false) {
+int select_connector(int fd, unsigned& connector, tunix_display_connector& chosen,
+                     uint64_t& provider, bool may_nominate = false) {
     if (!readable(fd))
         return -1;
-    const int error = tunix::display::receive_connector(fd, connector, chosen, provider, may_nominate);
+    const int error =
+        tunix::display::receive_connector(fd, connector, chosen, provider, may_nominate);
     return error ? fail(error) : 0;
 }
 
-int send_open(int scope, int fd, const tunix_display_open& open, const tunix_display_connector& chosen, tunix_display_metadata* result) {
+int send_open(int scope, int fd, const tunix_display_open& open,
+              const tunix_display_connector& chosen, tunix_display_metadata* result) {
     if (!(chosen.enabled & TU_DISPLAY_HAS_METADATA)) {
         if (result) {
             *result = {};
@@ -95,45 +103,58 @@ int send_open(int scope, int fd, const tunix_display_open& open, const tunix_dis
     tunix_display_query query{TU_DISPLAY_QUERY_METADATA, open.connector, 0, 0, open.provider, 0};
     tunix_display_metadata meta{};
     for (;;) {
-        if (tunix_display_query_output(scope, &query, &meta)) return -1;
-        if (!(meta.flags & TU_DISPLAY_CONNECTED)) return fail(ENODEV);
-        if (meta.flags & TU_DISPLAY_CURRENT_MODE) break;
-        if (++query.mode >= meta.modes) return fail(ENODATA);
+        if (tunix_display_query_output(scope, &query, &meta))
+            return -1;
+        if (!(meta.flags & TU_DISPLAY_CONNECTED))
+            return fail(ENODEV);
+        if (meta.flags & TU_DISPLAY_CURRENT_MODE)
+            break;
+        if (++query.mode >= meta.modes)
+            return fail(ENODATA);
         query.revision = meta.revision;
     }
     if (meta.width != open.width || meta.height != open.height)
         return fail(ESTALE);
-    if (open.version == TU_DISPLAY_GPU_SESSION && !(meta.import_layouts & TU_DISPLAY_IMPORT_BGRA8_V1))
+    if (open.version == TU_DISPLAY_GPU_SESSION &&
+        !(meta.import_layouts & TU_DISPLAY_IMPORT_BGRA8_V1))
         return fail(ENOTSUP);
-    if (result) *result = meta;
-    tunix_display_checked_open checked{TU_DISPLAY_CHECKED_OPEN, 0, meta.revision, meta.output, meta.timing, open};
+    if (result)
+        *result = meta;
+    tunix_display_checked_open checked{
+        TU_DISPLAY_CHECKED_OPEN, 0, meta.revision, meta.output, meta.timing, open};
     return service::control::send(fd, &checked, sizeof(checked)) == sizeof(checked) ? 0 : -1;
 }
 
-int prepare(Lease& lease, int scope, unsigned connector, tunix_pixel_output& output, tunix_display_metadata* meta) {
+int prepare(Lease& lease, int scope, unsigned connector, tunix_pixel_output& output,
+            tunix_display_metadata* meta) {
     tunix_display_connector chosen;
     uint64_t provider;
     if (select_connector(lease.fd, connector, chosen, provider))
         return -1;
-    if ((chosen.enabled & TU_DISPLAY_POOL_AVAILABLE) && !(chosen.enabled & TU_DISPLAY_LINEAR_AVAILABLE)) {
+    if ((chosen.enabled & TU_DISPLAY_POOL_AVAILABLE) &&
+        !(chosen.enabled & TU_DISPLAY_LINEAR_AVAILABLE)) {
         close(lease.fd);
         lease.fd = -1;
         tunix_display_metadata current{};
-        if (tunix_display_pool_begin(scope, connector, &current, &lease.pool)) return -1;
-        if (current.provider != provider || current.width != chosen.width || current.height != chosen.height)
+        if (tunix_display_pool_begin(scope, connector, &current, &lease.pool))
+            return -1;
+        if (current.provider != provider || current.width != chosen.width ||
+            current.height != chosen.height)
             return fail(ESTALE);
         if (!current.width || !current.height || current.width > UINT32_MAX / 4 ||
-            current.height > SIZE_MAX / (size_t(current.width) * 4)) return fail(EOVERFLOW);
+            current.height > SIZE_MAX / (size_t(current.width) * 4))
+            return fail(EOVERFLOW);
         lease.staging = static_cast<uint32_t*>(calloc(size_t(current.width) * current.height, 4));
-        if (!lease.staging) return fail(ENOMEM);
-        if (meta) *meta = current;
+        if (!lease.staging)
+            return fail(ENOMEM);
+        if (meta)
+            *meta = current;
         output = {lease.staging, current.width, current.height, current.width * 4, &lease};
         return 0;
     }
     const unsigned session = tunix_display_software_session(chosen.enabled);
     const tunix_display_open open{session, connector, chosen.width, chosen.height, provider, 1};
-    if (send_open(scope, lease.fd, open, chosen, meta) ||
-        !readable(lease.fd))
+    if (send_open(scope, lease.fd, open, chosen, meta) || !readable(lease.fd))
         return -1;
     service::control::Received writer;
     tunix_display_linear_offer layout{};
@@ -145,7 +166,8 @@ int prepare(Lease& lease, int scope, unsigned connector, tunix_pixel_output& out
         return fail(offer.error);
     uint32_t stride;
     uint64_t pixel_offset;
-    if (!tunix_display_decode_linear(&layout, size_t(received), session, chosen.width, chosen.height, &stride, &pixel_offset) ||
+    if (!tunix_display_decode_linear(&layout, size_t(received), session, chosen.width,
+                                     chosen.height, &stride, &pixel_offset) ||
         !offer.identity || writer.count != 1 || offer.bytes - offer.command_offset < page_bytes)
         return fail(EPROTO);
 
@@ -153,10 +175,12 @@ int prepare(Lease& lease, int scope, unsigned connector, tunix_pixel_output& out
         return -1;
     service::control::Received reader;
     uint64_t identity;
-    if (service::control::receive(lease.fd, &identity, sizeof(identity), reader) != sizeof(identity) ||
+    if (service::control::receive(lease.fd, &identity, sizeof(identity), reader) !=
+            sizeof(identity) ||
         identity != offer.identity || reader.count != 1)
         return fail(EPROTO);
-    lease.own = mmap(nullptr, page_bytes, PROT_READ | PROT_WRITE, MAP_SHARED, writer.descriptors[0], 0);
+    lease.own =
+        mmap(nullptr, page_bytes, PROT_READ | PROT_WRITE, MAP_SHARED, writer.descriptors[0], 0);
     lease.peer = mmap(nullptr, page_bytes, PROT_READ, MAP_SHARED, reader.descriptors[0], 0);
     if (lease.own == MAP_FAILED || lease.peer == MAP_FAILED)
         return -1;
@@ -176,8 +200,8 @@ int prepare(Lease& lease, int scope, unsigned connector, tunix_pixel_output& out
                      static_cast<const DirectionalState*>(lease.peer));
     lease.width = chosen.width;
     lease.height = chosen.height;
-    output = {reinterpret_cast<uint32_t*>(surface.address + pixel_offset), chosen.width, chosen.height,
-              stride, &lease};
+    output = {reinterpret_cast<uint32_t*>(surface.address + pixel_offset), chosen.width,
+              chosen.height, stride, &lease};
     return 0;
 }
 }
@@ -205,7 +229,8 @@ extern "C" tunix_display_inventory* tunix_display_snapshot(int scope) {
         if (bytes < 0)
             return errno;
         if (!header.provider || header.version != 1 ||
-            size_t(bytes) != sizeof(header) + size_t(header.count) * sizeof(tunix_display_connector))
+            size_t(bytes) !=
+                sizeof(header) + size_t(header.count) * sizeof(tunix_display_connector))
             return EPROTO;
         packet = static_cast<tunix_display_inventory*>(malloc(bytes));
         if (!packet)
@@ -238,7 +263,8 @@ extern "C" int tunix_display_watch_outputs(int scope, uint64_t provider, uint64_
     else {
         const auto bytes = recv(fd, &header, sizeof(header), MSG_TRUNC);
         if (bytes < ssize_t(sizeof(header)) || header.version != 1 ||
-            size_t(bytes) != sizeof(header) + size_t(header.count) * sizeof(tunix_display_connector))
+            size_t(bytes) !=
+                sizeof(header) + size_t(header.count) * sizeof(tunix_display_connector))
             error = EPROTO;
         else if (header.provider != provider)
             error = ESTALE;
@@ -252,20 +278,25 @@ extern "C" int tunix_display_watch_outputs(int scope, uint64_t provider, uint64_
 }
 
 extern "C" int tunix_display_query_output(int scope, const tunix_display_query* query,
-                                         tunix_display_metadata* result) {
+                                          tunix_display_metadata* result) {
     if (!query || !result || query->version != TU_DISPLAY_QUERY_METADATA || query->reserved)
         return fail(EINVAL);
     const int fd = tunix_service_connect(scope, "display", SOCK_NONBLOCK | SOCK_CLOEXEC);
-    if (fd < 0) return -1;
+    if (fd < 0)
+        return -1;
     auto exchange = [&]() -> int {
-        if (!readable(fd)) return errno;
+        if (!readable(fd))
+            return errno;
         tunix_display_inventory header{};
         const auto bytes = recv(fd, &header, sizeof(header), MSG_TRUNC);
         if (bytes < ssize_t(sizeof(header)) || header.version != 1 || !header.provider ||
-            size_t(bytes) != sizeof(header) + size_t(header.count) * sizeof(tunix_display_connector))
+            size_t(bytes) !=
+                sizeof(header) + size_t(header.count) * sizeof(tunix_display_connector))
             return EPROTO;
-        if (query->provider && query->provider != header.provider) return ESTALE;
-        if (query->connector >= header.count) return ENOENT;
+        if (query->provider && query->provider != header.provider)
+            return ESTALE;
+        if (query->connector >= header.count)
+            return ENOENT;
         auto wire = *query;
         wire.provider = header.provider;
         if (service::control::send(fd, &wire, sizeof(wire)) != sizeof(wire) || !readable(fd))
@@ -274,13 +305,17 @@ extern "C" int tunix_display_query_output(int scope, const tunix_display_query* 
         if (recv(fd, &reply, sizeof(reply), MSG_TRUNC) != sizeof(reply) ||
             reply.version != wire.version || reply.provider != wire.provider || !reply.revision)
             return EPROTO;
-        if (reply.error) return reply.error;
-        if (wire.revision && reply.revision != wire.revision) return ESTALE;
-        if (reply.reserved || !reply.output || ((reply.flags & TU_DISPLAY_CONNECTED) &&
-            (!reply.timing || !reply.width || !reply.height || wire.mode >= reply.modes)))
+        if (reply.error)
+            return reply.error;
+        if (wire.revision && reply.revision != wire.revision)
+            return ESTALE;
+        if (reply.reserved || !reply.output ||
+            ((reply.flags & TU_DISPLAY_CONNECTED) &&
+             (!reply.timing || !reply.width || !reply.height || wire.mode >= reply.modes)))
             return EPROTO;
         if (reply.flags & TU_DISPLAY_RENDER_IMPORT) {
-            if (!reply.render_provider || !reply.import_layouts) return EPROTO;
+            if (!reply.render_provider || !reply.import_layouts)
+                return EPROTO;
         } else if (reply.render_provider || reply.import_layouts) {
             return EPROTO;
         }
@@ -298,7 +333,8 @@ extern "C" int tunix_display_query_output(int scope, const tunix_display_query* 
 
 static int select_seat(int scope, bool bind, uint32_t* flags) {
     const int fd = tunix_service_connect(scope, "display", SOCK_NONBLOCK | SOCK_CLOEXEC);
-    if (fd < 0) return -1;
+    if (fd < 0)
+        return -1;
     unsigned connector = TU_DISPLAY_CONNECTED_OUTPUT;
     tunix_display_connector chosen{};
     uint64_t provider{};
@@ -308,7 +344,8 @@ static int select_seat(int scope, bool bind, uint32_t* flags) {
         const tunix_display_query query{TU_DISPLAY_QUERY_METADATA, connector, 0, 0, provider, 0};
         result = tunix_display_query_output(scope, &query, &meta);
         if (!result) {
-            const tunix_display_seat_selection seat{TU_DISPLAY_BIND_SEAT, connector, provider, meta.revision, meta.output};
+            const tunix_display_seat_selection seat{TU_DISPLAY_BIND_SEAT, connector, provider,
+                                                    meta.revision, meta.output};
             uint32_t status;
             if (service::control::send(fd, &seat, sizeof(seat)) != sizeof(seat) || !readable(fd))
                 result = -1;
@@ -318,29 +355,40 @@ static int select_seat(int scope, bool bind, uint32_t* flags) {
                 result = fail(status);
         }
     }
-    if (!result && flags) *flags = chosen.enabled;
+    if (!result && flags)
+        *flags = chosen.enabled;
     const int error = errno;
     close(fd);
     return result ? fail(error) : 0;
 }
 
-extern "C" int tunix_display_probe(int scope) { return select_seat(scope, false, nullptr); }
-extern "C" int tunix_display_bind_seat(int scope) { return select_seat(scope, true, nullptr); }
+extern "C" int tunix_display_probe(int scope) {
+    return select_seat(scope, false, nullptr);
+}
+
+extern "C" int tunix_display_bind_seat(int scope) {
+    return select_seat(scope, true, nullptr);
+}
 
 extern "C" int tunix_display_bind_seat_features(int scope, uint32_t* flags) {
     return select_seat(scope, true, flags);
 }
 
 extern "C" int tunix_display_request_output(int scope, int fd, const tunix_display_open* open,
-                                            const tunix_display_connector* chosen, tunix_display_metadata* result) {
-    if (!open || !chosen) return fail(EINVAL);
+                                            const tunix_display_connector* chosen,
+                                            tunix_display_metadata* result) {
+    if (!open || !chosen)
+        return fail(EINVAL);
     return send_open(scope, fd, *open, *chosen, result);
 }
 
 extern "C" int tunix_display_begin_gpu(int scope, unsigned connector, tunix_gpu_output* output) {
     return tunix_display_begin_gpu_output(scope, connector, output, nullptr);
 }
-extern "C" int tunix_display_begin_gpu_output(int scope, unsigned connector, tunix_gpu_output* output, tunix_display_metadata* meta) {
+
+extern "C" int tunix_display_begin_gpu_output(int scope, unsigned connector,
+                                              tunix_gpu_output* output,
+                                              tunix_display_metadata* meta) {
     if (!output)
         return fail(EINVAL);
     *output = {-1, 0, 0, 0};
@@ -350,11 +398,12 @@ extern "C" int tunix_display_begin_gpu_output(int scope, unsigned connector, tun
     tunix_display_connector chosen{};
     uint64_t provider{};
     tunix_display_metadata local{};
-    if (!meta) meta = &local;
+    if (!meta)
+        meta = &local;
     int result = select_connector(fd, connector, chosen, provider);
     if (!result) {
         const tunix_display_open open{TU_DISPLAY_GPU_SESSION, connector, chosen.width,
-                                      chosen.height, provider, 0};
+                                      chosen.height,          provider,  0};
         uint32_t error;
         if (send_open(scope, fd, open, chosen, meta) || !readable(fd))
             result = -1;
@@ -379,7 +428,8 @@ extern "C" int tunix_display_present_gpu(const tunix_gpu_output* output, int lea
     const tunix_display_gpu_frame request{};
     uint32_t error;
     if (service::control::send(output->fd, &request, sizeof(request), leaf) != sizeof(request) ||
-        !readable(output->fd) || recv(output->fd, &error, sizeof(error), MSG_TRUNC) != sizeof(error))
+        !readable(output->fd) ||
+        recv(output->fd, &error, sizeof(error), MSG_TRUNC) != sizeof(error))
         return fail(EIO);
     return error ? fail(error) : 0;
 }
@@ -393,8 +443,8 @@ extern "C" int tunix_display_end_gpu(tunix_gpu_output* output) {
     const char stop = 0;
     char byte;
     const int fd = output->fd;
-    const bool retired = service::control::send(fd, &stop, 1) == 1 && readable(fd) &&
-                         recv(fd, &byte, 1, 0) == 0;
+    const bool retired =
+        service::control::send(fd, &stop, 1) == 1 && readable(fd) && recv(fd, &byte, 1, 0) == 0;
     close(fd);
     *output = {-1, 0, 0, 0};
     return retired ? 0 : fail(EIO);
@@ -403,7 +453,9 @@ extern "C" int tunix_display_end_gpu(tunix_gpu_output* output) {
 extern "C" int tunix_display_begin(int scope, unsigned connector, tunix_pixel_output* output) {
     return tunix_display_begin_output(scope, connector, output, nullptr);
 }
-extern "C" int tunix_display_begin_output(int scope, unsigned connector, tunix_pixel_output* output, tunix_display_metadata* meta) {
+
+extern "C" int tunix_display_begin_output(int scope, unsigned connector, tunix_pixel_output* output,
+                                          tunix_display_metadata* meta) {
     if (!output)
         return fail(EINVAL);
     *output = {};
@@ -426,7 +478,8 @@ extern "C" int tunix_display_begin_output(int scope, unsigned connector, tunix_p
 }
 
 static int write_damage(PresentationSlot& command, uint64_t& sequence, size_t capacity,
-                        unsigned width, unsigned height, const tunix_display_damage* damage, size_t count) {
+                        unsigned width, unsigned height, const tunix_display_damage* damage,
+                        size_t count) {
     if (!sequence || count > capacity)
         count = 0; // The bounded command slot always accepts a full-frame update.
     auto* rectangles = reinterpret_cast<Damage*>(&command + 1);
@@ -459,11 +512,13 @@ extern "C" int tunix_display_submit(tunix_pixel_output* output, const tunix_disp
         return fail(EOVERFLOW);
 
     if (lease.pool) {
-        if (submit_staging(lease, *output, damage, count)) return -1;
+        if (submit_staging(lease, *output, damage, count))
+            return -1;
         *ticket = lease.pending = ++lease.sequence;
         return 0;
     }
-    if (write_damage(*lease.command, lease.sequence, lease.capacity, lease.width, lease.height, damage, count))
+    if (write_damage(*lease.command, lease.sequence, lease.capacity, lease.width, lease.height,
+                     damage, count))
         return -1;
     const auto sequence = lease.sequence;
     lease.pending = sequence;
@@ -484,14 +539,18 @@ extern "C" int tunix_display_reclaim(tunix_pixel_output* output, uint64_t sequen
     if (sequence != lease.pending)
         return fail(ESTALE);
     if (lease.pool) {
-        if (tunix_display_pool_accept(lease.pool)) { lease.failed = true; return -1; }
+        if (tunix_display_pool_accept(lease.pool)) {
+            lease.failed = true;
+            return -1;
+        }
         lease.pending = 0;
         return 0;
     }
     timespec now{};
     if (clock_gettime(CLOCK_MONOTONIC, &now))
         return -1;
-    const uint64_t deadline = uint64_t(now.tv_sec) * 1000000000 + now.tv_nsec + timeout_ms * 1000000ull;
+    const uint64_t deadline =
+        uint64_t(now.tv_sec) * 1000000000 + now.tv_nsec + timeout_ms * 1000000ull;
     if (!lease.event.await(sequence, lease.fd, deadline)) {
         lease.failed = true;
         return fail(EIO);
@@ -521,12 +580,13 @@ extern "C" int tunix_display_end(tunix_pixel_output* output) {
         *output = {};
         return result ? fail(error) : 0;
     }
-    tunix_display_surface detach{1, sizeof(detach), TU_DISPLAY_DETACH, -1, 0, 0, lease->offer.identity, 0};
+    tunix_display_surface detach{
+        1, sizeof(detach), TU_DISPLAY_DETACH, -1, 0, 0, lease->offer.identity, 0};
     tunix_display_mapping(&detach);
     // The driver retires the scanout before closing its end of this session.
     char stop = 0;
-    const bool retired = service::control::send(lease->fd, &stop, 1) == 1 &&
-                         readable(lease->fd) && recv(lease->fd, &stop, 1, 0) == 0;
+    const bool retired = service::control::send(lease->fd, &stop, 1) == 1 && readable(lease->fd) &&
+                         recv(lease->fd, &stop, 1, 0) == 0;
     lease->~Lease();
     free(lease);
     *output = {};
@@ -545,18 +605,22 @@ struct tunix_display_source {
 
     ~tunix_display_source() {
         if (identity) {
-            tunix_display_surface detach{1, sizeof(detach), TU_DISPLAY_DETACH, -1, 0, 0, identity, 0};
+            tunix_display_surface detach{1, sizeof(detach), TU_DISPLAY_DETACH, -1, 0, 0, identity,
+                                         0};
             tunix_display_mapping(&detach);
         }
-        if (release_page != MAP_FAILED) munmap(release_page, page_bytes);
+        if (release_page != MAP_FAILED)
+            munmap(release_page, page_bytes);
     }
 };
 
 struct tunix_display_pool {
     explicit tunix_display_pool(int fd) : group(fd) {}
+
     Lease group;
     tunix_display_source* sources{};
     uint64_t count{};
+
     ~tunix_display_pool() {
         while (sources) {
             auto* source = sources;
@@ -571,9 +635,15 @@ static int pool_events(tunix_display_pool& pool, uint64_t provider) {
     auto& group = pool.group;
     void** pages[] = {&group.own, &group.peer};
     for (auto page : pages) {
-        if (!readable(group.fd)) return -1;
+        if (!readable(group.fd))
+            return -1;
         service::control::Received event;
-        union { uint64_t provider; tunix_display_offer refusal; } reply{};
+
+        union {
+            uint64_t provider;
+            tunix_display_offer refusal;
+        } reply{};
+
         const auto n = service::control::receive(group.fd, &reply, sizeof(reply), event);
         if (n == sizeof(reply.refusal) && reply.refusal.error && !event.count)
             return fail(reply.refusal.error);
@@ -581,29 +651,39 @@ static int pool_events(tunix_display_pool& pool, uint64_t provider) {
             return fail(EPROTO);
         *page = mmap(nullptr, page_bytes, PROT_READ | (page == &group.own ? PROT_WRITE : 0),
                      MAP_SHARED, event.descriptors[0], 0);
-        if (*page == MAP_FAILED) return -1;
+        if (*page == MAP_FAILED)
+            return -1;
     }
-    group.event.bind(static_cast<DirectionalState*>(group.own), static_cast<DirectionalState*>(group.peer));
+    group.event.bind(static_cast<DirectionalState*>(group.own),
+                     static_cast<DirectionalState*>(group.peer));
     return 0;
 }
 
 extern "C" int tunix_display_pool_begin(int scope, unsigned connector, tunix_display_metadata* meta,
                                         tunix_display_pool** result) {
-    if (!result || !meta) return fail(EINVAL);
+    if (!result || !meta)
+        return fail(EINVAL);
     *result = nullptr;
     int fd = tunix_service_connect(scope, "display", SOCK_NONBLOCK | SOCK_CLOEXEC);
-    if (fd < 0) return -1;
+    if (fd < 0)
+        return -1;
     auto* storage = malloc(sizeof(tunix_display_pool));
-    if (!storage) { close(fd); return fail(ENOMEM); }
+    if (!storage) {
+        close(fd);
+        return fail(ENOMEM);
+    }
     auto* pool = new (storage) tunix_display_pool(fd);
     tunix_display_connector chosen{};
     uint64_t provider{};
     int error = select_connector(fd, connector, chosen, provider);
-    if (!error && !(chosen.enabled & TU_DISPLAY_POOL_AVAILABLE)) error = fail(ENOTSUP);
+    if (!error && !(chosen.enabled & TU_DISPLAY_POOL_AVAILABLE))
+        error = fail(ENOTSUP);
     if (!error) {
-        tunix_display_open open{TU_DISPLAY_POOL_SESSION, connector, chosen.width, chosen.height, provider, 1};
+        tunix_display_open open{TU_DISPLAY_POOL_SESSION, connector, chosen.width,
+                                chosen.height,           provider,  1};
         error = send_open(scope, fd, open, chosen, meta);
-        if (!error) error = pool_events(*pool, provider);
+        if (!error)
+            error = pool_events(*pool, provider);
     }
     if (error) {
         const int saved = errno;
@@ -619,17 +699,22 @@ extern "C" int tunix_display_pool_begin(int scope, unsigned connector, tunix_dis
 
 extern "C" int tunix_display_pool_grow(tunix_display_pool* pool, tunix_display_source** result,
                                        uint32_t** pixels, uint32_t* stride) {
-    if (!pool || !result || !pixels || !stride) return fail(EINVAL);
+    if (!pool || !result || !pixels || !stride)
+        return fail(EINVAL);
     auto& group = pool->group;
-    if (group.failed) return fail(EIO);
-    if (group.pending) return fail(EBUSY);
+    if (group.failed)
+        return fail(EIO);
+    if (group.pending)
+        return fail(EBUSY);
     void* storage = malloc(sizeof(tunix_display_source));
-    if (!storage) return fail(ENOMEM);
+    if (!storage)
+        return fail(ENOMEM);
     auto* source = new (storage) tunix_display_source{};
     bool synchronized = false;
     const auto enroll = [&]() -> int {
         tunix_display_pool_request request{TU_DISPLAY_POOL_SESSION, pool->count};
-        if (service::control::send(group.fd, &request, sizeof(request)) != sizeof(request) || !readable(group.fd))
+        if (service::control::send(group.fd, &request, sizeof(request)) != sizeof(request) ||
+            !readable(group.fd))
             return -1;
         tunix_display_linear_offer layout{};
         service::control::Received event;
@@ -645,15 +730,22 @@ extern "C" int tunix_display_pool_grow(tunix_display_pool* pool, tunix_display_s
                                          group.height, stride, &offset) ||
             offer.bytes - offer.command_offset < page_bytes)
             return fail(EPROTO);
-        source->release_page = mmap(nullptr, page_bytes, PROT_READ, MAP_SHARED, event.descriptors[0], 0);
-        if (source->release_page == MAP_FAILED) return -1;
-        tunix_display_surface attach{1, sizeof(attach), TU_DISPLAY_ATTACH, -1, 0, 0, offer.identity, 0};
-        if (tunix_display_mapping(&attach)) return -1;
+        source->release_page =
+            mmap(nullptr, page_bytes, PROT_READ, MAP_SHARED, event.descriptors[0], 0);
+        if (source->release_page == MAP_FAILED)
+            return -1;
+        tunix_display_surface attach{1, sizeof(attach), TU_DISPLAY_ATTACH, -1, 0, 0, offer.identity,
+                                     0};
+        if (tunix_display_mapping(&attach))
+            return -1;
         source->identity = offer.identity;
-        if (attach.bytes != offer.bytes) return fail(EPROTO);
-        source->command = reinterpret_cast<PresentationSlot*>(attach.address + offer.command_offset);
+        if (attach.bytes != offer.bytes)
+            return fail(EPROTO);
+        source->command =
+            reinterpret_cast<PresentationSlot*>(attach.address + offer.command_offset);
         source->capacity = (offer.bytes - offer.command_offset - sizeof(DirectionalState) -
-                            sizeof(PresentationSlot)) / sizeof(Damage);
+                            sizeof(PresentationSlot)) /
+                           sizeof(Damage);
         source->release.bind(reinterpret_cast<DirectionalState*>(attach.address + attach.bytes -
                                                                  sizeof(DirectionalState)),
                              static_cast<const DirectionalState*>(source->release_page));
@@ -677,68 +769,88 @@ extern "C" int tunix_display_pool_grow(tunix_display_pool* pool, tunix_display_s
 }
 
 extern "C" int tunix_display_source_ready(tunix_display_source* source) {
-    if (!source || source->pool->group.failed) return fail(EIO);
+    if (!source || source->pool->group.failed)
+        return fail(EIO);
     source->release.capture();
     const auto observed = source->release.predicate().expected;
-    if (observed > source->sequence) return fail(EPROTO);
+    if (observed > source->sequence)
+        return fail(EPROTO);
     return observed == source->sequence;
 }
 
-extern "C" int tunix_display_source_submit(tunix_display_source* source, const tunix_display_damage* damage,
-                                           size_t count) {
-    if (!source || (count && !damage)) return fail(EINVAL);
+extern "C" int tunix_display_source_submit(tunix_display_source* source,
+                                           const tunix_display_damage* damage, size_t count) {
+    if (!source || (count && !damage))
+        return fail(EINVAL);
     auto& group = source->pool->group;
     const int ready = tunix_display_source_ready(source);
-    if (ready < 0) return -1;
-    if (!ready || group.pending) return fail(EBUSY);
-    if (group.sequence == UINT64_MAX || source->sequence == UINT64_MAX) return fail(EOVERFLOW);
+    if (ready < 0)
+        return -1;
+    if (!ready || group.pending)
+        return fail(EBUSY);
+    if (group.sequence == UINT64_MAX || source->sequence == UINT64_MAX)
+        return fail(EOVERFLOW);
     if (write_damage(*source->command, source->sequence, source->capacity, group.width,
-                     group.height, damage, count)) return -1;
-    __atomic_store_n(reinterpret_cast<uint64_t*>(uintptr_t(group.own) + TU_DISPLAY_POOL_INDEX_OFFSET),
-                     source->index, __ATOMIC_RELEASE);
+                     group.height, damage, count))
+        return -1;
+    __atomic_store_n(
+        reinterpret_cast<uint64_t*>(uintptr_t(group.own) + TU_DISPLAY_POOL_INDEX_OFFSET),
+        source->index, __ATOMIC_RELEASE);
     group.pending = ++group.sequence;
-    if (int error = group.event.publish()) { group.failed = true; return fail(error); }
+    if (int error = group.event.publish()) {
+        group.failed = true;
+        return fail(error);
+    }
     return 0;
 }
 
 extern "C" int tunix_display_pool_accept(tunix_display_pool* pool) {
-    if (!pool || !pool->group.pending) return fail(EINVAL);
+    if (!pool || !pool->group.pending)
+        return fail(EINVAL);
     tunix_pixel_output group{};
     group.lease = &pool->group;
     return tunix_display_reclaim(&group, pool->group.pending);
 }
 
 extern "C" int tunix_display_pool_connected(tunix_display_pool* pool) {
-    if (!pool || pool->group.failed) return 0;
+    if (!pool || pool->group.failed)
+        return 0;
     char byte;
     const auto n = recv(pool->group.fd, &byte, 1, MSG_PEEK | MSG_DONTWAIT);
     return n > 0 || (n < 0 && (errno == EAGAIN || errno == EINTR));
 }
 
 extern "C" int tunix_display_pool_end(tunix_display_pool* pool) {
-    if (!pool) return fail(EINVAL);
+    if (!pool)
+        return fail(EINVAL);
     char stop = 0;
     const int fd = pool->group.fd;
-    const bool retired = service::control::send(fd, &stop, 1) == 1 && readable(fd) && recv(fd, &stop, 1, 0) == 0;
+    const bool retired =
+        service::control::send(fd, &stop, 1) == 1 && readable(fd) && recv(fd, &stop, 1, 0) == 0;
     pool->~tunix_display_pool();
     free(pool);
     return retired ? 0 : fail(EIO);
 }
 
-static int submit_staging(Lease& lease, const tunix_pixel_output& out, const tunix_display_damage* damage,
-                          size_t count) {
+static int submit_staging(Lease& lease, const tunix_pixel_output& out,
+                          const tunix_display_damage* damage, size_t count) {
     for (size_t i = 0; i < count; ++i)
-        if (!tunix::display::damage_inside(out.width, out.height,
-                {damage[i].x, damage[i].y, damage[i].width, damage[i].height})) return fail(EINVAL);
+        if (!tunix::display::damage_inside(
+                out.width, out.height,
+                {damage[i].x, damage[i].y, damage[i].width, damage[i].height}))
+            return fail(EINVAL);
     auto* source = lease.pool->sources;
     for (; source; source = source->next) {
         const int ready = tunix_display_source_ready(source);
-        if (ready < 0) return -1;
-        if (ready) break;
+        if (ready < 0)
+            return -1;
+        if (ready)
+            break;
     }
     if (!source) {
         uint32_t *pixels, stride;
-        if (tunix_display_pool_grow(lease.pool, &source, &pixels, &stride)) return -1;
+        if (tunix_display_pool_grow(lease.pool, &source, &pixels, &stride))
+            return -1;
     }
     const tunix_display_damage whole{0, 0, out.width, out.height};
     const bool full = !count || source != lease.last;
@@ -749,7 +861,8 @@ static int submit_staging(Lease& lease, const tunix_pixel_output& out, const tun
             memcpy(source->pixels + size_t(y) * (source->stride / 4) + r.x,
                    out.pixels + size_t(y) * (out.stride / 4) + r.x, size_t(r.width) * 4);
     }
-    if (tunix_display_source_submit(source, damage, full ? 0 : count)) return -1;
+    if (tunix_display_source_submit(source, damage, full ? 0 : count))
+        return -1;
     lease.last = source;
     return 0;
 }

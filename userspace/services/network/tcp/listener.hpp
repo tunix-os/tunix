@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include "tuple.hpp"
 #include <new>
@@ -12,7 +15,16 @@ namespace network::tcp {
  * their tickets retire. Established traffic takes no listener lock. */
 template <class Family = IPv4Family> class BasicListener {
     using Tuple = BasicTuple<Family>;
-    enum State : unsigned { reserved, preparing, ready, offered, offered_withdrawn, committed, withdrawn };
+
+    enum State : unsigned {
+        reserved,
+        preparing,
+        ready,
+        offered,
+        offered_withdrawn,
+        committed,
+        withdrawn
+    };
 
     struct Slot {
         Slot *previous{}, *next{};
@@ -23,8 +35,14 @@ template <class Family = IPv4Family> class BasicListener {
 
     struct Guard {
         pthread_mutex_t& lock;
-        explicit Guard(pthread_mutex_t& lock) : lock(lock) { pthread_mutex_lock(&lock); }
-        ~Guard() { pthread_mutex_unlock(&lock); }
+
+        explicit Guard(pthread_mutex_t& lock) : lock(lock) {
+            pthread_mutex_lock(&lock);
+        }
+
+        ~Guard() {
+            pthread_mutex_unlock(&lock);
+        }
     };
 
     pthread_mutex_t lock_ = PTHREAD_MUTEX_INITIALIZER;
@@ -129,9 +147,13 @@ public:
             return *this;
         }
 
-        ~Ticket() { reset(); }
+        ~Ticket() {
+            reset();
+        }
 
-        explicit operator bool() const { return bool(owner_); }
+        explicit operator bool() const {
+            return bool(owner_);
+        }
 
         bool active() const {
             return owner_ && !owner_->closed() &&
@@ -146,7 +168,8 @@ public:
             if (!owner_)
                 return false;
             Guard guard(owner_->lock_);
-            if (owner_->closed() || slot_->state != reserved || owner_->completed_ >= owner_->backlog_)
+            if (owner_->closed() || slot_->state != reserved ||
+                owner_->completed_ >= owner_->backlog_)
                 return false;
             ++owner_->completed_;
             __atomic_store_n(&slot_->state, preparing, __ATOMIC_RELEASE);
@@ -192,7 +215,10 @@ public:
                 __atomic_store_n(&slot_->state, offered_withdrawn, __ATOMIC_RELEASE);
         }
 
-        uint64_t policy() const { return owner_ ? owner_->policy() : 0; }
+        uint64_t policy() const {
+            return owner_ ? owner_->policy() : 0;
+        }
+
         uint64_t accepted() const {
             return owner_ ? __atomic_load_n(&slot_->cookie, __ATOMIC_ACQUIRE) : 0;
         }
@@ -228,7 +254,9 @@ public:
         return storage ? Ref(new (storage) BasicListener) : Ref{};
     }
 
-    bool closed() const { return __atomic_load_n(&closed_, __ATOMIC_ACQUIRE); }
+    bool closed() const {
+        return __atomic_load_n(&closed_, __ATOMIC_ACQUIRE);
+    }
 
     void close() {
         Guard guard(lock_);
@@ -238,7 +266,9 @@ public:
         }
     }
 
-    uint64_t policy() const { return __atomic_load_n(&policy_, __ATOMIC_ACQUIRE); }
+    uint64_t policy() const {
+        return __atomic_load_n(&policy_, __ATOMIC_ACQUIRE);
+    }
 
     void configure(unsigned backlog, bool keepalive, bool nodelay, bool reuse = false,
                    unsigned receive_target = 0) {
@@ -305,8 +335,8 @@ public:
         refresh_ready();
         return true;
     }
-
 };
+
 using Listener = BasicListener<>;
 using Listener6 = BasicListener<IPv6Family>;
 }

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <tunix.h>
 #include <sys/uio.h>
 #include <sys/socket.h>
@@ -49,7 +52,8 @@ extern "C" void libc_io_tests() {
     static iovec wide[IOV_MAX];
     wide[IOV_MAX - 1] = {a, 3};
     check(writev(pair[1], wide, IOV_MAX) == 3 && read(pair[0], output, 3) == 3 &&
-              !memcmp(output, a, 3), "full scatter/gather vector");
+              !memcmp(output, a, 3),
+          "full scatter/gather vector");
     iovec overflow{a, SIZE_MAX};
     check(writev(pair[1], &overflow, 1) == -1 && errno == EINVAL, "aggregate overflow");
     check(writev(pair[1], nullptr, 1) == -1 && errno == EFAULT, "vector table fault");

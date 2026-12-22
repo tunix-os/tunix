@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 /* Run the Bash termios transforms with native layouts. No host tty is used. */
 #include <termios.h>
 
@@ -19,7 +22,8 @@ int main(void) {
     }
     terminal.c_iflag |= ISTRIP;
     terminal.c_cflag = PARENB | CREAD;
-    if (tt_seteightbit(&terminal) || terminal.c_iflag != ICRNL || terminal.c_cflag != (CS8 | CREAD)) {
+    if (tt_seteightbit(&terminal) || terminal.c_iflag != ICRNL ||
+        terminal.c_cflag != (CS8 | CREAD)) {
         return 3;
     }
     return 0;

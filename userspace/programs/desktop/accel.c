@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "accel.h"
 #include "tunix-buffer-v1-server.h"
 
@@ -40,8 +43,8 @@ struct Accel {
 
 struct Imported {
     struct wlr_buffer base;
-    struct Accel *owner;
-    struct wl_resource *resource;
+    struct Accel* owner;
+    struct wl_resource* resource;
     struct wl_listener release;
     GLuint texture;
     int leaf;
@@ -50,26 +53,25 @@ struct Imported {
 
 struct Texture {
     struct wlr_texture base;
-    struct Accel *owner;
-    struct wlr_buffer *import;
+    struct Accel* owner;
+    struct wlr_buffer* import;
     GLuint texture;
     bool swizzle, opaque;
 };
 
 struct Pass {
     struct wlr_render_pass base;
-    struct Accel *owner;
+    struct Accel* owner;
 };
 
-static const char vertex_source[] =
-    "attribute vec2 point;\n"
-    "uniform vec2 origin, scale;\n"
-    "uniform mat3 coords;\n"
-    "varying vec2 sample_point;\n"
-    "void main() {\n"
-    "    sample_point = (coords * vec3(point, 1.)).xy;\n"
-    "    gl_Position = vec4(origin + scale * point, 0., 1.);\n"
-    "}\n";
+static const char vertex_source[] = "attribute vec2 point;\n"
+                                    "uniform vec2 origin, scale;\n"
+                                    "uniform mat3 coords;\n"
+                                    "varying vec2 sample_point;\n"
+                                    "void main() {\n"
+                                    "    sample_point = (coords * vec3(point, 1.)).xy;\n"
+                                    "    gl_Position = vec4(origin + scale * point, 0., 1.);\n"
+                                    "}\n";
 static const char fragment_source[] =
     "precision mediump float;\n"
     "uniform sampler2D image;\n"
@@ -86,7 +88,7 @@ static const char fragment_source[] =
     "    }\n"
     "}\n";
 
-static GLuint compile(GLenum type, const char *source) {
+static GLuint compile(GLenum type, const char* source) {
     GLuint shader = glCreateShader(type);
     glShaderSource(shader, 1, &source, NULL);
     glCompileShader(shader);
@@ -98,7 +100,7 @@ static GLuint compile(GLenum type, const char *source) {
     return 0;
 }
 
-static bool setup_program(struct Accel *gpu) {
+static bool setup_program(struct Accel* gpu) {
     GLuint vs = compile(GL_VERTEX_SHADER, vertex_source);
     GLuint fs = compile(GL_FRAGMENT_SHADER, fragment_source);
     GLint linked = GL_FALSE;
@@ -153,8 +155,8 @@ struct AccelTarget {
     GLuint texture, framebuffer;
 };
 
-static void retire_target(struct wlr_addon *addon) {
-    struct AccelTarget *target = wl_container_of(addon, target, addon);
+static void retire_target(struct wlr_addon* addon) {
+    struct AccelTarget* target = wl_container_of(addon, target, addon);
     wlr_addon_finish(addon);
     if (target->frame)
         eglDestroyImage(target->display, target->frame);
@@ -164,17 +166,18 @@ static void retire_target(struct wlr_addon *addon) {
 }
 
 static const struct wlr_addon_interface target_impl = {
-    .name = "tvvt scanout", .destroy = retire_target,
+    .name = "tvvt scanout",
+    .destroy = retire_target,
 };
 
-static struct AccelTarget *find_target(struct Accel *gpu, struct wlr_buffer *buffer) {
-    struct wlr_addon *addon = wlr_addon_find(&buffer->addons, gpu, &target_impl);
-    return addon ? wl_container_of(addon, (struct AccelTarget *)NULL, addon) : NULL;
+static struct AccelTarget* find_target(struct Accel* gpu, struct wlr_buffer* buffer) {
+    struct wlr_addon* addon = wlr_addon_find(&buffer->addons, gpu, &target_impl);
+    return addon ? wl_container_of(addon, (struct AccelTarget*)NULL, addon) : NULL;
 }
 
-static struct AccelTarget *prepare_frame(struct Accel *gpu, struct wlr_buffer *buffer) {
+static struct AccelTarget* prepare_frame(struct Accel* gpu, struct wlr_buffer* buffer) {
     const int width = buffer->width, height = buffer->height;
-    struct AccelTarget *target = find_target(gpu, buffer);
+    struct AccelTarget* target = find_target(gpu, buffer);
     if (target)
         return target;
     if (width > gpu->texture_limit || height > gpu->texture_limit)
@@ -201,21 +204,21 @@ static struct AccelTarget *prepare_frame(struct Accel *gpu, struct wlr_buffer *b
     return target;
 }
 
-static void notify_release(struct Imported *buffer) {
+static void notify_release(struct Imported* buffer) {
     if (buffer->resource && !buffer->released) {
         wl_buffer_send_release(buffer->resource);
         buffer->released = true;
     }
 }
 
-static void release_import(struct wl_listener *listener, void *data) {
+static void release_import(struct wl_listener* listener, void* data) {
     (void)data;
-    struct Imported *buffer = wl_container_of(listener, buffer, release);
+    struct Imported* buffer = wl_container_of(listener, buffer, release);
     notify_release(buffer);
 }
 
-static void free_import(struct wlr_buffer *base) {
-    struct Imported *buffer = wl_container_of(base, buffer, base);
+static void free_import(struct wlr_buffer* base) {
+    struct Imported* buffer = wl_container_of(base, buffer, base);
     wl_list_remove(&buffer->release.link);
     wlr_buffer_finish(base);
     glDeleteTextures(1, &buffer->texture);
@@ -225,45 +228,48 @@ static void free_import(struct wlr_buffer *base) {
 
 static const struct wlr_buffer_impl import_impl = {.destroy = free_import};
 
-int accel_scanout_leaf(struct Accel *gpu, struct wlr_buffer *base) {
+int accel_scanout_leaf(struct Accel* gpu, struct wlr_buffer* base) {
     if (base->impl != &import_impl)
         return -1;
-    struct Imported *import = wl_container_of(base, import, base);
+    struct Imported* import = wl_container_of(base, import, base);
     return import->owner == gpu ? import->leaf : -1;
 }
 
-static void close_resource(struct wl_client *client, struct wl_resource *resource) {
+static void close_resource(struct wl_client* client, struct wl_resource* resource) {
     (void)client;
     wl_resource_destroy(resource);
 }
 
 static const struct wl_buffer_interface buffer_wire = {.destroy = close_resource};
 
-static bool is_import(struct wl_resource *resource) {
+static bool is_import(struct wl_resource* resource) {
     return wl_resource_instance_of(resource, &wl_buffer_interface, &buffer_wire);
 }
 
-static struct wlr_buffer *import_resource(struct wl_resource *resource) {
-    struct Imported *import = wl_resource_get_user_data(resource);
+static struct wlr_buffer* import_resource(struct wl_resource* resource) {
+    struct Imported* import = wl_resource_get_user_data(resource);
     return &import->base;
 }
 
 static const struct wlr_buffer_resource_interface import_wire = {
-    .name = "tunix_buffer_v1", .is_instance = is_import, .from_resource = import_resource,
+    .name = "tunix_buffer_v1",
+    .is_instance = is_import,
+    .from_resource = import_resource,
 };
 
-static void release_resource(struct wl_resource *resource) {
-    struct Imported *buffer = wl_resource_get_user_data(resource);
+static void release_resource(struct wl_resource* resource) {
+    struct Imported* buffer = wl_resource_get_user_data(resource);
     buffer->resource = NULL;
     wlr_buffer_drop(&buffer->base);
 }
 
-static void wire_import(struct wl_client *client, struct wl_resource *object, uint32_t id, int fd) {
-    struct Accel *gpu = wl_resource_get_user_data(object);
+static void wire_import(struct wl_client* client, struct wl_resource* object, uint32_t id, int fd) {
+    struct Accel* gpu = wl_resource_get_user_data(object);
     struct tunix_render_allocation allocation;
-    if (fcntl(fd, F_SETFD, FD_CLOEXEC) || ioctl(fd, TU_RENDER_DESCRIBE, &allocation) || allocation.provider != gpu->provider ||
-        allocation.layout.rights != TU_RENDER_SAMPLE || !allocation.layout.width ||
-        !allocation.layout.height || allocation.layout.width > (unsigned)gpu->texture_limit ||
+    if (fcntl(fd, F_SETFD, FD_CLOEXEC) || ioctl(fd, TU_RENDER_DESCRIBE, &allocation) ||
+        allocation.provider != gpu->provider || allocation.layout.rights != TU_RENDER_SAMPLE ||
+        !allocation.layout.width || !allocation.layout.height ||
+        allocation.layout.width > (unsigned)gpu->texture_limit ||
         allocation.layout.height > (unsigned)gpu->texture_limit) {
         close(fd);
         goto invalid;
@@ -276,7 +282,7 @@ static void wire_import(struct wl_client *client, struct wl_resource *object, ui
         goto invalid;
     }
 
-    struct Imported *buffer = calloc(1, sizeof(*buffer));
+    struct Imported* buffer = calloc(1, sizeof(*buffer));
     if (!buffer) {
         close(fd);
         eglDestroyImage(gpu->display, image);
@@ -311,28 +317,30 @@ invalid:
 }
 
 static const struct tunix_buffer_manager_v1_interface manager_wire = {
-    .create_buffer = wire_import, .destroy = close_resource,
+    .create_buffer = wire_import,
+    .destroy = close_resource,
 };
 
-static void bind_manager(struct wl_client *client, void *opaque, uint32_t version, uint32_t id) {
-    struct wl_resource *resource = wl_resource_create(client, &tunix_buffer_manager_v1_interface, version, id);
+static void bind_manager(struct wl_client* client, void* opaque, uint32_t version, uint32_t id) {
+    struct wl_resource* resource =
+        wl_resource_create(client, &tunix_buffer_manager_v1_interface, version, id);
     if (!resource) {
         wl_client_post_no_memory(client);
         return;
     }
     wl_resource_set_implementation(resource, &manager_wire, opaque, NULL);
     if (version >= 2) {
-        const uint64_t provider = ((struct Accel *)opaque)->provider;
+        const uint64_t provider = ((struct Accel*)opaque)->provider;
         tunix_buffer_manager_v1_send_device(resource, provider >> 32, (uint32_t)provider, 1);
     }
 }
 
-static size_t rect_bytes(const pixman_box32_t *box) {
+static size_t rect_bytes(const pixman_box32_t* box) {
     return (size_t)(box->x2 - box->x1) * (box->y2 - box->y1) * 4;
 }
 
-static int upload_shm_damage(struct Texture *texture, struct wlr_buffer *buffer,
-                             const pixman_region32_t *damage) {
+static int upload_shm_damage(struct Texture* texture, struct wlr_buffer* buffer,
+                             const pixman_region32_t* damage) {
     struct wlr_shm_attributes shm;
     if (!wlr_buffer_get_shm(buffer, &shm) ||
         (shm.format != DRM_FORMAT_ARGB8888 && shm.format != DRM_FORMAT_XRGB8888))
@@ -340,7 +348,7 @@ static int upload_shm_damage(struct Texture *texture, struct wlr_buffer *buffer,
 
     // Stage all damaged pixels first so a backing fault cannot leave the
     // visible texture with only part of the commit applied.
-    void *snapshot;
+    void* snapshot;
     size_t bytes;
     const int error = wlr_tunix_shm_snapshot_damage(buffer, damage, &snapshot, &bytes);
     if (error || !bytes)
@@ -349,13 +357,13 @@ static int upload_shm_damage(struct Texture *texture, struct wlr_buffer *buffer,
     texture->swizzle = true;
     texture->opaque = shm.format == DRM_FORMAT_XRGB8888;
     glBindTexture(GL_TEXTURE_2D, texture->texture);
-    const char *pixels = snapshot;
+    const char* pixels = snapshot;
     int count;
-    const pixman_box32_t *boxes = pixman_region32_rectangles(damage, &count);
+    const pixman_box32_t* boxes = pixman_region32_rectangles(damage, &count);
     for (int i = 0; i < count; ++i) {
-        const pixman_box32_t *box = &boxes[i];
+        const pixman_box32_t* box = &boxes[i];
         glTexSubImage2D(GL_TEXTURE_2D, 0, box->x1, box->y1, box->x2 - box->x1, box->y2 - box->y1,
-                       GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+                        GL_RGBA, GL_UNSIGNED_BYTE, pixels);
         pixels += rect_bytes(box);
     }
     free(snapshot);
@@ -369,8 +377,8 @@ static int upload_shm_damage(struct Texture *texture, struct wlr_buffer *buffer,
     return 0;
 }
 
-static bool upload(struct Texture *texture, struct wlr_buffer *buffer,
-                   const pixman_region32_t *damage) {
+static bool upload(struct Texture* texture, struct wlr_buffer* buffer,
+                   const pixman_region32_t* damage) {
     const uint32_t width = texture->base.width, height = texture->base.height;
     if (texture->import || width != (unsigned)buffer->width || height != (unsigned)buffer->height)
         return false;
@@ -380,10 +388,11 @@ static bool upload(struct Texture *texture, struct wlr_buffer *buffer,
             return error == 0;
     }
 
-    void *data;
+    void* data;
     uint32_t format;
     size_t stride;
-    if (!wlr_buffer_begin_data_ptr_access(buffer, WLR_BUFFER_DATA_PTR_ACCESS_READ, &data, &format, &stride))
+    if (!wlr_buffer_begin_data_ptr_access(buffer, WLR_BUFFER_DATA_PTR_ACCESS_READ, &data, &format,
+                                          &stride))
         return false;
     const bool supported = (format == DRM_FORMAT_ARGB8888 || format == DRM_FORMAT_XRGB8888) &&
                            stride % 4 == 0 && stride / 4 <= INT_MAX;
@@ -393,17 +402,20 @@ static bool upload(struct Texture *texture, struct wlr_buffer *buffer,
         glBindTexture(GL_TEXTURE_2D, texture->texture);
         glPixelStorei(GL_UNPACK_ROW_LENGTH_EXT, stride / 4);
         int count;
-        const pixman_box32_t *boxes = damage ? pixman_region32_rectangles(damage, &count) : NULL;
+        const pixman_box32_t* boxes = damage ? pixman_region32_rectangles(damage, &count) : NULL;
         if (!damage) {
-            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, data);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE,
+                         data);
         } else {
             for (int i = 0; i < count; ++i) {
-                const pixman_box32_t *box = boxes + i;
-                if (box->x1 < 0 || box->y1 < 0 || (unsigned)box->x2 > width || (unsigned)box->y2 > height)
+                const pixman_box32_t* box = boxes + i;
+                if (box->x1 < 0 || box->y1 < 0 || (unsigned)box->x2 > width ||
+                    (unsigned)box->y2 > height)
                     continue;
-                const char *source = (const char *)data + (size_t)box->y1 * stride + (size_t)box->x1 * 4;
-                glTexSubImage2D(GL_TEXTURE_2D, 0, box->x1, box->y1, box->x2 - box->x1, box->y2 - box->y1,
-                                GL_RGBA, GL_UNSIGNED_BYTE, source);
+                const char* source =
+                    (const char*)data + (size_t)box->y1 * stride + (size_t)box->x1 * 4;
+                glTexSubImage2D(GL_TEXTURE_2D, 0, box->x1, box->y1, box->x2 - box->x1,
+                                box->y2 - box->y1, GL_RGBA, GL_UNSIGNED_BYTE, source);
             }
         }
         glPixelStorei(GL_UNPACK_ROW_LENGTH_EXT, 0);
@@ -412,14 +424,14 @@ static bool upload(struct Texture *texture, struct wlr_buffer *buffer,
     return supported && glGetError() == GL_NO_ERROR;
 }
 
-static bool update_texture(struct wlr_texture *base, struct wlr_buffer *buffer,
-                           const pixman_region32_t *damage) {
-    struct Texture *texture = wl_container_of(base, texture, base);
+static bool update_texture(struct wlr_texture* base, struct wlr_buffer* buffer,
+                           const pixman_region32_t* damage) {
+    struct Texture* texture = wl_container_of(base, texture, base);
     return upload(texture, buffer, damage);
 }
 
-static void texture_destroy(struct wlr_texture *base) {
-    struct Texture *texture = wl_container_of(base, texture, base);
+static void texture_destroy(struct wlr_texture* base) {
+    struct Texture* texture = wl_container_of(base, texture, base);
     if (texture->import)
         wlr_buffer_unlock(texture->import);
     else
@@ -428,21 +440,23 @@ static void texture_destroy(struct wlr_texture *base) {
 }
 
 static const struct wlr_texture_impl texture_impl = {
-    .update_from_buffer = update_texture, .destroy = texture_destroy,
+    .update_from_buffer = update_texture,
+    .destroy = texture_destroy,
 };
 
-static struct wlr_texture *create_texture(struct wlr_renderer *renderer, struct wlr_buffer *buffer) {
-    struct Accel *gpu = wl_container_of(renderer, gpu, renderer);
-    if (buffer->width <= 0 || buffer->height <= 0 ||
-        buffer->width > gpu->texture_limit || buffer->height > gpu->texture_limit)
+static struct wlr_texture* create_texture(struct wlr_renderer* renderer,
+                                          struct wlr_buffer* buffer) {
+    struct Accel* gpu = wl_container_of(renderer, gpu, renderer);
+    if (buffer->width <= 0 || buffer->height <= 0 || buffer->width > gpu->texture_limit ||
+        buffer->height > gpu->texture_limit)
         return NULL;
-    struct Texture *texture = calloc(1, sizeof(*texture));
+    struct Texture* texture = calloc(1, sizeof(*texture));
     if (!texture)
         return NULL;
     texture->owner = gpu;
     wlr_texture_init(&texture->base, renderer, &texture_impl, buffer->width, buffer->height);
     if (buffer->impl == &import_impl) {
-        struct Imported *import = wl_container_of(buffer, import, base);
+        struct Imported* import = wl_container_of(buffer, import, base);
         if (import->owner != gpu) {
             free(texture);
             return NULL;
@@ -464,7 +478,7 @@ static struct wlr_texture *create_texture(struct wlr_renderer *renderer, struct 
     return &texture->base;
 }
 
-static void draw(struct Accel *gpu, const struct wlr_box *box, const pixman_region32_t *clip,
+static void draw(struct Accel* gpu, const struct wlr_box* box, const pixman_region32_t* clip,
                  enum wlr_render_blend_mode mode) {
     // The native render provider stores row zero at the top.
     glUniform2f(gpu->origin, 2.f * box->x / gpu->width - 1, 2.f * box->y / gpu->height - 1);
@@ -480,17 +494,18 @@ static void draw(struct Accel *gpu, const struct wlr_box *box, const pixman_regi
     }
 
     int count;
-    const pixman_box32_t *boxes = pixman_region32_rectangles(clip, &count);
+    const pixman_box32_t* boxes = pixman_region32_rectangles(clip, &count);
     for (int i = 0; i < count; ++i) {
         glScissor(boxes[i].x1, boxes[i].y1, boxes[i].x2 - boxes[i].x1, boxes[i].y2 - boxes[i].y1);
         glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
     }
 }
 
-static void draw_texture(struct wlr_render_pass *base, const struct wlr_render_texture_options *options) {
-    struct Pass *pass = wl_container_of(base, pass, base);
-    struct Accel *gpu = pass->owner;
-    struct Texture *texture = wl_container_of(options->texture, texture, base);
+static void draw_texture(struct wlr_render_pass* base,
+                         const struct wlr_render_texture_options* options) {
+    struct Pass* pass = wl_container_of(base, pass, base);
+    struct Accel* gpu = pass->owner;
+    struct Texture* texture = wl_container_of(options->texture, texture, base);
     struct wlr_box dst;
     struct wlr_fbox src;
     wlr_render_texture_options_get_dst_box(options, &dst);
@@ -498,13 +513,14 @@ static void draw_texture(struct wlr_render_pass *base, const struct wlr_render_t
 
     // Unit-square sampling transforms in Wayland output-transform order.
     static const float transforms[8][6] = {
-        {1,0,0,1,0,0}, {0,-1,1,0,0,1}, {-1,0,0,-1,1,1}, {0,1,-1,0,1,0},
-        {-1,0,0,1,1,0}, {0,-1,-1,0,1,1}, {1,0,0,-1,0,1}, {0,1,1,0,0,0},
+        {1, 0, 0, 1, 0, 0},  {0, -1, 1, 0, 0, 1},  {-1, 0, 0, -1, 1, 1}, {0, 1, -1, 0, 1, 0},
+        {-1, 0, 0, 1, 1, 0}, {0, -1, -1, 0, 1, 1}, {1, 0, 0, -1, 0, 1},  {0, 1, 1, 0, 0, 0},
     };
-    const float *t = transforms[options->transform];
+    const float* t = transforms[options->transform];
     const float x = src.x / texture->base.width, y = src.y / texture->base.height;
     const float w = src.width / texture->base.width, h = src.height / texture->base.height;
-    const GLfloat coordinates[] = {t[0]*w, t[1]*h, 0, t[2]*w, t[3]*h, 0, x+t[4]*w, y+t[5]*h, 1};
+    const GLfloat coordinates[] = {t[0] * w,     t[1] * h,     0, t[2] * w, t[3] * h, 0,
+                                   x + t[4] * w, y + t[5] * h, 1};
     glUniformMatrix3fv(gpu->coords, 1, GL_FALSE, coordinates);
     glUniform1i(gpu->solid, false);
     glUniform1i(gpu->swizzle, texture->swizzle);
@@ -517,33 +533,35 @@ static void draw_texture(struct wlr_render_pass *base, const struct wlr_render_t
     draw(gpu, &dst, options->clip, options->blend_mode);
 }
 
-static void draw_rect(struct wlr_render_pass *base, const struct wlr_render_rect_options *options) {
-    struct Pass *pass = wl_container_of(base, pass, base);
-    struct Accel *gpu = pass->owner;
+static void draw_rect(struct wlr_render_pass* base, const struct wlr_render_rect_options* options) {
+    struct Pass* pass = wl_container_of(base, pass, base);
+    struct Accel* gpu = pass->owner;
     glUniform1i(gpu->solid, true);
     glUniform4f(gpu->tint, options->color.r, options->color.g, options->color.b, options->color.a);
     draw(gpu, &options->box, options->clip, options->blend_mode);
 }
 
-static bool submit(struct wlr_render_pass *base) {
-    struct Pass *pass = wl_container_of(base, pass, base);
+static bool submit(struct wlr_render_pass* base) {
+    struct Pass* pass = wl_container_of(base, pass, base);
     free(pass);
     return glGetError() == GL_NO_ERROR;
 }
 
 static const struct wlr_render_pass_impl pass_impl = {
-    .submit = submit, .add_texture = draw_texture, .add_rect = draw_rect,
+    .submit = submit,
+    .add_texture = draw_texture,
+    .add_rect = draw_rect,
 };
 
-static struct wlr_render_pass *begin_pass(struct wlr_renderer *renderer, struct wlr_buffer *buffer,
-                                         const struct wlr_buffer_pass_options *options) {
-    struct Accel *gpu = wl_container_of(renderer, gpu, renderer);
+static struct wlr_render_pass* begin_pass(struct wlr_renderer* renderer, struct wlr_buffer* buffer,
+                                          const struct wlr_buffer_pass_options* options) {
+    struct Accel* gpu = wl_container_of(renderer, gpu, renderer);
     if (options && (options->signal_timeline || options->color_transform))
         return NULL;
-    struct AccelTarget *target = prepare_frame(gpu, buffer);
+    struct AccelTarget* target = prepare_frame(gpu, buffer);
     if (!target)
         return NULL;
-    struct Pass *pass = calloc(1, sizeof(*pass));
+    struct Pass* pass = calloc(1, sizeof(*pass));
     if (!pass)
         return NULL;
     wlr_render_pass_init(&pass->base, &pass_impl);
@@ -555,17 +573,18 @@ static struct wlr_render_pass *begin_pass(struct wlr_renderer *renderer, struct 
     return &pass->base;
 }
 
-static const struct wlr_drm_format_set *formats(struct wlr_renderer *renderer) {
-    struct Accel *gpu = wl_container_of(renderer, gpu, renderer);
+static const struct wlr_drm_format_set* formats(struct wlr_renderer* renderer) {
+    struct Accel* gpu = wl_container_of(renderer, gpu, renderer);
     return &gpu->formats;
 }
 
-static const struct wlr_drm_format_set *texture_formats(struct wlr_renderer *renderer, uint32_t caps) {
+static const struct wlr_drm_format_set* texture_formats(struct wlr_renderer* renderer,
+                                                        uint32_t caps) {
     return caps & WLR_BUFFER_CAP_DATA_PTR ? formats(renderer) : NULL;
 }
 
-static void destroy_renderer(struct wlr_renderer *renderer) {
-    struct Accel *gpu = wl_container_of(renderer, gpu, renderer);
+static void destroy_renderer(struct wlr_renderer* renderer) {
+    struct Accel* gpu = wl_container_of(renderer, gpu, renderer);
     if (gpu->profile)
         fprintf(stderr, "Desktop SHM damage: uploads=%llu copied=%llu whole=%llu\n",
                 (unsigned long long)gpu->damage_uploads, (unsigned long long)gpu->damage_bytes,
@@ -583,33 +602,39 @@ static void destroy_renderer(struct wlr_renderer *renderer) {
 }
 
 static const struct wlr_renderer_impl renderer_impl = {
-    .destroy = destroy_renderer, .get_render_formats = formats, .get_texture_formats = texture_formats,
-    .texture_from_buffer = create_texture, .begin_buffer_pass = begin_pass,
+    .destroy = destroy_renderer,
+    .get_render_formats = formats,
+    .get_texture_formats = texture_formats,
+    .texture_from_buffer = create_texture,
+    .begin_buffer_pass = begin_pass,
 };
 
-struct Accel *accel_create(struct wl_display *wayland, uint64_t provider) {
-    struct Accel *gpu = calloc(1, sizeof(*gpu));
+struct Accel* accel_create(struct wl_display* wayland, uint64_t provider) {
+    struct Accel* gpu = calloc(1, sizeof(*gpu));
     if (!gpu)
         return NULL;
     gpu->provider = provider;
     gpu->profile = getenv("TUNIX_DESKTOP_PROFILE") != NULL;
     const uint64_t previous = tunix_render_select(gpu->provider);
     gpu->display = eglGetPlatformDisplay(EGL_PLATFORM_SURFACELESS_MESA, EGL_DEFAULT_DISPLAY, NULL);
-    const EGLBoolean initialized = gpu->display != EGL_NO_DISPLAY && eglInitialize(gpu->display, NULL, NULL);
+    const EGLBoolean initialized =
+        gpu->display != EGL_NO_DISPLAY && eglInitialize(gpu->display, NULL, NULL);
     tunix_render_select(previous);
     if (!initialized || !eglBindAPI(EGL_OPENGL_ES_API))
         goto failed;
-    const EGLint attrs[] = {EGL_SURFACE_TYPE, EGL_PBUFFER_BIT,
-                            EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT, EGL_NONE};
+    const EGLint attrs[] = {EGL_SURFACE_TYPE, EGL_PBUFFER_BIT, EGL_RENDERABLE_TYPE,
+                            EGL_OPENGL_ES2_BIT, EGL_NONE};
     EGLConfig config;
     EGLint count;
     if (!eglChooseConfig(gpu->display, attrs, &config, 1, &count) || !count)
         goto failed;
     const EGLint version[] = {EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE};
     gpu->context = eglCreateContext(gpu->display, config, EGL_NO_CONTEXT, version);
-    if (!gpu->context || !eglMakeCurrent(gpu->display, EGL_NO_SURFACE, EGL_NO_SURFACE, gpu->context))
+    if (!gpu->context ||
+        !eglMakeCurrent(gpu->display, EGL_NO_SURFACE, EGL_NO_SURFACE, gpu->context))
         goto failed;
-    gpu->image_target = (PFNGLEGLIMAGETARGETTEXTURE2DOESPROC)eglGetProcAddress("glEGLImageTargetTexture2DOES");
+    gpu->image_target =
+        (PFNGLEGLIMAGETARGETTEXTURE2DOESPROC)eglGetProcAddress("glEGLImageTargetTexture2DOES");
     if (!gpu->image_target || !setup_program(gpu) ||
         !wlr_drm_format_set_add(&gpu->formats, DRM_FORMAT_XRGB8888, DRM_FORMAT_MOD_LINEAR) ||
         !wlr_drm_format_set_add(&gpu->formats, DRM_FORMAT_ARGB8888, DRM_FORMAT_MOD_LINEAR) ||
@@ -623,17 +648,17 @@ failed:
     return NULL;
 }
 
-struct wlr_renderer *accel_renderer(struct Accel *gpu) {
+struct wlr_renderer* accel_renderer(struct Accel* gpu) {
     return &gpu->renderer;
 }
 
-struct AccelTarget *accel_flush(struct Accel *gpu, struct wlr_buffer *buffer) {
+struct AccelTarget* accel_flush(struct Accel* gpu, struct wlr_buffer* buffer) {
     glFlush();
     return glGetError() == GL_NO_ERROR ? find_target(gpu, buffer) : NULL;
 }
 
-bool accel_read_pixels(struct Accel *gpu, struct wlr_buffer *buffer, uint32_t *pixels) {
-    struct AccelTarget *target = find_target(gpu, buffer);
+bool accel_read_pixels(struct Accel* gpu, struct wlr_buffer* buffer, uint32_t* pixels) {
+    struct AccelTarget* target = find_target(gpu, buffer);
     if (!target)
         return false;
     // Native targets have their scene origin at texture row zero. GLES2
@@ -648,7 +673,8 @@ bool accel_read_pixels(struct Accel *gpu, struct wlr_buffer *buffer, uint32_t *p
     return true;
 }
 
-bool accel_present(const struct AccelTarget *target, const struct tunix_gpu_output *lease, uint64_t *exported) {
+bool accel_present(const struct AccelTarget* target, const struct tunix_gpu_output* lease,
+                   uint64_t* exported) {
     // The event-loop thread flushed this image and will not draw into or
     // destroy it until completion. Export does not require a current context.
     const int fd = eglExportTunixImageTUNIX(target->display, target->frame);

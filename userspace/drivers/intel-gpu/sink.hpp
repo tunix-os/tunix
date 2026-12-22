@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 
 #include "../../services/display/edid/timings.hpp"
@@ -27,7 +29,7 @@ class SinkCatalog {
     static bool read_base(int fd, tunix_intel_edid& base, tunix::display::edid::Sink& sink) {
         base = {TUNIX_INTEL_EDID_VERSION, sizeof(base), 0, 0, {}};
         return ioctl(fd, TUNIX_INTEL_EDID_IOCTL, &base) == 0 &&
-            tunix::display::edid::inspect(base.data, sink);
+               tunix::display::edid::inspect(base.data, sink);
     }
 
     bool insert(const Timing& timing, bool preferred) {
@@ -57,7 +59,10 @@ public:
     SinkCatalog() = default;
     SinkCatalog(const SinkCatalog&) = delete;
     SinkCatalog& operator=(const SinkCatalog&) = delete;
-    ~SinkCatalog() { free(modes_); }
+
+    ~SinkCatalog() {
+        free(modes_);
+    }
 
     /** Give the startup probe a deadline so the provider can publish the
      * inherited mode before init's readiness timeout. The watcher retries
@@ -73,9 +78,9 @@ public:
             return false;
         for (unsigned i = 1; i <= dimensions.extensions; ++i) {
             timespec now{};
-            if (deadline && (clock_gettime(CLOCK_MONOTONIC, &now) ||
-                now.tv_sec > deadline->tv_sec ||
-                (now.tv_sec == deadline->tv_sec && now.tv_nsec >= deadline->tv_nsec)))
+            if (deadline &&
+                (clock_gettime(CLOCK_MONOTONIC, &now) || now.tv_sec > deadline->tv_sec ||
+                 (now.tv_sec == deadline->tv_sec && now.tv_nsec >= deadline->tv_nsec)))
                 return false;
             tunix_intel_edid extension{TUNIX_INTEL_EDID_VERSION, sizeof(extension), i, 0, {}};
             if (ioctl(fd, TUNIX_INTEL_EDID_IOCTL, &extension) == 0 &&
@@ -96,11 +101,13 @@ public:
         errno = 0;
         if (!read_base(fd, sample, extent))
             return errno == ENODEV ? Presence::unavailable : Presence::absent;
-        return __builtin_memcmp(sample.data, base_.data, sizeof(sample.data))
-            ? Presence::different : Presence::same;
+        return __builtin_memcmp(sample.data, base_.data, sizeof(sample.data)) ? Presence::different
+                                                                              : Presence::same;
     }
 
-    bool complete() const { return complete_; }
+    bool complete() const {
+        return complete_;
+    }
 
     void exchange(SinkCatalog& other) {
         auto* modes = modes_;
@@ -140,23 +147,40 @@ public:
             const auto& t = entry.timing;
             if (t.flags & (tunix::display::edid::interlaced | tunix::display::edid::double_clock))
                 continue;
-            if (inherited && t == Timing{initial.clock_khz, initial.width,
-                    initial.hsync_start, initial.hsync_end, initial.htotal, initial.height,
-                    initial.vsync_start, initial.vsync_end, initial.vtotal, initial.flags}) {
+            if (inherited &&
+                t == Timing{initial.clock_khz, initial.width, initial.hsync_start,
+                            initial.hsync_end, initial.htotal, initial.height, initial.vsync_start,
+                            initial.vsync_end, initial.vtotal, initial.flags}) {
                 inherited_preferred_ |= entry.preferred;
                 continue;
             }
-            auto test = tunix_intel_mode{TUNIX_INTEL_MODE_VERSION, sizeof(tunix_intel_mode), TU_INTEL_MODE_CHECK, t.flags, 0,
-                t.clock_khz, 0, t.width, t.hsync_start, t.hsync_end, t.htotal,
-                t.height, t.vsync_start, t.vsync_end, t.vtotal};
+            auto test = tunix_intel_mode{TUNIX_INTEL_MODE_VERSION,
+                                         sizeof(tunix_intel_mode),
+                                         TU_INTEL_MODE_CHECK,
+                                         t.flags,
+                                         0,
+                                         t.clock_khz,
+                                         0,
+                                         t.width,
+                                         t.hsync_start,
+                                         t.hsync_end,
+                                         t.htotal,
+                                         t.height,
+                                         t.vsync_start,
+                                         t.vsync_end,
+                                         t.vtotal};
             if (!ioctl(0, TUNIX_INTEL_MODE_IOCTL, &test))
                 entry.scanout = test;
         }
     }
 
-    size_t size() const { return complete_ ? count_ : 0; }
+    size_t size() const {
+        return complete_ ? count_ : 0;
+    }
 
-    bool inherited_preferred() const { return inherited_preferred_ || !admitted(); }
+    bool inherited_preferred() const {
+        return inherited_preferred_ || !admitted();
+    }
 
     unsigned admitted() const {
         unsigned result = 0;
@@ -173,12 +197,14 @@ public:
         return true;
     }
 
-    uint32_t refresh(size_t i) const { return modes_[i].timing.refresh_mhz(); }
+    uint32_t refresh(size_t i) const {
+        return modes_[i].timing.refresh_mhz();
+    }
 
 #if TUNIX_INTEL_DISPLAY_TEST
     void report() const {
-        dprintf(1, "intel-gpu-drv: EDID candidates=%zu sink=%ux%u mm extensions=%u\n",
-                count_, dimensions.width_mm, dimensions.height_mm, dimensions.extensions);
+        dprintf(1, "intel-gpu-drv: EDID candidates=%zu sink=%ux%u mm extensions=%u\n", count_,
+                dimensions.width_mm, dimensions.height_mm, dimensions.extensions);
         for (size_t i = 0; i < count_; ++i) {
             const auto& entry = modes_[i];
             dprintf(1, "intel-gpu-drv: EDID %ux%u refresh=%u mHz clock=%u kHz%s\n",

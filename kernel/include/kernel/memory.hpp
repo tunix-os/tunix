@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
@@ -134,6 +137,7 @@ public:
         uint64_t base = 0;
         uint64_t occupied[(1u << span_order) / 64]{};
     };
+
     /// Scan up to `visits` extents from a rotating cursor. Quarantine at most
     /// one fully usable extent containing 1..max_moves live pages. Thread
     /// context only. A successful isolate must be paired with reopen().
@@ -181,6 +185,7 @@ private:
         uint8_t rank, words[shard_words];
         bool isolated;
     };
+
     Extent initial_extents_[bootstrap_words / shard_words]{};
     Extent* extents_ = nullptr;
     size_t scan_ = 0;

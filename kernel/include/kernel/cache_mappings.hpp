@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <kernel/object_index.hpp>
 #include <kernel/wait.hpp>
@@ -15,11 +18,11 @@ struct Object;
  * The backing file/image retains Object lifetime. No allocation runs under lock.
  */
 struct MappedSpace {
-    ObjectNode index; ///< Address-space identity in the object's ordered index.
-    Object* object = nullptr; ///< Retained by each region's file/image backing.
-    user::Space* space = nullptr; ///< Weak identity; reclaim must try-retain before use.
+    ObjectNode index;                ///< Address-space identity in the object's ordered index.
+    Object* object = nullptr;        ///< Retained by each region's file/image backing.
+    user::Space* space = nullptr;    ///< Weak identity; reclaim must try-retain before use.
     user::Region* regions = nullptr; ///< Published list protected by space topology.
-    size_t references = 0; ///< Published plus transaction-reserved region memberships.
+    size_t references = 0;           ///< Published plus transaction-reserved region memberships.
 };
 
 /** Common reverse-map admission for ordinary files and immutable image pages.
@@ -29,12 +32,12 @@ struct MappedSpace {
  * without allocating scratch proportional to the number of processes.
  */
 struct Mappings {
-    SpinLock lock; ///< Short index/admission operations; never acquire VM topology here.
-    ObjectIndex spaces; ///< One MappedSpace per participating address space.
-    size_t regions = 0; ///< Published and reserved region memberships.
-    bool retiring = false; ///< Closes new-space admission and cache fault publication.
+    SpinLock lock;           ///< Short index/admission operations; never acquire VM topology here.
+    ObjectIndex spaces;      ///< One MappedSpace per participating address space.
+    size_t regions = 0;      ///< Published and reserved region memberships.
+    bool retiring = false;   ///< Closes new-space admission and cache fault publication.
     uint64_t generation = 0; ///< Invalidates fills prepared before revocation.
-    thread::Mutex gate; ///< Serializes sleepable revocation through cache invalidation.
+    thread::Mutex gate;      ///< Serializes sleepable revocation through cache invalidation.
     thread::WaitQueue changed; ///< New mappings/faults retry after retirement ends.
 
     /// Observational quota count; does not pin or stabilize membership.

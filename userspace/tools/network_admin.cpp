@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "../services/network/configuration/interfaces.hpp"
 #include <tunix/network_management.h>
 #include <stdio.h>
@@ -102,9 +105,17 @@ bool read_policy(const char* path, Interfaces& policy) {
 }
 
 int commit(int fd, const tunix_net_message& snapshot, const network_admin::Records& records) {
-    const tunix_net_vector request{TUNIX_NET_VERSION, sizeof(tunix_net_vector),
-                                   TU_NET_VECTOR_IPV4, 0, snapshot.provider,
-                                   snapshot.generation, 0, 0, 0, -1, 0};
+    const tunix_net_vector request{TUNIX_NET_VERSION,
+                                   sizeof(tunix_net_vector),
+                                   TU_NET_VECTOR_IPV4,
+                                   0,
+                                   snapshot.provider,
+                                   snapshot.generation,
+                                   0,
+                                   0,
+                                   0,
+                                   -1,
+                                   0};
     if (network_admin::replace(fd, request, records))
         return 0;
     if (errno == EAGAIN)
@@ -198,8 +209,8 @@ int dhcp_command(int argc, char** argv) {
                 return 1;
             }
             if (next.dhcp4.dns_count > page_size ||
-                (next.cursor && (next.dhcp4.dns_count != page_size ||
-                                 next.cursor != cursor + page_size))) {
+                (next.cursor &&
+                 (next.dhcp4.dns_count != page_size || next.cursor != cursor + page_size))) {
                 close(fd);
                 return 1;
             }
@@ -290,8 +301,7 @@ int interface_command(int argc, char** argv, bool up) {
         // Replace this interface's persistent policy as one generation, including
         // its default route. Unselected interfaces retain their exact records.
         for (size_t i = 0; i < records.count;)
-            if (records[i].interface_id == identity.interface_id &&
-                records[i].kind != TU_NET_LINK)
+            if (records[i].interface_id == identity.interface_id && records[i].kind != TU_NET_LINK)
                 erase(records, i);
             else
                 ++i;
@@ -407,7 +417,7 @@ int network_admin_main(int argc, char** argv) {
     network_admin::Records inventory;
     if (flush ? tunix_network_management(fd, &message)
               : !network_admin::inventory(fd, message, inventory,
-                                         show && kind == TU_NET_NEIGHBOR ? TU_NET_LINK : 0)) {
+                                          show && kind == TU_NET_NEIGHBOR ? TU_NET_LINK : 0)) {
         perror("ip: snapshot");
         close(fd);
         return 1;
@@ -450,8 +460,8 @@ int network_admin_main(int argc, char** argv) {
             } else if (kind == TU_NET_LINK) {
                 printf("%.16s: %s mtu %u mac %02x:%02x:%02x:%02x:%02x:%02x rx %llu tx %llu\n",
                        record.name, record.flags & TUNIX_NET_UP ? "UP" : "DOWN", record.mtu,
-                       record.mac[0], record.mac[1], record.mac[2], record.mac[3],
-                       record.mac[4], record.mac[5], (unsigned long long)record.received,
+                       record.mac[0], record.mac[1], record.mac[2], record.mac[3], record.mac[4],
+                       record.mac[5], (unsigned long long)record.received,
                        (unsigned long long)record.transmitted);
             } else {
                 print_ip(record.address);

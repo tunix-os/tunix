@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 all: vim-smoke vim-test.so
 vim-smoke: main.c
 	$(CC) $(CFLAGS) -o $@ $< -ltinfo

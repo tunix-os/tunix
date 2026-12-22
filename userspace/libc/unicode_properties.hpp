@@ -1,13 +1,30 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <stddef.h>
 
 namespace tunix::unicode {
 enum Property : unsigned {
-    alphabetic = 1, uppercase = 2, lowercase = 4, space = 8, blank = 16,
-    control = 32, printable = 64, zero_width = 128, double_width = 256
+    alphabetic = 1,
+    uppercase = 2,
+    lowercase = 4,
+    space = 8,
+    blank = 16,
+    control = 32,
+    printable = 64,
+    zero_width = 128,
+    double_width = 256
 };
-struct PropertyRange { unsigned first, last, flags; };
-struct CaseMapping { unsigned from, to; };
+
+struct PropertyRange {
+    unsigned first, last, flags;
+};
+
+struct CaseMapping {
+    unsigned from, to;
+};
+
 #include "unicode_ctype_data.inc"
 
 static inline unsigned unicode_properties(unsigned scalar, bool utf8) {

@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 # This fixture deliberately uses the same conventional interfaces as a port.
 PREFIX ?= /usr
 CFLAGS += -fPIC

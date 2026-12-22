@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/cpu_bitmap.hpp>
 #include <kernel/x86_features.hpp>
 #include <kernel/cpu.hpp>
@@ -9,6 +12,8 @@
 #include <kernel/debug.hpp>
 #include <kernel/x86_io.hpp>
 #include <kernel/irq_state.hpp>
+#include <kernel/preempt.hpp>
+#include <tunix/crypto/sha256.hpp>
 
 namespace kernel::x86 {
 namespace {
@@ -211,6 +216,27 @@ void run(void*) {
     tlbs();
     idle_wakeups();
 }
+}
+
+// Called between the register snapshots in xstate_test.S. Keep the caller
+// GPR-only even though the rest of the xstate test deliberately compiles SSE.
+extern "C" void x86_sha256_probe() {
+    // Two batches of unaligned blocks and a tail needing two padding blocks.
+    alignas(64) static constexpr uint8_t zeros[1 + 2 * 4096 + 57]{};
+    constexpr uint8_t expected[] = {0x6e, 0xd3, 0x81, 0xcc, 0x26, 0xb8, 0x39, 0x51,
+                                    0x56, 0x03, 0xcb, 0xf5, 0xcf, 0xce, 0x6d, 0xa2,
+                                    0x8d, 0xaf, 0x55, 0x10, 0x81, 0x14, 0xc4, 0x16,
+                                    0x6c, 0x7a, 0xe7, 0xec, 0xe3, 0x4e, 0x7d, 0xd6};
+    const auto depth = preempt::depth();
+    const auto enabled = interrupts_enabled();
+    tunix::crypto::Sha256 hash;
+    uint8_t digest[32];
+    hash.init();
+    hash.update(zeros + 1, sizeof(zeros) - 1);
+    hash.finish(digest);
+    check(depth == preempt::depth() && enabled == interrupts_enabled());
+    for (unsigned i = 0; i < sizeof(digest); ++i)
+        check(digest[i] == expected[i]);
 }
 
 bool hardware_self_test() {

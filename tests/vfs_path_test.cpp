@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/vfs_nodes.hpp>
 #include <kernel/debug.hpp>
 #include <atomic>
@@ -77,7 +80,8 @@ int main() {
             for (unsigned i = n; i < identities.size(); i += 8)
                 identities[i] = new_filesystem_identity();
         });
-    for (auto& worker : identity_workers) worker.join();
+    for (auto& worker : identity_workers)
+        worker.join();
     std::sort(identities.begin(), identities.end());
     for (unsigned i = 0; i < identities.size(); ++i)
         assert(identities[i] == first_identity + 1 + i);

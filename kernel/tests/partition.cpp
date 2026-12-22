@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/partition_view.hpp>
 #include <kernel/partition_preview.hpp>
 #include <kernel/file_pages.hpp>
@@ -379,7 +382,8 @@ void self_test() {
         require(!writer.write(8192, &byte_b, 1, &b));
         a.sync_ranges.require_full_sync();
         require(!a.sync(0, 0, vfs::SyncIntent::full));
-        require(!backing->dirty_pages && !a.sync_ranges.needs_full_sync() && !b.sync_ranges.count());
+        require(!backing->dirty_pages && !a.sync_ranges.needs_full_sync() &&
+                !b.sync_ranges.count());
         require(!writer.write(0, &byte_a, 1)); // Unknown structural owner forces closure.
         require(!writer.write(8192, &byte_b, 1, &b));
         require(domain->full_sync_required && !a.sync(0, 0, vfs::SyncIntent::data));

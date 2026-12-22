@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "../services/user/client.hpp"
 #include "../services/supervisor.hpp"
 #include <tunix/service.h>
@@ -84,7 +87,8 @@ extern "C" void user_service_tests() {
             check(!connection.connect(users.scope()), "retain 64 account conversations");
         for (unsigned pass = 0; pass < 2; ++pass)
             for (auto& connection : conversations)
-                check(!call(connection, TU_USER_STATUS).error, "reuse retained account conversation");
+                check(!call(connection, TU_USER_STATUS).error,
+                      "reuse retained account conversation");
         puts("user-service: 64 live conversations and eight configured workers passed");
     }
     Client client;
@@ -225,8 +229,7 @@ extern "C" void user_service_tests() {
         tunix_user_reply reply{};
         int group_fd = -1;
         check(!auth.call(request, reply, 30000, -1, &group_fd) && group_fd < 0 &&
-                  reply.error == EACCES && !reply.uid &&
-                  !reply.group_count,
+                  reply.error == EACCES && !reply.uid && !reply.group_count,
               "wrong password exposes no credential result");
         memset(request.password, 0, sizeof(request.password));
         strcpy(request.password, "disposable-test-phrase");
@@ -262,17 +265,18 @@ extern "C" void user_service_tests() {
         strcpy(registration.session_record.terminal_name, "pty-test");
         tunix_user_reply admitted{};
         check(!auth.call(registration, admitted, 30000, -1, &group_fd) && !admitted.error &&
-                  admitted.session == identity.identity && admitted.group_count == added_groups + 1 &&
-                  group_fd >= 0,
+                  admitted.session == identity.identity &&
+                  admitted.group_count == added_groups + 1 && group_fd >= 0,
               "final attempt-bound admission and session roster");
         const auto bytes = (size_t(admitted.group_count) * sizeof(gid_t) + 4095) & ~size_t(4095);
-        auto* gids = static_cast<const gid_t*>(mmap(nullptr, bytes, PROT_READ, MAP_SHARED, group_fd, 0));
+        auto* gids =
+            static_cast<const gid_t*>(mmap(nullptr, bytes, PROT_READ, MAP_SHARED, group_fd, 0));
         check(gids != MAP_FAILED && !close(group_fd) && gids[0] == 1000,
               "read the complete sealed session group vector");
         auth.close();
         check(!tunix_device_rights_limit(0) && !setgroups(admitted.group_count, gids) &&
-                  !munmap(const_cast<gid_t*>(gids), bytes) &&
-                  !setgid(reply.gid) && !setuid(reply.uid),
+                  !munmap(const_cast<gid_t*>(gids), bytes) && !setgid(reply.gid) &&
+                  !setuid(reply.uid),
               "drop all credential sets");
         check(getgroups(0, nullptr) == int(added_groups + 1), "extended groups survive UID drop");
         check(open("/etc/shadow", O_RDONLY) == -1 && errno == EACCES &&
@@ -339,8 +343,8 @@ extern "C" void user_service_tests() {
     for (unsigned i = 0; i < 130; ++i) {
         ++restore.session_record.identity;
         ++restore.session_record.generation;
-        check(!client.call(restore, retired) && !retired.error &&
-                  !client.call(restore, retired) && !retired.error,
+        check(!client.call(restore, retired) && !retired.error && !client.call(restore, retired) &&
+                  !retired.error,
               "retry restored admission after lost reply");
         check(!client.call(retirement, retired) && retired.error == ENOENT,
               "delayed close cannot retire reused PID");
@@ -382,7 +386,9 @@ extern "C" void user_service_tests() {
               "storage publication and replacement under quota pressure");
     }
     // Refill after the holders exited to check exact recovery on final close.
-    { DiscoveryPressure recovered(0); }
+    {
+        DiscoveryPressure recovered(0);
+    }
     check(!client.connect(users.scope()), "fresh provider enrollment");
     account = call(client, TU_USER_LOOKUP, "alice");
     check(!account.error && account.uid == 1000, "canonical accounts survive restart");
@@ -422,7 +428,8 @@ extern "C" void user_service_tests() {
     constexpr off_t extent = 5 * 1024 * 1024;
     const int bulk = open(bulk_path, O_WRONLY | O_CREAT | O_EXCL, 0644);
     check(bulk >= 0 && !ftruncate(bulk, extent) && pwrite(bulk, "Z", 1, extent - 1) == 1 &&
-              !close(bulk), "wide skeleton byte extent");
+              !close(bulk),
+          "wide skeleton byte extent");
     tool(users.scope(), "/usr/sbin/useradd", "-m", "tooluser");
     tool(users.scope(), "/usr/sbin/usermod", "-c", "Tool User", "tooluser");
     tool(users.scope(), "/usr/bin/userctl", "member", "toolgroup", "tooluser", "add");
@@ -438,7 +445,8 @@ extern "C" void user_service_tests() {
     char last = 0;
     check(copied >= 0 && !fstat(copied, &home) && home.st_size == extent &&
               home.st_uid == created.uid && pread(copied, &last, 1, extent - 1) == 1 &&
-              last == 'Z' && !close(copied), "wide skeleton contents and ownership");
+              last == 'Z' && !close(copied),
+          "wide skeleton contents and ownership");
     puts("user-service: wide and deep home skeleton passed");
     client.close();
     tool(users.scope(), "/usr/sbin/userdel", "tooluser");

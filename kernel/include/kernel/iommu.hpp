@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <kernel/iommu_scope.hpp>
 #include <kernel/iommu_takeover.hpp>
@@ -19,10 +22,14 @@ struct Domain {
     bool attached = false;
     unsigned leaf_pages = 1; ///< Immutable admitted arena, 2 MiB per leaf page.
     static constexpr uint64_t leaf_bytes = 1ull << 21;
+
     static constexpr uint64_t leaves_for_end(uint64_t end) {
         return end / leaf_bytes + (end % leaf_bytes != 0);
     }
-    uint64_t arena_bytes() const { return uint64_t(leaf_pages) * leaf_bytes; }
+
+    uint64_t arena_bytes() const {
+        return uint64_t(leaf_pages) * leaf_bytes;
+    }
 };
 
 struct Fault {
@@ -74,7 +81,10 @@ public:
     // A newer IRQ epoch prevents an older drain from clearing the active latch.
     uint64_t begin_fault_intake();
     bool end_fault_intake(uint64_t observed);
-    bool fault_intake_active() const { return fault_intake_.active(); }
+
+    bool fault_intake_active() const {
+        return fault_intake_.active();
+    }
 
     bool map(Domain&, uint64_t iova, uint64_t physical, bool read, bool write,
              Completion* = nullptr);
@@ -85,8 +95,8 @@ public:
     bool unmap(Domain&, uint64_t iova, Completion* = nullptr);
     /// Update one contiguous IOVA extent with a single draining invalidation.
     /// A null frame vector removes the extent. Failed preflight edits no leaves.
-    bool update_pages(Domain&, uint64_t iova, const uint64_t* frames, size_t count,
-                      Completion&, bool writable = false);
+    bool update_pages(Domain&, uint64_t iova, const uint64_t* frames, size_t count, Completion&,
+                      bool writable = false);
     bool block(Domain&, Completion* = nullptr);
     // Submission/table mutation remains externally serialized. Wait owns no
     // submission lock and can overlap unrelated domains and fault intake.
@@ -100,9 +110,11 @@ public:
     // table mutation. Normal work leaves 16 slots for the two runtime grants'
     // containment batches (at most five descriptors each). Busy is retryable.
     QueueSpace admission(unsigned descriptors, bool retirement = false);
+
     unsigned command_capacity() const {
         return command_bytes() / descriptor_bytes - 1;
     }
+
     /// Maximum resident records: VT-d CAP.NFR or the programmed AMD event ring.
     size_t fault_record_capacity() const;
     // Short batches leave unread records pending. Hardware-reported overflow
@@ -112,7 +124,12 @@ public:
     // PCI messages use separate entries with full requester-ID validation.
     // A PCI-only unit has no IOAPIC scope and must not receive fabricated entries.
     bool supports_extended_interrupts() const;
-    struct IoApicSource { uint16_t requester; unsigned pins; };
+
+    struct IoApicSource {
+        uint16_t requester;
+        unsigned pins;
+    };
+
     bool enable_interrupts(const IoApicSource* sources, size_t count, bool extended);
     bool interrupt(unsigned slot, uint16_t requester, uint32_t destination, uint8_t vector,
                    Completion* = nullptr);
@@ -131,8 +148,8 @@ public:
     bool invalidate_interrupts(uint16_t requester, Completion* = nullptr);
     uint32_t message_address(unsigned slot) const;
     uint16_t message_data(unsigned slot) const;
-    bool prepare_ioapic(uint16_t source, unsigned pin, uint32_t destination, uint8_t vector, bool level,
-                        irq::PreparedRoute&);
+    bool prepare_ioapic(uint16_t source, unsigned pin, uint32_t destination, uint8_t vector,
+                        bool level, irq::PreparedRoute&);
 
     // Shared by device batches and sleepable IRQ preparation. Submit while
     // held, then release before waiting on the owned completion token.
@@ -163,12 +180,14 @@ private:
     unsigned command_bytes() const {
         return scope_.vendor == Vendor::intel ? intel_queue_bytes : amd_queue_bytes;
     }
+
     bool prepare(TakeoverPlan&, size_t unit);
     uint64_t* translation_entry(Domain&, uint64_t iova, bool create);
     void clear_translations(uint64_t table, unsigned level);
     bool install_intel_root();
     bool enable_intel_translation();
     bool flush_intel_write_buffer();
+
     bool matches(const Scope& source) const {
         return source.segment == scope_.segment && source.vendor == scope_.vendor &&
                source.registers == scope_.registers && source.unit_id == scope_.unit_id;
@@ -182,12 +201,14 @@ private:
     // Linux uses the implemented AMD limit of 512 legacy IRTEs per requester.
     static constexpr unsigned amd_table_order = 9;
     static constexpr unsigned intel_table_entries = 1u << 16;
+
     struct InterruptSource {
         uint64_t table;
         uint16_t requester;
         uint16_t next_slot = 0;
         unsigned first_pin_entry = 0, pins = 0;
     };
+
     InterruptSource* ioapics_ = nullptr;
     size_t ioapic_count_ = 0;
     unsigned message_base_ = 0, next_message_slot_ = 0;
@@ -196,11 +217,13 @@ private:
     memory::DeviceMapping registers_{};
     uint64_t directory_ = 0, queue_ = 0, completion_ = 0, events_ = 0, blocked_ = 0;
     uint64_t contexts_[256]{};
+
     struct FirmwareDomain {
         ReservedTables tables;
         Domain domain;
         uint64_t reserved_end = 0, window_end = 0;
     };
+
     FirmwareDomain* retained(const Scope&);
     OwnedArray<FirmwareDomain> firmware_domains_;
     size_t firmware_count_ = 0;
@@ -213,9 +236,11 @@ private:
     uint32_t domain_id_limit_ = 65536;
     uint64_t capability_ = 0;
     unsigned intel_aw_ = 0; // Legacy context AW: 1 = 39 bits, 2 = 48 bits.
+
     uint64_t intel_root(const Domain& domain) const {
         return domain.tables;
     }
+
     bool ready_ = false, uncertain_ = false;
     SpinLock fault_control_; ///< Short mask/rearm MMIO and attribution-epoch exclusion.
     FaultIntake fault_intake_;

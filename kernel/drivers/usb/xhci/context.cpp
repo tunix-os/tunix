@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/usb/xhci_context.hpp>
 
 namespace kernel::usb::xhci {
@@ -88,10 +91,12 @@ bool bulk_context(void* buffer, size_t bytes, bool wide, const void* slot_contex
         e.attributes != 2 || !ring || (ring & 15))
         return false;
     const unsigned packet = e.packet;
-    if (speed == Speed::super ? packet != 1024 || !e.companion || e.companion > 16 :
-        e.companion || (speed == Speed::high ? packet != 512 :
-                       speed != Speed::full ||
-                       (packet != 8 && packet != 16 && packet != 32 && packet != 64)))
+    if (speed == Speed::super
+            ? packet != 1024 || !e.companion || e.companion > 16
+            : e.companion ||
+                  (speed == Speed::high ? packet != 512
+                                        : speed != Speed::full || (packet != 8 && packet != 16 &&
+                                                                   packet != 32 && packet != 64)))
         return false;
     const bool in = e.address & 128;
     const unsigned index = (e.address & 15) * 2 + in;

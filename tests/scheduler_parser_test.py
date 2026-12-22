@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Reject incomplete measurements and incorrect physical/guest cache placement."""
 from pathlib import Path
 import sys

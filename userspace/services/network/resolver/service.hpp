@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include "policy.hpp"
 #include "../socket_table.hpp"
@@ -39,6 +42,7 @@ template <class Backend> class Service {
         bool advance{};
         Lookup frozen;
     };
+
     socket::SocketTable<Session, &Session::endpoint> sessions_;
     Session *work_head_{}, *work_tail_{};
 
@@ -83,7 +87,9 @@ template <class Backend> class Service {
         queue(s);
     }
 
-    static bool paged(const Session& s) { return s.query.flags & TUNIX_RESOLVE_PAGED; }
+    static bool paged(const Session& s) {
+        return s.query.flags & TUNIX_RESOLVE_PAGED;
+    }
 
     static bool paged_targets(const Session& s) {
         return paged(s) && socket::resolver_names(s.query.type);
@@ -92,8 +98,7 @@ template <class Backend> class Service {
     static bool name(const tunix_resolve_query& q, Name& out) {
         if (q.version != TUNIX_RESOLVE_VERSION || q.size != sizeof(q) ||
             (q.flags & ~(TUNIX_RESOLVE_NONBLOCK | TUNIX_RESOLVE_SEARCH | TUNIX_RESOLVE_PAGED)) ||
-            !q.name_bytes ||
-            q.name_bytes > 255 ||
+            !q.name_bytes || q.name_bytes > 255 ||
             (q.type != 1 && q.type != 5 && q.type != 12 && q.type != 28 &&
              q.type != TU_RESOLVE_ADDRESSES) ||
             q.deadline_ns == UINT64_MAX)
@@ -142,7 +147,8 @@ template <class Backend> class Service {
             if (a) {
                 auto& r = s.addresses;
                 r.kind = a->kind == AnswerKind::positive ? TU_RESOLVE_POSITIVE
-                       : a->kind == AnswerKind::nodata ? TU_RESOLVE_NODATA : TU_RESOLVE_NXDOMAIN;
+                         : a->kind == AnswerKind::nodata ? TU_RESOLVE_NODATA
+                                                         : TU_RESOLVE_NXDOMAIN;
                 r.queried_bytes = a->queried.size();
                 r.canonical_bytes = a->canonical.size();
                 memcpy(r.queried, a->queried.data(), r.queried_bytes);
@@ -296,7 +302,8 @@ template <class Backend> class Service {
         const bool positive[2]{s.legs[0].reason == Resolution::answer &&
                                    s.legs[0].kind == AnswerKind::positive && s.legs[0].bytes.size(),
                                s.legs[1].reason == Resolution::answer &&
-                                   s.legs[1].kind == AnswerKind::positive && s.legs[1].bytes.size()};
+                                   s.legs[1].kind == AnswerKind::positive &&
+                                   s.legs[1].bytes.size()};
         if (!positive[0] && !positive[1]) {
             for (const auto& leg : s.legs)
                 if (leg.reason != Resolution::answer) {
@@ -355,17 +362,26 @@ template <class Backend> class Service {
     }
 
     unsigned ttl(const Session& s) const {
-        const auto elapsed = now_ >= s.completed_at
-                                 ? (now_ - s.completed_at) / 1000000000
-                                 : UINT64_MAX;
+        const auto elapsed =
+            now_ >= s.completed_at ? (now_ - s.completed_at) / 1000000000 : UINT64_MAX;
         return elapsed < s.result.ttl ? s.result.ttl - uint32_t(elapsed) : 0;
     }
 
     void target_page(const Session& s, void* output) const {
         const auto& r = s.result;
-        tunix_resolve_target_page page{TUNIX_RESOLVE_VERSION, sizeof(page), r.status, r.kind,
-            ttl(s), r.aliases, page_total(s), s.page_offset, page_count(s), r.canonical_bytes,
-            {}, {}, {}};
+        tunix_resolve_target_page page{TUNIX_RESOLVE_VERSION,
+                                       sizeof(page),
+                                       r.status,
+                                       r.kind,
+                                       ttl(s),
+                                       r.aliases,
+                                       page_total(s),
+                                       s.page_offset,
+                                       page_count(s),
+                                       r.canonical_bytes,
+                                       {},
+                                       {},
+                                       {}};
         memcpy(page.canonical, r.canonical, r.canonical_bytes);
         for (unsigned i = 0; i < page.count; ++i) {
             const auto& target = s.targets[s.page_offset + i];
@@ -377,15 +393,27 @@ template <class Backend> class Service {
 
     static void page(const Session& s, void* output) {
         const auto& r = s.addresses;
-        tunix_resolve_address_page result{TUNIX_RESOLVE_VERSION, sizeof(result), r.status, r.kind,
-            r.count, r.status == TU_RESOLVE_SUCCESS ? s.legs[0].bytes.size() : 0,
-            s.page_offset, page_count(s), r.canonical_bytes, r.queried_bytes, {}, {}, {}};
+        tunix_resolve_address_page result{TUNIX_RESOLVE_VERSION,
+                                          sizeof(result),
+                                          r.status,
+                                          r.kind,
+                                          r.count,
+                                          r.status == TU_RESOLVE_SUCCESS ? s.legs[0].bytes.size()
+                                                                         : 0,
+                                          s.page_offset,
+                                          page_count(s),
+                                          r.canonical_bytes,
+                                          r.queried_bytes,
+                                          {},
+                                          {},
+                                          {}};
         memcpy(result.canonical, r.canonical, r.canonical_bytes);
         memcpy(result.queried, r.queried, r.queried_bytes);
         for (unsigned i = 0; i < result.count; ++i) {
             const auto index = s.page_offset + i;
             const bool v6 = index < result.ipv6_total;
-            memcpy(result.addresses[i], s.legs[!v6].bytes[v6 ? index : index - result.ipv6_total], 16);
+            memcpy(result.addresses[i], s.legs[!v6].bytes[v6 ? index : index - result.ipv6_total],
+                   16);
         }
         memcpy(output, &result, sizeof(result));
     }
@@ -473,8 +501,7 @@ public:
         else if (r.operation == Op::create) {
             tunix_resolve_query query{};
             Name parsed;
-            if (r.endpoint || r.argument[1] ||
-                r.payload_bytes != sizeof(query))
+            if (r.endpoint || r.argument[1] || r.payload_bytes != sizeof(query))
                 error = EINVAL;
             else {
                 memcpy(&query, m.data, sizeof(query));
@@ -550,8 +577,9 @@ public:
         else if (r.operation == Op::receive) {
             const bool coupled = s->query.type == TU_RESOLVE_ADDRESSES;
             const auto size = paged_targets(*s) ? sizeof(tunix_resolve_target_page)
-                            : paged(*s) ? sizeof(tunix_resolve_address_page)
-                            : coupled ? sizeof(s->addresses) : sizeof(s->result);
+                              : paged(*s)       ? sizeof(tunix_resolve_address_page)
+                              : coupled         ? sizeof(s->addresses)
+                                                : sizeof(s->result);
             if (r.payload_bytes || r.argument[1] != 1 || r.argument[0] != size)
                 error = EINVAL;
             else if (!s->complete)

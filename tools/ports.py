@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Source-based native ports: prepare, cross-build, stage and assemble packages.
 
 Recipes are trusted repository build instructions. Preparation never changes a
@@ -26,6 +29,7 @@ import zipfile
 from port_sources import fetch_file
 import port_contracts
 import port_inputs
+import port_notices
 import tpkg
 import tpkg_abi as abi
 from port_resolver import Resolver
@@ -357,6 +361,13 @@ class Request:
     selection: dict
     roots: list
     supplements: tuple
+    previous_selection: dict | None = None
+
+    @property
+    def generator_cache(self):
+        # Host generators only see the pinned release and scanner patch.
+        # A notice on the Python orchestrator does not change their binaries.
+        return self.previous_selection or self.selection
 
 
 @dataclass
@@ -594,10 +605,14 @@ class Ports:
                 legacy.append(previous.hexdigest())
             fingerprint.update(pins[0].encode())
         elif kind == 'gcc-product':
+            previous = fingerprint.copy()
             # All split packages come from the same compiler configuration.
             for path in ('toolchain/patches/gcc-15.2.0.patch', 'tools/toolchain_products.py',
                          'tools/toolchain_source.py', 'mk/gnu-cross.mk'):
-                fingerprint.update((ROOT / path).read_bytes())
+                data = (ROOT / path).read_bytes()
+                fingerprint.update(data)
+                previous.update(port_inputs.before_notice(data))
+            legacy.append(previous.hexdigest())
         elif kind == 'archive':
             checksum = source['sha256']
             if not re.fullmatch('[0-9a-f]{64}', checksum):
@@ -775,7 +790,7 @@ class Ports:
             stage.rename(package)
         return archive
 
-    def publish_outputs(self, stage, manifest, recipe, dependencies, contracts, opened):
+    def publish_outputs(self, stage, manifest, recipe, dependencies, contracts, opened, notice):
         # Keep all outputs available until we have bound imports between
         # siblings. A failed contract check cannot publish a partial group.
         payload = stage / 'root'
@@ -790,9 +805,10 @@ class Ports:
                 root = stages[name] / 'root'
                 root.mkdir()
                 split_output(payload, root, spec)
-                files = inventory(root)
-                if not files:
+                if not any(root.iterdir()):
                     raise ValueError('empty package output: ' + name)
+                port_notices.install(root, name, notice)
+                files = inventory(root)
                 key = tpkg.key(dict(parent=manifest['build_key'], output=name, files=files))
                 manifest.setdefault('outputs', {})[name] = key
                 output = dict(manifest, name=name, build_key=key, selection_key=key, files=files,
@@ -810,6 +826,7 @@ class Ports:
                     output['runtime_dependencies'] = [debug_abi]
                 records[name] = output
                 revisions[name] = abi.revision(spec) if 'abi_revision' in spec else abi.revision(recipe)
+            port_notices.install(payload, manifest['name'], notice)
             manifest['files'] = inventory(payload)
             images = {name: abi.scan(stages[name] / 'root', record['files'])
                       for name, record in records.items()}
@@ -925,7 +942,24 @@ class Ports:
             selection['features'] = enabled
         if standalone:
             selection['standalone_static'] = True
-        return Request(name, recipe, directory, inputs, selection, roots, supplements)
+        # These host helpers are pinned separately from the recipe directory.
+        # Keep the exact request intact, even when a prior binary is reusable.
+        previous = dict(selection)
+
+        def old_pin(path):
+            return hashlib.sha256(port_inputs.before_notice(path.read_bytes())).hexdigest()
+
+        if 'qt_generators' in selection:
+            previous['qt_generators'] = dict(selection['qt_generators'],
+                                               recipe=old_pin(ROOT / 'tools/qt_host.py'))
+            if 'qt_linguist' in selection:
+                previous['qt_linguist'] = dict(selection['qt_linguist'],
+                    helper=old_pin(ROOT / 'tools/qt_linguist.py'), qt=previous['qt_generators'])
+        if 'native_recipe' in selection:
+            previous['native_recipe'] = old_pin(ROOT / 'tests/toolchain' / ('native-' + name + '.sh'))
+            previous['native_extractor'] = old_pin(ROOT / 'tools/native_package_extract.py')
+        return Request(name, recipe, directory, inputs, selection, roots, supplements,
+                       previous if previous != selection else None)
 
     def exact_build(self, request, sdk, dependency_records):
         recipe = request.recipe
@@ -962,7 +996,7 @@ class Ports:
                              tools=tool_inputs,
                              framework=[tpkg.file_hash(Path(__file__).with_name(module))
                                         for module in ('ports.py', 'port_sources.py', 'port_inputs.py',
-                                                       'port_contracts.py', 'tpkg_abi.py')]))
+                                                       'port_contracts.py', 'tpkg_abi.py', 'port_notices.py')]))
         return Build(key, selection_key, dependencies, host_tools, tool_inputs)
 
     def build_port(self, request, build, sdk, dependency_records, interfaces):
@@ -994,7 +1028,8 @@ class Ports:
                 headers = port_inputs.selection(sdk['headers'], opened)
                 if headers['paths']:
                     manifest['sdk_headers'] = headers
-            self.publish_outputs(stage, manifest, recipe, dependency_records, interfaces, opened)
+            notice = port_notices.collect(recipe, inputs.spec, source, stage / 'root')
+            self.publish_outputs(stage, manifest, recipe, dependency_records, interfaces, opened, notice)
 
     def compile_port(self, request, build, sdk, view, source, provenance, stage):
         name, directory, recipe = request.name, request.directory, request.recipe
@@ -1058,14 +1093,14 @@ class Ports:
                 # Generators run on this host and are independent of the target
                 # SDK. Share the pinned, locked prefix across build profiles.
                 host_root = self.cache.directory / 'host-tools' if self.cache else self.build
-                prefix = qt_host.prepare(host_root, request.selection['qt_generators'],
+                prefix = qt_host.prepare(host_root, request.generator_cache['qt_generators'],
                                          recipe['qt_host_tools'], ninja_jobs)
                 cxx_args.extend(['-DQT_HOST_PATH=' + str(prefix),
                                  '-DPKG_CONFIG_EXECUTABLE=' + str(view / 'bin' / environment['PKG_CONFIG'])])
                 if recipe.get('qt_linguist'):
                     import qt_linguist
                     tools, key = self.prepare('qt6-l10n-tools')
-                    pins = request.selection['qt_linguist']
+                    pins = request.generator_cache['qt_linguist']
                     if key != pins['source']:
                         raise ValueError('Qt translation source changed during build')
                     lrelease = qt_linguist.prepare(host_root, pins, tools, prefix, ninja_jobs)
@@ -1182,7 +1217,7 @@ class Ports:
             import qt_host
             host_root = self.cache.directory / 'host-tools' if self.cache else self.build
             substitutions['qt_host'] = str(qt_host.prepare(
-                host_root, request.selection['qt_generators'], recipe['qt_host_tools'], ninja_jobs))
+                host_root, request.generator_cache['qt_generators'], recipe['qt_host_tools'], ninja_jobs))
         for command in recipe.get('install_commands', []):
             if not isinstance(command, list) or not command or not all(isinstance(a, str) for a in command):
                 raise ValueError('invalid install command: ' + name)

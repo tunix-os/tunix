@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include "lane_event.hpp"
 #include "../control_packet.hpp"
@@ -14,16 +17,22 @@ class EventPage {
 public:
     int fd = -1;
     void* mapping = MAP_FAILED;
+
     bool create(bool producer) {
         fd = tunix_shm_create(4096, O_CLOEXEC);
-        if (fd < 0) return false;
+        if (fd < 0)
+            return false;
         mapping = mmap(nullptr, 4096, PROT_READ | (producer ? PROT_WRITE : 0), MAP_SHARED, fd, 0);
-        return mapping != MAP_FAILED && !tunix_fd_rights_limit(fd, TU_RIGHT_STAT |
-            TU_RIGHT_TRANSFER | TU_RIGHT_MAP_READ | (producer ? 0u : unsigned(TU_RIGHT_MAP_WRITE)));
+        return mapping != MAP_FAILED &&
+               !tunix_fd_rights_limit(fd, TU_RIGHT_STAT | TU_RIGHT_TRANSFER | TU_RIGHT_MAP_READ |
+                                              (producer ? 0u : unsigned(TU_RIGHT_MAP_WRITE)));
     }
+
     ~EventPage() {
-        if (mapping != MAP_FAILED) munmap(mapping, 4096);
-        if (fd >= 0) close(fd);
+        if (mapping != MAP_FAILED)
+            munmap(mapping, 4096);
+        if (fd >= 0)
+            close(fd);
     }
 };
 

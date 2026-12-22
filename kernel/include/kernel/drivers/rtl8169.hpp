@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <kernel/drivers/handoff.hpp>
 #include <kernel/pci.hpp>
@@ -7,6 +10,7 @@ namespace kernel::device::rtl8169 {
 inline bool matches_mac(const pci::Function& f) {
     return f.vendor == 0x10ec && f.device_id == 0x8168 && f.class_revision == 0x02000015;
 }
+
 inline constexpr uint32_t bar_bytes[]{256, 0, 4096, 0, 16384, 0};
 
 /** Trusted register transport. Widths are explicit: ChipCmd is an 8-bit register

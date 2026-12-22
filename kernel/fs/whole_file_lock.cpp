@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "../proc/user_internal.hpp"
 #include <kernel/heap.hpp>
 #include <kernel/vfs_nodes.hpp>
@@ -10,16 +13,19 @@ struct WholeFileLocks {
     task_resource::Ticket charge;
     thread::WaitQueue changed;
     uint64_t revision = 0;
-    size_t users = 0; ///< Syscalls holding a live reference, including parked callers.
+    size_t users = 0;        ///< Syscalls holding a live reference, including parked callers.
     size_t descriptions = 0; ///< Open participants, including between lock operations.
-    size_t waiters = 0; ///< Callers that have entered or may enter the wait queue.
+    size_t waiters = 0;      ///< Callers that have entered or may enter the wait queue.
     size_t readers = 0;
     bool writer = false;
 };
 
 namespace {
 
-struct alignas(64) Shard { SpinLock lock; };
+struct alignas(64) Shard {
+    SpinLock lock;
+};
+
 Shard shards[64];
 
 SpinLock& shard(const Node& node) {
@@ -191,14 +197,21 @@ long whole_file_lock(Files& files, int fd, File& file, unsigned operation) {
             }
             observed = __atomic_load_n(&state->revision, __ATOMIC_RELAXED);
         }
-        struct Pending { WholeFileLocks& state; File& file; uint64_t revision; } pending{
-            *state, file, observed};
+
+        struct Pending {
+            WholeFileLocks& state;
+            File& file;
+            uint64_t revision;
+        } pending{*state, file, observed};
+
         user::InterruptWait registration(state->changed);
-        const auto result = state->changed.wait([](void* context) {
-            const auto& wait = *static_cast<Pending*>(context);
-            return wait.file.closing() ||
-                   __atomic_load_n(&wait.state.revision, __ATOMIC_ACQUIRE) != wait.revision;
-        }, &pending, UINT64_MAX, true);
+        const auto result = state->changed.wait(
+            [](void* context) {
+                const auto& wait = *static_cast<Pending*>(context);
+                return wait.file.closing() ||
+                       __atomic_load_n(&wait.state.revision, __ATOMIC_ACQUIRE) != wait.revision;
+            },
+            &pending, UINT64_MAX, true);
         if (result != thread::WaitResult::ready)
             return -TU_EINTR;
     }

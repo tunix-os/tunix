@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 // ChaCha20 round construction reference: OpenBSD LibreSSL chacha-merged.c,
 // ca66f509c660038c9c498650d232ce8d0fa5d470 (D. J. Bernstein, public domain).
 // Tunix's stream-only form uses FreeBSD Fortuna's 128-bit counter convention.

@@ -1,3 +1,6 @@
+" SPDX-License-Identifier: GPL-2.0-or-later
+" Copyright (c) 2026 Tunix contributors
+
 set nocompatible nomore
 try
   call assert_true(has('eval'))

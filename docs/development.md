@@ -60,6 +60,18 @@ When a measurement determines a default, explain the tradeoff and how to
 retest it. Remove completed checklists once the contract is documented.
 Preserve upstream attribution and source pins.
 
+## Source headers and comments
+
+Keep the interpreter or XML declaration first. Start original Tunix code
+with the SPDX identifier `GPL-2.0-or-later` and the copyright year and
+holder in the language's comment syntax. Preserve third-party licenses,
+attribution and generated data. Keep changes to imported code identifiable.
+
+Use the root `.clang-format` for C and C++. Document public contracts with
+Doxygen, including units, ownership, caller context and failure behavior.
+Use inline comments to explain ordering, rollback and other constraints
+that a reader cannot infer from the statements alone.
+
 ## Documentation build
 
 Install Doxygen (`sudo apt install doxygen` on Debian/Ubuntu), then run `make docs`

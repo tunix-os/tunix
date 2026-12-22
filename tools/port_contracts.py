@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Derive the same compatibility evidence for new and pre-index archives."""
 
 from pathlib import Path
@@ -26,7 +29,8 @@ def source_pins(request):
     yield current
     yield from request.source.legacy_keys
     if (request.source.spec['kind'] == 'gcc-product' and
-            current == 'b5a6eb1617a6294ea1f3ac26ed2d93f5508b74bc439fa39c3248fdb6e2448216'):
+            'b5a6eb1617a6294ea1f3ac26ed2d93f5508b74bc439fa39c3248fdb6e2448216'
+            in (current, *request.source.legacy_keys)):
         yield 'f7c4a32827f4e9a21a20d6faa8d5998add147a3701f25bc1aea49dcccc1e7573'
 
 

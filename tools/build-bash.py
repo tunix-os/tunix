@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Configure/build the standalone recovery Bash port with Tunix-only target probes."""
 import argparse
 from contextlib import ExitStack

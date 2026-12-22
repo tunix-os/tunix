@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 
 #include <errno.h>
@@ -47,8 +50,8 @@ public:
     bool launch(pid_t child, bool prelogin = false) {
         child_ = child;
         int grants[2];
-        return grant(grants, prelogin ? TU_SEAT_PREPARE_BOOT_VT : TU_SEAT_PREPARE) && send(control_, grants, sizeof(grants), MSG_NOSIGNAL) == sizeof(grants) &&
-               commit();
+        return grant(grants, prelogin ? TU_SEAT_PREPARE_BOOT_VT : TU_SEAT_PREPARE) &&
+               send(control_, grants, sizeof(grants), MSG_NOSIGNAL) == sizeof(grants) && commit();
     }
 
     // A lock borrows the already parked text seat. Only the original
@@ -74,11 +77,17 @@ public:
                submit({TU_SEAT_RESUME_OUTPUT, 0, grants[0], grants[1]}) && commit();
     }
 
-    bool covered() const { return submit({TU_SEAT_LOCKED, 0, -1, -1}); }
+    bool covered() const {
+        return submit({TU_SEAT_LOCKED, 0, -1, -1});
+    }
 
-    bool toggle() { return visible_ ? suspend() && restore_text() : resume(false); }
+    bool toggle() {
+        return visible_ ? suspend() && restore_text() : resume(false);
+    }
 
-    void recover_text() { text_route_pending_ = text_output_pending_ = true; }
+    void recover_text() {
+        text_route_pending_ = text_output_pending_ = true;
+    }
 
     void stop_delivery() {
         if (text_route_pending_)
@@ -89,7 +98,9 @@ public:
         return submit({TU_SEAT_END_SESSION, 0, -1, -1});
     }
 
-    bool visible() const { return visible_; }
+    bool visible() const {
+        return visible_;
+    }
 
     bool restore_text() {
         if (text_output_pending_) {

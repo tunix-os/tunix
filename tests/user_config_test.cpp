@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "../userspace/services/user/sudo_cache.hpp"
 #include "../userspace/services/user/config.hpp"
 #include "../userspace/services/user/rate_windows.hpp"
@@ -93,6 +96,7 @@ int main() {
         Entry* next_job = nullptr;
         Entry** job_link = nullptr;
     } a, b, c;
+
     service::control::Jobs<Entry> jobs;
     jobs.push(a);
     jobs.push(b);

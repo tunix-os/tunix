@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <tunix.h>
 #include <tunix/capability.h>
 #include <tunix/clock_page.hpp>
@@ -103,7 +106,8 @@ extern "C" void fast_clock_tests() {
     bad.tv_nsec = 1000000000;
     check(clock_settime(CLOCK_REALTIME, &bad) == -1 && errno == EINVAL, "reject invalid UTC");
     check(clock_settime(CLOCK_REALTIME, reinterpret_cast<const timespec*>(1)) == -1 &&
-              errno == EFAULT, "reject unreadable UTC");
+              errno == EFAULT,
+          "reject unreadable UTC");
     check(clock_settime(CLOCK_MONOTONIC, &target) == -1 && errno == EINVAL,
           "reject monotonic adjustment");
     const auto unprivileged = fork();
@@ -124,7 +128,8 @@ extern "C" void fast_clock_tests() {
     reap(confined);
     check(!clock_settime(CLOCK_REALTIME, &target), "privileged clock set");
     check(!clock_gettime(CLOCK_REALTIME, &sample) && sample.tv_sec == target.tv_sec &&
-              sample.tv_nsec >= target.tv_nsec, "UTC step visible");
+              sample.tv_nsec >= target.tv_nsec,
+          "UTC step visible");
     timespec syscall_wall{};
     check(!tunix_syscall6(TU_CLOCK_GETTIME, CLOCK_REALTIME, uintptr_t(&syscall_wall), 0, 0, 0, 0) &&
               syscall_wall.tv_sec == target.tv_sec && syscall_wall.tv_nsec >= sample.tv_nsec,
@@ -184,7 +189,8 @@ extern "C" void fast_clock_tests() {
     int writer_status = 0;
     check(writer > 0 && waitpid(writer, &writer_status, 0) == writer &&
               WIFSIGNALED(writer_status) && WTERMSIG(writer_status) == SIGSEGV &&
-              page->version == 1, "clock page hardware write protection");
+              page->version == 1,
+          "clock page hardware write protection");
     const auto replacement = fork();
     if (!replacement) {
         char* argv[] = {const_cast<char*>("child"), const_cast<char*>("fast-clock"), nullptr};

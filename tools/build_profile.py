@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Capture adjacent build flag stamps for reproducible native VM benchmarks."""
 from pathlib import Path
 import shlex

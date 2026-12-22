@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 // Name, sysctl suffix and unit. Only aggregate these CPU-local counters on read.
 VM_COUNTER(frame_requests, "frame_requests", "frames")
 VM_COUNTER(frame_refills, "frame_refills", "batches")

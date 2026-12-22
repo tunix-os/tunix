@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <tunix/network_context.h>
 #include <tunix/capability.h>
@@ -17,6 +20,7 @@ static void udp_buffer_options() {
         {"net.core.rmem_max", 2 * 1024 * 1024},
         {"net.core.wmem_max", 3 * 1024 * 1024},
     };
+
     const auto tune = [](Tuning& setting, bool write, uint64_t value = 0) {
         tunix_sysctl_request request{};
         request.version = TUNIX_SYSCTL_VERSION;
@@ -77,9 +81,8 @@ static void udp_maximum_loopback(int sender, int receiver, unsigned length) {
     pollfd event{receiver, POLLIN, 0};
     check(poll(&event, 1, 5000) == 1 && (event.revents & POLLIN), "UDP maximum datagram ready");
     auto* inaccessible = mmap(nullptr, 4096, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    check(inaccessible != MAP_FAILED &&
-              recv(receiver, inaccessible, length, 0) == -1 && errno == EFAULT &&
-              !munmap(inaccessible, 4096),
+    check(inaccessible != MAP_FAILED && recv(receiver, inaccessible, length, 0) == -1 &&
+              errno == EFAULT && !munmap(inaccessible, 4096),
           "UDP failed bulk copy retains the offered datagram");
 
     iovec prefix{received, 17};
@@ -98,11 +101,13 @@ static void udp_maximum_loopback(int sender, int receiver, unsigned length) {
 
 static void copied_broker_burst(pid_t provider, bool retire = false) {
     constexpr unsigned count = 288;
+
     struct Client {
         int fd;
         int result{};
         pthread_t thread{};
     } clients[count];
+
     for (auto& client : clients) {
         client.fd = socket(AF_INET, SOCK_DGRAM, 0);
         check(client.fd >= 0, "prepare burst socket");
@@ -125,14 +130,20 @@ static void copied_broker_burst(pid_t provider, bool retire = false) {
     check(waitpid(provider, &status, WUNTRACED) == provider && WIFSTOPPED(status),
           "copied RPC provider parked");
     for (auto& client : clients)
-        check(!pthread_create(&client.thread, nullptr, [](void* argument) -> void* {
-            auto& state = *static_cast<Client*>(argument);
-            sockaddr_in address{};
-            socklen_t bytes = sizeof(address);
-            state.result = getsockname(state.fd, reinterpret_cast<sockaddr*>(&address), &bytes)
-                               ? errno : 0;
-            return nullptr;
-        }, &client), "start copied RPC caller");
+        check(!pthread_create(
+                  &client.thread, nullptr,
+                  [](void* argument) -> void* {
+                      auto& state = *static_cast<Client*>(argument);
+                      sockaddr_in address{};
+                      socklen_t bytes = sizeof(address);
+                      state.result =
+                          getsockname(state.fd, reinterpret_cast<sockaddr*>(&address), &bytes)
+                              ? errno
+                              : 0;
+                      return nullptr;
+                  },
+                  &client),
+              "start copied RPC caller");
     check(!close(closing), "enqueue prepaid release during copied burst");
     timespec start{};
     check(!clock_gettime(CLOCK_MONOTONIC, &start), "copied admission deadline");
@@ -140,7 +151,8 @@ static void copied_broker_burst(pid_t provider, bool retire = false) {
         timespec now{};
         check(!clock_gettime(CLOCK_MONOTONIC, &now) &&
                   (now.tv_sec - start.tv_sec) * 1000000000ll + now.tv_nsec - start.tv_nsec <
-                      2000000000ll, "288 copied requests admitted while provider is parked");
+                      2000000000ll,
+              "288 copied requests admitted while provider is parked");
         const timespec pause{0, 1000000};
         nanosleep(&pause, nullptr);
     }
@@ -160,7 +172,8 @@ static void copied_broker_burst(pid_t provider, bool retire = false) {
  * Uses the public libc/FD path, not provider-private control operations. */
 static int udp_live(int scope, unsigned interfaces) {
     udp_buffer_options();
-    check(tunix_syscall6(TU_SERVICE_CONTROL, TU_SERVICE_NETWORK_SOCKET, (uint64_t(1) << 32) + 4, 0, scope, 0, 0) == -EINVAL,
+    check(tunix_syscall6(TU_SERVICE_CONTROL, TU_SERVICE_NETWORK_SOCKET, (uint64_t(1) << 32) + 4, 0,
+                         scope, 0, 0) == -EINVAL,
           "UDP context command narrowing rejected");
     check(!tunix_network_context(scope), "select process network context");
     const int a = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
@@ -234,7 +247,8 @@ static int udp_live(int scope, unsigned interfaces) {
     vectors[0] = {const_cast<char*>("ab"), 2};
     vectors[1] = {const_cast<char*>("cd"), 2};
     check(writev(a, vectors, 2) == 4 && poll(&event, 1, 5000) == 1, "UDP VFS vector write");
-    vectors[0] = {bytes, 2}; vectors[1] = {bytes + 2, 2};
+    vectors[0] = {bytes, 2};
+    vectors[1] = {bytes + 2, 2};
     check(readv(b, vectors, 2) == 4 && !memcmp(bytes, "abcd", 4), "UDP VFS vector read");
     udp_maximum_loopback(a, b, 65507);
     const auto child = fork();
@@ -406,7 +420,8 @@ static int udp_live(int scope, unsigned interfaces) {
     socklen_t large_bytes = sizeof(large);
     check(!bind(bulk[depth - 1], reinterpret_cast<sockaddr*>(&large), large_bytes) &&
               !getsockname(bulk[depth - 1], reinterpret_cast<sockaddr*>(&large), &large_bytes) &&
-              large.sin_port, "high endpoint identity reaches its provider");
+              large.sin_port,
+          "high endpoint identity reaches its provider");
     for (auto fd : bulk)
         close(fd);
     check(!setrlimit(RLIMIT_NOFILE, &saved), "restore descriptor limit");

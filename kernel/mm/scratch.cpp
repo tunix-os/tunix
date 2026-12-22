@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/scratch.hpp>
 #include <kernel/boot_cpu_array.hpp>
 #include <kernel/heap.hpp>
@@ -158,7 +161,9 @@ bool reserve(size_t count, size_t limit, unsigned home) {
 }
 }
 
-bool prepare_scratch_shards(size_t aps) { return shards.prepare(aps); }
+bool prepare_scratch_shards(size_t aps) {
+    return shards.prepare(aps);
+}
 
 ScratchAllocation acquire_scratch(size_t count) {
     if (!count || !allocation_context())

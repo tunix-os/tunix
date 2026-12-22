@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/usb/mass_storage.hpp>
 #include <cassert>
 
@@ -33,7 +36,8 @@ int main() {
         f.calls = 0;
         BulkOnly::Link link{uint8_t(lun), &f, f.wrapper, nullptr, Fixture::transfer, nullptr};
         const auto result = bot.execute(link, {kernel::block::Operation::flush, 0, 0, 0});
-        assert(result == (lun < 16 ? BulkOnly::Result::complete : BulkOnly::Result::transport_failed));
+        assert(result ==
+               (lun < 16 ? BulkOnly::Result::complete : BulkOnly::Result::transport_failed));
         assert(f.calls == (lun < 16 ? 2u : 0u));
     }
 }

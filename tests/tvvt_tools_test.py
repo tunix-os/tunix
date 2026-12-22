@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Host contracts for extended QEMU desktops and the WC comparison."""
 import json
 from collections import defaultdict

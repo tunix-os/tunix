@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <kernel/service_policy.hpp>
 #include <kernel/owned_array.hpp>
@@ -77,15 +80,19 @@ public:
 
 private:
     static constexpr unsigned instances_per_device = 2;
+
     struct DeviceRetention {
         uint8_t retained[service_image::role_count]{};
     };
+
     OwnedArray<DeviceRetention> devices_;
     uint64_t catalog_epoch_ = 0;
+
     struct DeviceCeiling {
         uint32_t instances{};
         service_policy::Budget total{};
     };
+
     DeviceCeiling nic_{}, gpu_{};
     const DeviceCeiling* device_ceiling(Role) const;
 

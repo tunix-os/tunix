@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "../handoff/internal.hpp"
 
 namespace kernel::device {
@@ -10,8 +13,7 @@ bool inspect_xhci(ControllerReader io, XhciState& output) {
         return false;
     s.operation = s.version_length & 255;
     if (s.operation < 0x20 || (s.operation & 3) || (s.version_length >> 16) < 0x100 ||
-        !read(io, s.operation, s.command) ||
-        !read(io, s.operation + 4, s.status))
+        !read(io, s.operation, s.command) || !read(io, s.operation + 4, s.status))
         return false;
     uint32_t next = (parameters >> 16) * 4;
     while (next) {

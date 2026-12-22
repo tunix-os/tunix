@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 
 #include <QtCore/QAbstractListModel>
@@ -85,7 +87,9 @@ public:
     Q_INVOKABLE bool activate(const QString& workspaceId);
 
     /// Resolve a shell layout to its Qt palette without polling account files.
-    Q_INVOKABLE QVariantMap themeColors(const QString& name) const { return shellColors(name); }
+    Q_INVOKABLE QVariantMap themeColors(const QString& name) const {
+        return shellColors(name);
+    }
 
     /// Sample the local day, date and time once for all outputs on a minute
     /// tick or after Settings publishes a change. No authority is required.

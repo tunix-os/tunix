@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <kernel/acpi.hpp>
 #include <kernel/cpu.hpp>
@@ -20,6 +23,7 @@ struct Route {
 };
 
 bool initialize();
+
 // Boot transition only, all I/O APICs quiescent, no active routes or global NMI sources.
 // Preparation runs before the short masked register commit. A sleepable backend
 // requires a BSP-pinned ordinary thread with IF set and no atomic exclusions.
@@ -29,7 +33,8 @@ struct PreparedRoute {
     uint8_t eoi_vector = 0;
 };
 
-using Remap = bool (*)(void*, size_t controller, unsigned pin, uint32_t, uint8_t, bool, PreparedRoute&);
+using Remap = bool (*)(void*, size_t controller, unsigned pin, uint32_t, uint8_t, bool,
+                       PreparedRoute&);
 bool remapping_quiescent();
 bool valid_gsi(acpi::Gsi);
 unsigned controller_pins(size_t controller);

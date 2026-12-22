@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "userspace/services/network/runtime/work_schedule.hpp"
 #include <assert.h>
 #include "userspace/services/network/configuration/tuning_file.hpp"
@@ -33,7 +36,8 @@ int main() {
     for (unsigned k = 0; k < WorkSettings::count; ++k) {
         const auto& d = WorkSettings::descriptions[k];
         assert(settings.load(k) == d.initial);
-        if (d.minimum) assert(!settings.set(k, d.minimum - 1));
+        if (d.minimum)
+            assert(!settings.set(k, d.minimum - 1));
         assert(!settings.set(k, uint64_t(d.maximum) + 1));
         assert(settings.load(k) == d.initial);
         assert(settings.set(k, d.minimum) && settings.load(k) == d.minimum);
@@ -108,8 +112,12 @@ int main() {
         });
     assert(!result.items && !result.limited);
     timers = 0;
-    result = scheduler.run(3, 10, 4, [](unsigned, unsigned budget) { return budget; },
-                           [&] { ++timers; return false; });
+    result = scheduler.run(
+        3, 10, 4, [](unsigned, unsigned budget) { return budget; },
+        [&] {
+            ++timers;
+            return false;
+        });
     assert(result.limited && result.items == 10 && timers == 2);
     puts(
         "network work schedule: bounded total credit, hot-lane fairness and timer checkpoints passed");

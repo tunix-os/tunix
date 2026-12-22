@@ -1,4 +1,7 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 # Runs as root in the survey initramfs or under an installed Linux.
 set -eu
 umask 077

@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 // An ordinary public Wayland client. Standard input supplies values, never
 // instructions for the panel, the command provider or the compositor.
 #include "match.hpp"

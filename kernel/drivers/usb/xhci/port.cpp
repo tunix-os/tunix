@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/usb/xhci_port.hpp>
 #include "../../handoff/internal.hpp"
 
@@ -7,8 +10,8 @@ Speed speed(const PortProtocol& p, uint8_t id) {
         return Speed::unknown;
     if (p.major == 3) {
         if (!p.speed_count)
-            return id == 4 || (p.minor >= 0x10 && id <= 7 && id >= 5)
-                       ? Speed::super : Speed::unknown;
+            return id == 4 || (p.minor >= 0x10 && id <= 7 && id >= 5) ? Speed::super
+                                                                      : Speed::unknown;
         for (unsigned i = 0; i < p.speed_count; ++i)
             if ((p.speeds[i] & 15) == id)
                 return Speed::super;
@@ -41,11 +44,16 @@ Speed speed(const PortProtocol& p, uint8_t id) {
 
 uint32_t speed_kbps(const PortProtocol& p, uint8_t id, Speed rate) {
     switch (rate) {
-    case Speed::low: return 1500;
-    case Speed::full: return 12000;
-    case Speed::high: return 480000;
-    case Speed::super: break;
-    default: return 0;
+    case Speed::low:
+        return 1500;
+    case Speed::full:
+        return 12000;
+    case Speed::high:
+        return 480000;
+    case Speed::super:
+        break;
+    default:
+        return 0;
     }
     if (!p.speed_count)
         return id == 4 ? 5000000 : 0;

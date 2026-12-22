@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include "discovery.hpp"
 #include "egress.hpp"
@@ -60,9 +63,11 @@ private:
             auto** link = &head;
             while (auto* node = *link) {
                 // Leave unresolved work and active reachability probes alone.
-                const auto eligible = node->head ? UINT64_MAX : node->state == State::stale
-                    ? after(node->last_used, collection_interval)
-                    : node->state == State::failed ? node->deadline : UINT64_MAX;
+                const auto eligible = node->head ? UINT64_MAX
+                                      : node->state == State::stale
+                                          ? after(node->last_used, collection_interval)
+                                      : node->state == State::failed ? node->deadline
+                                                                     : UINT64_MAX;
                 if (eligible != UINT64_MAX && now >= eligible) {
                     index_.discard(link);
                     if (index_.size() == target) {
@@ -103,7 +108,9 @@ public:
     explicit Neighbors(size_t soft_limit = 512, size_t hard_limit = 1024)
         : soft_limit_(soft_limit), hard_limit_(hard_limit) {}
 
-    void seed(uint64_t value) { index_.seed(value); }
+    void seed(uint64_t value) {
+        index_.seed(value);
+    }
 
     void timers(uint64_t reachable, uint64_t retry) {
         if (reachable)
@@ -112,8 +119,13 @@ public:
             retry_ = retry;
     }
 
-    Entry* find(Address address) { return index_.lookup(address); }
-    const Entry* find(Address address) const { return index_.lookup(address); }
+    Entry* find(Address address) {
+        return index_.lookup(address);
+    }
+
+    const Entry* find(Address address) const {
+        return index_.lookup(address);
+    }
 
     /// Borrowed result, valid until a subsequent mutation can reclaim it.
     Entry* resolve(Address address, uint64_t now, bool* timers_changed = nullptr) {
@@ -125,7 +137,8 @@ public:
                 (node->state == State::reachable && now >= node->deadline)) {
                 node->state = State::delay;
                 index_.arm(*node, after(now, 5 * second));
-                if (timers_changed) *timers_changed = true;
+                if (timers_changed)
+                    *timers_changed = true;
             }
             return node;
         }
@@ -134,7 +147,8 @@ public:
             return nullptr;
         node->state = State::incomplete;
         index_.arm(*node, now);
-        if (timers_changed) *timers_changed = true;
+        if (timers_changed)
+            *timers_changed = true;
         return node;
     }
 

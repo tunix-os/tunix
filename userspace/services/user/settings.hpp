@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include "auth.hpp"
 #include "protocol.hpp"
@@ -11,7 +13,7 @@ struct Settings {
     tunix_settings_request request{};
     tunix_settings_reply reply{};
     uint32_t scope = 0; ///< Fixed by the first packet.
-    uint64_t seat = 0; ///< First observed activation. Rechecked on every authorization.
+    uint64_t seat = 0;  ///< First observed activation. Rechecked on every authorization.
     RecentAuthentication recent{};
     tunix_time_settings original{};
 

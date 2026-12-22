@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <kernel/owned_pages.hpp>
 #include <kernel/workload_resources.hpp>
@@ -37,11 +40,11 @@ namespace kernel::user::owned {
  * before returning that pin. A new mapping can then start a new loan.
  */
 struct Page {
-    uint64_t physical = 0; ///< PFN address. Stable while pinned or isolated.
-    unsigned references;   ///< Atomic logical PTE/object/Ref/Pin ownership, not RSS.
+    uint64_t physical = 0;    ///< PFN address. Stable while pinned or isolated.
+    unsigned references;      ///< Atomic logical PTE/object/Ref/Pin ownership, not RSS.
     unsigned locked_maps = 0; ///< mlock counts physical ownership only on 0 <-> 1.
-    unsigned vm_pins = 0;  ///< Residency leases, independent of cache index pins.
-    SpinLock lock;         ///< Never acquire VM topology or allocate while held.
+    unsigned vm_pins = 0;     ///< Residency leases, independent of cache index pins.
+    SpinLock lock;            ///< Never acquire VM topology or allocate while held.
     State phase = State::resident;
     Kind kind = Kind::unclassified;
     enum class Origin : uint8_t { cache, vm };

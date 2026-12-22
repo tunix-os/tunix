@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 /** @file
  * Protected direct-binding enrollment, notification and retirement ABI.
  * Protocol numbers select reviewed backends; real descriptor/role checks grant

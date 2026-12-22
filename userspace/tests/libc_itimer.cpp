@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <unistd.h>
 #include <sys/time.h>
 #include <sys/wait.h>
@@ -23,8 +26,13 @@ void* accept_alarm(void* raw) {
     return reinterpret_cast<void*>(uintptr_t(result == SIGALRM && info.si_pid == getpid()));
 }
 
-unsigned delivered() { return unsigned(__atomic_load_n(&alarms, __ATOMIC_ACQUIRE)); }
-void reset() { __atomic_store_n(&alarms, 0, __ATOMIC_RELEASE); }
+unsigned delivered() {
+    return unsigned(__atomic_load_n(&alarms, __ATOMIC_ACQUIRE));
+}
+
+void reset() {
+    __atomic_store_n(&alarms, 0, __ATOMIC_RELEASE);
+}
 
 void check(bool okay, const char* label) {
     if (!okay) {
@@ -67,8 +75,9 @@ void await(unsigned count) {
 void child_status(pid_t child, int signal = 0) {
     int status;
     check(waitpid(child, &status, 0) == child &&
-          (signal ? WIFSIGNALED(status) && WTERMSIG(status) == signal :
-                    WIFEXITED(status) && !WEXITSTATUS(status)), "child result");
+              (signal ? WIFSIGNALED(status) && WTERMSIG(status) == signal
+                      : WIFEXITED(status) && !WEXITSTATUS(status)),
+          "child result");
 }
 
 int limit_report;
@@ -87,7 +96,8 @@ void* burn_cpu(void*) {
 void cpu_limits() {
     rlimit unlimited;
     check(!getrlimit(RLIMIT_CPU, &unlimited) && unlimited.rlim_cur == RLIM_INFINITY &&
-          unlimited.rlim_max == RLIM_INFINITY, "initial CPU limits");
+              unlimited.rlim_max == RLIM_INFINITY,
+          "initial CPU limits");
 
     int reports[2];
     check(!pipe(reports), "CPU limit report pipe");
@@ -98,14 +108,16 @@ void cpu_limits() {
         limit_report = reports[1];
         const rlimit bad{4, 3}, finite{1, 3};
         check(setrlimit(RLIMIT_CPU, &bad) == -1 && errno == EINVAL &&
-              setrlimit(RLIMIT_CPU, nullptr) == -1 && errno == EFAULT &&
-              !setrlimit(RLIMIT_CPU, &finite), "checked CPU limit mutation");
+                  setrlimit(RLIMIT_CPU, nullptr) == -1 && errno == EFAULT &&
+                  !setrlimit(RLIMIT_CPU, &finite),
+              "checked CPU limit mutation");
         const auto inherited = fork();
         check(inherited >= 0, "fork with active CPU limit");
         if (!inherited) {
             rlimit value;
             check(!getrlimit(RLIMIT_CPU, &value) && value.rlim_cur == 1 && value.rlim_max == 3 &&
-                  !setrlimit(RLIMIT_CPU, &unlimited), "fork CPU limit inheritance and disarm");
+                      !setrlimit(RLIMIT_CPU, &unlimited),
+                  "fork CPU limit inheritance and disarm");
             _exit(0);
         }
         child_status(inherited);
@@ -168,12 +180,12 @@ void cpu_limits() {
 
 void* thread_timer(void*) {
     itimerval value;
-    check(!getitimer(ITIMER_REAL, &value) && value.it_value.tv_sec > 0,
-          "threads share timer");
+    check(!getitimer(ITIMER_REAL, &value) && value.it_value.tv_sec > 0, "threads share timer");
     check(alarm(0) == 2, "sibling cancellation");
     set(20000);
     await(1);
-    check(__atomic_load_n(&recipient, __ATOMIC_ACQUIRE) == gettid(), "unmasked sibling receives process signal");
+    check(__atomic_load_n(&recipient, __ATOMIC_ACQUIRE) == gettid(),
+          "unmasked sibling receives process signal");
     return nullptr;
 }
 
@@ -221,7 +233,8 @@ void thread_notifications() {
         tunix_sigevent native{1, TU_SIGEV_THREAD, 0};
         timer_t raw;
         check(!tunix_syscall6(TU_POSIX_TIMER, TU_TIMER_CREATE, CLOCK_MONOTONIC, 0,
-                              uintptr_t(&native), uintptr_t(&raw), 0), "native callback timer");
+                              uintptr_t(&native), uintptr_t(&raw), 0),
+              "native callback timer");
         const itimerspec periodic{shot.it_value, shot.it_value};
         const itimerspec inactive{};
         check(!timer_settime(raw, 0, &periodic, nullptr), "arm callback with overruns");
@@ -230,10 +243,12 @@ void thread_notifications() {
         check(tunix_syscall6(TU_CALLBACK_EVENT, TU_CALLBACK_WAIT, 0, 0, 0, 0, 0) == 1 &&
                   timer_getoverrun(raw) > 0 && !timer_delete(raw) &&
                   tunix_syscall6(TU_CALLBACK_EVENT, TU_CALLBACK_WAIT, 0, 0, 0, 0, 0) ==
-                      long(1 | TU_CALLBACK_WITHDRAWN), "coalesced token and ordered retirement");
+                      long(1 | TU_CALLBACK_WITHDRAWN),
+              "coalesced token and ordered retirement");
         timer_t own;
         check(!timer_create(CLOCK_MONOTONIC, &event, &own) &&
-                  !timer_settime(own, 0, &shot, nullptr), "child enrolls fresh callback");
+                  !timer_settime(own, 0, &shot, nullptr),
+              "child enrolls fresh callback");
         await_callbacks(1);
         // The disarmed timer still owns a registered receiver. It must not
         // keep the process alive after the last application thread exits.
@@ -277,10 +292,12 @@ void thread_notifications() {
     timer_t wall;
     check(!pthread_sigmask(SIG_BLOCK, &mask, &previous) &&
               !timer_create(CLOCK_REALTIME, &event, &wall) && !pthread_attr_destroy(&attributes) &&
-              !pthread_sigmask(SIG_SETMASK, &previous, nullptr), "snapshot callback attributes");
+              !pthread_sigmask(SIG_SETMASK, &previous, nullptr),
+          "snapshot callback attributes");
     itimerspec absolute{};
     check(!clock_gettime(CLOCK_REALTIME, &absolute.it_value) &&
-              !timer_settime(wall, TIMER_ABSTIME, &absolute, nullptr), "arm wall callback");
+              !timer_settime(wall, TIMER_ABSTIME, &absolute, nullptr),
+          "arm wall callback");
     await_callbacks(11);
     check(!timer_delete(wall), "delete delivered wall timer");
     puts("userspace: SIGEV_THREAD timer delivery, attributes, growth and fork passed");
@@ -303,11 +320,11 @@ static void object_timers() {
           "create demand-funded monotonic timer");
     itimerspec state, periodic{{0, 1000000}, {0, 3000000}};
     check(timer_settime(timer, 0, &periodic, reinterpret_cast<itimerspec*>(1)) == -1 &&
-              errno == EFAULT && !timer_gettime(timer, &state) &&
-              !state.it_value.tv_sec && !state.it_value.tv_nsec,
+              errno == EFAULT && !timer_gettime(timer, &state) && !state.it_value.tv_sec &&
+              !state.it_value.tv_nsec,
           "bad old-value pointer preserves disarmed timer");
-    check(!timer_settime(timer, 0, &periodic, &state) &&
-              !state.it_value.tv_sec && !state.it_value.tv_nsec,
+    check(!timer_settime(timer, 0, &periodic, &state) && !state.it_value.tv_sec &&
+              !state.it_value.tv_nsec,
           "arm periodic timer and return previous state");
     const timespec elapsed{0, 25000000};
     const itimerspec disarmed{};
@@ -338,13 +355,13 @@ static void object_timers() {
     const itimerspec one_shot{{0, 0}, {0, 2000000}};
     check(!timer_settime(timer, 0, &one_shot, nullptr) &&
               sigtimedwait(&mask, &info, &limit) == SIGALRM && info.si_code == SI_TIMER &&
-              !timer_gettime(timer, &state) && !state.it_value.tv_nsec &&
-              !timer_delete(timer),
+              !timer_gettime(timer, &state) && !state.it_value.tv_nsec && !timer_delete(timer),
           "ordinary timer notification and one-shot expiry");
 
     timespec original, before, after;
     check(!clock_gettime(CLOCK_REALTIME, &original) && !clock_gettime(CLOCK_MONOTONIC, &before) &&
-              !timer_create(CLOCK_REALTIME, &event, &timer), "create absolute UTC timer");
+              !timer_create(CLOCK_REALTIME, &event, &timer),
+          "create absolute UTC timer");
     itimerspec wall{{0, 0}, {original.tv_sec + 10, original.tv_nsec}};
     check(!timer_settime(timer, TIMER_ABSTIME, &wall, nullptr), "arm adjustable wall deadline");
     const timespec forward{original.tv_sec + 20, original.tv_nsec};
@@ -402,7 +419,8 @@ static void cpu_timers() {
         check(sigtimedwait(&requested, &received, &delivery_limit) == signal &&
                   received.si_code == SI_TIMER && received.si_value.sival_int == 123 &&
                   !timer_gettime(timer, &remaining) && !remaining.it_value.tv_nsec &&
-                  !timer_delete(timer), "measured CPU use expires the one-shot");
+                  !timer_delete(timer),
+              "measured CPU use expires the one-shot");
     }
 
     unsigned running = 0;
@@ -415,14 +433,16 @@ static void cpu_timers() {
     pthread_t sibling;
     clockid_t clock;
     check(!pthread_create(&sibling, nullptr, spinner, &running) &&
-              !pthread_getcpuclockid(sibling, &clock), "resolve sibling's CPU clock");
+              !pthread_getcpuclockid(sibling, &clock),
+          "resolve sibling's CPU clock");
     timer_t timer;
     check(!timer_create(clock, &event, &timer), "create sibling CPU timer");
     const auto absolute = cpu_now(clock) + budget;
     const itimerspec deadline{{0, 0}, {long(absolute / 1000000000), long(absolute % 1000000000)}};
     check(!timer_settime(timer, TIMER_ABSTIME, &deadline, nullptr) &&
               sigtimedwait(&requested, &received, &delivery_limit) == signal &&
-              cpu_now(clock) >= absolute, "CPU-bound sibling expires absolute CPU deadline");
+              cpu_now(clock) >= absolute,
+          "CPU-bound sibling expires absolute CPU deadline");
     check(!timer_settime(timer, 0, &shot, nullptr), "rearm sibling CPU timer");
     __atomic_store_n(&running, 1u, __ATOMIC_RELEASE);
     check(!pthread_join(sibling, nullptr), "retire watched sibling");
@@ -441,8 +461,8 @@ static void cpu_timers() {
           "resolve process CPU clock for a timer");
     const auto aggregate = cpu_now(clock);
     check(timer_settime(timer, 0, &periodic, reinterpret_cast<itimerspec*>(1)) == -1 &&
-              errno == EFAULT && !timer_gettime(timer, &remaining) &&
-              !remaining.it_value.tv_nsec && !timer_settime(timer, 0, &periodic, nullptr),
+              errno == EFAULT && !timer_gettime(timer, &remaining) && !remaining.it_value.tv_nsec &&
+              !timer_settime(timer, 0, &periodic, nullptr),
           "CPU timer leaves the old arm intact on failed copyout");
     while (cpu_now(clock) - aggregate < 3 * budget)
         settle(1000);
@@ -490,31 +510,37 @@ extern "C" void libc_itimer_tests() {
     check(!sigaction(SIGALRM, &action, &saved), "install handler");
     check(!alarm(0), "initially disarmed");
     itimerval value;
-    check(!getitimer(ITIMER_REAL, &value) && !value.it_value.tv_sec &&
-          !value.it_value.tv_usec && !value.it_interval.tv_sec, "initial snapshot");
+    check(!getitimer(ITIMER_REAL, &value) && !value.it_value.tv_sec && !value.it_value.tv_usec &&
+              !value.it_interval.tv_sec,
+          "initial snapshot");
     check(getitimer(ITIMER_VIRTUAL, &value) == -1 && errno == ENOTSUP &&
-          getitimer(ITIMER_PROF, &value) == -1 && errno == ENOTSUP &&
-          getitimer(3, &value) == -1 && errno == EINVAL, "unsupported selectors");
+              getitimer(ITIMER_PROF, &value) == -1 && errno == ENOTSUP &&
+              getitimer(3, &value) == -1 && errno == EINVAL,
+          "unsupported selectors");
     check(getitimer(ITIMER_REAL, nullptr) == -1 && errno == EFAULT &&
-          setitimer(ITIMER_REAL, nullptr, nullptr) == -1 && errno == EFAULT,
+              setitimer(ITIMER_REAL, nullptr, nullptr) == -1 && errno == EFAULT,
           "checked pointer boundaries");
-    const itimerval bad[] = {{{0, 0}, {-1, 0}}, {{0, 0}, {0, -1}},
-        {{0, 1000000}, {0, 1}}, {{-1, 0}, {0, 1}}, {{0, 0}, {INT64_MAX, 0}}};
+    const itimerval bad[] = {{{0, 0}, {-1, 0}},
+                             {{0, 0}, {0, -1}},
+                             {{0, 1000000}, {0, 1}},
+                             {{-1, 0}, {0, 1}},
+                             {{0, 0}, {INT64_MAX, 0}}};
     for (const auto& input : bad)
-        check(setitimer(ITIMER_REAL, &input, nullptr) == -1 && errno == EINVAL,
-              "invalid duration");
+        check(setitimer(ITIMER_REAL, &input, nullptr) == -1 && errno == EINVAL, "invalid duration");
     // An immediate observation can still round up to the full two seconds.
-    check(!alarm(2) && !getitimer(ITIMER_REAL, &value) &&
-              (value.it_value.tv_sec || value.it_value.tv_usec) &&
-              (value.it_value.tv_sec < 2 ||
-               (value.it_value.tv_sec == 2 && !value.it_value.tv_usec)),
-          "alarm shares interval timer");
+    check(
+        !alarm(2) && !getitimer(ITIMER_REAL, &value) &&
+            (value.it_value.tv_sec || value.it_value.tv_usec) &&
+            (value.it_value.tv_sec < 2 || (value.it_value.tv_sec == 2 && !value.it_value.tv_usec)),
+        "alarm shares interval timer");
     const itimerval off{};
-    check(setitimer(ITIMER_REAL, &off, reinterpret_cast<itimerval*>(1)) == -1 &&
-          errno == EFAULT && alarm(0) == 2, "failed old copy preserves timer");
+    check(setitimer(ITIMER_REAL, &off, reinterpret_cast<itimerval*>(1)) == -1 && errno == EFAULT &&
+              alarm(0) == 2,
+          "failed old copy preserves timer");
     set(0, 12345);
     check(!getitimer(ITIMER_REAL, &value) && !value.it_value.tv_usec &&
-          value.it_interval.tv_usec == 12345, "disarmed interval retained");
+              value.it_interval.tv_usec == 12345,
+          "disarmed interval retained");
     itimerval old;
     check(!setitimer(ITIMER_REAL, &off, &old) && old.it_interval.tv_usec == 12345,
           "old interval returned before replacement");
@@ -523,8 +549,9 @@ extern "C" void libc_itimer_tests() {
     const auto start = now();
     set(20000);
     await(1);
-    check(now() >= start + 20000000 && !getitimer(ITIMER_REAL, &value) &&
-          !value.it_value.tv_sec && !value.it_value.tv_usec, "one-shot never early");
+    check(now() >= start + 20000000 && !getitimer(ITIMER_REAL, &value) && !value.it_value.tv_sec &&
+              !value.it_value.tv_usec,
+          "one-shot never early");
     set(10000, 10000);
     await(4);
     set(0);
@@ -558,12 +585,13 @@ extern "C" void libc_itimer_tests() {
           "sigwait accepts thread-directed signal and preserves errno");
     pthread_t accepting;
     const timespec park{0, 5000000};
-    check(!pthread_create(&accepting, nullptr, accept_alarm, &mask) &&
-          !nanosleep(&park, nullptr) && !pthread_kill(accepting, SIGALRM),
+    check(!pthread_create(&accepting, nullptr, accept_alarm, &mask) && !nanosleep(&park, nullptr) &&
+              !pthread_kill(accepting, SIGALRM),
           "pthread_kill publishes to a blocked thread's synchronous waiter");
     void* accepted = nullptr;
     check(!pthread_join(accepting, &accepted) && uintptr_t(accepted) == 1 &&
-          pthread_kill(accepting, 0) == ESRCH, "pthread_kill lifetime and target");
+              pthread_kill(accepting, 0) == ESRCH,
+          "pthread_kill lifetime and target");
     check(!pthread_sigmask(SIG_SETMASK, &previous, nullptr), "restore signal mask");
     action.sa_handler = SIG_IGN;
     check(!sigaction(SIGALRM, &action, nullptr), "ignore alarm");
@@ -628,15 +656,19 @@ extern "C" void libc_itimer_tests() {
     if (rest) {
         tunix_thread_affinity placement{};
         placement.mask = first;
-        check(!tunix_syscall6(TU_THREAD_AFFINITY, TU_AFFINITY_SET, uintptr_t(&placement), 0, 0, 0, 0),
-              "select timer owner CPU");
+        check(
+            !tunix_syscall6(TU_THREAD_AFFINITY, TU_AFFINITY_SET, uintptr_t(&placement), 0, 0, 0, 0),
+            "select timer owner CPU");
         check(!alarm(2), "arm before migration");
         placement.mask = rest & -rest;
-        check(!tunix_syscall6(TU_THREAD_AFFINITY, TU_AFFINITY_SET, uintptr_t(&placement), 0, 0, 0, 0) &&
-              alarm(0) == 2, "remote owner cancellation after migration");
+        check(!tunix_syscall6(TU_THREAD_AFFINITY, TU_AFFINITY_SET, uintptr_t(&placement), 0, 0, 0,
+                              0) &&
+                  alarm(0) == 2,
+              "remote owner cancellation after migration");
         placement.mask = original.mask;
-        check(!tunix_syscall6(TU_THREAD_AFFINITY, TU_AFFINITY_SET, uintptr_t(&placement), 0, 0, 0, 0),
-              "restore scheduler-managed placement");
+        check(
+            !tunix_syscall6(TU_THREAD_AFFINITY, TU_AFFINITY_SET, uintptr_t(&placement), 0, 0, 0, 0),
+            "restore scheduler-managed placement");
     }
 
     check(!alarm(2), "parent fork timer");
@@ -664,7 +696,8 @@ extern "C" void libc_itimer_tests() {
             action.sa_flags = mode ? int(SA_RESETHAND) : 0;
             check(!sigaction(SIGALRM, &action, nullptr), "default or reset action");
             set(1000, mode ? 1000 : 0);
-            for (;;) pause();
+            for (;;)
+                pause();
         }
         child_status(child, SIGALRM);
     }
@@ -674,7 +707,8 @@ extern "C" void libc_itimer_tests() {
         child = fork();
         check(child >= 0, "retirement child");
         if (!child) {
-            check(!pthread_create(&worker, nullptr, replace_timer, nullptr), "racing replace worker");
+            check(!pthread_create(&worker, nullptr, replace_timer, nullptr),
+                  "racing replace worker");
             replace_timer(nullptr);
             check(!pthread_join(worker, nullptr), "racing replace join");
             alarm(3600);

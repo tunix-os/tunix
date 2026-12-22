@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "user_internal.hpp"
 #include <kernel/clock.hpp>
 #include <kernel/heap.hpp>
@@ -28,15 +31,21 @@ struct CpuTimerClock {
 namespace {
 struct Gate {
     thread::Mutex& lock;
+
     explicit Gate(thread::Mutex& lock) : lock(lock) {
         if (!lock.lock())
             debug::panic("posix-timer", "operation outside thread context");
     }
-    ~Gate() { lock.unlock(); }
+
+    ~Gate() {
+        lock.unlock();
+    }
 };
 
 struct PosixTimer {
-    PosixTimer(Process& owner, uint64_t clock) : process(owner), clock(clock), event(expire, this) {}
+    PosixTimer(Process& owner, uint64_t clock)
+        : process(owner), clock(clock), event(expire, this) {}
+
     static void expire(void*);
     static bool recycle(void*, QueuedSignal*, tunix_siginfo_v2*);
     Process& process;
@@ -102,8 +111,9 @@ bool check_by(CpuTimerClock& source, uint64_t now) {
     if (source.queued && uint64_t(source.probe.key >> 64) <= now)
         return false;
     remove_probe(source);
-    if (!cpu_probes.insert(source.probe, (static_cast<unsigned __int128>(now) << 64) |
-                                            uintptr_t(&source), &source))
+    if (!cpu_probes.insert(source.probe,
+                           (static_cast<unsigned __int128>(now) << 64) | uintptr_t(&source),
+                           &source))
         debug::panic("posix-timer", "duplicate CPU probe");
     source.queued = true;
     return true;
@@ -211,7 +221,10 @@ void put_timer(PosixTimer* value) {
 
 struct TimerPin {
     PosixTimer* timer;
-    ~TimerPin() { put_timer(timer); }
+
+    ~TimerPin() {
+        put_timer(timer);
+    }
 };
 
 struct Notification {
@@ -219,6 +232,7 @@ struct Notification {
     QueuedSignal* payload = nullptr;
     bool callback = false;
     int limit_signal = 0;
+
     void publish() {
         if (limit_signal) {
             post_signal(*process, limit_signal, {limit_signal, TU_SI_KERNEL, 0, 0, 0});
@@ -363,10 +377,12 @@ void cpu_worker(void*) {
             thread::reschedule_if_needed();
             continue;
         }
-        cpu_changed.wait([](void* context) {
-            return __atomic_load_n(&cpu_revision, __ATOMIC_ACQUIRE) !=
-                   *static_cast<uint64_t*>(context);
-        }, &revision, next);
+        cpu_changed.wait(
+            [](void* context) {
+                return __atomic_load_n(&cpu_revision, __ATOMIC_ACQUIRE) !=
+                       *static_cast<uint64_t*>(context);
+            },
+            &revision, next);
     }
 }
 
@@ -412,15 +428,18 @@ bool prepare_cpu_clock(CpuTimerClock& source) {
     // missed publication. Take one ordered snapshot per owner CPU. Each RPC
     // serializes with that CPU's begin/end hooks, including a migrating task.
     for (unsigned cpu = 0; cpu < smp::online_count(); ++cpu) {
-        if (!smp::call(x86::CpuId{cpu}, [](void* pointer) {
-                auto& source = *static_cast<CpuTimerClock*>(pointer);
-                LockedIrq lock(cpu_lock);
-                if (!source.watch)
-                    return;
-                const bool current = source.task ? thread::current() == source.task
-                                                 : process::executing_here(*source.process);
-                record_running(source, current);
-            }, &source))
+        if (!smp::call(
+                x86::CpuId{cpu},
+                [](void* pointer) {
+                    auto& source = *static_cast<CpuTimerClock*>(pointer);
+                    LockedIrq lock(cpu_lock);
+                    if (!source.watch)
+                        return;
+                    const bool current = source.task ? thread::current() == source.task
+                                                     : process::executing_here(*source.process);
+                    record_running(source, current);
+                },
+                &source))
             debug::panic("posix-timer", "CPU timer admission RPC unavailable");
     }
     return true;
@@ -435,8 +454,7 @@ void unlink_wall(PosixTimer& value) {
 }
 
 void link_wall(PosixTimer& value) {
-    const auto key = (static_cast<unsigned __int128>(value.deadline) << 64) |
-                     uintptr_t(&value);
+    const auto key = (static_cast<unsigned __int128>(value.deadline) << 64) | uintptr_t(&value);
     if (!wall_deadlines.insert(value.deadline_node, key, &value))
         debug::panic("posix-timer", "duplicate UTC registration");
     value.deadline_linked = true;
@@ -490,9 +508,8 @@ void wall_worker(void*) {
             return __atomic_load_n(&wall_revision, __ATOMIC_ACQUIRE) !=
                    *static_cast<uint64_t*>(context);
         };
-        if (deadline == UINT64_MAX ||
-            wall_changed.wait_realtime(changed, &revision, deadline) ==
-                thread::WaitResult::clock_unavailable)
+        if (deadline == UINT64_MAX || wall_changed.wait_realtime(changed, &revision, deadline) ==
+                                          thread::WaitResult::clock_unavailable)
             (void)wall_changed.wait(changed, &revision);
     }
 }
@@ -541,12 +558,20 @@ void stop_timer(PosixTimer& value, bool retire) {
         wall_updated();
     if (value.event_cpu == UINT32_MAX)
         return;
-    struct Request { timer::Timer* event; bool stopped = false; } request{&value.event};
+
+    struct Request {
+        timer::Timer* event;
+        bool stopped = false;
+    } request{&value.event};
+
     do {
-        if (!smp::call(x86::CpuId{value.event_cpu}, [](void* pointer) {
-                auto& request = *static_cast<Request*>(pointer);
-                request.stopped = timer::cancel(*request.event);
-            }, &request))
+        if (!smp::call(
+                x86::CpuId{value.event_cpu},
+                [](void* pointer) {
+                    auto& request = *static_cast<Request*>(pointer);
+                    request.stopped = timer::cancel(*request.event);
+                },
+                &request))
             debug::panic("posix-timer", "timer cancellation RPC unavailable");
         if (!request.stopped)
             thread::yield();
@@ -595,8 +620,13 @@ bool snapshot(PosixTimer& value, tunix_itimerspec& result) {
 long create_timer(Process& process, uint64_t clock, uintptr_t address, uintptr_t output) {
     struct ClockLease {
         Task* task = nullptr;
-        ~ClockLease() { if (task) put_task(*task); }
+
+        ~ClockLease() {
+            if (task)
+                put_task(*task);
+        }
     } lease;
+
     const bool wall_clock = clock == TU_CLOCK_MONOTONIC || clock == TU_CLOCK_REALTIME;
     auto* target = clock == TU_CLOCK_THREAD_CPUTIME ? current_task()->thread : nullptr;
     if (!wall_clock && !target && clock != TU_CLOCK_PROCESS_CPUTIME) {
@@ -611,8 +641,9 @@ long create_timer(Process& process, uint64_t clock, uintptr_t address, uintptr_t
     if (address && !copy_from(*process.space, &event, address, sizeof(event)))
         return -TU_EFAULT;
     const bool callback = event.notify == TU_SIGEV_THREAD;
-    if (callback ? (event.signo || !callback_token(event.value)) : event.notify != TU_SIGEV_NONE &&
-        (event.notify != TU_SIGEV_SIGNAL || event.signo < 1 || event.signo > TU_SIGRTMAX))
+    if (callback ? (event.signo || !callback_token(event.value))
+                 : event.notify != TU_SIGEV_NONE && (event.notify != TU_SIGEV_SIGNAL ||
+                                                     event.signo < 1 || event.signo > TU_SIGRTMAX))
         return -TU_EINVAL;
     task_resource::Ticket charge;
     if (task_resource::reserve(charge, task_resource::Kind::metadata, task_resource::Origin::user,
@@ -642,8 +673,8 @@ long create_timer(Process& process, uint64_t clock, uintptr_t address, uintptr_t
     }
     if (event.notify != TU_SIGEV_NONE) {
         const tunix_siginfo_v2 info{{event.signo, -2, 0, 0, {address ? event.value : id}}, 0, 0};
-        value->available = callback ? prepare_callback(process, event.value)
-                                    : prepare_signal(process, info);
+        value->available =
+            callback ? prepare_callback(process, event.value) : prepare_signal(process, info);
         if (!value->available)
             return -TU_EAGAIN;
         if (callback && !(value->withdrawal = prepare_callback(process, event.value)))
@@ -763,12 +794,20 @@ long set_timer(PosixTimer& value, uintptr_t flags, uintptr_t input, uintptr_t ou
     }
     if (spec) {
         value.event_cpu = x86::current_cpu().id.value;
-        struct Request { timer::Timer* event; uint64_t deadline; } request{&value.event, deadline};
-        if (!smp::call(x86::CpuId{value.event_cpu}, [](void* pointer) {
-                auto& request = *static_cast<Request*>(pointer);
-                if (!timer::arm(*request.event, request.deadline))
-                    debug::panic("posix-timer", "quiescent arm rejected");
-            }, &request))
+
+        struct Request {
+            timer::Timer* event;
+            uint64_t deadline;
+        } request{&value.event, deadline};
+
+        if (!smp::call(
+                x86::CpuId{value.event_cpu},
+                [](void* pointer) {
+                    auto& request = *static_cast<Request*>(pointer);
+                    if (!timer::arm(*request.event, request.deadline))
+                        debug::panic("posix-timer", "quiescent arm rejected");
+                },
+                &request))
             debug::panic("posix-timer", "timer arm RPC unavailable");
     }
     return 0;
@@ -913,14 +952,15 @@ void cpu_timer_execution(CpuTimerWatch& watch, bool running) {
                 // frozen remainder so the worker won't preempt every resume.
                 source.slope = active;
                 source.sampled_at = clock::now();
-                wake = check_by(source, project_probe(source.sampled_at, source.sampled_budget,
-                                                     active));
+                wake = check_by(source,
+                                project_probe(source.sampled_at, source.sampled_budget, active));
             } else if (active > source.slope && source.sampled_budget) {
                 // Conservatively count the higher concurrency from the last
                 // sample. An immediate probe here could repeatedly displace
                 // the runner whose resumption caused the wake.
                 source.slope = active;
-                const auto earlier = project_probe(source.sampled_at, source.sampled_budget, active);
+                const auto earlier =
+                    project_probe(source.sampled_at, source.sampled_budget, active);
                 const auto now = clock::now();
                 wake = check_by(source, earlier > now ? earlier : now);
             }
@@ -959,7 +999,8 @@ void retire_cpu_timer_watch(CpuTimerWatch& watch) {
 void recheck_realtime_timers(uint64_t generation, bool previous_valid, uint64_t previous,
                              uint64_t replacement) {
     const auto cutoff = previous_valid && previous > replacement ? previous : replacement;
-    while (process_wall(cutoff, generation, true)) {}
+    while (process_wall(cutoff, generation, true)) {
+    }
     wall_updated();
 }
 

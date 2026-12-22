@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <setjmp.h>
 #include <signal.h>
 #include <pthread.h>
@@ -120,7 +123,8 @@ void alternate_handler(int signo) {
 
 void alternate_stack_tests() {
     constexpr size_t bytes = 64 * 1024;
-    auto* mapping = mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    auto* mapping =
+        mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     check(mapping != MAP_FAILED, "map alternate stack");
     stack_t previous{};
     const stack_t stack{mapping, 0, bytes};
@@ -129,8 +133,9 @@ void alternate_stack_tests() {
     struct sigaction action{};
     action.sa_handler = alternate_handler;
     action.sa_flags = SA_ONSTACK | SA_NODEFER;
-    check(!sigaction(SIGUSR1, &action, nullptr) && !raise(SIGUSR1) &&
-          alternate_peak == 12 && !alternate_depth, "deep stack and complete sigreturn");
+    check(!sigaction(SIGUSR1, &action, nullptr) && !raise(SIGUSR1) && alternate_peak == 12 &&
+              !alternate_depth,
+          "deep stack and complete sigreturn");
     if (!alternate_child)
         _exit(0); // The forked child reached the original stack through every frame.
     int status;
@@ -191,7 +196,7 @@ extern "C" void libc_jump_tests() {
                 check(!setrlimit(RLIMIT_TUNIX_TASK_BYTES, &cap), "cap shadow growth");
             }
             if (!limited) {
-                struct sigaction action {};
+                struct sigaction action{};
                 action.sa_handler = ordinary_handler;
                 check(!sigaction(SIGUSR1, &action, nullptr) &&
                           !user_shadow_frontier_signal(getpid(), SIGUSR1, TU_KILL) && count == 1,
@@ -227,7 +232,7 @@ extern "C" void libc_jump_tests() {
     sigset_t original, mask;
     check(!sigprocmask(SIG_SETMASK, nullptr, &original), "original mask");
 
-    struct sigaction action {};
+    struct sigaction action{};
 
     action.sa_handler = escape_handler;
     check(!sigaction(SIGUSR1, &action, nullptr), "install escape handler");

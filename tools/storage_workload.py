@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Shared fsbench sequence. Install once so host typing delays cannot pace writeback."""
 import os
 import shutil

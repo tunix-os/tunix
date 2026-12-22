@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include "dhcp6_wire.hpp"
 
@@ -48,8 +51,7 @@ inline bool deadline(uint64_t now, uint32_t seconds, uint64_t& out) {
  * valid=0 withdrawals stay in the candidate for the publication merger. Failure
  * leaves the old lease intact. Timers with invalid ordering reject the IA_NA. */
 inline bool make_lease(const Reply& reply, bool information_only, uint64_t now, Lease& output) {
-    if (reply.message != Message::reply || !reply.server.valid() || reply.status ||
-        now == never ||
+    if (reply.message != Message::reply || !reply.server.valid() || reply.status || now == never ||
         (!information_only &&
          (!reply.has_ia || reply.ia_status || (reply.t1 && reply.t2 && reply.t1 > reply.t2))))
         return false;

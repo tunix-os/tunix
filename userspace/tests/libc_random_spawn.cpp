@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <tunix/cpu_features.h>
 #include <tunix/capability.h>
 #include <tunix/exec_limits.h>
@@ -43,13 +46,15 @@ void exec_environment_tests() {
             else if (kind == 1)
                 check(!setenv("PATH", "/no-such-directory", 1), "absolute path bypasses PATH");
             else
-                check(!chdir("/bin") && !setenv("PATH", ":/no-such-directory", 1), "empty PATH entry");
+                check(!chdir("/bin") && !setenv("PATH", ":/no-such-directory", 1),
+                      "empty PATH entry");
             check(execvpe("", args, environment) == -1 && errno == ENOENT, "empty exec name");
             execvpe(kind == 1 ? "/bin/child" : image, args, environment);
             _exit(109);
         }
         int status;
-        check(waitpid(child, &status, 0) == child && !status, "execvpe installed supplied environment");
+        check(waitpid(child, &status, 0) == child && !status,
+              "execvpe installed supplied environment");
     }
     puts("userspace: execvpe PATH and explicit environment passed");
 }
@@ -80,7 +85,8 @@ void exec_argument_limit_tests() {
                 limit.rlim_cur = 1024 * 1024;
                 check(!setrlimit(RLIMIT_STACK, &limit) && sysconf(_SC_ARG_MAX) == 256 * 1024,
                       "reduced exec budget");
-                check(execve("/bin/child", args, env) == -1 && errno == E2BIG, "aggregate exec limit");
+                check(execve("/bin/child", args, env) == -1 && errno == E2BIG,
+                      "aggregate exec limit");
                 _exit(0);
             }
             execve("/bin/child", kind == 1 ? args : no_args, kind == 1 ? env : empty_env);
@@ -192,9 +198,9 @@ extern "C" void libc_random_spawn_tests() {
     check(!posix_spawnattr_setsigmask(&attr, &mask) &&
               !posix_spawnattr_setsigdefault(&attr, &defaults) &&
               !posix_spawnattr_setpgroup(&attr, 0) &&
-              !posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF |
-                                                   POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSCHEDULER |
-                                                   POSIX_SPAWN_SETSCHEDPARAM),
+              !posix_spawnattr_setflags(
+                  &attr, POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETPGROUP |
+                             POSIX_SPAWN_SETSCHEDULER | POSIX_SPAWN_SETSCHEDPARAM),
           "spawn attributes");
     char program[] = "child", mode[] = "spawn-test", environment[] = "TUNIX_SPAWN=ok";
     char* args[]{program, mode, nullptr};
@@ -246,7 +252,7 @@ extern "C" void libc_random_spawn_tests() {
           "execute-only descriptor has no data rights");
     const int limited = dup(executable);
     check(limited >= 0 && !tunix_fd_rights_limit(limited, TU_RIGHT_STAT) &&
-          fexecve(limited, args, env) == -1 && errno == EPERM && !close(limited),
+              fexecve(limited, args, env) == -1 && errno == EPERM && !close(limited),
           "descriptor execution respects attenuation");
     const pid_t confined = fork();
     check(confined >= 0, "descriptor exec fork");

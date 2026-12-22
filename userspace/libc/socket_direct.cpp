@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "socket_direct.hpp"
 #include "service_stream_adapter.hpp"
 #include <tunix/network_direct.hpp>
@@ -15,9 +18,11 @@ namespace tunix::dispatch {
 #if TUNIX_NETWORK_BENCHMARK
 // Diagnostic-only thread counter, not a public libc ABI or authority check.
 static __thread uint64_t benchmark_direct;
+
 extern "C" uint64_t tunix_network_bench_direct(bool reset) {
     const auto result = benchmark_direct;
-    if (reset) benchmark_direct = 0;
+    if (reset)
+        benchmark_direct = 0;
     return result;
 }
 #endif
@@ -39,13 +44,15 @@ Result unknown(tunix_service_control_page* control, unsigned line) {
 #if TUNIX_NETWORK_BENCHMARK
     const auto* request = reinterpret_cast<const wire::Request*>(control->request_address);
     const auto* response = reinterpret_cast<const wire::Response*>(control->response_address);
-    dprintf(2, "network-bench-direct-unknown line=%u member=%llu open=%u request=%u response=%u reply_member=%llu result=%lld errno=%d\n",
-            line, (unsigned long long)control->identity, control->open,
-            request ? request->sequence : 0, response ? response->sequence : 0,
-            (unsigned long long)(response ? response->identity : 0),
-            (long long)(response ? response->result : 0), errno);
+    dprintf(
+        2,
+        "network-bench-direct-unknown line=%u member=%llu open=%u request=%u response=%u reply_member=%llu result=%lld errno=%d\n",
+        line, (unsigned long long)control->identity, control->open, request ? request->sequence : 0,
+        response ? response->sequence : 0, (unsigned long long)(response ? response->identity : 0),
+        (long long)(response ? response->result : 0), errno);
 #else
-    (void)control; (void)line;
+    (void)control;
+    (void)line;
 #endif
     return Result::unknown();
 }
@@ -60,8 +67,8 @@ Result cached_read(tunix_service_control_page* control, msghdr* header, msghdr& 
                    const iovec* vectors, size_t total, bool peek) {
     namespace rx = network::receive;
     const auto invoke = [&](unsigned op, unsigned demand) {
-        tunix_service_binding b{1, sizeof(b), TU_INTERFACE_NETWORK, 0, -1, 0,
-                                control->identity, 0, demand, 0};
+        tunix_service_binding b{
+            1, sizeof(b), TU_INTERFACE_NETWORK, 0, -1, 0, control->identity, 0, demand, 0};
         const int saved = errno;
         tunix_service_binding_control(op, &b);
         errno = saved;
@@ -75,16 +82,20 @@ Result cached_read(tunix_service_control_page* control, msghdr* header, msghdr& 
             mapped = __atomic_load_n(&control->receive_data, __ATOMIC_ACQUIRE);
         }
     }
-    if (!mapped || !Shared::opened(control)) return {};
+    if (!mapped || !Shared::opened(control))
+        return {};
     const auto* h = reinterpret_cast<const rx::Header*>(mapped & ~uint64_t(rx::page - 1));
     auto* cursor = reinterpret_cast<rx::Cursor*>(control->receive_cursor);
     const unsigned pages = mapped % rx::page;
-    if (!cursor || pages < 2 || pages > rx::maximum_pages) return {};
+    if (!cursor || pages < 2 || pages > rx::maximum_pages)
+        return {};
     auto pos = __atomic_load_n(&cursor->position, __ATOMIC_ACQUIRE);
     if ((pos & rx::busy) || __atomic_load_n(&h->withdrawing, __ATOMIC_SEQ_CST) ||
-        pos >= __atomic_load_n(&h->tail, __ATOMIC_ACQUIRE)) return {};
+        pos >= __atomic_load_n(&h->tail, __ATOMIC_ACQUIRE))
+        return {};
     if (!__atomic_compare_exchange_n(&cursor->position, &pos, pos | rx::busy, false,
-                                     __ATOMIC_SEQ_CST, __ATOMIC_RELAXED)) return {};
+                                     __ATOMIC_SEQ_CST, __ATOMIC_RELAXED))
+        return {};
     const auto start = __atomic_load_n(&h->start, __ATOMIC_ACQUIRE);
     const auto tail = __atomic_load_n(&h->tail, __ATOMIC_ACQUIRE);
     size_t done = 0;
@@ -94,18 +105,20 @@ Result cached_read(tunix_service_control_page* control, msghdr* header, msghdr& 
         const size_t count = total < tail - pos ? total : tail - pos;
         const auto* source = rx::payload(h) + (pos - start);
         for (size_t i = 0; i < message.msg_iovlen && done < count; ++i) {
-            const auto bytes = vectors[i].iov_len < count - done ? vectors[i].iov_len : count - done;
-            if (bytes && !copy(vectors[i].iov_base, source + done, bytes)) break;
+            const auto bytes =
+                vectors[i].iov_len < count - done ? vectors[i].iov_len : count - done;
+            if (bytes && !copy(vectors[i].iov_base, source + done, bytes))
+                break;
             done += bytes;
         }
         message.msg_flags = 0;
-        result = Result::completed(done == count && copy(header, &message, sizeof(message))
-                                   ? long(done) : -EFAULT);
+        result = Result::completed(
+            done == count && copy(header, &message, sizeof(message)) ? long(done) : -EFAULT);
     }
     const auto commit = pos + (!peek && result.value > 0 ? done : 0);
     auto claimed = pos | rx::busy;
-    if (!__atomic_compare_exchange_n(&cursor->position, &claimed, commit, false,
-                                     __ATOMIC_SEQ_CST, __ATOMIC_RELAXED))
+    if (!__atomic_compare_exchange_n(&cursor->position, &claimed, commit, false, __ATOMIC_SEQ_CST,
+                                     __ATOMIC_RELAXED))
         return Result::unknown();
     if (commit == tail || __atomic_load_n(&h->withdrawing, __ATOMIC_SEQ_CST))
         invoke(TU_BINDING_KICK, 0);
@@ -154,24 +167,31 @@ Result transfer(void* binding, msghdr* header, unsigned flags, bool sending,
         return Result::completed(-EFAULT);
     if (stream && !sending && total && !h.msg_name && !external_length) {
         const auto cached = cached_read(control, header, h, vectors, total, flags & MSG_PEEK);
-        if (!cached.fallback()) return cached;
+        if (!cached.fallback())
+            return cached;
     }
     network::socket::Address peer{};
     network::socket::Address6 peer6{};
     if (sending && h.msg_name) {
         if (ipv6) {
             sockaddr_in6 address{};
-            if (name_length < sizeof(address)) return {};
-            if (!copy(&address, h.msg_name, sizeof(address))) return Result::completed(-EFAULT);
-            if (address.sin6_family != AF_INET6) return {};
+            if (name_length < sizeof(address))
+                return {};
+            if (!copy(&address, h.msg_name, sizeof(address)))
+                return Result::completed(-EFAULT);
+            if (address.sin6_family != AF_INET6)
+                return {};
             memcpy(peer6.address, address.sin6_addr.s6_addr, 16);
             memcpy(peer6.port, &address.sin6_port, 2);
             peer6.scope = address.sin6_scope_id;
         } else {
             sockaddr_in address{};
-            if (name_length < sizeof(address)) return {};
-            if (!copy(&address, h.msg_name, sizeof(address))) return Result::completed(-EFAULT);
-            if (address.sin_family != AF_INET) return {};
+            if (name_length < sizeof(address))
+                return {};
+            if (!copy(&address, h.msg_name, sizeof(address)))
+                return Result::completed(-EFAULT);
+            if (address.sin_family != AF_INET)
+                return {};
             memcpy(peer.address, &address.sin_addr.s_addr, 4);
             memcpy(peer.port, &address.sin_port, 2);
         }
@@ -196,8 +216,16 @@ Result transfer(void* binding, msghdr* header, unsigned flags, bool sending,
     size_t capacity = wire::capacity;
     if (stream && sending && total > capacity && !h.msg_name) {
         if (request->tx_identity != control->identity) {
-            tunix_service_binding probe{1, sizeof(probe), TU_INTERFACE_NETWORK, 0, -1, 0,
-                                        control->identity, 0, total > UINT32_MAX ? UINT32_MAX : unsigned(total), 0};
+            tunix_service_binding probe{1,
+                                        sizeof(probe),
+                                        TU_INTERFACE_NETWORK,
+                                        0,
+                                        -1,
+                                        0,
+                                        control->identity,
+                                        0,
+                                        total > UINT32_MAX ? UINT32_MAX : unsigned(total),
+                                        0};
             const int saved = errno;
             const long result = tunix_service_binding_control(TU_BINDING_TRANSMIT_WINDOW, &probe);
             errno = saved;
@@ -217,14 +245,17 @@ Result transfer(void* binding, msghdr* header, unsigned flags, bool sending,
     wire::Request prepared{};
     prepared.identity = control->identity;
     prepared.operation = sending ? wire::Operation::send : wire::Operation::receive;
-    if (bulk) prepared.operation = wire::Operation::send_window;
+    if (bulk)
+        prepared.operation = wire::Operation::send_window;
     prepared.flags = flags;
     prepared.size = count;
     prepared.peer = peer;
     prepared.peer6 = peer6;
     prepared.destination = sending && h.msg_name;
     if (sending) {
-        prepared.count = bulk ? 0 : stream && count ? (count + wire::chunk_bytes - 1) / wire::chunk_bytes : 1;
+        prepared.count = bulk              ? 0
+                         : stream && count ? (count + wire::chunk_bytes - 1) / wire::chunk_bytes
+                                           : 1;
         for (unsigned i = 0, left = count; i < prepared.count; ++i) {
             const unsigned bytes = stream && left > wire::chunk_bytes ? wire::chunk_bytes : left;
             prepared.lengths[i] = bytes;
@@ -283,10 +314,10 @@ Result transfer(void* binding, msghdr* header, unsigned flags, bool sending,
     const auto original = ipv6 ? result.datagram6.original_length : result.datagram.original_length;
     const auto datagram_flags = ipv6 ? result.datagram6.flags : result.datagram.flags;
     const auto* reserved = ipv6 ? result.datagram6.peer.reserved : result.datagram.peer.reserved;
-    if (!result.token || result.size > count || datagram_flags & ~1u || reserved[0] || reserved[1] ||
+    if (!result.token || result.size > count || datagram_flags & ~1u || reserved[0] ||
+        reserved[1] ||
         original > (ipv6 ? network::socket::ipv6_udp_payload : network::socket::ipv4_udp_payload) ||
-        original < result.size ||
-        datagram_flags != unsigned(result.size < original) ||
+        original < result.size || datagram_flags != unsigned(result.size < original) ||
         result.result != long((flags & MSG_TRUNC) ? original : result.size))
         return unknown(control, __builtin_LINE());
     bool copied = true;
@@ -307,14 +338,16 @@ Result transfer(void* binding, msghdr* header, unsigned flags, bool sending,
             memcpy(address.sin6_addr.s6_addr, result.datagram6.peer.address, 16);
             memcpy(&address.sin6_port, result.datagram6.peer.port, 2);
             address.sin6_scope_id = result.datagram6.peer.scope;
-            copied = copy(h.msg_name, &address, name_length < sizeof(address) ? name_length : sizeof(address));
+            copied = copy(h.msg_name, &address,
+                          name_length < sizeof(address) ? name_length : sizeof(address));
             h.msg_namelen = sizeof(address);
         } else {
             sockaddr_in address{};
             address.sin_family = AF_INET;
             memcpy(&address.sin_addr.s_addr, result.datagram.peer.address, 4);
             memcpy(&address.sin_port, result.datagram.peer.port, 2);
-            copied = copy(h.msg_name, &address, name_length < sizeof(address) ? name_length : sizeof(address));
+            copied = copy(h.msg_name, &address,
+                          name_length < sizeof(address) ? name_length : sizeof(address));
             h.msg_namelen = sizeof(address);
         }
         if (copied && external_length)
@@ -334,8 +367,8 @@ Result transfer(void* binding, msghdr* header, unsigned flags, bool sending,
            offsetof(wire::Request, data) - 8);
     __atomic_store_n(&request->sequence, ++sequence, __ATOMIC_RELEASE);
     const bool acknowledged = Shared::await(control, response, sequence);
-    const bool accepted =
-        acknowledged && response->identity == control->identity && response->result == 0 && !response->token && !response->size;
+    const bool accepted = acknowledged && response->identity == control->identity &&
+                          response->result == 0 && !response->token && !response->size;
     if (acknowledged)
         unlock();
     if (!copied)

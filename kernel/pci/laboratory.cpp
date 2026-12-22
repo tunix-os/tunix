@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/pci_laboratory.hpp>
 #include <kernel/device_provider.hpp>
 #include <kernel/pci_acquisition.hpp>
@@ -70,10 +73,11 @@ bool quiesce_edu(void*, ConfigWriter io, const Function& f) {
 bool quiesce_endpoint(void*, ConfigWriter io, const Function& f) {
     const auto* provider = device::reviewed_provider(f);
     uint32_t command, msi_control, msix_control;
-    if (!provider || !read(io, f, 4, 2, command) || !(command & 2) || (!provider->message_msix && !f.capabilities[msi]) ||
-        !f.capabilities[msix] || (f.capabilities[msi] &&
-        (!read(io, f, f.capabilities[msi] + 2, 2, msi_control) || (msi_control & 1))) || !read(io, f, f.capabilities[msix] + 2, 2, msix_control) ||
-        (msix_control & 0x8000)) {
+    if (!provider || !read(io, f, 4, 2, command) || !(command & 2) ||
+        (!provider->message_msix && !f.capabilities[msi]) || !f.capabilities[msix] ||
+        (f.capabilities[msi] &&
+         (!read(io, f, f.capabilities[msi] + 2, 2, msi_control) || (msi_control & 1))) ||
+        !read(io, f, f.capabilities[msix] + 2, 2, msix_control) || (msix_control & 0x8000)) {
         return false;
     }
     if (provider->validate_transport) {
@@ -81,24 +85,31 @@ bool quiesce_endpoint(void*, ConfigWriter io, const Function& f) {
         uint8_t snapshot[256];
         for (unsigned i = 0; i < sizeof(snapshot); i += 4) {
             uint32_t word;
-            if (!read(io, f, i, 4, word)) return false;
-            for (unsigned j = 0; j < 4; ++j) snapshot[i + j] = uint8_t(word >> (8 * j));
+            if (!read(io, f, i, 4, word))
+                return false;
+            for (unsigned j = 0; j < 4; ++j)
+                snapshot[i + j] = uint8_t(word >> (8 * j));
         }
         Bar extents[6]{};
         size_t count = 0;
-        if (!provider->emulator_bars || !provider->emulator_bars(nullptr, f, extents, count) || count > 6)
+        if (!provider->emulator_bars || !provider->emulator_bars(nullptr, f, extents, count) ||
+            count > 6)
             return false;
         pci::message_table::Bar bars[6]{};
         for (size_t i = 0; i < count; ++i) {
             const auto& extent = extents[i];
-            if (extent.index >= 6 || extent.range.end <= extent.range.begin) return false;
-            if (!extent.io) bars[extent.index] = {extent.range.end - extent.range.begin, true};
+            if (extent.index >= 6 || extent.range.end <= extent.range.begin)
+                return false;
+            if (!extent.io)
+                bars[extent.index] = {extent.range.end - extent.range.begin, true};
         }
-        if (!provider->validate_transport(snapshot, bars, f.capabilities[msix], *provider->policy, nullptr))
+        if (!provider->validate_transport(snapshot, bars, f.capabilities[msix], *provider->policy,
+                                          nullptr))
             return false;
     }
     uint64_t physical;
-    if (!provider->register_address(f, physical)) return false;
+    if (!provider->register_address(f, physical))
+        return false;
     auto mapping = memory::map_device({physical}, provider->kernel_pages);
     if (!mapping.base) {
         return false;
@@ -116,7 +127,7 @@ bool acquire_fixture(ConfigWriter io, const Function& f, size_t index, Acquisiti
     if (edu || emulator) {
         const AcquisitionProvider provider =
             edu ? AcquisitionProvider{nullptr, describe_edu, quiesce_edu}
-                               : AcquisitionProvider{nullptr, emulator->emulator_bars, quiesce_endpoint};
+                : AcquisitionProvider{nullptr, emulator->emulator_bars, quiesce_endpoint};
         if (!acquire_device(platform_catalog(), platform_inventory(), platform_catalog().epoch,
                             index + 1, index + 2, io, provider,
                             {nullptr, configuration_claim, resource_claim}, acquisition.device)) {
@@ -173,9 +184,10 @@ bool acquire_fixture_resources(ConfigWriter io, const Inventory& inventory, cons
     for (size_t i = 0; i < inventory.count; ++i) {
         const auto& f = inventory.functions[i];
         if (const auto* boot = device::requested_boot_provider(f)) {
-            if (!acquisitions.ensure(probe_count + 1) ||
-                !boot->boot_acquire || !boot->boot_acquire(io, inventory, i, {nullptr, configuration_claim, resource_claim},
-                                              acquisitions[probe_count++].device))
+            if (!acquisitions.ensure(probe_count + 1) || !boot->boot_acquire ||
+                !boot->boot_acquire(io, inventory, i,
+                                    {nullptr, configuration_claim, resource_claim},
+                                    acquisitions[probe_count++].device))
                 return false;
             continue;
         }

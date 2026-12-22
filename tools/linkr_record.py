@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Record bounded, timestamped Linkr screenshots; never send keyboard/mouse input."""
 import argparse
 from datetime import datetime, timezone

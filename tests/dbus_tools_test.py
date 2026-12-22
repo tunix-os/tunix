@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Host checks for comparable D-Bus benchmark results."""
 from contextlib import redirect_stdout
 from io import StringIO

@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 USERFS_LINUX := $(BUILD_DIR)/tests/userfs-linux
 USERFS_WORKERS ?= 1
 .PHONY: test-userfs-linux

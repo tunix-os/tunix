@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "priority_inheritance.hpp"
 #include <kernel/user_deadline.hpp>
 #include <kernel/heap.hpp>
@@ -10,7 +13,10 @@ constexpr unsigned type_normal = 0, type_errorcheck = 1, type_recursive = 2;
 
 struct Key {
     FutexKey value;
-    ~Key() { release_futex_key(value); }
+
+    ~Key() {
+        release_futex_key(value);
+    }
 };
 
 struct HeldLock {
@@ -41,8 +47,8 @@ HeldLock* owned(Task& task, const FutexKey& key) {
 bool valid_state(uint64_t word, bool inherits) {
     if (!(word & TU_ROBUST_TAG))
         return false;
-    return inherits ? !ceiling(word) :
-           ceiling(word) >= TU_SCHED_RT_MIN && ceiling(word) <= TU_SCHED_RT_MAX;
+    return inherits ? !ceiling(word)
+                    : ceiling(word) >= TU_SCHED_RT_MIN && ceiling(word) <= TU_SCHED_RT_MAX;
 }
 
 long validate_lock(Task& task, uint64_t word, bool management, bool inherits) {
@@ -129,6 +135,7 @@ long lock(Task& task, unsigned operation, uintptr_t address, unsigned flags, uin
                 dispose(held);
                 return -TU_ENOMEM;
             }
+
             struct Commit {
                 Task& task;
                 HeldLock& held;
@@ -137,6 +144,7 @@ long lock(Task& task, unsigned operation, uintptr_t address, unsigned flags, uin
                 inheritance::Waiter* waiter;
                 bool inherits, refused = false;
             } commit{task, *held, management ? 0 : ceiling(observed), prepared, waiter, inherits};
+
             auto expected = observed;
             const FutexTransition transition{
                 &commit,
@@ -164,8 +172,7 @@ long lock(Task& task, unsigned operation, uintptr_t address, unsigned flags, uin
             inheritance::dispose(prepared);
             if (acquired)
                 return observed & TU_ROBUST_DIED ? -TU_EOWNERDEAD : 1;
-            result = commit.refused ? -TU_EBUSY :
-                     expected != observed ? -TU_EAGAIN : -TU_EFAULT;
+            result = commit.refused ? -TU_EBUSY : expected != observed ? -TU_EAGAIN : -TU_EFAULT;
         }
     }
     dispose(held);
@@ -185,7 +192,8 @@ long await_inheritance(Task& task, uintptr_t address, unsigned flags, uintptr_t 
     }
     Key lease;
     uint64_t observed;
-    if (!acquire_futex_key(space, address, !(flags & TU_PMUTEX_SHARED), lease.value, observed, true))
+    if (!acquire_futex_key(space, address, !(flags & TU_PMUTEX_SHARED), lease.value, observed,
+                           true))
         return -TU_EFAULT;
     if (const auto error = validate_lock(task, observed, false, true))
         return error;
@@ -236,9 +244,10 @@ long await_inheritance(Task& task, uintptr_t address, unsigned flags, uintptr_t 
                     }
                 }
             }
-            const auto event = timeout && (flags & TU_PMUTEX_REALTIME)
-                ? waiter.futex.queue.wait_realtime(predicate, &waiter, deadline, true)
-                : waiter.futex.queue.wait(predicate, &waiter, deadline, true);
+            const auto event =
+                timeout && (flags & TU_PMUTEX_REALTIME)
+                    ? waiter.futex.queue.wait_realtime(predicate, &waiter, deadline, true)
+                    : waiter.futex.queue.wait(predicate, &waiter, deadline, true);
             if (event == thread::WaitResult::timed_out) {
                 result = -TU_ETIMEDOUT;
                 break;
@@ -317,8 +326,10 @@ long unlock(Task& task, unsigned operation, uintptr_t address, unsigned flags, u
             if (observed & TU_ROBUST_DIED)
                 replacement |= TU_ROBUST_BROKEN;
             if (set_ceiling)
-                replacement = (replacement & ~TU_PMUTEX_CEILING) | (value << TU_PMUTEX_CEILING_SHIFT);
+                replacement =
+                    (replacement & ~TU_PMUTEX_CEILING) | (value << TU_PMUTEX_CEILING_SHIFT);
         }
+
         struct Commit {
             Task& task;
             HeldLock& held;
@@ -327,10 +338,15 @@ long unlock(Task& task, unsigned operation, uintptr_t address, unsigned flags, u
             bool keep_owner;
             unsigned new_ceiling;
             inheritance::Mutex* empty = nullptr;
-        } commit{task, *held, *key,
-                 keep_owner || !(observed & TU_ROBUST_WAITERS) ? 0u :
-                     replacement & TU_ROBUST_BROKEN ? unsigned(INT32_MAX) : 1u,
-                 keep_owner, unsigned(value)};
+        } commit{task,
+                 *held,
+                 *key,
+                 keep_owner || !(observed & TU_ROBUST_WAITERS) ? 0u
+                 : replacement & TU_ROBUST_BROKEN              ? unsigned(INT32_MAX)
+                                                               : 1u,
+                 keep_owner,
+                 unsigned(value)};
+
         auto expected = observed;
         const auto release = +[](void* pointer) {
             auto& c = *static_cast<Commit*>(pointer);
@@ -353,8 +369,9 @@ long unlock(Task& task, unsigned operation, uintptr_t address, unsigned flags, u
             const auto depth = keep_owner ? held->depth : 0;
             if (!consistent && !keep_owner)
                 dispose(held);
-            return set_ceiling ? long((uint64_t(depth) << TU_PMUTEX_RESULT_SHIFT) | ceiling(observed))
-                               : 0;
+            return set_ceiling
+                       ? long((uint64_t(depth) << TU_PMUTEX_RESULT_SHIFT) | ceiling(observed))
+                       : 0;
         }
         if (expected != (observed ^ TU_ROBUST_WAITERS))
             return -TU_EFAULT;
@@ -374,18 +391,19 @@ long priority_mutex(Task& task, uint64_t operation, uintptr_t address, uint64_t 
         inherits == bool(flags & TU_PMUTEX_PROTECT) || (flags & TU_PMUTEX_TYPE) > type_recursive ||
         (operation == TU_PMUTEX_WAIT_INHERIT && (!inherits || value)) ||
         (operation != TU_PMUTEX_WAIT_INHERIT && (timeout || (flags & TU_PMUTEX_REALTIME))) ||
-        (inherits && (operation == TU_PMUTEX_SET_CEILING || operation == TU_PMUTEX_LOCK_FOR_UPDATE)))
+        (inherits &&
+         (operation == TU_PMUTEX_SET_CEILING || operation == TU_PMUTEX_LOCK_FOR_UPDATE)))
         return -TU_EINVAL;
     const auto token = thread::id(*task.thread).value;
     if (!token || token > TU_PMUTEX_OWNER)
         return -TU_EOVERFLOW;
-    if (operation == TU_PMUTEX_SET_CEILING &&
-        (value < TU_SCHED_RT_MIN || value > TU_SCHED_RT_MAX))
+    if (operation == TU_PMUTEX_SET_CEILING && (value < TU_SCHED_RT_MIN || value > TU_SCHED_RT_MAX))
         return -TU_EINVAL;
     if (operation == TU_PMUTEX_WAIT_INHERIT)
         return await_inheritance(task, address, unsigned(flags), timeout, token);
-    if (!inherits && (operation == TU_PMUTEX_LOCK || operation == TU_PMUTEX_TRYLOCK ||
-        operation == TU_PMUTEX_LOCK_FOR_UPDATE || operation == TU_PMUTEX_SET_CEILING)) {
+    if (!inherits &&
+        (operation == TU_PMUTEX_LOCK || operation == TU_PMUTEX_TRYLOCK ||
+         operation == TU_PMUTEX_LOCK_FOR_UPDATE || operation == TU_PMUTEX_SET_CEILING)) {
         if (!may_administer_machine(*task.process))
             return -TU_EPERM;
     }
@@ -401,11 +419,13 @@ void retire_priority_mutexes(Task& task) {
     while (auto* next = task.priority_locks.lower_bound(0)) {
         auto* held = static_cast<HeldLock*>(next->object);
         auto& key = held->key.value;
+
         struct Commit {
             Task& task;
             HeldLock& held;
             inheritance::Mutex* empty = nullptr;
         } commit{task, *held};
+
         bool recovered = false;
         if (held->robust) {
             const auto token = thread::id(*task.thread).value;

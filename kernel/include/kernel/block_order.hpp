@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <kernel/block.hpp>
 
@@ -28,7 +31,9 @@ public:
         return !volatile_ && !barrier_ && !counts_[0] && !counts_[1];
     }
 
-    bool waiting() const { return barrier_; }
+    bool waiting() const {
+        return barrier_;
+    }
 
     bool can_submit(Operation operation) const {
         return operation == Operation::flush ? !barrier_ && epoch_ != UINT64_MAX

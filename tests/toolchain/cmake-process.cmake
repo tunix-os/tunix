@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 execute_process(COMMAND "${CMAKE_COMMAND}" -E echo "child"
                 COMMAND grep -x child OUTPUT_VARIABLE output
                 OUTPUT_STRIP_TRAILING_WHITESPACE RESULTS_VARIABLE statuses TIMEOUT 10)

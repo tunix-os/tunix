@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <tunix/ipc.h>
 #include <tunix/capability.h>
 #include <sys/socket.h>
@@ -61,28 +64,29 @@ void memfd_tests() {
     auto* live = static_cast<uint8_t*>(mmap(nullptr, 8192, rw, MAP_SHARED, fd, 0));
     auto* clone = static_cast<uint8_t*>(mmap(nullptr, 8192, rw, MAP_PRIVATE, fd, 0));
     check(live != MAP_FAILED && clone != MAP_FAILED && !memcmp(live + 4094, bytes, 8) &&
-              !live[2000] && clone[4095] == '1', "memfd fault aliases");
+              !live[2000] && clone[4095] == '1',
+          "memfd fault aliases");
     clone[4095] = 'x';
     live[4095] = 'z';
     char c;
     check(clone[4095] == 'x' && pread(fd, &c, 1, 4095) == 1 && c == 'z',
           "private writer COW and shared visibility");
-    check(!ftruncate(fd, 4096) && !ftruncate(fd, 8192) && !live[4096],
-          "memfd shrink and regrowth");
-    check(!fcntl(fd, F_ADD_SEALS, F_SEAL_SHRINK | F_SEAL_FUTURE_WRITE) &&
-              ftruncate(fd, 1) == -1 && errno == EPERM &&
-              fcntl(fd, F_ADD_SEALS, F_SEAL_WRITE) == -1 && errno == EBUSY,
+    check(!ftruncate(fd, 4096) && !ftruncate(fd, 8192) && !live[4096], "memfd shrink and regrowth");
+    check(!fcntl(fd, F_ADD_SEALS, F_SEAL_SHRINK | F_SEAL_FUTURE_WRITE) && ftruncate(fd, 1) == -1 &&
+              errno == EPERM && fcntl(fd, F_ADD_SEALS, F_SEAL_WRITE) == -1 && errno == EBUSY,
           "future seal retains admitted writer");
     fd = pass_and_close(fd);
     check(mmap(nullptr, 4096, rw, MAP_SHARED, fd, 0) == MAP_FAILED && errno == EPERM &&
-              write(fd, bytes, 8) == -1 && errno == EPERM, "new writes are sealed");
+              write(fd, bytes, 8) == -1 && errno == EPERM,
+          "new writes are sealed");
     live[0] = 71;
     check(!munmap(live, 8192) && !fcntl(fd, F_ADD_SEALS, F_SEAL_WRITE) &&
-              pread(fd, &c, 1, 0) == 1 && c == 71, "write seal after retirement");
+              pread(fd, &c, 1, 0) == 1 && c == 71,
+          "write seal after retirement");
     check(!ftruncate(fd, 12288) && !fcntl(fd, F_ADD_SEALS, F_SEAL_GROW | F_SEAL_SEAL) &&
               ftruncate(fd, 16384) == -1 && errno == EPERM &&
-              fcntl(fd, F_GET_SEALS) == (F_SEAL_GROW | F_SEAL_SHRINK | F_SEAL_SEAL |
-                                        F_SEAL_WRITE | F_SEAL_FUTURE_WRITE),
+              fcntl(fd, F_GET_SEALS) ==
+                  (F_SEAL_GROW | F_SEAL_SHRINK | F_SEAL_SEAL | F_SEAL_WRITE | F_SEAL_FUTURE_WRITE),
           "separate memfd size seals survive descriptor transfer");
     auto* copied = static_cast<uint8_t*>(mmap(nullptr, 4096, rw, MAP_PRIVATE, fd, 0));
     check(copied != MAP_FAILED, "sealed private copy");
@@ -240,8 +244,8 @@ extern "C" void shared_memory_tests() {
     constexpr size_t large_bytes = 32 * 1024 * 1024;
     const int large = tunix_shm_create(large_bytes, O_CLOEXEC);
     check(large >= 0, "wired object exceeds the old 16-MiB limit");
-    auto* tail = static_cast<uint8_t*>(mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_SHARED,
-                                           large, large_bytes - 4096));
+    auto* tail = static_cast<uint8_t*>(
+        mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, large, large_bytes - 4096));
     check(tail != MAP_FAILED && !*tail, "sparse high wired offset");
     *tail = 7;
     check(!close(large) && *tail == 7 && !munmap(tail, 4096), "last wired mapping retires");

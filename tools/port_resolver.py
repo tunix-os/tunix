@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Choose a compatible artifact before preparing its build dependencies.
 
 The source DAG describes how to reproduce a build. The runtime DAG describes
@@ -5,6 +8,7 @@ what the user wants installed. Binary selection walks the latter and consults
 input metadata. Only an actual source build needs the former in its sysroot.
 """
 from dataclasses import dataclass
+from itertools import product
 import sys
 import tarfile
 
@@ -49,6 +53,7 @@ class Resolver:
         self.requests = {}
         self.trees = {}
         self.wanted = set(ports.order)
+        self.previous_headers = None
         self.public_headers = tpkg.key(sdk['headers'])
         self.choices = {}
         self.active = set()
@@ -97,6 +102,18 @@ class Resolver:
         self.reasons[name] = str(error)
 
     def candidates(self, request):
+        # An older stable publication may predate per-package notices. Prefer
+        # a documented rebuild, keeping the usual precedence within each set.
+        legacy = []
+        path = f'usr/share/doc/{request.name}/copyright'
+        for candidate in self.publications(request):
+            if path in candidate.manifest['files']:
+                yield candidate
+            else:
+                legacy.append(candidate)
+        yield from legacy
+
+    def publications(self, request):
         local = self.local(request.name)
         if local:
             yield local
@@ -157,8 +174,11 @@ class Resolver:
             return 'source or patch changed'
         if bool(record.get('standalone_static')) != bool(selection.get('standalone_static')):
             return 'static variant changed'
-        for supplement in request.supplements:
-            original = dict(selection, source=record['source_key'], supplemental=supplement)
+        variants = [selection]
+        if request.previous_selection:
+            variants.append(request.previous_selection)
+        for variant, supplement in product(variants, request.supplements):
+            original = dict(variant, source=record['source_key'], supplemental=supplement)
             if 'request_key' in record and record['request_key'] != tpkg.key(original):
                 continue
             key = tpkg.key(dict(original, dependencies=record['dependency_payloads']))
@@ -171,7 +191,12 @@ class Resolver:
     def input_change(self, request, record, build):
         headers = record.get('sdk_headers')
         if headers and port_inputs.fingerprint(self.sdk['headers'], headers['paths']) != headers['digest']:
-            return 'consumed SDK headers changed'
+            if self.previous_headers is None:
+                self.previous_headers = tuple(port_inputs.previous_headers(
+                    self.ports.sdk / 'sysroot', self.sdk['headers']))
+            if not any(port_inputs.fingerprint(files, headers['paths']) == headers['digest']
+                       for files in self.previous_headers):
+                return 'consumed SDK headers changed'
         # Compiler products contain support objects from the saved toolchain,
         # not objects linked with this workspace's libc.a.
         if (record.get('static_runtime') and not request.selection.get('standalone_static')

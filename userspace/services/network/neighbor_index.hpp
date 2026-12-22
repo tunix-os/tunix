@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include "configuration/buffer.hpp"
 
@@ -12,6 +15,7 @@ inline uint64_t neighbor_hash_mix(uint64_t value) {
  * deadline heap. Protocol owners decide admission, state and collection. */
 template <class Key, class Record, class Hash, size_t FixedBuckets = 0> class NeighborIndex {
     static_assert(!(FixedBuckets & (FixedBuckets - 1)));
+
 public:
     struct Node : Record {
         Node* next{};
@@ -80,7 +84,8 @@ private:
         }
         while (at < timers_.count / 2) {
             auto child = at * 2 + 1;
-            if (child + 1 < timers_.count && timers_[child + 1]->deadline < timers_[child]->deadline)
+            if (child + 1 < timers_.count &&
+                timers_[child + 1]->deadline < timers_[child]->deadline)
                 ++child;
             if (timers_[at]->deadline <= timers_[child]->deadline)
                 break;
@@ -133,17 +138,27 @@ public:
         return node;
     }
 
-    ~NeighborIndex() { clear(); }
+    ~NeighborIndex() {
+        clear();
+    }
 
     void seed(uint64_t value) {
         if (!size())
             hash_seed_ = value;
     }
 
-    size_t size() const { return timers_.count; }
-    Node& first() { return *timers_[0]; }
+    size_t size() const {
+        return timers_.count;
+    }
+
+    Node& first() {
+        return *timers_[0];
+    }
+
     // Collector traverses bucket links; erase may advance the current link.
-    auto& buckets() { return buckets_; }
+    auto& buckets() {
+        return buckets_;
+    }
 
     uint64_t deadline() const {
         return size() ? timers_[0]->deadline : UINT64_MAX;

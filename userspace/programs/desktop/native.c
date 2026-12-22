@@ -1,13 +1,16 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "native_internal.h"
 #include "graphics_session.h"
 
-void native_fail(struct NativeDesktop *native) {
+void native_fail(struct NativeDesktop* native) {
     native->seat->failed = true;
     wl_display_terminate(native->display);
 }
 
-static void input_reset(struct NativeDesktop *native, uint32_t time) {
-    struct wlr_keyboard *keyboard = &native->keyboard;
+static void input_reset(struct NativeDesktop* native, uint32_t time) {
+    struct wlr_keyboard* keyboard = &native->keyboard;
     while (keyboard->num_keycodes) {
         struct wlr_keyboard_key_event event = {
             .time_msec = time,
@@ -27,7 +30,7 @@ static void input_reset(struct NativeDesktop *native, uint32_t time) {
     }
 }
 
-static void scroll_axis(struct NativeDesktop *native, uint32_t time, enum wl_pointer_axis axis,
+static void scroll_axis(struct NativeDesktop* native, uint32_t time, enum wl_pointer_axis axis,
                         int steps) {
     if (!steps)
         return;
@@ -47,8 +50,8 @@ static void scroll_axis(struct NativeDesktop *native, uint32_t time, enum wl_poi
     wl_signal_emit_mutable(&native->pointer.events.axis, &event);
 }
 
-static void consume_input(struct NativeDesktop *native, const struct tunix_seat_event *event) {
-    struct wlr_pointer *pointer = &native->pointer;
+static void consume_input(struct NativeDesktop* native, const struct tunix_seat_event* event) {
+    struct wlr_pointer* pointer = &native->pointer;
     switch (event->kind) {
     case TU_SEAT_RESET:
         input_reset(native, event->time);
@@ -99,7 +102,7 @@ static void consume_input(struct NativeDesktop *native, const struct tunix_seat_
     wl_signal_emit_mutable(&pointer->events.frame, pointer);
 }
 
-static void detach_input(struct NativeDesktop *native) {
+static void detach_input(struct NativeDesktop* native) {
     if (native->input_source) {
         wl_event_source_remove(native->input_source);
         native->input_source = NULL;
@@ -111,8 +114,8 @@ static void detach_input(struct NativeDesktop *native) {
     }
 }
 
-static int input_event(int fd, uint32_t mask, void *opaque) {
-    struct NativeDesktop *native = opaque;
+static int input_event(int fd, uint32_t mask, void* opaque) {
+    struct NativeDesktop* native = opaque;
     // Share the event loop with client commits even during continuous input.
     for (unsigned i = 0; i < 64; ++i) {
         struct tunix_seat_event packet[TU_SEAT_PACKET_EVENTS];
@@ -143,7 +146,7 @@ static int input_event(int fd, uint32_t mask, void *opaque) {
     return 0;
 }
 
-static bool attach_input(struct NativeDesktop *native, int input) {
+static bool attach_input(struct NativeDesktop* native, int input) {
     native->input = input;
     native->input_source = wl_event_loop_add_fd(wl_display_get_event_loop(native->display), input,
                                                 WL_EVENT_READABLE, input_event, native);
@@ -152,15 +155,15 @@ static bool attach_input(struct NativeDesktop *native, int input) {
 
 // No park acknowledgment until every worker has stopped reading its front.
 // Retire extensions first, so the primary remains owned throughout teardown.
-static bool retire_all(struct NativeDesktop *seat) {
-    for (struct NativeDesktop *head = seat->next; head; head = head->next)
+static bool retire_all(struct NativeDesktop* seat) {
+    for (struct NativeDesktop* head = seat->next; head; head = head->next)
         if (!native_park(head))
             return false;
     return native_park(seat);
 }
 
-static bool finish_park(struct NativeDesktop *seat) {
-    for (struct NativeDesktop *head = seat; head; head = head->next)
+static bool finish_park(struct NativeDesktop* seat) {
+    for (struct NativeDesktop* head = seat; head; head = head->next)
         if (native_frame_pending(head))
             return true;
     if (!seat->asleep && !retire_all(seat))
@@ -174,8 +177,8 @@ static bool finish_park(struct NativeDesktop *seat) {
 
 // Idle blanking is cancellable until all outstanding submissions retire.
 // A VT handoff takes precedence and drops the reusable scope entirely.
-static bool stop_scanout(struct NativeDesktop *seat) {
-    for (struct NativeDesktop *head = seat; head; head = head->next)
+static bool stop_scanout(struct NativeDesktop* seat) {
+    for (struct NativeDesktop* head = seat; head; head = head->next)
         if (native_frame_pending(head))
             return true;
     if (!retire_all(seat))
@@ -186,7 +189,7 @@ static bool stop_scanout(struct NativeDesktop *seat) {
     return true;
 }
 
-static bool restore_scanout(struct NativeDesktop *seat) {
+static bool restore_scanout(struct NativeDesktop* seat) {
     // Input and output scope can return after an arbitrarily long absence.
     // Re-identify the bootstrap output through policy before using any
     // ordinal. The subscription's initial snapshot restores the whole seat.
@@ -202,7 +205,7 @@ static bool restore_scanout(struct NativeDesktop *seat) {
             return true;
         }
     }
-    for (struct NativeDesktop *head = seat; head; head = head->next) {
+    for (struct NativeDesktop* head = seat; head; head = head->next) {
         // Reopen the bootstrap connector for admission even when its host
         // viewer has left. It remains dark until the watcher sees a return.
         if (head->detached && (head != seat || seat->monitor >= 0))
@@ -216,13 +219,13 @@ static bool restore_scanout(struct NativeDesktop *seat) {
     return native_publish(seat);
 }
 
-bool native_power(struct NativeDesktop *seat, bool on) {
+bool native_power(struct NativeDesktop* seat, bool on) {
     if (!seat || !seat->ready || seat->park_pending || seat->scope < 0)
         return false;
     if (on) {
         if (seat->sleep_requested) {
             seat->sleep_requested = false;
-            for (struct NativeDesktop *head = seat; head; head = head->next)
+            for (struct NativeDesktop* head = seat; head; head = head->next)
                 wl_event_source_timer_update(head->frame_timer, 1);
         }
         if (seat->asleep ? restore_scanout(seat) : (!seat->topology || native_apply_topology(seat)))
@@ -230,7 +233,7 @@ bool native_power(struct NativeDesktop *seat, bool on) {
     } else {
         if (seat->asleep)
             return true;
-        for (struct NativeDesktop *head = seat; head; head = head->next)
+        for (struct NativeDesktop* head = seat; head; head = head->next)
             if (!(head->metadata.flags & TU_DISPLAY_RETIRE_BLANKS))
                 return false;
         seat->sleep_requested = true;
@@ -241,7 +244,7 @@ bool native_power(struct NativeDesktop *seat, bool on) {
     return false;
 }
 
-void native_complete_frame(struct NativeDesktop *native) {
+void native_complete_frame(struct NativeDesktop* native) {
     if (native->seat->park_pending) {
         if (!finish_park(native->seat))
             native_fail(native);
@@ -256,12 +259,12 @@ void native_complete_frame(struct NativeDesktop *native) {
     }
 }
 
-void native_watch(struct NativeDesktop *seat, void (*transition)(void *, unsigned), void *context) {
+void native_watch(struct NativeDesktop* seat, void (*transition)(void*, unsigned), void* context) {
     seat->transition = transition;
     seat->transition_context = context;
 }
 
-bool native_lock(struct NativeDesktop *seat, const struct tunix_lock_request *request) {
+bool native_lock(struct NativeDesktop* seat, const struct tunix_lock_request* request) {
     if (!seat || !seat->ready || seat->scope < 0 || seat->park_pending)
         return false;
     // The console default keeps the original one-byte handshake.
@@ -269,8 +272,8 @@ bool native_lock(struct NativeDesktop *seat, const struct tunix_lock_request *re
     return send(seat->control, request, bytes, MSG_NOSIGNAL | MSG_DONTWAIT) == bytes;
 }
 
-static int control_event(int fd, uint32_t mask, void *opaque) {
-    struct NativeDesktop *native = opaque;
+static int control_event(int fd, uint32_t mask, void* opaque) {
+    struct NativeDesktop* native = opaque;
     struct tunix_seat_transition change;
     const ssize_t count = recv(fd, &change, sizeof(change), MSG_TRUNC | MSG_DONTWAIT);
     if (count < 0 && (errno == EINTR || (errno == EAGAIN && !(mask & WL_EVENT_HANGUP))))
@@ -289,7 +292,7 @@ static int control_event(int fd, uint32_t mask, void *opaque) {
             detach_input(native);
             if (native->transition)
                 native->transition(native->transition_context, change.operation);
-            for (struct NativeDesktop *head = native; head; head = head->next) {
+            for (struct NativeDesktop* head = native; head; head = head->next) {
                 if (!native_suspend_output(head)) {
                     native_fail(native);
                     return 0;
@@ -318,17 +321,17 @@ static int control_event(int fd, uint32_t mask, void *opaque) {
     return 0;
 }
 
-static bool backend_start(struct wlr_backend *base) {
-    struct NativeDesktop *native = wl_container_of(base, native, backend);
-    for (struct NativeDesktop *head = native; head; head = head->next)
+static bool backend_start(struct wlr_backend* base) {
+    struct NativeDesktop* native = wl_container_of(base, native, backend);
+    for (struct NativeDesktop* head = native; head; head = head->next)
         wl_signal_emit_mutable(&base->events.new_output, &head->output);
     wl_signal_emit_mutable(&base->events.new_input, &native->keyboard.base);
     wl_signal_emit_mutable(&base->events.new_input, &native->pointer.base);
     return true;
 }
 
-static void backend_destroy(struct wlr_backend *base) {
-    struct NativeDesktop *native = wl_container_of(base, native, backend);
+static void backend_destroy(struct wlr_backend* base) {
+    struct NativeDesktop* native = wl_container_of(base, native, backend);
     native_stop(native);
 }
 
@@ -336,9 +339,9 @@ static const struct wlr_backend_impl backend_impl = {.start = backend_start,
                                                      .destroy = backend_destroy};
 static const struct wlr_pointer_impl pointer_impl = {.name = "Tunix seat"};
 
-struct NativeDesktop *native_allocate_head(struct wl_display *display, struct NativeDesktop *seat,
+struct NativeDesktop* native_allocate_head(struct wl_display* display, struct NativeDesktop* seat,
                                            bool accelerated, unsigned connector) {
-    struct NativeDesktop *head = calloc(1, sizeof(*head));
+    struct NativeDesktop* head = calloc(1, sizeof(*head));
     if (!head)
         return NULL;
     head->seat = seat ? seat : head;
@@ -351,7 +354,7 @@ struct NativeDesktop *native_allocate_head(struct wl_display *display, struct Na
     head->accelerated = accelerated;
     head->stats.enabled = getenv("TUNIX_DESKTOP_PROFILE") != NULL;
     head->inject_slow_present = seat && head->stats.enabled && getenv("TUNIX_TEST_SLOW_FOLLOWERS");
-    struct wl_event_loop *loop = wl_display_get_event_loop(display);
+    struct wl_event_loop* loop = wl_display_get_event_loop(display);
     if (!seat) {
         wlr_backend_init(&head->backend, &backend_impl);
         head->backend.buffer_caps = WLR_BUFFER_CAP_DATA_PTR;
@@ -362,8 +365,8 @@ struct NativeDesktop *native_allocate_head(struct wl_display *display, struct Na
     return head;
 }
 
-struct NativeDesktop *native_create(struct wl_display *display, bool accelerated) {
-    struct NativeDesktop *seat =
+struct NativeDesktop* native_create(struct wl_display* display, bool accelerated) {
+    struct NativeDesktop* seat =
         native_allocate_head(display, NULL, accelerated, TU_DISPLAY_CONNECTED_OUTPUT);
     if (!seat)
         return NULL;
@@ -385,48 +388,48 @@ struct NativeDesktop *native_create(struct wl_display *display, bool accelerated
     return NULL;
 }
 
-struct NativeDesktop *native_next(struct NativeDesktop *head) {
+struct NativeDesktop* native_next(struct NativeDesktop* head) {
     return head->next;
 }
 
-void native_trace_input(struct NativeDesktop *native, bool trace, void (*batch)(void *),
-                        void *context) {
+void native_trace_input(struct NativeDesktop* native, bool trace, void (*batch)(void*),
+                        void* context) {
     native->trace_input = trace;
     native->input_batch = batch;
     native->input_batch_context = context;
 }
 
-uint64_t native_input_received(const struct NativeDesktop *native) {
+uint64_t native_input_received(const struct NativeDesktop* native) {
     return native->input_received_at;
 }
 
-struct wlr_allocator *native_allocator(struct NativeDesktop *native) {
+struct wlr_allocator* native_allocator(struct NativeDesktop* native) {
     return &native->allocator;
 }
 
-struct wlr_backend *native_backend(struct NativeDesktop *native) {
+struct wlr_backend* native_backend(struct NativeDesktop* native) {
     return &native->backend;
 }
 
-struct wlr_output *native_output(struct NativeDesktop *native) {
+struct wlr_output* native_output(struct NativeDesktop* native) {
     return &native->output;
 }
 
-struct wlr_renderer *native_renderer(struct NativeDesktop *native) {
+struct wlr_renderer* native_renderer(struct NativeDesktop* native) {
     if (!native->accelerated)
         return wlr_pixman_renderer_create();
     native->accel = accel_create(native->display, native->gpu.provider);
-    for (struct NativeDesktop *head = native->next; head; head = head->next)
+    for (struct NativeDesktop* head = native->next; head; head = head->next)
         head->accel = native->accel;
     return native->accel ? accel_renderer(native->accel) : NULL;
 }
 
-bool native_publish(struct NativeDesktop *native) {
+bool native_publish(struct NativeDesktop* native) {
     native = native->seat;
     if (!native->ready) {
         if (native->synchronizing || native->park_pending)
             return true;
-        for (struct NativeDesktop *head = native; head; head = head->next)
+        for (struct NativeDesktop* head = native; head; head = head->next)
             if (!head->detached && !head->had_frame)
                 return true;
         if (!native_start_monitor(native)) {
@@ -443,19 +446,19 @@ bool native_publish(struct NativeDesktop *native) {
     return true;
 }
 
-void native_on_retired(struct NativeDesktop *native, void (*callback)(void *), void *context) {
+void native_on_retired(struct NativeDesktop* native, void (*callback)(void*), void* context) {
     native->retired = callback;
     native->retire_context = context;
 }
 
-bool native_failed(const struct NativeDesktop *native) {
+bool native_failed(const struct NativeDesktop* native) {
     return native->failed;
 }
 
-void native_stop(struct NativeDesktop *native) {
+void native_stop(struct NativeDesktop* native) {
     native_stop_monitor(native);
     while (native->next) {
-        struct NativeDesktop *head = native->next;
+        struct NativeDesktop* head = native->next;
         native->next = head->next;
         head->next = NULL;
         native_stop(head);

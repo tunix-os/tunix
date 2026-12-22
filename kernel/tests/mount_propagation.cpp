@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/mount_namespace.hpp>
 #include <kernel/debug.hpp>
 #include <kernel/console.hpp>
@@ -7,7 +10,10 @@
 
 #if TUNIX_SELF_TESTS
 namespace kernel::vfs {
-namespace mount_detail { void group_test_budget(size_t); }
+namespace mount_detail {
+void group_test_budget(size_t);
+}
+
 namespace {
 void require(bool okay, unsigned line = __builtin_LINE()) {
     if (!okay) {
@@ -142,9 +148,9 @@ void direction_test() {
         mount_detail::group_test_budget(1);
         const auto refused = namespace_attach(*source.owner, source.find("slot"), b, published);
         mount_detail::group_test_budget(SIZE_MAX);
-        require(refused == -TU_ENOMEM && !published &&
-                source.find("slot").get() == slot.get() && slave.find("slot").get() == slot.get() &&
-                mount_propagation_groups() == groups && mount_namespace_usage().views == initial.views);
+        require(refused == -TU_ENOMEM && !published && source.find("slot").get() == slot.get() &&
+                slave.find("slot").get() == slot.get() && mount_propagation_groups() == groups &&
+                mount_namespace_usage().views == initial.views);
         require(!namespace_attach(*source.owner, source.find("slot"), b, published));
         auto slave_mount = slave.find("slot");
         auto old_slave = slave_mount;
@@ -226,8 +232,7 @@ void capacity_test() {
         Path retained[children];
         for (unsigned i = 0; i < children; ++i)
             require(!namespace_attach(*peer.owner, private_base.within(directories[i].get()),
-                                      backings[i],
-                                      retained[i]));
+                                      backings[i], retained[i]));
         {
             Space large_clone(peer);
             auto base = large_clone.find("extra");
@@ -289,7 +294,8 @@ void many_namespace_fanout_test() {
         MountNamespace* peers[95]{};
         for (auto& peer : peers) {
             Path root, cwd;
-            require(!clone_mount_namespace(*source.owner, source.root, source.root, peer, root, cwd));
+            require(
+                !clone_mount_namespace(*source.owner, source.root, source.root, peer, root, cwd));
         }
         Path attachment;
         require(!namespace_attach(*source.owner, source.find("fanout"), mounted, attachment));
@@ -330,8 +336,8 @@ void many_groups_test() {
             name_at(i, name);
             auto directory = directory_at(backing, backing, name, i + 2);
             last.reset();
-            require(!namespace_attach(*source.owner, source.root.within(directory.get()),
-                                      mounted, last));
+            require(!namespace_attach(*source.owner, source.root.within(directory.get()), mounted,
+                                      last));
             require(!namespace_propagation(*source.owner, last, MountPropagation::shared));
         }
         require(mount_propagation_groups() == population);

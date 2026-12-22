@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <string.h>
 
 #if TUNIX_SELF_TESTS
@@ -30,8 +33,8 @@ extern "C" void libc_string_tests() {
         char* s = page + 4095 - length;
         memset(s, 'x', length);
         s[length] = 0;
-        check(copy_end(copy, s, length + 1) == copy + length + 1 &&
-              !memcmp(copy, s, length + 1), "memory copy end at guard");
+        check(copy_end(copy, s, length + 1) == copy + length + 1 && !memcmp(copy, s, length + 1),
+              "memory copy end at guard");
         check(copy_end(copy, s, 0) == copy, "empty memory end copy");
         check(search(s, 0, length) == nullptr, "bounded search excludes NUL");
         check(search(s, 0, length + 1) == s + length, "bounded search finds NUL");

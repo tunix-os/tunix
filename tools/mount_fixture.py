@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Disposable same-medium ext/FAT mount fixture; regular files only."""
 import struct
 import uuid

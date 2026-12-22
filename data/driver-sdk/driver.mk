@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 # Set DRIVER, DRIVER_CLASS and DRIVER_OBJECTS before including this file.
 TUNIX_DRIVER_SDK ?= /usr/share/tunix/driver-sdk
 CPPFLAGS += -I$(TUNIX_DRIVER_SDK)/include

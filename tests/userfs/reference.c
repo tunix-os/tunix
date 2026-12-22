@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 // A portable, deterministic filesystem. No backing files, remote I/O or
 // privileged mount options influence the comparison between the two kernels.
 #define FUSE_USE_VERSION 31

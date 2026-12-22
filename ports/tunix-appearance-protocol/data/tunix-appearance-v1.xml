@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: GPL-2.0-or-later -->
+<!-- Copyright (c) 2026 Tunix contributors -->
 <protocol name="tunix_appearance_v1">
   <interface name="tunix_appearance_v1" version="2">
     <description summary="reload the local desktop appearance file">

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include "owner.hpp"
 #include "static_policy.hpp"
@@ -18,6 +21,7 @@ public:
         Name name;
         bool operator==(const LearnedSuffix&) const = default;
     };
+
 private:
     pthread_mutex_t mutex_ = PTHREAD_MUTEX_INITIALIZER;
     tunix_dns_options options_{};
@@ -26,8 +30,8 @@ private:
     configuration::SharedArray<Server> learned_, learned6_;
     configuration::SharedArray<LearnedSuffix> suffixes6_;
     bool learned6_available_ = true;
-    static constexpr auto scalar_bytes = offsetof(tunix_dns_config, servers) -
-                                         offsetof(tunix_dns_config, timeout_ns);
+    static constexpr auto scalar_bytes =
+        offsetof(tunix_dns_config, servers) - offsetof(tunix_dns_config, timeout_ns);
     static_assert(scalar_bytes == offsetof(tunix_dns_options, ndots));
 
     static tunix_dns_options options(const tunix_dns_config& c) {
@@ -83,8 +87,9 @@ private:
         return true;
     }
 
-    template<class T> static bool equal(const configuration::SharedArray<T>& a,
-                                       const configuration::SharedArray<T>& b) {
+    template <class T>
+    static bool equal(const configuration::SharedArray<T>& a,
+                      const configuration::SharedArray<T>& b) {
         if (a.size() != b.size())
             return false;
         for (size_t i = 0; i < a.size(); ++i)
@@ -211,8 +216,8 @@ public:
                     if (best) {
                         bool match = false;
                         for (const auto& suffix : suffixes)
-                            if (suffix.link == server.link && suffix.generation == server.generation &&
-                                suffix.name == *best) {
+                            if (suffix.link == server.link &&
+                                suffix.generation == server.generation && suffix.name == *best) {
                                 match = true;
                                 break;
                             }
@@ -304,11 +309,11 @@ public:
                       c.backpressure_ns, c.rounds,   c.udp_payload};
         SelectionPolicy s{c.aliases, c.addresses, c.targets};
         return !(c.reserved || c.reserved2 || c.ndots > 15 || !r.valid() || !s.valid() ||
-            !c.jobs_per_turn || c.jobs_per_turn > 8 || !c.events_per_turn ||
-            c.events_per_turn > 4 || !c.scan_steps || c.scan_steps > 256 || !c.completions ||
-            c.completions > 256 || !c.stops || c.stops > 8 ||
-            !c.reclaim_steps || c.reclaim_steps > 8192 || c.positive_ttl > 0x7fffffffu ||
-            c.negative_ttl > 0x7fffffffu);
+                 !c.jobs_per_turn || c.jobs_per_turn > 8 || !c.events_per_turn ||
+                 c.events_per_turn > 4 || !c.scan_steps || c.scan_steps > 256 || !c.completions ||
+                 c.completions > 256 || !c.stops || c.stops > 8 || !c.reclaim_steps ||
+                 c.reclaim_steps > 8192 || c.positive_ttl > 0x7fffffffu ||
+                 c.negative_ttl > 0x7fffffffu);
     }
 
     bool has_ipv6() {
@@ -382,7 +387,7 @@ public:
                     [&](size_t i) { return policy.members[i]; });
     }
 
-    template<class Admit>
+    template <class Admit>
     int replace_static(const void* bytes, size_t size, uint64_t expected, Admit admit) {
         if (!bytes || size < sizeof(tunix_dns_policy_header))
             return EINVAL;
@@ -402,8 +407,8 @@ public:
         const auto* suffixes = reinterpret_cast<const tunix_dns_suffix*>(upstreams + servers);
         const auto* members = reinterpret_cast<const uint32_t*>(suffixes + routes);
         StaticPolicy next;
-        if (const auto error = next.prepare(upstreams, servers, suffixes, routes,
-                                            members, header.member_count, admit))
+        if (const auto error = next.prepare(upstreams, servers, suffixes, routes, members,
+                                            header.member_count, admit))
             return error;
         pthread_mutex_lock(&mutex_);
         int error = generation_ == UINT64_MAX ? EOVERFLOW : EAGAIN;
@@ -436,8 +441,8 @@ private:
                             return EINVAL;
             }
             if (i >= c.count) {
-                if (server.address || server.port || server.reserved ||
-                    server.interface_id || server.attachment)
+                if (server.address || server.port || server.reserved || server.interface_id ||
+                    server.attachment)
                     return EINVAL;
                 continue;
             }
@@ -470,8 +475,8 @@ private:
                     indices[member_count++] = n;
             target.member_count = member_count - target.first_member;
         }
-        return next.prepare(upstreams, c.count, suffixes, c.domain_count, indices,
-                            member_count, [](const Server&) { return true; });
+        return next.prepare(upstreams, c.count, suffixes, c.domain_count, indices, member_count,
+                            [](const Server&) { return true; });
     }
 
 public:

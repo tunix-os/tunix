@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <new>
 #include <stddef.h>
@@ -19,6 +22,7 @@ public:
 
 private:
     static constexpr size_t block_frames = 16;
+
     struct Block {
         Block* next;
         Frame frames[block_frames];
@@ -30,10 +34,16 @@ private:
     size_t read_{}, write_{}, count_{};
 
 public:
-    explicit Frames(const size_t& limit) : limit_(limit) { initial_.next = nullptr; }
+    explicit Frames(const size_t& limit) : limit_(limit) {
+        initial_.next = nullptr;
+    }
+
     Frames(const Frames&) = delete;
     Frames& operator=(const Frames&) = delete;
-    ~Frames() { clear(); }
+
+    ~Frames() {
+        clear();
+    }
 
     Frame* push() {
         if (count_ >= limit_)
@@ -58,7 +68,9 @@ public:
         return frame;
     }
 
-    const Frame* front() const { return count_ ? &head_->frames[read_] : nullptr; }
+    const Frame* front() const {
+        return count_ ? &head_->frames[read_] : nullptr;
+    }
 
     void pop() {
         if (!count_)

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <stdlib.h>
 #include <unistd.h>
 #include <string.h>
@@ -74,13 +77,13 @@ extern "C" void libc_environment_tests() {
         check(!unsetenv("LC_ALL") && !setenv("LC_NUMERIC", "POSIX", 1) &&
                   setlocale(LC_NUMERIC, "") && !setlocale(LC_ALL, ""),
               "category selection");
-        check(!setenv("LC_CTYPE", "C.utf8", 1) && setlocale(LC_CTYPE, "") &&
-              MB_CUR_MAX == 4 && !strcmp(nl_langinfo(CODESET), "UTF-8"),
+        check(!setenv("LC_CTYPE", "C.utf8", 1) && setlocale(LC_CTYPE, "") && MB_CUR_MAX == 4 &&
+                  !strcmp(nl_langinfo(CODESET), "UTF-8"),
               "UTF-8 locale from environment");
         char* mixed = strdup(setlocale(LC_ALL, nullptr));
-        check(mixed && setlocale(LC_ALL, "C") && MB_CUR_MAX == 1 &&
-              setlocale(LC_ALL, mixed) && MB_CUR_MAX == 4 &&
-              !strcmp(setlocale(LC_NUMERIC, nullptr), "C"), "restore mixed locale");
+        check(mixed && setlocale(LC_ALL, "C") && MB_CUR_MAX == 1 && setlocale(LC_ALL, mixed) &&
+                  MB_CUR_MAX == 4 && !strcmp(setlocale(LC_NUMERIC, nullptr), "C"),
+              "restore mixed locale");
         free(mixed);
         wchar_t converted;
         check(mbrtowc(&converted, "\303\251", 2, nullptr) == 2 && converted == 0xe9,
@@ -88,27 +91,29 @@ extern "C" void libc_environment_tests() {
         const locale_t global = duplocale(LC_GLOBAL_LOCALE);
         const locale_t ascii = newlocale(LC_CTYPE_MASK, "C", global);
         check(global && ascii && uselocale(ascii) == LC_GLOBAL_LOCALE && MB_CUR_MAX == 1 &&
-              !strcmp(nl_langinfo_l(CODESET, global), "UTF-8") &&
-              !strcmp(getlocalename_l(LC_CTYPE, global), "C.UTF-8") &&
-              !strcmp(getlocalename_l(LC_CTYPE, ascii), "C") &&
-              mbrtowc(&converted, "\303\251", 2, nullptr) == (size_t)-1 && errno == EILSEQ,
+                  !strcmp(nl_langinfo_l(CODESET, global), "UTF-8") &&
+                  !strcmp(getlocalename_l(LC_CTYPE, global), "C.UTF-8") &&
+                  !strcmp(getlocalename_l(LC_CTYPE, ascii), "C") &&
+                  mbrtowc(&converted, "\303\251", 2, nullptr) == (size_t)-1 && errno == EILSEQ,
               "thread locale override");
         const auto alpha = wctype_l("alpha", global);
         check(alpha && !iswalpha(L'\u00e9') && !iswctype_l(L'\u00e9', alpha, ascii) &&
                   iswctype_l(L'\u00e9', alpha, global) &&
                   towctrans_l(L'\u00e9', wctrans_l("toupper", global), global) == L'\u00c9' &&
-                  towupper_l(L'\u00e9', ascii) == L'\u00e9' &&
-                  isalpha_l('e', ascii) && uselocale(nullptr) == ascii,
+                  towupper_l(L'\u00e9', ascii) == L'\u00e9' && isalpha_l('e', ascii) &&
+                  uselocale(nullptr) == ascii,
               "wide locale arguments select explicit properties and leave TLS unchanged");
         char formatted[8];
         struct tm date{};
         date.tm_year = 126;
         check(strftime_l(formatted, sizeof(formatted), "%Y", &date, global) == 4 &&
-                  !strcmp(formatted, "2026") && !strcmp(strerror_l(EINVAL, ascii), strerror(EINVAL)) &&
+                  !strcmp(formatted, "2026") &&
+                  !strcmp(strerror_l(EINVAL, ascii), strerror(EINVAL)) &&
                   !strcasecmp_l("abc", "ABC", global) && strcoll_l("a", "b", ascii) < 0,
               "explicit calendar, message and collation APIs");
         check(uselocale(nullptr) == ascii && uselocale(LC_GLOBAL_LOCALE) == ascii &&
-              MB_CUR_MAX == 4, "restore global locale");
+                  MB_CUR_MAX == 4,
+              "restore global locale");
         freelocale(ascii);
         freelocale(global);
         char transformed[4];

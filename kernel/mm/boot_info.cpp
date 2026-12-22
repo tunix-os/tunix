@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/memory.hpp>
 
 namespace kernel::memory {
@@ -89,8 +92,7 @@ bool BootInfo::parse(const void* data, size_t available) {
             f.bytes = uint64_t(f.pitch) * f.height;
             // Include the offset of an unaligned aperture in its virtual extent.
             const auto aperture = kernel_link_base - framebuffer_base - (f.address % page_size);
-            if (!f.bytes || f.bytes > aperture || !f.address ||
-                f.address > UINT64_MAX - f.bytes)
+            if (!f.bytes || f.bytes > aperture || !f.address || f.address > UINT64_MAX - f.bytes)
                 return false;
             if (f.type == 1) {
                 if (size < 38 || (f.bpp != 24 && f.bpp != 32) || f.width < 640 || f.height < 400 ||

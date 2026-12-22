@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #define TUNIX_LDSO_TEST
 #include "../userspace/ldso/main.cpp"
 #include "../userspace/ldso/callbacks.hpp"
@@ -141,8 +144,8 @@ int main() {
         inspect(gnu);
         SymbolTable index;
         const Symbol* match = nullptr;
-        assert(gnu.symbol_count == 2 && index.bind(gnu) &&
-               index.find(gnu, "value", h, match) && match == symbols + 1);
+        assert(gnu.symbol_count == 2 && index.bind(gnu) && index.find(gnu, "value", h, match) &&
+               match == symbols + 1);
         table[6] = 2;
         assert(!index.find(gnu, "value", h, match));
         table[6] = 1;
@@ -317,8 +320,8 @@ int main() {
         size_t extent = 0;
         const char* reason = nullptr;
         unsigned attempts = 0;
-        assert(!tunix::loader::load_with_source("missing.so", output, extent, reason,
-            [&](const char* path) {
+        assert(!tunix::loader::load_with_source(
+            "missing.so", output, extent, reason, [&](const char* path) {
                 assert(!strcmp(path, attempts ? "/usr/lib/missing.so" : "/lib/missing.so"));
                 errno = attempts++ ? EACCES : denied;
                 return -1;
@@ -330,13 +333,15 @@ int main() {
         size_t extent = 0;
         const char* reason = nullptr;
         unsigned attempts = 0;
-        assert(!tunix::loader::load_with_source("/usr/lib/editor/module.so", output, extent, reason,
+        assert(!tunix::loader::load_with_source(
+            "/usr/lib/editor/module.so", output, extent, reason,
             [&](const char* path) {
                 ++attempts;
                 assert(!strcmp(path, "/usr/lib/editor/module.so"));
                 errno = ENOENT;
                 return -1;
-            }, explicit_path));
+            },
+            explicit_path));
         assert(attempts == (explicit_path ? 1u : 0u));
     }
     Phdr load_headers[1]{};
@@ -366,11 +371,14 @@ int main() {
         {1, 5, 0, uintptr_t(callback), 0, 1, 1, 1},
     };
     const Dynamic callback_tags[]{
-        {25, uintptr_t(functions)}, {27, sizeof(functions)},
-        {26, uintptr_t(functions)}, {28, sizeof(functions)}, {},
+        {25, uintptr_t(functions)},
+        {27, sizeof(functions)},
+        {26, uintptr_t(functions)},
+        {28, sizeof(functions)},
+        {},
     };
-    objects[0] = {.phdr = callback_segments, .count = 2,
-                  .dynamic = callback_tags, .dynamic_count = 5};
+    objects[0] = {
+        .phdr = callback_segments, .count = 2, .dynamic = callback_tags, .dynamic_count = 5};
     object_count = 1;
     initialized_count = 0;
     initialize_image();
@@ -378,8 +386,10 @@ int main() {
     finish_image();
     assert(callbacks == 18000);
     tunix::loader::Callbacks runtime_calls;
-    assert(tunix::loader::callbacks(objects[0], false, runtime_calls) && runtime_calls.count == 9000);
-    assert(tunix::loader::callbacks(objects[0], true, runtime_calls) && runtime_calls.count == 9000);
+    assert(tunix::loader::callbacks(objects[0], false, runtime_calls) &&
+           runtime_calls.count == 9000);
+    assert(tunix::loader::callbacks(objects[0], true, runtime_calls) &&
+           runtime_calls.count == 9000);
 
     initialized.reset();
     indices.reset();

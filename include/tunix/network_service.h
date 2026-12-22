@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 /** @file
  * Controlled network-service launch and delegated-peer attestation.
  * This is NIC connection setup, not an Internet socket or configuration ABI.

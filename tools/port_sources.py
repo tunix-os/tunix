@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Shared immutable download cache for legacy and recipe-based native ports."""
 import hashlib
 from pathlib import Path

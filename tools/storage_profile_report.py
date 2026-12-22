@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Summarize stopped-guest storage diagnostics; never add overlapping wall times."""
 import argparse
 import collections

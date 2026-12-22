@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include "e1000_queue.hpp"
 #include "rtl8169/queue.hpp"
@@ -24,8 +27,8 @@ public:
     using Result = E1000Queue::Result;
     using Receive = E1000Queue::Receive;
 
-    bool initialize(uint64_t policy, void* registers, void* arena, size_t bytes,
-                    unsigned pair = 0, unsigned rx_depth = 0, unsigned tx_depth = 0) {
+    bool initialize(uint64_t policy, void* registers, void* arena, size_t bytes, unsigned pair = 0,
+                    unsigned rx_depth = 0, unsigned tx_depth = 0) {
         if (policy == 4) {
             if (pair || bytes != tunix::rtl8169::arena_bytes)
                 return false;
@@ -42,15 +45,15 @@ public:
         }
         namespace wire = tunix::virtio_net;
         const auto layout = wire::PairLayout::for_depths(rx_depth, tx_depth);
-        if (policy != 3 || !layout.bytes || pair >= wire::maximum_pairs ||
-            bytes % layout.bytes || pair >= bytes / layout.bytes)
+        if (policy != 3 || !layout.bytes || pair >= wire::maximum_pairs || bytes % layout.bytes ||
+            pair >= bytes / layout.bytes)
             return false;
         modern_ = true;
         auto* notify = static_cast<volatile uint16_t*>(registers);
         const auto offset = pair * layout.bytes;
         return virtio_.initialize(static_cast<uint8_t*>(arena) + offset, layout.bytes,
-                                  0x1000 + offset, pair, rx_depth, tx_depth,
-                                  notify + pair * 4, notify + pair * 4 + 2);
+                                  0x1000 + offset, pair, rx_depth, tx_depth, notify + pair * 4,
+                                  notify + pair * 4 + 2);
     }
 
     void flush() {
@@ -68,8 +71,14 @@ public:
         return modern_ ? virtio_.capacity() : E1000Queue::tx_capacity;
     }
 
-    bool rx_ready(bool last = false) const { return realtek_active_ && realtek_.rx_ready(last); }
-    uint64_t wire_drops() const { return realtek_active_ ? realtek_.dropped() : 0; }
+    bool rx_ready(bool last = false) const {
+        return realtek_active_ && realtek_.rx_ready(last);
+    }
+
+    uint64_t wire_drops() const {
+        return realtek_active_ ? realtek_.dropped() : 0;
+    }
+
     unsigned pending() const {
         if (realtek_active_)
             return realtek_.pending();
@@ -83,12 +92,14 @@ public:
     }
 
     bool room(unsigned size, unsigned mss) const {
-        if (realtek_active_ || modern_) return !mss && pending() < capacity();
+        if (realtek_active_ || modern_)
+            return !mss && pending() < capacity();
         return intel_.room(size, mss);
     }
 
     bool submit(uint64_t request, const void* bytes, unsigned size, unsigned mss = 0) {
-        if (mss && (realtek_active_ || modern_)) return false;
+        if (mss && (realtek_active_ || modern_))
+            return false;
         if (realtek_active_) {
             return realtek_.submit(request, bytes, size);
         }

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <tunix/cpu_features.h>
 #include "../libc/service_dispatch.hpp"
 #include <tunix/loader_handoff.hpp>
@@ -34,7 +37,7 @@ struct SymbolIndex {
     bool relocation_pending[2]{};
 };
 
-template<class T> struct Rows {
+template <class T> struct Rows {
     T* data = nullptr;
     size_t bytes = 0;
 
@@ -67,7 +70,9 @@ template<class T> struct Rows {
         bytes = 0;
     }
 
-    T& operator[](size_t i) { return data[i]; }
+    T& operator[](size_t i) {
+        return data[i];
+    }
 };
 
 Rows<Object> objects;
@@ -120,7 +125,8 @@ const char* string(const Object& object, size_t offset) {
 
 void inspect(Object& object) {
     const char* error = nullptr;
-    const bool okay = tunix::loader::inspect(object, tls_bytes, error, tunix::loader::LoadPhase::startup);
+    const bool okay =
+        tunix::loader::inspect(object, tls_bytes, error, tunix::loader::LoadPhase::startup);
     require(okay, error);
 }
 
@@ -129,12 +135,13 @@ void needed(const char* name, Search search = {}) {
         if (equal(name, dependency_name(objects[i])))
             return;
     size_t bytes;
-    require(handoff_size(size_t(object_count) + 1, bytes) && objects.ensure(size_t(object_count) + 1),
+    require(handoff_size(size_t(object_count) + 1, bytes) &&
+                objects.ensure(size_t(object_count) + 1),
             "dependency storage");
     const char* error = nullptr;
     Object object;
     const bool okay = tunix::loader::load(name, object, tls_bytes, error, false,
-                                         tunix::loader::LoadPhase::startup, search);
+                                          tunix::loader::LoadPhase::startup, search);
     require(okay, error);
     objects[object_count++] = object;
 }
@@ -206,8 +213,8 @@ void relocate(Object& object, const Rela* entries, size_t bytes, bool indirect =
                 out.value = found.value;
                 return true;
             }
-            if (!tunix::loader::definition(*found.object, *found.symbol, found.object - objects.data + 1,
-                                           true, out)) {
+            if (!tunix::loader::definition(*found.object, *found.symbol,
+                                           found.object - objects.data + 1, true, out)) {
                 reason = "symbol definition bounds";
                 return false;
             }
@@ -272,8 +279,13 @@ void initialize_object(unsigned index) {
 extern "C" void initialize_image() {
     if (objects[0].initialization == 2)
         return;
+
     // The native call and shadow stacks do not grow with dependency depth.
-    struct Frame { size_t next; unsigned object; };
+    struct Frame {
+        size_t next;
+        unsigned object;
+    };
+
     Rows<Frame> traversal;
     require(traversal.ensure(object_count), "initializer traversal storage");
     traversal[0] = {0, 0};
@@ -391,7 +403,8 @@ extern "C" uintptr_t link_image(uintptr_t* stack) {
     require(layout_slot && *layout_slot, "TLS auxiliary vector");
     const auto* bootstrap = reinterpret_cast<const tunix::tls::Layout*>(*layout_slot);
     require(bootstrap->header.version == tunix::tls::version &&
-                tunix::tls::valid(bootstrap->header), "bootstrap layout");
+                tunix::tls::valid(bootstrap->header),
+            "bootstrap layout");
     size_t template_bytes = 0, module_count = 0;
     bool sized_tls = false;
     for (unsigned i = 0; i < object_count; ++i)
@@ -404,27 +417,36 @@ extern "C" uintptr_t link_image(uintptr_t* stack) {
         }
     size_t bytes, descriptor_bytes = sizeof(tunix::tls::Layout);
     require((!sized_tls || tunix::tls::descriptor_size(module_count, descriptor_bytes)) &&
-                tunix::tls::page_storage(template_bytes, descriptor_bytes, bytes), "TLS descriptor extent");
+                tunix::tls::page_storage(template_bytes, descriptor_bytes, bytes),
+            "TLS descriptor extent");
     auto* layout = static_cast<tunix::tls::LayoutHeader*>(
         mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
     require(layout != MAP_FAILED, "TLS descriptor allocation");
     *layout = {sized_tls ? tunix::tls::sized_version : tunix::tls::version,
-               uint32_t(descriptor_bytes), 0, 0, tls_bytes, bootstrap->header.bootstrap,
+               uint32_t(descriptor_bytes),
+               0,
+               0,
+               tls_bytes,
+               bootstrap->header.bootstrap,
                bootstrap->header.bootstrap_bytes};
     auto* modules = const_cast<tunix::tls::Module*>(tunix::tls::modules(*layout));
     auto template_address = uintptr_t(layout) + descriptor_bytes;
-    require(indices.ensure(object_count) && initialized.ensure(object_count), "startup graph scratch");
+    require(indices.ensure(object_count) && initialized.ensure(object_count),
+            "startup graph scratch");
     for (unsigned i = 0; i < object_count; ++i)
         indices[i] = symbol_index(objects[i]);
     for (unsigned i = 0; i < object_count; ++i) {
         auto& object = objects[i];
         const char* packed_error = nullptr;
-        require(indices[i].table.versions.satisfied(object, [](const char* file) -> const Object* {
-            for (unsigned j = 1; j < object_count; ++j)
-                if (equal(file, dependency_name(objects[j])))
-                    return &objects[j];
-            return nullptr;
-        }), "missing dependency version");
+        require(indices[i].table.versions.satisfied(object,
+                                                    [](const char* file) -> const Object* {
+                                                        for (unsigned j = 1; j < object_count; ++j)
+                                                            if (equal(file,
+                                                                      dependency_name(objects[j])))
+                                                                return &objects[j];
+                                                        return nullptr;
+                                                    }),
+                "missing dependency version");
         if (!relocate_packed(object, packed_error))
             fail(packed_error);
         relocate(object, object.rela, object.rela_bytes, false, &indices[i].relocation_pending[0]);
@@ -471,12 +493,12 @@ extern "C" uintptr_t link_image(uintptr_t* stack) {
         if (object.tls) {
             const auto& t = *object.tls;
             modules[layout->count++] = {template_address,
-                                                t.file_bytes,
-                                                t.memory_bytes - t.file_bytes,
-                                                t.alignment ? t.alignment : 1,
-                                                object.tls_offset,
-                                                i + 1,
-                                                0};
+                                        t.file_bytes,
+                                        t.memory_bytes - t.file_bytes,
+                                        t.alignment ? t.alignment : 1,
+                                        object.tls_offset,
+                                        i + 1,
+                                        0};
             memcpy(reinterpret_cast<void*>(template_address),
                    reinterpret_cast<void*>(pointer(object, t.address)), t.file_bytes);
             template_address += t.file_bytes;
@@ -499,7 +521,8 @@ extern "C" uintptr_t link_image(uintptr_t* stack) {
     const bool sized_graph = object_count > startup_capacity;
     size_t graph_extent = sizeof(Handoff), graph_bytes;
     require((!sized_graph || handoff_size(object_count, graph_extent)) &&
-                tunix::tls::page_storage(graph_extent, 0, graph_bytes), "loader handoff extent");
+                tunix::tls::page_storage(graph_extent, 0, graph_bytes),
+            "loader handoff extent");
     auto* graph = static_cast<HandoffHeader*>(
         mmap(nullptr, graph_bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
     require(graph != MAP_FAILED, "loader handoff allocation");

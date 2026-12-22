@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Exercise real Wave 7 programs inside Tunix through terminal/input services."""
 import re
 import time

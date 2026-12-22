@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/fsnotify.hpp>
 #include <kernel/ipc.hpp>
 #include <kernel/storage_profile.hpp>
@@ -28,7 +31,7 @@ struct CachedInode {
     file_pages::Source pages;
     Inode disk;
     thread::Mutex metadata;
-    thread::Mutex writes;  ///< Whole-call append reservation; read faults never acquire it.
+    thread::Mutex writes;       ///< Whole-call append reservation; read faults never acquire it.
     thread::InodeRwLock access; ///< Inode data/layout admission; released before user copies.
     unsigned writers = 0, images = 0;
     bool retired = false;      ///< A terminal unlink already released this inode record.
@@ -164,7 +167,6 @@ struct Exclusive {
     }
 };
 
-
 struct Lock {
     thread::Mutex& mutex;
 
@@ -255,7 +257,8 @@ long enter_data(void* context, bool writer, uint64_t& token) {
             s.io.unlock_shared(filesystem_token);
         return -TU_EINTR;
     }
-    token = (uint64_t(inode_token) << 32) | filesystem_token; // Both reader tokens survive CPU migration.
+    token = (uint64_t(inode_token) << 32) |
+            filesystem_token; // Both reader tokens survive CPU migration.
     return 0;
 }
 
@@ -486,9 +489,9 @@ long truncate_file(vfs::File& file, uint64_t size, vfs::FileSizeLimit& limit) {
         return error;
     DependencyOwner tracking(s, node.pages);
     Inode changed = node.disk;
-    const auto error = s.mutator.truncate(changed, size, timestamp(),
-                                          unsigned(tuning::get(tuning::ext2_reclaim_blocks)),
-                                          resident_boundary);
+    const auto error =
+        s.mutator.truncate(changed, size, timestamp(),
+                           unsigned(tuning::get(tuning::ext2_reclaim_blocks)), resident_boundary);
     // A large shrink may finish several valid edits before an I/O error.
     publish(node, changed);
     if (auto revoke = user::revoke_file(node.pages, changed.size, 0, user::FileRevoke::truncate))
@@ -1104,7 +1107,7 @@ long read_at(vfs::File& file, vfs::Transfer& transfer, size_t bytes, uint64_t of
                            : 0;
             if (!error && amount && advice != TU_FADV_RANDOM && pages.domain->gate.try_lock()) {
                 cache::observe_read(pages.cache, at, at + amount, pages.size / 4096 * 4096, 0,
-                                   advice == TU_FADV_SEQUENTIAL);
+                                    advice == TU_FADV_SEQUENTIAL);
                 pages.domain->unlock();
             }
             leave_data(&node, false, token);

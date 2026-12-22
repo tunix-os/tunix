@@ -1,10 +1,13 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <stdint.h>
 
 namespace network::nic {
 /// Per-lane policy. The owner applies the target to its separately accounted
 /// banks; a target alone does not reserve memory or transfer packet ownership.
-template<unsigned Initial> class CreditTarget {
+template <unsigned Initial> class CreditTarget {
 public:
     static constexpr unsigned initial = Initial;
     static constexpr uint64_t quiet_ns = 1000000000;
@@ -36,14 +39,18 @@ public:
     }
 
 protected:
-    void retain(uint64_t now) { decay_at_ = now + quiet_ns; }
+    void retain(uint64_t now) {
+        decay_at_ = now + quiet_ns;
+    }
 
     void grow(unsigned funded) {
         if (slots_ <= funded && slots_ < capacity_)
             slots_ *= 2; // Automatic targets and the negotiated capacity are powers of two.
     }
 
-    bool automatic() const { return automatic_; }
+    bool automatic() const {
+        return automatic_;
+    }
 
 private:
     unsigned capacity_, floor_, slots_;

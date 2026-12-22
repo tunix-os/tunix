@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <tunix.h>
 #include <tunix/service_adapter.h>
 #include <tunix/service_io.h>
@@ -70,13 +73,14 @@ extern "C" void loadable_adapter_tests(int);
 
 extern "C" int shared_ifunc();
 extern "C" int loader_version();
+
 extern "C" void loader_tests() {
     using Query = int (*)();
     check(loader_version() == 23, "startup version requirement");
     auto old = reinterpret_cast<Query>(dlvsym(RTLD_DEFAULT, "loader_version", "TUNIX_TEST_1"));
     auto next = reinterpret_cast<Query>(dlsym(RTLD_NEXT, "loader_version"));
     check(old && old() == 17 && next && next() == 23 &&
-          !dlvsym(RTLD_DEFAULT, "loader_version", "missing") && dlerror(),
+              !dlvsym(RTLD_DEFAULT, "loader_version", "missing") && dlerror(),
           "symbol versions and NEXT");
     check(!dlopen("libloader.so", RTLD_NOLOAD | RTLD_NOW) && dlerror(), "no load on miss");
     check(shared_ifunc() == 83, "startup IFUNC call");
@@ -103,41 +107,47 @@ extern "C" void loader_tests() {
               mapping->l_addr == uintptr_t(address.dli_fbase) &&
               dlinfo(indirect_handle, RTLD_DI_PHDR, &headers) > 0 && headers,
           "address, link map and program headers");
-    check(dl_iterate_phdr([](dl_phdr_info* image, size_t size, void* value) {
-        check(size >= sizeof(*image), "iteration record");
-        if (strcmp(image->dlpi_name, "/lib/libloader.so"))
-            return 0;
-        check(!dlclose(value) && !events[2] && image->dlpi_tls_modid && image->dlpi_phnum &&
-                  image->dlpi_phdr,
-              "callback pins its cohort");
-        // Gnulib and other consumers walk the public dynamic table while
-        // the iteration pin is the only thing keeping this image mapped.
-        const ElfW(Rela)* jumps = nullptr;
-        size_t bytes = 0;
-        for (unsigned i = 0; i < image->dlpi_phnum; ++i) {
-            const auto& segment = image->dlpi_phdr[i];
-            if (segment.p_type != PT_DYNAMIC)
-                continue;
-            auto* tags = reinterpret_cast<const ElfW(Dyn)*>(image->dlpi_addr + segment.p_vaddr);
-            for (size_t j = 0; j < segment.p_memsz / sizeof(*tags) && tags[j].d_tag != DT_NULL;
-                 ++j) {
-                if (tags[j].d_tag == DT_JMPREL)
-                    jumps =
-                        reinterpret_cast<const ElfW(Rela)*>(image->dlpi_addr + tags[j].d_un.d_ptr);
-                if (tags[j].d_tag == DT_PLTRELSZ)
-                    bytes = tags[j].d_un.d_val;
-            }
-        }
-        check(jumps && bytes && bytes % sizeof(*jumps) == 0, "public dynamic relocation table");
-        bool imported_function = false;
-        for (size_t i = 0; i < bytes / sizeof(*jumps); ++i) {
-            const auto r = jumps[i].r_info;
-            if (ELF64_R_TYPE(r) == R_X86_64_JUMP_SLOT && ELF64_R_SYM(r) != SHN_UNDEF)
-                imported_function = true;
-        }
-        check(imported_function, "public ELF relocation fields");
-        return 45;
-    }, indirect_handle) == 45 && events[2] == 1, "iteration releases the last module pin");
+    check(dl_iterate_phdr(
+              [](dl_phdr_info* image, size_t size, void* value) {
+                  check(size >= sizeof(*image), "iteration record");
+                  if (strcmp(image->dlpi_name, "/lib/libloader.so"))
+                      return 0;
+                  check(!dlclose(value) && !events[2] && image->dlpi_tls_modid &&
+                            image->dlpi_phnum && image->dlpi_phdr,
+                        "callback pins its cohort");
+                  // Gnulib and other consumers walk the public dynamic table while
+                  // the iteration pin is the only thing keeping this image mapped.
+                  const ElfW(Rela)* jumps = nullptr;
+                  size_t bytes = 0;
+                  for (unsigned i = 0; i < image->dlpi_phnum; ++i) {
+                      const auto& segment = image->dlpi_phdr[i];
+                      if (segment.p_type != PT_DYNAMIC)
+                          continue;
+                      auto* tags =
+                          reinterpret_cast<const ElfW(Dyn)*>(image->dlpi_addr + segment.p_vaddr);
+                      for (size_t j = 0;
+                           j < segment.p_memsz / sizeof(*tags) && tags[j].d_tag != DT_NULL; ++j) {
+                          if (tags[j].d_tag == DT_JMPREL)
+                              jumps = reinterpret_cast<const ElfW(Rela)*>(image->dlpi_addr +
+                                                                          tags[j].d_un.d_ptr);
+                          if (tags[j].d_tag == DT_PLTRELSZ)
+                              bytes = tags[j].d_un.d_val;
+                      }
+                  }
+                  check(jumps && bytes && bytes % sizeof(*jumps) == 0,
+                        "public dynamic relocation table");
+                  bool imported_function = false;
+                  for (size_t i = 0; i < bytes / sizeof(*jumps); ++i) {
+                      const auto r = jumps[i].r_info;
+                      if (ELF64_R_TYPE(r) == R_X86_64_JUMP_SLOT && ELF64_R_SYM(r) != SHN_UNDEF)
+                          imported_function = true;
+                  }
+                  check(imported_function, "public ELF relocation fields");
+                  return 45;
+              },
+              indirect_handle) == 45 &&
+              events[2] == 1,
+          "iteration releases the last module pin");
     memset(events, 0, sizeof(events));
     check(!dlopen("missing-library.so", RTLD_NOW) && dlerror() && !dlerror(),
           "missing/error consumption");
@@ -157,7 +167,8 @@ extern "C" void loader_tests() {
     }
     int retained_status;
     check(waitpid(retained, &retained_status, 0) == retained && WIFEXITED(retained_status) &&
-              !WEXITSTATUS(retained_status), "nodelete child");
+              !WEXITSTATUS(retained_status),
+          "nodelete child");
     puts("userspace: GNU hash/RELR/versions and pinned loader enumeration passed");
     const auto confined = fork();
     check(confined >= 0, "confined loader fork");
@@ -285,34 +296,44 @@ extern "C" void loader_tests() {
     puts("userspace: runtime loader scopes/TLS/fork/destructors/reclamation passed");
 }
 
-
 namespace {
 int adapter_signal_fd;
 volatile sig_atomic_t adapter_signal_result;
+
 void adapter_signal(int) {
     adapter_signal_result = write(adapter_signal_fd, "s", 1) == 1;
 }
-struct AdapterPeer { int fd; unsigned (*calls)(); uint64_t identity; };
+
+struct AdapterPeer {
+    int fd;
+    unsigned (*calls)();
+    uint64_t identity;
+};
+
 int adapter_peer(void* value) {
     auto& peer = *static_cast<AdapterPeer*>(value);
     const auto before = peer.calls();
     return write(peer.fd, "v", 1) == 1 && peer.calls() == before &&
-        tunix_service_adapter_unregister(peer.identity) == EINVAL ? 0 : 1;
+                   tunix_service_adapter_unregister(peer.identity) == EINVAL
+               ? 0
+               : 1;
 }
 }
 
 extern "C" void loadable_adapter_tests(int stream) {
     void* module = dlopen("libloader.so", RTLD_NOW);
     check(module, "adapter module load");
-    auto descriptor = reinterpret_cast<const tunix_service_adapter* (*)(int)>(
-        dlsym(module, "loader_adapter"));
+    auto descriptor =
+        reinterpret_cast<const tunix_service_adapter* (*)(int)>(dlsym(module, "loader_adapter"));
     auto calls = reinterpret_cast<unsigned (*)()>(dlsym(module, "loader_adapter_calls"));
     auto busy = reinterpret_cast<void (*)(unsigned)>(dlsym(module, "loader_adapter_busy"));
     auto hold = reinterpret_cast<void (*)(unsigned)>(dlsym(module, "loader_adapter_hold"));
     auto entered = reinterpret_cast<unsigned (*)()>(dlsym(module, "loader_adapter_entered"));
-    auto malformed = reinterpret_cast<void (*)(unsigned)>(dlsym(module, "loader_adapter_malformed"));
+    auto malformed =
+        reinterpret_cast<void (*)(unsigned)>(dlsym(module, "loader_adapter_malformed"));
     auto signal_once = reinterpret_cast<void (*)()>(dlsym(module, "loader_adapter_signal"));
-    check(descriptor && calls && busy && hold && entered && malformed && signal_once, "adapter exports");
+    check(descriptor && calls && busy && hold && entered && malformed && signal_once,
+          "adapter exports");
     const int fd = stream >= 0 ? stream : open("/dev/null", O_RDWR);
     check(fd >= 0, "adapter descriptor");
     const auto* callbacks = descriptor(fd);
@@ -364,13 +385,15 @@ extern "C" void loadable_adapter_tests(int stream) {
         check(read(fd, pair, 2) == 2 && pair[0] == 's' && pair[1] == 'p',
               "signal and outer request execute once each");
     }
-    auto* stack = static_cast<char*>(mmap(nullptr, 65536, PROT_READ | PROT_WRITE,
-                                         MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+    auto* stack = static_cast<char*>(
+        mmap(nullptr, 65536, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
     check(stack != MAP_FAILED, "adapter shared VM stack");
     AdapterPeer peer{fd, calls, id};
-    auto vm = clone(adapter_peer, stack + 65536, TU_CLONE_VM | SIGCHLD, &peer, nullptr, nullptr, nullptr);
+    auto vm =
+        clone(adapter_peer, stack + 65536, TU_CLONE_VM | SIGCHLD, &peer, nullptr, nullptr, nullptr);
     int vm_status;
-    check(vm > 0 && waitpid(vm, &vm_status, 0) == vm && WIFEXITED(vm_status) && !WEXITSTATUS(vm_status),
+    check(vm > 0 && waitpid(vm, &vm_status, 0) == vm && WIFEXITED(vm_status) &&
+              !WEXITSTATUS(vm_status),
           "shared VM process cannot invoke or unregister parent callbacks");
     check(!munmap(stack, 65536), "adapter shared VM stack retired");
     if (stream >= 0)
@@ -415,10 +438,14 @@ extern "C" void loadable_adapter_tests(int stream) {
           "adapter child completion");
     hold(1);
     pthread_t active_worker;
-    check(!pthread_create(&active_worker, nullptr, [](void* argument) -> void* {
-        const auto descriptor = int(uintptr_t(argument));
-        return reinterpret_cast<void*>(uintptr_t(write(descriptor, "f", 1)));
-    }, reinterpret_cast<void*>(uintptr_t(fd))), "active adapter worker");
+    check(!pthread_create(
+              &active_worker, nullptr,
+              [](void* argument) -> void* {
+                  const auto descriptor = int(uintptr_t(argument));
+                  return reinterpret_cast<void*>(uintptr_t(write(descriptor, "f", 1)));
+              },
+              reinterpret_cast<void*>(uintptr_t(fd))),
+          "active adapter worker");
     while (!entered())
         sched_yield();
     check(tunix_service_adapter_unregister(id) == EBUSY && events[2] == finalized,
@@ -431,7 +458,8 @@ extern "C" void loadable_adapter_tests(int stream) {
         _exit(0);
     }
     check(waitpid(in_flight_child, &status, 0) == in_flight_child && WIFEXITED(status) &&
-              !WEXITSTATUS(status), "in-flight fork child completion");
+              !WEXITSTATUS(status),
+          "in-flight fork child completion");
     hold(0);
     void* worker_result;
     check(!pthread_join(active_worker, &worker_result) && uintptr_t(worker_result) == 1,

@@ -1,4 +1,7 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 # A disposable shell login, separate from the non-root TVVT media test.
 set -eu
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin

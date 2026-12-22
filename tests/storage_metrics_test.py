@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """The diagnostic observer must reject layout drift and always resume the VM."""
 import sys
 from pathlib import Path

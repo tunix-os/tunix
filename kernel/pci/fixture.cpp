@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/pci_laboratory.hpp>
 #include <kernel/pci_transport.hpp>
 #include <kernel/pci_resource_plan.hpp>

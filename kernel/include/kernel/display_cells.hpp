@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <stdint.h>
 #include <tunix/terminal_cursor.h>
@@ -22,9 +25,9 @@ inline void store_pixel(volatile uint8_t* target, unsigned bytes, uint32_t color
  * Paint receives TU_CURSOR_NONE for base cells, otherwise the selected shape.
  * Cursor indices >= cell_count mean hidden. The caller validates first/count/shape. */
 template <class Cell, class Paint>
-void update_cells(Cell* cells, unsigned cell_count, unsigned& previous_cursor, unsigned& previous_shape,
-                  unsigned first, const Cell* source, unsigned count, unsigned cursor,
-                  unsigned shape, Paint paint) {
+void update_cells(Cell* cells, unsigned cell_count, unsigned& previous_cursor,
+                  unsigned& previous_shape, unsigned first, const Cell* source, unsigned count,
+                  unsigned cursor, unsigned shape, Paint paint) {
     const bool moved = previous_cursor != cursor || previous_shape != shape;
     if (moved && previous_cursor < cell_count && previous_cursor != cursor)
         paint(previous_cursor, TU_CURSOR_NONE);

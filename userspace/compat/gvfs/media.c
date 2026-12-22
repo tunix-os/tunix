@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 // Keep privileged operations out of the monitor. Only the active compositor
 // can redeem a ticket after the user approves a brokered media request.
 #include "volumes.h"
@@ -6,8 +8,8 @@
 #define UDISKS "org.freedesktop.UDisks2"
 #define BLOCKS "/org/freedesktop/UDisks2/block_devices/tunix_"
 
-static void fail_request(GTask *task, GError *error) {
-    g_autofree char *name = g_dbus_error_get_remote_error(error);
+static void fail_request(GTask* task, GError* error) {
+    g_autofree char* name = g_dbus_error_get_remote_error(error);
     if (!name) {
         g_task_return_error(task, error);
         return;
@@ -31,12 +33,12 @@ static void fail_request(GTask *task, GError *error) {
     g_error_free(error);
 }
 
-static void completed(GObject *source, GAsyncResult *result, gpointer data) {
+static void completed(GObject* source, GAsyncResult* result, gpointer data) {
     g_autoptr(GTask) task = data;
-    TuItem *item = g_task_get_source_object(task);
-    TuMonitor *monitor = g_task_get_task_data(task);
-    GError *error = NULL;
-    GDBusConnection *bus = G_DBUS_CONNECTION(source);
+    TuItem* item = g_task_get_source_object(task);
+    TuMonitor* monitor = g_task_get_task_data(task);
+    GError* error = NULL;
+    GDBusConnection* bus = G_DBUS_CONNECTION(source);
     g_autoptr(GVariant) reply = g_dbus_connection_call_finish(bus, result, &error);
     // A private sender per human operation makes cancellation observable
     // as caller loss. Never repeat a request after a timeout or disconnect.
@@ -53,12 +55,12 @@ static void completed(GObject *source, GAsyncResult *result, gpointer data) {
         if (item->kind == MOUNT)
             visible = !item_current(item);
         else {
-            const char *target;
+            const char* target;
             g_variant_get(reply, "(&s)", &target);
             g_autoptr(GMount) mount = g_volume_get_mount(G_VOLUME(item));
             if (mount) {
                 g_autoptr(GFile) root = g_mount_get_root(mount);
-                g_autofree char *path = g_file_get_path(root);
+                g_autofree char* path = g_file_get_path(root);
                 visible = !g_strcmp0(path, target);
             }
         }
@@ -70,11 +72,11 @@ static void completed(GObject *source, GAsyncResult *result, gpointer data) {
                                 "Media operation completed outside the current view");
 }
 
-static void connected(GObject *source, GAsyncResult *result, gpointer data) {
+static void connected(GObject* source, GAsyncResult* result, gpointer data) {
     (void)source;
     g_autoptr(GTask) task = data;
-    TuItem *item = g_task_get_source_object(task);
-    GError *error = NULL;
+    TuItem* item = g_task_get_source_object(task);
+    GError* error = NULL;
     g_autoptr(GDBusConnection) bus = g_dbus_connection_new_for_address_finish(result, &error);
     if (!bus) {
         fail_request(task, error);
@@ -88,8 +90,8 @@ static void connected(GObject *source, GAsyncResult *result, gpointer data) {
     }
 
     gboolean unmount = item->kind == MOUNT;
-    TuItem *volume = unmount ? item->parent : item;
-    g_autofree char *object = g_strdup_printf(BLOCKS "%" G_GUINT64_FORMAT, volume->id);
+    TuItem* volume = unmount ? item->parent : item;
+    g_autofree char* object = g_strdup_printf(BLOCKS "%" G_GUINT64_FORMAT, volume->id);
     GVariantBuilder options;
     g_variant_builder_init(&options, G_VARIANT_TYPE_VARDICT);
     if (volume->revision)
@@ -107,12 +109,12 @@ static void connected(GObject *source, GAsyncResult *result, gpointer data) {
                            completed, g_object_ref(task));
 }
 
-void media_begin(TuItem *item, guint flags, GCancellable *cancel, GAsyncReadyCallback done,
+void media_begin(TuItem* item, guint flags, GCancellable* cancel, GAsyncReadyCallback done,
                  gpointer data) {
     g_autoptr(GTask) task = g_task_new(item, cancel, done, data);
     if (g_task_return_error_if_cancelled(task))
         return;
-    TuMonitor *owner = g_weak_ref_get(&item->monitor);
+    TuMonitor* owner = g_weak_ref_get(&item->monitor);
     g_task_set_task_data(task, owner, owner ? g_object_unref : NULL);
     gboolean allowed = item->kind == MOUNT ? g_mount_can_unmount(G_MOUNT(item))
                                            : g_volume_can_mount(G_VOLUME(item));
@@ -121,8 +123,8 @@ void media_begin(TuItem *item, guint flags, GCancellable *cancel, GAsyncReadyCal
                                 "Expected an available personal USB volume and no force flags");
         return;
     }
-    GError *error = NULL;
-    g_autofree char *address = g_dbus_address_get_for_bus_sync(G_BUS_TYPE_SYSTEM, cancel, &error);
+    GError* error = NULL;
+    g_autofree char* address = g_dbus_address_get_for_bus_sync(G_BUS_TYPE_SYSTEM, cancel, &error);
     if (!address) {
         fail_request(task, error);
         return;

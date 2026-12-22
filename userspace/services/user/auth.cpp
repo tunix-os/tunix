@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "auth.hpp"
 #include <errno.h>
 #include <string.h>
@@ -43,7 +46,6 @@ void describe_account(const Database& db, unsigned destination, Decision& decisi
     strcpy(decision.home, account.home);
     strcpy(decision.shell, account.shell);
 }
-
 
 }
 
@@ -101,8 +103,8 @@ Decision Authenticator::authenticate(const Database& db, const Context& context,
         decision.error = EPERM;
         return decision;
     }
-    if (!login && purpose != Purpose::switch_user &&
-        purpose != Purpose::elevate && purpose != Purpose::change_password) {
+    if (!login && purpose != Purpose::switch_user && purpose != Purpose::elevate &&
+        purpose != Purpose::change_password) {
         decision.error = EINVAL;
         return decision;
     }

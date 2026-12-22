@@ -1,7 +1,12 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <stdexcept>
 #include <string>
 
-extern "C" void raise_error() { throw std::runtime_error(std::string("tunix exception")); }
+extern "C" void raise_error() {
+    throw std::runtime_error(std::string("tunix exception"));
+}
 
 #include "identity.hpp"
 

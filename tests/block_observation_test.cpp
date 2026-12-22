@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/block_observation.hpp>
 #include <cassert>
 
@@ -13,7 +16,8 @@ int main() {
     table.entries[0] = {2048, 4096, 0, 1, 0x83, {}, {}};
     table.entries[1] = {8192, 4096, 0, 3, 0x0c, {}, {}};
     block::Geometry geometry{32768, 512, 128, true, true};
-    auto publish = [&](unsigned disk, const block::Geometry& g, const partition::Catalog& catalog, bool write = true) {
+    auto publish = [&](unsigned disk, const block::Geometry& g, const partition::Catalog& catalog,
+                       bool write = true) {
         OwnedArray<tunix_partition_record> prepared;
         assert(prepared.ensure(catalog.count) && registry.prepare(disk));
         return registry.publish(disk, g, catalog, prepared, write);

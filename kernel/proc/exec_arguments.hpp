@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <kernel/heap.hpp>
 #include <kernel/user_memory.hpp>
@@ -5,8 +8,7 @@
 #include <tunix/exec_limits.h>
 
 namespace kernel::user {
-// Bounded argv/envp copying is independent of the old virtual addresses. The
-// replacement receives a SysV argc/argv/envp/auxv stack with 16-byte alignment.
+/// Size in bytes including the terminator, for an already copied string.
 inline size_t string_bytes(const char* text) {
     const char* end = text;
     while (*end)
@@ -14,6 +16,8 @@ inline size_t string_bytes(const char* text) {
     return size_t(end - text) + 1;
 }
 
+/// Own the strings until the replacement image has its SysV stack.
+/// No pointers into the old address space survive exec.
 struct Arguments {
     explicit Arguments(size_t budget = TU_ARG_MAX) : limit(budget) {}
 
@@ -33,6 +37,9 @@ struct Arguments {
             memory::deallocate(data);
     }
 
+    /// Check the combined byte and pointer budget before growing storage.
+    /// Returns -TU_E2BIG for excess input or -TU_ENOMEM on allocation failure.
+    /// Successful growth invalidates pointers into data. Keep offsets instead.
     long reserve(size_t end, size_t entries) {
         if (end > limit || entries > (limit - end) / sizeof(uintptr_t))
             return -TU_E2BIG;

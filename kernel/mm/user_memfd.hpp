@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 // memfd byte I/O shares the exact slot and compression identities of mmap.
 // The callers hold one open-description reference for the entire transfer.
 namespace {

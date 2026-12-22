@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
@@ -34,7 +37,8 @@ public:
         }
 #if TUNIX_NETWORK_BENCHMARK
         ++publications_;
-        if (tail - head + 1 > peak_) peak_ = tail - head + 1;
+        if (tail - head + 1 > peak_)
+            peak_ = tail - head + 1;
 #endif
         slots_[tail & (Capacity - 1)] = static_cast<T&&>(value);
         __atomic_store_n(&tail_, tail + 1, __ATOMIC_RELEASE);
@@ -68,7 +72,8 @@ public:
     bool available() const {
         return !__atomic_load_n(&closed_, __ATOMIC_RELAXED) &&
                __atomic_load_n(&tail_, __ATOMIC_RELAXED) -
-                   __atomic_load_n(&head_, __ATOMIC_ACQUIRE) < Capacity;
+                       __atomic_load_n(&head_, __ATOMIC_ACQUIRE) <
+                   Capacity;
     }
 
     void close() {
@@ -86,8 +91,13 @@ public:
 #if TUNIX_NETWORK_BENCHMARK
     // Read only after producer and consumer have joined. Pressure counts failed
     // publications, not necessarily dropped packets (callers may retry).
-    struct Statistics { uint64_t publications, pressure, peak; };
-    Statistics statistics() const { return {publications_, pressure_, peak_}; }
+    struct Statistics {
+        uint64_t publications, pressure, peak;
+    };
+
+    Statistics statistics() const {
+        return {publications_, pressure_, peak_};
+    }
 #endif
 
 private:

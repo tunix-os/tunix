@@ -1,4 +1,8 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/random.hpp>
+#include <kernel/sha256.hpp>
 #include <kernel/log.hpp>
 #include <kernel/console.hpp>
 #include <kernel/memory.hpp>
@@ -67,6 +71,7 @@ extern "C" [[noreturn]] void x86_cet_start(void (*continuation)(void*), void* ar
     kernel::clock::finalize();
     kernel::x86::topology::initialize();
     kernel::thread::initialize_domains();
+    kernel::crypto::enable_sha256();
     KLOG(info, "smp", "CPUs=%u self-test=%s", uint64_t(kernel::smp::online_count()),
          TUNIX_SELF_TESTS ? "passed" : "disabled");
     if (TUNIX_SELF_TESTS && !kernel::thread::extended_state_self_test())

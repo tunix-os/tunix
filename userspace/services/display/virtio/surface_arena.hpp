@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
@@ -14,6 +17,7 @@ public:
         uint32_t resource{};
         Extent() = default;
         Extent(const Extent&) = delete;
+
     private:
         friend class SurfaceArena;
         Extent* next{};
@@ -23,6 +27,7 @@ public:
 
     SurfaceArena() = default;
     SurfaceArena(const SurfaceArena&) = delete;
+
     bool initialize(uint64_t begin, uint64_t end, SurfaceArena* resource_owner = nullptr) {
         if (end_ || !begin || begin >= end || ((begin | end) & 4095))
             return false;
@@ -31,17 +36,20 @@ public:
         end_ = end;
         return true;
     }
+
     // GPU resource IDs share one device-wide namespace with offscreen targets.
     // The queue owner serializes issuance with scanout reservation.
     uint32_t issue_resource() {
         auto& serial = resource_owner_->last_resource_;
         return serial == UINT32_MAX ? 0 : ++serial;
     }
+
     bool reserve(uint32_t width, uint32_t height, size_t command_pages, Extent& reservation,
                  uint64_t extra_pixel_bytes = 0) {
         const uint64_t stride = uint64_t(width) * 4;
         if (!end_ || reservation.owner || !stride || !height || height > UINT32_MAX / stride ||
-            resource_owner_->last_resource_ == UINT32_MAX || !command_pages || command_pages > end_ / 4096)
+            resource_owner_->last_resource_ == UINT32_MAX || !command_pages ||
+            command_pages > end_ / 4096)
             return false;
         const auto pixels = stride * height;
         if (extra_pixel_bytes > UINT64_MAX - pixels - 4095)
@@ -75,7 +83,8 @@ public:
         reservation.owner = this;
         reservation.link = insert;
         reservation.next = *insert;
-        if (*insert) (*insert)->link = &reservation.next;
+        if (*insert)
+            (*insert)->link = &reservation.next;
         *insert = &reservation;
         return true;
     }
@@ -84,7 +93,8 @@ public:
         if (extent.owner != this)
             return false;
         *extent.link = extent.next;
-        if (extent.next) extent.next->link = extent.link;
+        if (extent.next)
+            extent.next->link = extent.link;
         extent.link = nullptr;
         extent.next = nullptr;
         extent.owner = nullptr;

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <errno.h>
 #include <stdlib.h>
@@ -10,7 +13,8 @@ namespace tunix::display {
 inline bool choose_connector(const tunix_display_connector* records, unsigned count,
                              unsigned& connector, bool may_nominate = false) {
     const auto usable = [](const tunix_display_connector& output) {
-        return (output.enabled & 1) && output.width && output.height && output.width <= UINT32_MAX / 4;
+        return (output.enabled & 1) && output.width && output.height &&
+               output.width <= UINT32_MAX / 4;
     };
     if (connector != TU_DISPLAY_CONNECTED_OUTPUT)
         return connector < count && usable(records[connector]);
@@ -22,7 +26,8 @@ inline bool choose_connector(const tunix_display_connector* records, unsigned co
             }
             // Only a seat owner may select a replacement for a lost output.
             // Ordinary clients wait for the new nomination.
-            if (!may_nominate) return false;
+            if (!may_nominate)
+                return false;
         }
     }
     for (unsigned i = 0; i < count; ++i) {
@@ -33,18 +38,21 @@ inline bool choose_connector(const tunix_display_connector* records, unsigned co
     }
     return false;
 }
+
 /** Consume one inventory packet on a readable, exclusively owned setup socket. */
 inline int receive_connector(int fd, unsigned& connector, tunix_display_connector& chosen,
                              uint64_t& provider, bool may_nominate = false) {
     tunix_display_inventory header{};
     const auto bytes = recv(fd, &header, sizeof(header), MSG_PEEK | MSG_TRUNC);
-    if (bytes < 0) return errno;
+    if (bytes < 0)
+        return errno;
     if (header.version != 1 || !header.provider ||
         (connector != TU_DISPLAY_CONNECTED_OUTPUT && connector >= header.count) ||
         size_t(bytes) != sizeof(header) + size_t(header.count) * sizeof(chosen))
         return EPROTO;
     auto* packet = static_cast<tunix_display_inventory*>(malloc(bytes));
-    if (!packet) return ENOMEM;
+    if (!packet)
+        return ENOMEM;
     const auto consumed = recv(fd, packet, bytes, MSG_TRUNC);
     int error = 0;
     if (consumed != bytes)

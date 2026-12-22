@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <kernel/block.hpp>
 
@@ -26,8 +29,7 @@ public:
     Result check_failure(Link);
 
 private:
-    Result command(Link, const uint8_t*, unsigned, bool in, unsigned bytes,
-                   unsigned minimum = 0);
+    Result command(Link, const uint8_t*, unsigned, bool in, unsigned bytes, unsigned minimum = 0);
     int sense_key(Link);
     bool ready(Link);
     uint32_t tag_ = 0;

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/servicefs.hpp>
 #include <kernel/mount_namespace.hpp>
 #include <kernel/vfs_namespace.hpp>
@@ -46,8 +49,8 @@ void scoped_test() {
     vfs::MountNamespace* copies[40]{};
     for (auto& copy : copies) {
         vfs::Path copy_root, copy_cwd;
-        require(!vfs::clone_mount_namespace(*right, right_root, right_root,
-                                           copy, copy_root, copy_cwd));
+        require(
+            !vfs::clone_mount_namespace(*right, right_root, right_root, copy, copy_root, copy_cwd));
     }
     auto* provider = thread::create(
         [](void* argument) {
@@ -255,9 +258,9 @@ void self_test() {
     vfs::Transfer bad_payload{nullptr, nullptr, [](void*, size_t, void*, size_t) { return false; }};
     require(reply(*replacement, ids[0], bad_payload, large_bytes) == -TU_EFAULT);
     vfs::Transfer payload{nullptr, nullptr, [](void*, size_t, void* out, size_t size) {
-        __builtin_memset(out, 'z', size);
-        return true;
-    }};
+                              __builtin_memset(out, 'z', size);
+                              return true;
+                          }};
     require(!reply(*replacement, ids[0], payload, large_bytes));
     for (unsigned i = 0; i < completed; ++i) {
         if (i)
@@ -275,8 +278,8 @@ void self_test() {
     vfs::File* large_snapshot;
     require(!vfs::get(*files, queued[0].result, TU_RIGHT_READ, large_snapshot));
     vfs::stat(*large_snapshot, metadata);
-    require(metadata.st_size == large_bytes && vfs::seek(*large_snapshot, -1, TU_SEEK_END) ==
-                                                  long(large_bytes - 1) &&
+    require(metadata.st_size == large_bytes &&
+            vfs::seek(*large_snapshot, -1, TU_SEEK_END) == long(large_bytes - 1) &&
             vfs::read(*large_snapshot, copied, 1) == 1 && output[0] == 'z');
     vfs::put(large_snapshot);
     for (unsigned i = 0; i < completed; ++i)

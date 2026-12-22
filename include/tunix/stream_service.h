@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 /** @file
  * Reviewed echo-stream qualification protocol, not a generic driver interface.
  * Provider calls require the signed stream role; clients need an explicit

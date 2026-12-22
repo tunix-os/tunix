@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <kernel/shared_rates.hpp>
 #include <kernel/cpu_bitmap.hpp>
@@ -42,7 +45,9 @@ struct SharedTask {
         return cpu_;
     }
 
-    const SharedTask* next_member() const { return next_; }
+    const SharedTask* next_member() const {
+        return next_;
+    }
 
 private:
     friend class SharedPolicy;
@@ -145,14 +150,22 @@ public:
     }
 #endif
 #if TUNIX_SELF_TESTS
-    const SharedTask* selected(unsigned cpu) const { return slot(cpu).selected; }
+    const SharedTask* selected(unsigned cpu) const {
+        return slot(cpu).selected;
+    }
 
-    const SharedTask* running(unsigned cpu) const { return slot(cpu).running; }
+    const SharedTask* running(unsigned cpu) const {
+        return slot(cpu).running;
+    }
 #endif
 
-    const SharedTask* first_member() const { return first_; }
+    const SharedTask* first_member() const {
+        return first_;
+    }
 
-    unsigned cpus() const { return layout_.count; }
+    unsigned cpus() const {
+        return layout_.count;
+    }
 
     unsigned owned() const {
         return owned_;
@@ -184,14 +197,23 @@ private:
     bool accepts(const SharedTask&, Mask) const;
     bool update_allowed(SharedTask&, Mask);
     void notify_running(uint64_t bits, unsigned word);
-    unsigned words() const { return 1 + (cpus() - 1) / 64; }
+
+    unsigned words() const {
+        return 1 + (cpus() - 1) / 64;
+    }
+
     const uint64_t* domain_mask() const {
         return layout_.mask.size ? layout_.mask.data : &layout_.inline_mask;
     }
-    Slot& slot(unsigned cpu) { return layout_.slots.size ? layout_.slots[cpu] : layout_.inline_slot; }
+
+    Slot& slot(unsigned cpu) {
+        return layout_.slots.size ? layout_.slots[cpu] : layout_.inline_slot;
+    }
+
     const Slot& slot(unsigned cpu) const {
         return layout_.slots.size ? layout_.slots[cpu] : layout_.inline_slot;
     }
+
     void remove(SharedTask&);
     static bool active(const SharedTask&);
     static bool before(const SharedTask&, const SharedTask&);

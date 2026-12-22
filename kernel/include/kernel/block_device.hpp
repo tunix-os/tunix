@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <kernel/block.hpp>
 
@@ -17,9 +20,9 @@ struct Metadata {
     bool pci_valid = false;
     uint16_t segment = 0;
     uint8_t bus = 0, slot = 0, function = 0;
-    uint32_t unit = 0; ///< AHCI port or NVMe namespace ID, interpreted by transport.
-    char model[41]{};  ///< NUL-terminated, sanitized printable ASCII.
-    char serial[21]{}; ///< NUL-terminated, sanitized printable ASCII.
+    uint32_t unit = 0;       ///< AHCI port or NVMe namespace ID, interpreted by transport.
+    char model[41]{};        ///< NUL-terminated, sanitized printable ASCII.
+    char serial[21]{};       ///< NUL-terminated, sanitized printable ASCII.
     uint64_t usb_parent = 0; ///< Device-tree identity, independent of controller/slot reuse.
 };
 

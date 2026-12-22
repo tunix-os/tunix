@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include "render_budget.hpp"
 #include "render_commands.hpp"
@@ -40,6 +43,7 @@ template <class Driver> class RenderObjects {
         uint64_t bytes;
         tunix_virgl_resource layout;
     };
+
     Index private_;
     Index textures_, names_, attached_;
     Driver& driver_;
@@ -54,8 +58,8 @@ template <class Driver> class RenderObjects {
         if (!texture)
             return ENOMEM;
         texture->watch = ioctl(fd, TU_RENDER_WATCH, nullptr);
-        const int error = texture->watch < 0 ? errno
-            : driver_.render_texture(allocation.layout, texture->handle);
+        const int error =
+            texture->watch < 0 ? errno : driver_.render_texture(allocation.layout, texture->handle);
         if (error) {
             if (texture->watch >= 0)
                 close(texture->watch);
@@ -70,7 +74,10 @@ template <class Driver> class RenderObjects {
 
 public:
     explicit RenderObjects(Driver& driver) : driver_(driver) {}
-    RenderBudget& budget() { return budget_; }
+
+    RenderBudget& budget() {
+        return budget_;
+    }
 
     void report_pressure() const {
         dprintf(2, "virtio-gpu: descriptor pressure private=%zu textures=%zu bindings=%zu\n",
@@ -164,7 +171,8 @@ public:
             return EOVERFLOW;
         bytes = bytes * pixel_bytes + sizeof(Private);
         auto* resource = static_cast<Private*>(calloc(1, sizeof(Private)));
-        if (!resource) return ENOMEM;
+        if (!resource)
+            return ENOMEM;
         if (const auto error = budget_.acquire(bytes)) {
             free(resource);
             return error;
@@ -173,10 +181,11 @@ public:
         if (!error) {
             driver_.render_resource(0x202, context, resource->handle);
             if (buffer) {
-                error = driver_.virgl_transfer(context, resource->handle,
-                    {0, 0, 0, layout.width, 1}, 0, nullptr, layout.width, true);
+                error =
+                    driver_.virgl_transfer(context, resource->handle, {0, 0, 0, layout.width, 1}, 0,
+                                           nullptr, layout.width, true);
             } else if (!driver_.render_clear(context, resource->handle,
-                                            {layout.width, layout.height, TU_RENDER_TARGET, 0})) {
+                                             {layout.width, layout.height, TU_RENDER_TARGET, 0})) {
                 _exit(1);
             }
             if (error) {
@@ -193,25 +202,30 @@ public:
         resource->layout = layout;
         resource->bytes = bytes;
         name = ++issued;
-        if (!private_.insert(resource->node, key(context, name), resource)) _exit(1);
+        if (!private_.insert(resource->node, key(context, name), resource))
+            _exit(1);
         return 0;
     }
 
-    int export_private(uint32_t context, uint64_t sequence,
-                       uint32_t source_name, int& watch, uint64_t& identity, int& reply) {
+    int export_private(uint32_t context, uint64_t sequence, uint32_t source_name, int& watch,
+                       uint64_t& identity, int& reply) {
         auto* node = private_.find(key(context, source_name));
-        if (!node) return ENOENT;
+        if (!node)
+            return ENOENT;
         const auto& source = *static_cast<const Private*>(node->object);
         // Only full-color images can become a public presentation leaf.
-        if (source.layout.target != 2 || virgl_color_bytes(source.layout.format) != 4) return EINVAL;
+        if (source.layout.target != 2 || virgl_color_bytes(source.layout.format) != 4)
+            return EINVAL;
         const auto width = source.layout.width, height = source.layout.height;
         tunix_render_layout layout{width, height, TU_RENDER_SAMPLE | TU_RENDER_TARGET, 0};
         const int write_leaf = ioctl(0, TU_RENDER_CREATE, &layout);
-        if (write_leaf < 0) return errno;
+        if (write_leaf < 0)
+            return errno;
         tunix_render_import allocation{write_leaf, 0, {}};
         Texture* target{};
-        int error = ioctl(0, TU_RENDER_IMPORT, &allocation) ? errno
-            : create_texture(write_leaf, allocation.allocation, target);
+        int error = ioctl(0, TU_RENDER_IMPORT, &allocation)
+                        ? errno
+                        : create_texture(write_leaf, allocation.allocation, target);
         if (!error) {
             watch = target->watch;
             identity = allocation.allocation.allocation;
@@ -234,7 +248,8 @@ public:
             target->written = {context, sequence};
             unsigned rights = TU_RENDER_SAMPLE;
             reply = ioctl(write_leaf, TU_RENDER_DERIVE, &rights);
-            if (reply < 0) error = errno;
+            if (reply < 0)
+                error = errno;
         }
         close(write_leaf);
         return error;
@@ -242,11 +257,13 @@ public:
 
     int release_private(uint32_t context, uint32_t name) {
         auto* node = private_.find(key(context, name));
-        if (!node) return drop(context, name);
+        if (!node)
+            return drop(context, name);
         auto* resource = static_cast<Private*>(node->object);
         driver_.render_resource(0x203, context, resource->handle);
         driver_.render_resource(0x102, 0, resource->handle);
-        if (!private_.remove(*node)) _exit(1);
+        if (!private_.remove(*node))
+            _exit(1);
         budget_.release(resource->bytes);
         free(resource);
         return 0;
@@ -258,21 +275,27 @@ public:
         return bind(context, 0, issued, fd, false, name, unused_watch, unused_identity, true);
     }
 
-    int transfer_private(uint32_t context, const tunix_render_request& req, void* lane, size_t span) {
+    int transfer_private(uint32_t context, const tunix_render_request& req, void* lane,
+                         size_t span) {
         const auto& args = req.arguments.virgl_transfer;
         const auto rect = args.rect;
         const auto* node = private_.find(key(context, rect.name));
-        if (!node) return ENOENT;
+        if (!node)
+            return ENOENT;
         const auto& r = *static_cast<const Private*>(node->object);
-        if (r.layout.target == 2 && virgl_depth_bytes(r.layout.format)) return EINVAL;
+        if (r.layout.target == 2 && virgl_depth_bytes(r.layout.format))
+            return EINVAL;
         if (args.offset > span || !contains({r.handle, r.layout.width, r.layout.height},
                                             {rect.name, rect.x, rect.y, rect.width, rect.height}))
             return EINVAL;
         const bool buffer = r.layout.target == 0;
-        const uint64_t row = uint64_t(rect.width) * (buffer ? 1 : virgl_color_bytes(r.layout.format));
-        if ((!buffer && args.stride < row) || (buffer && args.stride)) return EINVAL;
+        const uint64_t row =
+            uint64_t(rect.width) * (buffer ? 1 : virgl_color_bytes(r.layout.format));
+        if ((!buffer && args.stride < row) || (buffer && args.stride))
+            return EINVAL;
         const uint64_t bytes = (rect.height - 1) * uint64_t(args.stride) + row;
-        if (bytes > span - args.offset || bytes >= UINT32_MAX) return EINVAL;
+        if (bytes > span - args.offset || bytes >= UINT32_MAX)
+            return EINVAL;
         return driver_.virgl_transfer(context, r.handle, rect, args.stride,
                                       static_cast<char*>(lane) + args.offset, bytes,
                                       req.operation == TU_RENDER_VIRGL_UPLOAD);
@@ -281,44 +304,54 @@ public:
     int virgl(uint32_t context, VirglState& state, const char* wire, size_t bytes) {
         if (!bytes || bytes % sizeof(uint32_t) || bytes > TU_RENDER_VIRGL_COMMAND_BYTES)
             return EINVAL;
-        return driver_.render_virgl(context, state, wire, bytes, [&](uint32_t* words, size_t count) {
-            uint32_t invalid;
-            const bool valid = translate_virgl(words, count, [&](uint32_t& id, VirglUse use, uint32_t format) {
-                auto* node = private_.find(key(context, id));
-                if (!node) {
-                    auto* shared = names_.find(key(context, id));
-                    if (!shared || use != VirglUse::sample)
-                        return false;
-                    const auto& binding = *static_cast<const Binding*>(shared->object);
-                    if (!binding.texture->immutable || binding.layout.rights != TU_RENDER_SAMPLE)
-                        return false;
-                    id = binding.texture->handle;
-                    return true;
-                }
-                const auto& r = *static_cast<const Private*>(node->object);
-                if (use == VirglUse::surface) {
-                    const unsigned bind = virgl_depth_bytes(r.layout.format) ? 1 : 2;
-                    if (r.layout.target != 2 || !(r.layout.bind & bind) || format != r.layout.format)
-                        return false;
-                } else if (use == VirglUse::sample) {
-                    constexpr unsigned bind = 8;
-                    if (virgl_depth_bytes(r.layout.format)) return false;
-                    if (r.layout.target != 2 || !(r.layout.bind & bind)) return false;
-                } else if (r.layout.target != 0) {
-                    return false;
-                }
-                id = r.handle;
-                return true;
-            }, &invalid);
-            if (!valid) dprintf(2, "virtio-gpu: refused VirGL op=%u object=%u len=%u\n",
-                                invalid & 255, (invalid >> 8) & 255, invalid >> 16);
-            return valid;
-        });
+        return driver_.render_virgl(
+            context, state, wire, bytes, [&](uint32_t* words, size_t count) {
+                uint32_t invalid;
+                const bool valid = translate_virgl(
+                    words, count,
+                    [&](uint32_t& id, VirglUse use, uint32_t format) {
+                        auto* node = private_.find(key(context, id));
+                        if (!node) {
+                            auto* shared = names_.find(key(context, id));
+                            if (!shared || use != VirglUse::sample)
+                                return false;
+                            const auto& binding = *static_cast<const Binding*>(shared->object);
+                            if (!binding.texture->immutable ||
+                                binding.layout.rights != TU_RENDER_SAMPLE)
+                                return false;
+                            id = binding.texture->handle;
+                            return true;
+                        }
+                        const auto& r = *static_cast<const Private*>(node->object);
+                        if (use == VirglUse::surface) {
+                            const unsigned bind = virgl_depth_bytes(r.layout.format) ? 1 : 2;
+                            if (r.layout.target != 2 || !(r.layout.bind & bind) ||
+                                format != r.layout.format)
+                                return false;
+                        } else if (use == VirglUse::sample) {
+                            constexpr unsigned bind = 8;
+                            if (virgl_depth_bytes(r.layout.format))
+                                return false;
+                            if (r.layout.target != 2 || !(r.layout.bind & bind))
+                                return false;
+                        } else if (r.layout.target != 0) {
+                            return false;
+                        }
+                        id = r.handle;
+                        return true;
+                    },
+                    &invalid);
+                if (!valid)
+                    dprintf(2, "virtio-gpu: refused VirGL op=%u object=%u len=%u\n", invalid & 255,
+                            (invalid >> 8) & 255, invalid >> 16);
+                return valid;
+            });
     }
 
     void disconnect(uint32_t context) {
         while (auto* node = private_.lower_bound(key(context, 0))) {
-            if (static_cast<Private*>(node->object)->context != context) break;
+            if (static_cast<Private*>(node->object)->context != context)
+                break;
             release_private(context, uint32_t(node->key));
         }
         while (auto* node = names_.lower_bound(key(context, 0))) {
@@ -354,8 +387,8 @@ public:
         if (!node)
             return ESTALE;
         const auto& texture = *static_cast<const Texture*>(node->object);
-        if ((acquire.context || acquire.sequence) &&
-            (texture.written.context != acquire.context || texture.written.sequence != acquire.sequence))
+        if ((acquire.context || acquire.sequence) && (texture.written.context != acquire.context ||
+                                                      texture.written.sequence != acquire.sequence))
             return ESTALE;
         view = {texture.handle, info.layout.width, info.layout.height};
         immutable = texture.immutable;

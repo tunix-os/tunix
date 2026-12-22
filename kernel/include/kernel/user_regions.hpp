@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
@@ -5,6 +8,7 @@
 namespace kernel::cache {
 struct MappedSpace;
 }
+
 namespace kernel::user {
 struct Backing;
 struct Space;
@@ -36,15 +40,16 @@ enum class CodeState : uint8_t { none, draft, inherited, sealed };
  */
 struct Region {
     uintptr_t begin = 0, end = 0; ///< Half-open user virtual address range.
-    uint64_t offset = 0; ///< Byte offset into the associated backing object.
+    uint64_t offset = 0;          ///< Byte offset into the associated backing object.
     unsigned permissions = 0;
     Backing* backing = nullptr; ///< Lifetime is managed by the enclosing address space.
     uint8_t protection_key = 0; // Address-space key; PKRU permissions are per thread.
     RegionKind kind = RegionKind::ordinary;
-    MemoryLock memory_lock = MemoryLock::unlocked; ///< VM residency policy, never inherited by fork.
-    bool omit_fork = false; ///< Child inherits a hole.
-    bool wipe_fork = false; ///< Child inherits the reservation with fresh zero backing.
-    uint8_t pattern = 0; ///< TU_MADV_NORMAL, RANDOM or SEQUENTIAL.
+    MemoryLock memory_lock =
+        MemoryLock::unlocked; ///< VM residency policy, never inherited by fork.
+    bool omit_fork = false;   ///< Child inherits a hole.
+    bool wipe_fork = false;   ///< Child inherits the reservation with fresh zero backing.
+    uint8_t pattern = 0;      ///< TU_MADV_NORMAL, RANDOM or SEQUENTIAL.
     HugePolicy huge = HugePolicy::automatic; ///< madvise range policy, inherited on fork.
     CodeState code = CodeState::none; ///< Sealed regions can only be retired, never reopened.
     bool lock_publication = false; ///< Protect a new extent until future-lock admission finishes.

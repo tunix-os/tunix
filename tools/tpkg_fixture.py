@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Generate a host package and verify the native tpkg prerequisites."""
 
 from contextlib import closing, contextmanager

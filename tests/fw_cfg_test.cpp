@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/fw_cfg.hpp>
 #include <cassert>
 #include <cstdint>
@@ -113,7 +116,7 @@ int main() {
     f.files[0x31].back() = '2';
     assert(!kernel::firmware::q35_allocation_profile({&f, Fixture::select, Fixture::read}));
     const char* modes[] = {"io-error",    "timeout",    "iommu-fault", "requester-fault",
-                           "flush-error", "partitions", "fat32", "ext2"};
+                           "flush-error", "partitions", "fat32",       "ext2"};
     for (unsigned i = 0; i < 8; ++i) {
         f = valid();
         auto& dir = f.files[0x19];

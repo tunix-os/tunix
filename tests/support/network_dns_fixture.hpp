@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include "userspace/services/network/resolver/socket_transport.hpp"
 #include "userspace/services/network/udp/server.hpp"
@@ -42,6 +45,7 @@ struct Fixture {
         size_t size{};
         uint8_t bytes[512]{};
     } sent[64];
+
     uint8_t output[4096];
     size_t output_size{};
     uint32_t acknowledged{};
@@ -55,7 +59,9 @@ struct Fixture {
         abort();
     }
 
-    uint64_t endpoint() { return tokens.endpoint(0); }
+    uint64_t endpoint() {
+        return tokens.endpoint(0);
+    }
 
     uint64_t token() {
         return tokens.take();

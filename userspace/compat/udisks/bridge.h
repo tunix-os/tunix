@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 
 #include "interfaces.h"
@@ -18,8 +20,8 @@ typedef struct tunix_mount_record Mount;
 /** Refresh mount properties for the bridge's namespace in one snapshot.
  * Returns the namespace rows for source (caller frees the array), including
  * aliases. NULL means the state is unknown. */
-GArray *mounts_for(const char *source);
-const char *filesystem(const Record *record);
-void media_init(TuMedia *media);
-void media_bind(TuFilesystem *fs, guint64 id);
+GArray* mounts_for(const char* source);
+const char* filesystem(const Record* record);
+void media_init(TuMedia* media);
+void media_bind(TuFilesystem* fs, guint64 id);
 void media_removed(guint64 id);

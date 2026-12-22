@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 /** @file
  * Descriptor-scoped storage administration, independent of pathnames.
  * Device IDs describe boot-long attachments; only an admitted handle grants IO.

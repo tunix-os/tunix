@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #ifndef TUNIX_WORKLOAD_H
 #define TUNIX_WORKLOAD_H
 

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <stdint.h>
 #include <stddef.h>
@@ -7,9 +10,9 @@
 #include <tunix/stream_service.h>
 
 namespace service::stream {
-// A single-worker bounded byte stream. Delivery is two-phase: until ACK, the
-// leased prefix cannot be handed to another reader. An abandoned exposed prefix
-// is consumed; cancellation preserves it only after the owner confirms failure.
+/// A single-worker bounded byte stream. Delivery is two-phase: until ACK, the
+/// leased prefix cannot be handed to another reader. An abandoned exposed prefix
+/// is consumed; cancellation preserves it only after the owner confirms failure.
 class Buffer {
 public:
     static constexpr unsigned transfer = TU_STREAM_TRANSFER;
@@ -66,9 +69,13 @@ private:
 
 public:
     explicit Buffer(unsigned limit = TU_STREAM_DEFAULT_BYTES) : limit_(limit) {}
+
     Buffer(const Buffer&) = delete;
     Buffer& operator=(const Buffer&) = delete;
-    ~Buffer() { free(bytes_); }
+
+    ~Buffer() {
+        free(bytes_);
+    }
 
     bool readable() const {
         return used_ && !owner_ && next_;
@@ -97,6 +104,8 @@ public:
         return size;
     }
 
+    /// Lease up to size bytes at time now (nanoseconds). The prefix remains
+    /// charged against buffer capacity until acknowledged or retired.
     bool begin(uint64_t owner, unsigned size, uint64_t now, Delivery& out) {
         if (!owner || !size || size > transfer || !readable())
             return false;
@@ -110,6 +119,8 @@ public:
         return true;
     }
 
+    /// Only the owner of this delivery may confirm consumption or cancel it.
+    /// A late acknowledgement cannot consume a newer reader's data.
     bool ack(uint64_t owner, uint64_t token, bool consume) {
         if (!owner || owner != owner_ || !token || token != token_)
             return false;
@@ -122,6 +133,8 @@ public:
             finish(true);
     }
 
+    /// Consume expired deliveries. An absent reader may already have copied
+    /// the data, so reissuing it could duplicate bytes in the stream.
     bool expire(uint64_t now) {
         if (!owner_ || now < deadline_)
             return false;

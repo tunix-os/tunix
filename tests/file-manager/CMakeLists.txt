@@ -1,4 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 cmake_minimum_required(VERSION 3.22)
 project(tunix_files_probe LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 20)

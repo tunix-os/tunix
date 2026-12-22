@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "internal.hpp"
 #include <kernel/smp.hpp>
 #include <kernel/dmar_handoff.hpp>
@@ -117,9 +120,9 @@ bool initialize(Controller& c) {
         !dma(c, 1, c.identify, c.identify_iova))
         return false;
     c.admin.controller = &c;
-    const auto depth =
-        c.capability.queue_entries < page_bytes / sizeof(Command) ? c.capability.queue_entries
-                                                                 : page_bytes / sizeof(Command);
+    const auto depth = c.capability.queue_entries < page_bytes / sizeof(Command)
+                           ? c.capability.queue_entries
+                           : page_bytes / sizeof(Command);
     if (!c.admin.ring.initialize(depth, 0))
         return false;
     write(c, 0x24, (depth - 1) | ((depth - 1) << 16));
@@ -151,12 +154,14 @@ bool initialize(Controller& c) {
     c.slot_pages = list_pages(c.identity.transfer_bytes) + c.identity.transfer_bytes / page_bytes;
     KLOG(info, "nvme", "identified controller namespaces=%u transfer=%u",
          uint64_t(c.identity.namespaces), uint64_t(c.identity.transfer_bytes));
+
     // Identify commands reuse the same DMA page. Copy each list page before
     // probing its IDs, and fund permanent queue owners only for usable media.
     struct Media {
         uint32_t id;
         NamespaceIdentity identity;
     };
+
     OwnedArray<Media> media;
     OwnedArray<uint32_t> page_ids;
     if (!page_ids.allocate(namespace_ids_per_page))
@@ -220,9 +225,8 @@ bool start_io(Controller& c) {
     const unsigned vectors = (*msix & 0x7ff) + 1;
     const uint64_t table_begin = table & ~7u, table_end = table_begin + vectors * 16;
     const uint64_t pba_begin = pba & ~7u, pba_end = pba_begin + ((vectors + 63) / 64) * 8;
-    if ((table & 7) || (pba & 7) || vectors < 2 ||
-        table_end > c.bar_bytes || pba_end > c.bar_bytes ||
-        (table_begin < pba_end && pba_begin < table_end))
+    if ((table & 7) || (pba & 7) || vectors < 2 || table_end > c.bar_bytes ||
+        pba_end > c.bar_bytes || (table_begin < pba_end && pba_begin < table_end))
         return false; // The reviewed controller keeps MSI-X inside BAR0.
     // Both MSI-X structures must follow the doorbells actually in use.
     auto registers = c.capability;
@@ -236,7 +240,8 @@ bool start_io(Controller& c) {
         wanted = registers.io_doorbell_pairs;
     // Fund at least two entries per queue before requesting the count. Excess
     // queue pairs must not cause a controller with viable geometry to fail.
-    const uint64_t arena_pages = 4 + uint64_t(smp::online_count()) * queue_budget_pages(c.slot_pages);
+    const uint64_t arena_pages =
+        4 + uint64_t(smp::online_count()) * queue_budget_pages(c.slot_pages);
     const auto funded = arena_pages > 4 ? (arena_pages - 4) / (2 + 2 * c.slot_pages) : 0;
     if (wanted > funded)
         wanted = unsigned(funded);
@@ -274,8 +279,8 @@ bool start_io(Controller& c) {
         return false;
     // Divide the explicit DMA arena among queues after MDTS negotiation. The
     // guard, admin queues and Identify page cannot become payload credits.
-    const auto layout = queue_layout(c.capability.queue_entries, c.slot_pages,
-                                     (arena_pages - 4) / c.queue_count);
+    const auto layout =
+        queue_layout(c.capability.queue_entries, c.slot_pages, (arena_pages - 4) / c.queue_count);
     const unsigned depth = layout.depth;
     if (depth < 2)
         return false;
@@ -296,7 +301,8 @@ bool start_io(Controller& c) {
             auto* backing = memory::allocate(sizeof(block::Queue), alignof(block::Queue));
             if (!backing)
                 return false;
-            lane.ledger = new (backing) block::Queue(ns.identity.geometry, depth - 1, lane.slots.data, slots);
+            lane.ledger =
+                new (backing) block::Queue(ns.identity.geometry, depth - 1, lane.slots.data, slots);
             for (auto& buffer : lane.reserve) {
                 buffer = memory::allocate_pages(block::Queue::reserve_bytes / 4096);
                 if (!buffer.base)

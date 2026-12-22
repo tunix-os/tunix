@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Executable accounting contracts and counterexamples; not timing benchmarks."""
 from fractions import Fraction as F
 import itertools

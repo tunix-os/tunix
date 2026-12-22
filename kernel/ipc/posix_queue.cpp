@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "funded.hpp"
 #include <kernel/ipc.hpp>
 #include <kernel/heap.hpp>
@@ -10,6 +13,7 @@
 
 namespace kernel::ipc {
 struct PosixQueue;
+
 struct PosixQueueNotification {
     PosixQueue* queue;
     user::Process* owner;
@@ -25,7 +29,9 @@ struct Message {
     unsigned length;
     unsigned priority;
 
-    unsigned char* data() { return reinterpret_cast<unsigned char*>(this + 1); }
+    unsigned char* data() {
+        return reinterpret_cast<unsigned char*>(this + 1);
+    }
 };
 
 struct PosixQueue {
@@ -44,7 +50,9 @@ struct PosixQueue {
     thread::WaitQueue changed;
     PollSource events;
 
-    char* text() { return reinterpret_cast<char*>(this + 1); }
+    char* text() {
+        return reinterpret_cast<char*>(this + 1);
+    }
 };
 
 namespace {
@@ -54,11 +62,15 @@ size_t allocated;
 
 struct RegistryGuard {
     thread::Mutex& registry_lock = current_namespace().queue_lock;
+
     RegistryGuard() {
         if (!registry_lock.lock())
             debug::panic("mqueue", "namespace outside thread context");
     }
-    ~RegistryGuard() { registry_lock.unlock(); }
+
+    ~RegistryGuard() {
+        registry_lock.unlock();
+    }
 };
 
 void put(Queue& queue) {
@@ -227,7 +239,7 @@ long posix_queue_open(uintptr_t address, unsigned flags, unsigned mode, uintptr_
     const auto default_payload = tuning::get(tuning::mqueue_msgsize_default);
     const bool privileged = (flags & TU_O_CREAT) && user::may_administer_machine(process);
     tunix_mq_attr attr{0, long(default_messages < max_messages ? default_messages : max_messages),
-                      long(default_payload < max_payload ? default_payload : max_payload), 0};
+                       long(default_payload < max_payload ? default_payload : max_payload), 0};
     const bool copied = !(flags & TU_O_CREAT) || !attributes ||
                         user::copy_from(*process.space, &attr, attributes, sizeof(attr));
     const auto credentials = user::credentials(process);
@@ -262,7 +274,8 @@ long posix_queue_open(uintptr_t address, unsigned flags, unsigned mode, uintptr_
         // Reserve worst-case payload and ordering metadata; allocate actual
         // message storage when a sender supplies bytes.
         queue->charge_bytes = size_t(queue->capacity) * (sizeof(Message) + queue->payload);
-        const auto error = user::reserve_message_queue(process, queue->charge_bytes, queue->account);
+        const auto error =
+            user::reserve_message_queue(process, queue->charge_bytes, queue->account);
         if (error) {
             put(*queue);
             return error;
@@ -279,7 +292,9 @@ long posix_queue_open(uintptr_t address, unsigned flags, unsigned mode, uintptr_
             return -TU_EEXIST;
         const auto access = flags & TU_O_ACCMODE;
         if (!credentials.allows(queue->mode, queue->uid, queue->gid,
-                                access == TU_O_RDONLY ? 4 : access == TU_O_WRONLY ? 2 : 6))
+                                access == TU_O_RDONLY   ? 4
+                                : access == TU_O_WRONLY ? 2
+                                                        : 6))
             return -TU_EACCES;
     }
 
@@ -390,6 +405,7 @@ long posix_queue_transfer(int fd, uintptr_t address, size_t bytes, uintptr_t pri
     auto error = deadline_from(timeout, deadline);
     if (error)
         return error;
+
     struct Pending {
         Message* message = nullptr;
 
@@ -397,6 +413,7 @@ long posix_queue_transfer(int fd, uintptr_t address, size_t bytes, uintptr_t pri
             ipc::funded::deallocate(message);
         }
     } pending;
+
     if (send) {
         auto* storage = ipc::funded::allocate(sizeof(Message) + bytes, alignof(Message));
         if (!storage)
@@ -497,9 +514,10 @@ long posix_queue_notify(int fd, uintptr_t address) {
     if (!user::copy_from(*process.space, &request, address, sizeof(request)))
         return -TU_EFAULT;
     const bool callback = request.notify == TU_SIGEV_THREAD;
-    if (callback ? (request.signo || !user::callback_token(request.value)) :
-        request.notify != TU_SIGEV_NONE && (request.notify != TU_SIGEV_SIGNAL ||
-        request.signo < 1 || request.signo > TU_SIGRTMAX))
+    if (callback
+            ? (request.signo || !user::callback_token(request.value))
+            : request.notify != TU_SIGEV_NONE && (request.notify != TU_SIGEV_SIGNAL ||
+                                                  request.signo < 1 || request.signo > TU_SIGRTMAX))
         return -TU_EINVAL;
 
     // Check contention before allocating and again when installing.
@@ -516,8 +534,8 @@ long posix_queue_notify(int fd, uintptr_t address) {
         new (storage) PosixQueueNotification{&queue, &process, lease.file, nullptr, callback};
     if (request.notify != TU_SIGEV_NONE) {
         const auto credentials = user::credentials(process);
-        const tunix_siginfo_v2 info{{request.signo, -3, 0, 0, {request.value}},
-                                    credentials.user.real, 0};
+        const tunix_siginfo_v2 info{
+            {request.signo, -3, 0, 0, {request.value}}, credentials.user.real, 0};
         notification->signal = callback ? user::prepare_callback(process, request.value)
                                         : user::prepare_signal(process, info);
         if (!notification->signal) {

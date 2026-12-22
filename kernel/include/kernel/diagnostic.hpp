@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
@@ -32,9 +35,13 @@ const char* last_phase();
 const char* fatal_message();
 #else
 inline void begin() {}
+
 inline void prepare_transcript(size_t) {}
+
 inline void display_ready() {}
+
 inline void checkpoint(const char*) {}
+
 inline void capture(const char*) {}
 #endif
 // First fatal owns the stable message; never acquire ordinary console locks.

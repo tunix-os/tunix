@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Join native desktop W9 timestamps and retain background-work accounting."""
 import json
 import re

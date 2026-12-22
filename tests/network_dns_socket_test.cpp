@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "tests/support/network_dns_fixture.hpp"
 
 namespace {
@@ -90,8 +93,7 @@ void growing_attempts() {
     for (unsigned i = 1; i <= 48; ++i)
         assert(transport.start({i, 1}, Transport::udp, peer, {question, 12}, 0) ==
                Submission::accepted);
-    assert(transport.start({1, 1}, Transport::udp, peer, {question, 12}, 0) ==
-           Submission::failed);
+    assert(transport.start({1, 1}, Transport::udp, peer, {question, 12}, 0) == Submission::failed);
     for (unsigned i = 2; i <= 48; i += 2)
         assert(transport.stop({i, 1}, 1) && !transport.stop({i, 1}, 1));
     transport.stop_all(1);

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "userspace/services/network/ipv6/neighbor.hpp"
 #include "userspace/services/network/ipv6/owner.hpp"
 #include "userspace/services/network/autoconf/router_dns.hpp"
@@ -96,7 +99,8 @@ void extension_lengths() {
     uint8_t payload[272]{17, 32, 0x22, 255}, packet[312];
     payload[259] = 0x22;
     payload[260] = 3;
-    auto length = encode(source, target, 60, 64, {payload, sizeof(payload)}, packet, sizeof(packet));
+    auto length =
+        encode(source, target, 60, 64, {payload, sizeof(payload)}, packet, sizeof(packet));
     Packet decoded;
     assert(decode({packet, length}, decoded) == Decode::okay && decoded.payload.size == 8);
     packet[300] = 4;
@@ -213,12 +217,13 @@ void neighbor_growth() {
 
     unsigned probes = 0, failures = 0;
     for (unsigned i = 5; i <= 10; ++i) {
-        neighbors.tick(i * second,
-                       [&](Address, bool directed, internet::Mac) {
-                           assert(!directed);
-                           ++probes;
-                       },
-                       [&](Address) { ++failures; });
+        neighbors.tick(
+            i * second,
+            [&](Address, bool directed, internet::Mac) {
+                assert(!directed);
+                ++probes;
+            },
+            [&](Address) { ++failures; });
     }
     assert(probes == 5 && failures == 2);
     assert(neighbors.deadline() == 60 * second && !neighbors.find(peer(0)));
@@ -312,8 +317,8 @@ void configuration_growth() {
            sizeof(packet));
     Packet value;
     Discovery ra;
-    assert(decode({packet, sizeof(packet)}, value) == Decode::okay &&
-           discovery(value, ra) && ra.prefixes.count == advertised);
+    assert(decode({packet, sizeof(packet)}, value) == Decode::okay && discovery(value, ra) &&
+           ra.prefixes.count == advertised);
 
     Configuration config;
     const internet::Mac mac{{0x52, 0x54, 0, 0, 0, 1}};
@@ -326,9 +331,8 @@ void configuration_growth() {
         return count;
     };
     unsigned on_link = 0;
-    config.visit_routes(0, [&](Address, unsigned, Address, unsigned, uint64_t, bool) {
-        ++on_link;
-    });
+    config.visit_routes(0,
+                        [&](Address, unsigned, Address, unsigned, uint64_t, bool) { ++on_link; });
     assert(learned_addresses() == 15 && on_link == advertised);
 
     constexpr unsigned manual = 64;
@@ -492,9 +496,9 @@ void link_engine() {
     const auto now = 2 * Configuration::second + 1;
     for (unsigned i = 1; i <= 48; ++i) {
         distant.bytes[15] = i;
-        const auto length = encode_udp(source, distant, 1234, 5678,
-                                       {udp_payload, sizeof(udp_payload)}, udp_packet,
-                                       sizeof(udp_packet));
+        const auto length =
+            encode_udp(source, distant, 1234, 5678, {udp_payload, sizeof(udp_payload)}, udp_packet,
+                       sizeof(udp_packet));
         assert(length && !owner->send(source, distant, 17, {udp_packet, length}, now));
         memcpy(packets6[i - 1], output.bytes + 14, 48);
     }
@@ -545,7 +549,8 @@ void link_engine() {
         if (!offset)
             fragment_id = piece.identification;
         offset += piece.payload.size;
-        assert(piece.identification == fragment_id && piece.more_fragments == (offset < UINT16_MAX));
+        assert(piece.identification == fragment_id &&
+               piece.more_fragments == (offset < UINT16_MAX));
     }
     assert(!owner->output_ready());
     output.credits = UINT32_MAX;
@@ -563,8 +568,8 @@ void link_engine() {
         write16(fragment + 2, at | unsigned(at + size < echo_bytes));
         write32(fragment + 4, 421);
         memcpy(fragment + 8, train.entries + at, size);
-        const auto extent = encode(target, source, 44, 64, {fragment, size + 8},
-                                   incoming, sizeof(incoming));
+        const auto extent =
+            encode(target, source, 44, 64, {fragment, size + 8}, incoming, sizeof(incoming));
         assert(extent);
         owner->receive({own, peer, 0x86dd, {incoming, extent}}, now);
     }
@@ -656,11 +661,9 @@ void fragment_reassembly() {
     Packet decoded;
     assert(decode({packet, size}, decoded) == Decode::fragment);
     size_t complete = 0;
-    assert(reassembly.insert(decoded, 0, output, complete) ==
-           Fragments::Result::pending);
+    assert(reassembly.insert(decoded, 0, output, complete) == Fragments::Result::pending);
     // Any overlap poisons the identity, including exact duplicate fragments.
-    assert(reassembly.insert(decoded, 1, output, complete) ==
-           Fragments::Result::rejected);
+    assert(reassembly.insert(decoded, 1, output, complete) == Fragments::Result::rejected);
     reassembly.tick(60000000000ull, output, [](Bytes) { assert(false); });
     assert(reassembly.insert(decoded, 60000000001ull, output, complete) ==
            Fragments::Result::pending);
@@ -715,19 +718,20 @@ void fragment_prefix_growth() {
     Fragments reassembly(budget);
     network::configuration::Buffer<uint8_t> output;
     size_t complete = 0;
-    auto packet_size = encode(source, target, 60, 64, {payload, sizeof(payload)}, packet,
-                              sizeof(packet));
+    auto packet_size =
+        encode(source, target, 60, 64, {payload, sizeof(payload)}, packet, sizeof(packet));
     Packet decoded;
     assert(decode({packet, packet_size}, decoded) == Decode::fragment);
     assert(decoded.fragment_header == header_bytes + prefix);
     assert(reassembly.insert(decoded, 0, output, complete) == Fragments::Result::pending);
     write16(fragment + 2, 8);
-    packet_size = encode(source, target, 60, 64, {payload, sizeof(payload)}, packet, sizeof(packet));
+    packet_size =
+        encode(source, target, 60, 64, {payload, sizeof(payload)}, packet, sizeof(packet));
     assert(decode({packet, packet_size}, decoded) == Decode::fragment);
     assert(reassembly.insert(decoded, 1, output, complete) == Fragments::Result::complete);
     assert(complete == packet_size);
-    assert(decode({output.entries, complete}, decoded) == Decode::okay &&
-           decoded.next == 17 && decoded.payload.size == 16);
+    assert(decode({output.entries, complete}, decoded) == Decode::okay && decoded.next == 17 &&
+           decoded.payload.size == 16);
 }
 
 void fragment_budget_growth() {
@@ -736,15 +740,15 @@ void fragment_budget_growth() {
     network::configuration::Buffer<uint8_t> output;
     uint8_t fragment[8 + 8192]{}, packet[header_bytes + sizeof(fragment)];
     size_t assembled = 0;
-    auto send = [&](Reassembly& receiver, uint32_t id, uint64_t now, size_t offset,
-                    size_t length, bool more) {
+    auto send = [&](Reassembly& receiver, uint32_t id, uint64_t now, size_t offset, size_t length,
+                    bool more) {
         fragment[0] = 17;
         write16(fragment + 2, offset | more);
         write32(fragment + 4, id);
         for (size_t i = 0; i < length; ++i)
             fragment[8 + i] = uint8_t((offset + i) / 251);
-        const auto size = encode(source, target, 44, 64, {fragment, 8 + length}, packet,
-                                 sizeof(packet));
+        const auto size =
+            encode(source, target, 44, 64, {fragment, 8 + length}, packet, sizeof(packet));
         Packet decoded;
         assert(decode({packet, size}, decoded) == Decode::fragment);
         return receiver.insert(decoded, now, output, assembled);

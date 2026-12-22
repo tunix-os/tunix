@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 
 #include <stddef.h>
@@ -11,7 +14,10 @@
 #include "tvvt_config.h"
 
 inline bool defaults_to_emoji(uint32_t scalar) {
-    static constexpr struct { uint32_t first, last; } ranges[] = {
+    static constexpr struct {
+        uint32_t first, last;
+    } ranges[] = {
+
 #include "tvvt_emoji_presentation.inc"
     };
     size_t first = 0, end = sizeof(ranges) / sizeof(*ranges);
@@ -57,15 +63,15 @@ class TerminalFont {
         paths_[0] = paths_[1] = emoji_ = nullptr;
     }
 
-    template<typename T>
-    static void exchange(T& a, T& b) {
+    template <typename T> static void exchange(T& a, T& b) {
         auto old = a;
         a = b;
         b = old;
     }
 
 public:
-    static constexpr const char* primary = "/usr/share/fonts/truetype/firacode/FiraCode-Regular.ttf";
+    static constexpr const char* primary =
+        "/usr/share/fonts/truetype/firacode/FiraCode-Regular.ttf";
     static constexpr const char* fallback = "/usr/share/fonts/opentype/unifont/unifont.otf";
     enum class Presentation { automatic, text, emoji };
     unsigned width{}, height{}, ascent{};
@@ -73,7 +79,10 @@ public:
     TerminalFont() = default;
     TerminalFont(const TerminalFont&) = delete;
     TerminalFont& operator=(const TerminalFont&) = delete;
-    ~TerminalFont() { reset(); }
+
+    ~TerminalFont() {
+        reset();
+    }
 
     void swap(TerminalFont& other) {
         exchange(library_, other.library_);
@@ -90,7 +99,8 @@ public:
         exchange(ascent, other.ascent);
     }
 
-    bool open(const char* primary_path, const char* fallback_path, const char* emoji_path, unsigned size) {
+    bool open(const char* primary_path, const char* fallback_path, const char* emoji_path,
+              unsigned size) {
         reset();
         paths_[0] = strdup(primary_path);
         paths_[1] = strdup(fallback_path);
@@ -127,27 +137,33 @@ public:
             for (int i = 1; i < emoji_face->num_fixed_sizes; ++i)
                 if (delta(emoji_face->available_sizes[i]) < delta(*strike))
                     strike = &emoji_face->available_sizes[i];
-            emoji_scale_ = {emoji_id, FT_UInt((strike->x_ppem + 32) >> 6),
-                            FT_UInt((strike->y_ppem + 32) >> 6), 1, 0, 0};
+            emoji_scale_ = {emoji_id,
+                            FT_UInt((strike->x_ppem + 32) >> 6),
+                            FT_UInt((strike->y_ppem + 32) >> 6),
+                            1,
+                            0,
+                            0};
         }
         return width && height;
     }
 
-    bool paint(uint32_t scalar, uint32_t* cell, unsigned pitch, unsigned columns,
-               uint32_t fg, uint32_t bg, Presentation presentation = Presentation::automatic,
-               bool bold = false, tvvt_antialias antialias = TVVT_AA_GRAY) const {
+    bool paint(uint32_t scalar, uint32_t* cell, unsigned pitch, unsigned columns, uint32_t fg,
+               uint32_t bg, Presentation presentation = Presentation::automatic, bool bold = false,
+               tvvt_antialias antialias = TVVT_AA_GRAY) const {
         if (scalar == ' ')
             return true;
         if (emoji_scale_.face_id &&
             (presentation == Presentation::emoji ||
-             (presentation == Presentation::automatic && scalar >= 0x80 && defaults_to_emoji(scalar))) &&
+             (presentation == Presentation::automatic && scalar >= 0x80 &&
+              defaults_to_emoji(scalar))) &&
             paint_emoji(scalar, cell, pitch, columns))
             return true;
         const bool subpixel = antialias == TVVT_AA_RGB || antialias == TVVT_AA_BGR;
         const FT_ULong normal = FT_LOAD_RENDER | FT_LOAD_TARGET_NORMAL;
-        const FT_ULong mode = antialias == TVVT_AA_MONO ?
-            FT_LOAD_RENDER | FT_LOAD_TARGET_MONO | FT_LOAD_MONOCHROME :
-            subpixel ? FT_LOAD_RENDER | FT_LOAD_TARGET_LCD : normal;
+        const FT_ULong mode = antialias == TVVT_AA_MONO
+                                  ? FT_LOAD_RENDER | FT_LOAD_TARGET_MONO | FT_LOAD_MONOCHROME
+                              : subpixel ? FT_LOAD_RENDER | FT_LOAD_TARGET_LCD
+                                         : normal;
         for (const char* path : paths_) {
             if (!path || !*path)
                 continue;
@@ -156,7 +172,8 @@ public:
             FT_Glyph glyph;
             FTC_Node node;
             if (!id || (FTC_ImageCache_LookupScaler(images_, &scale, mode, id, &glyph, &node) &&
-                        (mode == normal || FTC_ImageCache_LookupScaler(images_, &scale, normal, id, &glyph, &node))))
+                        (mode == normal ||
+                         FTC_ImageCache_LookupScaler(images_, &scale, normal, id, &glyph, &node))))
                 continue;
             if (glyph->format != FT_GLYPH_FORMAT_BITMAP) {
                 FTC_Node_Unref(node, manager_);
@@ -187,12 +204,15 @@ public:
                 // Keeping the cached mask immutable avoids storing a second strike.
                 for (unsigned x = 0; x < bitmap.width + unsigned(bold); ++x) {
                     const int column = left + int(x);
-                    const unsigned alpha = x == bitmap.width ? 0 : bitmap.pixel_mode == FT_PIXEL_MODE_MONO ?
-                        ((source[x / 8] >> (7 - x % 8)) & 1) * 255 :
-                        bitmap.pixel_mode == FT_PIXEL_MODE_GRAY ? source[x] : 0;
+                    const unsigned alpha = x == bitmap.width ? 0
+                                           : bitmap.pixel_mode == FT_PIXEL_MODE_MONO
+                                               ? ((source[x / 8] >> (7 - x % 8)) & 1) * 255
+                                           : bitmap.pixel_mode == FT_PIXEL_MODE_GRAY ? source[x]
+                                                                                     : 0;
                     const unsigned ink = bold && previous > alpha ? previous : alpha;
                     previous = alpha;
-                    const unsigned coverage = antialias == TVVT_AA_MONO ? (ink >= 128 ? 255 : 0) : ink;
+                    const unsigned coverage =
+                        antialias == TVVT_AA_MONO ? (ink >= 128 ? 255 : 0) : ink;
                     if (coverage && column >= 0 && column < span)
                         dst[column] = blend(fg, bg, coverage);
                 }
@@ -214,7 +234,8 @@ private:
             uint32_t rgb = 0;
             for (unsigned channel = 0; channel < 3; ++channel) {
                 const unsigned shift = (2 - channel) * 8;
-                const unsigned alpha = x < count ? source[x * 3 + (bgr ? 2 - channel : channel)] : 0;
+                const unsigned alpha =
+                    x < count ? source[x * 3 + (bgr ? 2 - channel : channel)] : 0;
                 const unsigned ink = bold && previous[channel] > alpha ? previous[channel] : alpha;
                 previous[channel] = alpha;
                 rgb |= blend_channel(fg, bg, shift, ink);
@@ -229,8 +250,8 @@ private:
         const auto id = FTC_CMapCache_Lookup(maps_, scale.face_id, -1, scalar);
         FT_Glyph glyph;
         FTC_Node node;
-        if (!id || FTC_ImageCache_LookupScaler(images_, &scale, FT_LOAD_RENDER | FT_LOAD_COLOR,
-                                               id, &glyph, &node))
+        if (!id || FTC_ImageCache_LookupScaler(images_, &scale, FT_LOAD_RENDER | FT_LOAD_COLOR, id,
+                                               &glyph, &node))
             return false;
         bool colored = false;
         if (glyph->format == FT_GLYPH_FORMAT_BITMAP) {
@@ -243,15 +264,18 @@ private:
         return colored;
     }
 
-    void blend_emoji(const FT_Bitmap& bitmap, uint32_t* cell, unsigned pitch, unsigned columns) const {
+    void blend_emoji(const FT_Bitmap& bitmap, uint32_t* cell, unsigned pitch,
+                     unsigned columns) const {
         const unsigned span = width * columns;
         unsigned w = span, h = height;
         if (uint64_t(w) * bitmap.rows < uint64_t(h) * bitmap.width)
             h = (uint64_t(w) * bitmap.rows + bitmap.width / 2) / bitmap.width;
         else
             w = (uint64_t(h) * bitmap.width + bitmap.rows / 2) / bitmap.rows;
-        if (!w) w = 1;
-        if (!h) h = 1;
+        if (!w)
+            w = 1;
+        if (!h)
+            h = 1;
         cell += (span - w) / 2 + size_t((height - h) / 2) * pitch;
         for (unsigned y = 0; y < h; ++y) {
             const unsigned first_y = (4ull * y + 1) * bitmap.rows / (4ull * h);
@@ -263,7 +287,8 @@ private:
                 const unsigned right = (4ull * x + 3) * bitmap.width / (4ull * w);
                 const auto average = [&](unsigned channel) {
                     return (top[4 * left + channel] + top[4 * right + channel] +
-                            bottom[4 * left + channel] + bottom[4 * right + channel] + 2) / 4;
+                            bottom[4 * left + channel] + bottom[4 * right + channel] + 2) /
+                           4;
                 };
                 // FreeType returns premultiplied BGRA. Use the painted cell
                 // below each sample, including the second cell of a wide glyph.
@@ -272,7 +297,8 @@ private:
                 uint32_t rgb = 0;
                 for (unsigned channel = 0; channel < 3; ++channel) {
                     const unsigned shift = channel * 8;
-                    rgb |= (average(channel) + (((pixel >> shift) & 255) * inverse + 127) / 255) << shift;
+                    rgb |= (average(channel) + (((pixel >> shift) & 255) * inverse + 127) / 255)
+                           << shift;
                 }
                 pixel = rgb;
             }
@@ -280,7 +306,8 @@ private:
     }
 
     static uint32_t blend_channel(uint32_t fg, uint32_t bg, unsigned shift, unsigned alpha) {
-        return ((((fg >> shift) & 255) * alpha + ((bg >> shift) & 255) * (255 - alpha) + 127) / 255) << shift;
+        return ((((fg >> shift) & 255) * alpha + ((bg >> shift) & 255) * (255 - alpha) + 127) / 255)
+               << shift;
     }
 
     static uint32_t blend(uint32_t fg, uint32_t bg, unsigned alpha) {

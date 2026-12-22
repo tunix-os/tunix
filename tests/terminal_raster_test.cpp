@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "userspace/services/terminal/raster.hpp"
 #include <algorithm>
 #include <cassert>
@@ -23,9 +26,8 @@ int main(int argc, char** argv) {
                 assert(pixels[y * pitch + x] == 0xdeadbeef);
     };
     paint('A', TU_CURSOR_NONE);
-    assert(std::any_of(pixels.begin(), pixels.end(), [](uint32_t p) {
-        return p && p < 0xffffff && (p >> 16) == (p & 255);
-    }));
+    assert(std::any_of(pixels.begin(), pixels.end(),
+                       [](uint32_t p) { return p && p < 0xffffff && (p >> 16) == (p & 255); }));
     paint(' ', TU_CURSOR_BLOCK);
     assert(pixels[0] == 0xffffff);
     paint(' ', TU_CURSOR_UNDERLINE);

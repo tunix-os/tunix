@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Qualify the direct wlroots desktop from an authenticated foreground VT."""
 import re
 import subprocess

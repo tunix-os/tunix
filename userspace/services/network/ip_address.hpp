@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include "ipv6/address.hpp"
 #include "../../../include/tunix/network_socket.hpp"

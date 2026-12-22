@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 # Target identity must never come from the Linux build host.
 vim_cv_uname_output=Tunix
 vim_cv_uname_r_output=0

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/pci_catalog.hpp>
 #include <kernel/object_index.hpp>
 
@@ -20,7 +23,6 @@ void join(size_t* parents, size_t a, size_t b) {
         parents[a] = b;
 }
 
-
 }
 
 const CatalogRecord* Catalog::lookup(uint64_t expected_epoch, uint64_t id) const {
@@ -29,7 +31,8 @@ const CatalogRecord* Catalog::lookup(uint64_t expected_epoch, uint64_t id) const
 
 bool verify_catalog_path(const Catalog& catalog, const Inventory& inventory, Config config,
                          uint64_t epoch, uint64_t record) {
-    if (!config.read || inventory.count > inventory.functions.size || catalog.count > catalog.records.size || catalog.count != inventory.count ||
+    if (!config.read || inventory.count > inventory.functions.size ||
+        catalog.count > catalog.records.size || catalog.count != inventory.count ||
         !catalog.lookup(epoch, record)) {
         return false;
     }
@@ -155,9 +158,14 @@ bool build_catalog(const Discovery& discovery, Config config, uint64_t epoch, Ca
         }
         parents[i] = i;
     }
+
     // Index both forms of requester alias. A large independent segment
     // adds two index records per function, without comparing every pair.
-    struct Aliases { ObjectNode slot, source; size_t index; };
+    struct Aliases {
+        ObjectNode slot, source;
+        size_t index;
+    };
+
     OwnedArray<Aliases> aliases;
     if (!aliases.ensure(inv.count))
         return false;

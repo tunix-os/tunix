@@ -1,9 +1,12 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 
 #include "microui.h"
 #include "atlas.inl"
 
-static int toolkit_width(mu_Font font, const char *text, int length) {
+static int toolkit_width(mu_Font font, const char* text, int length) {
     (void)font;
     int width = 0;
     while (*text && length--) {
@@ -34,7 +37,7 @@ static void toolkit_glyph(int x, int y, mu_Rect glyph, mu_Rect clip, int height,
     /* Turn each row of the tiny demonstration atlas into horizontal spans.
      * This fixture uses GL scissored clears for exact integer coordinates. */
     for (int row = 0; row < glyph.h; ++row) {
-        const unsigned char *alpha = atlas_texture + (glyph.y + row) * ATLAS_WIDTH + glyph.x;
+        const unsigned char* alpha = atlas_texture + (glyph.y + row) * ATLAS_WIDTH + glyph.x;
         for (int xx = 0; xx < glyph.w;) {
             int start = xx++;
             if (!alpha[start])
@@ -47,14 +50,14 @@ static void toolkit_glyph(int x, int y, mu_Rect glyph, mu_Rect clip, int height,
 }
 
 static void toolkit_frame(int width, int height) {
-    mu_Context *ui = malloc(sizeof(*ui));
+    mu_Context* ui = malloc(sizeof(*ui));
     CHECK(ui);
     mu_init(ui);
     ui->text_width = toolkit_width;
     ui->text_height = toolkit_height;
     mu_begin(ui);
     CHECK(mu_begin_window_ex(ui, "Tunix toolkit", mu_rect(8, 8, width - 16, height - 16),
-                            MU_OPT_NOCLOSE | MU_OPT_NORESIZE));
+                             MU_OPT_NOCLOSE | MU_OPT_NORESIZE));
     mu_layout_row(ui, 1, (int[]){-1}, 24);
     mu_label(ui, "Wayland EGL");
     mu_button(ui, "Sample action");
@@ -67,7 +70,7 @@ static void toolkit_frame(int width, int height) {
     glEnable(GL_SCISSOR_TEST);
     const mu_Rect canvas = mu_rect(0, 0, width, height);
     mu_Rect clip = canvas;
-    mu_Command *cmd = NULL;
+    mu_Command* cmd = NULL;
     unsigned glyphs = 0;
     while (mu_next_command(ui, &cmd)) {
         if (cmd->type == MU_COMMAND_CLIP) {
@@ -79,7 +82,8 @@ static void toolkit_frame(int width, int height) {
             toolkit_box(cmd->rect.rect, clip, height, cmd->rect.color);
         } else if (cmd->type == MU_COMMAND_TEXT) {
             int x = cmd->text.pos.x;
-            for (const unsigned char *letter = (const unsigned char *)cmd->text.str; *letter; ++letter) {
+            for (const unsigned char* letter = (const unsigned char*)cmd->text.str; *letter;
+                 ++letter) {
                 const mu_Rect glyph = atlas[ATLAS_FONT + (*letter < 128 ? *letter : '?')];
                 toolkit_glyph(x, cmd->text.pos.y, glyph, clip, height, cmd->text.color);
                 x += glyph.w;

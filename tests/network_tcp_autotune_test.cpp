@@ -1,7 +1,11 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "userspace/services/network/tcp/receive_autotune.hpp"
 #include <assert.h>
 #include <stdio.h>
 using network::tcp::ReceiveAutotune;
+
 int main() {
     ReceiveAutotune a;
     assert(!a.input(1, 10, 65535, 65535, 1048576, 1)); // No armed interval.

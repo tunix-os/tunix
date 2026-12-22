@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include "screen.hpp"
 
@@ -30,7 +33,9 @@ public:
             blink_ = screen.cursor_blink;
         }
         next_phase = visible_ && blink_ ? now + interval - (now - epoch_) % interval : UINT64_MAX;
-        return !visible_ || (blink_ && ((now - epoch_) / interval & 1)) ? screen.width * screen.height : position_;
+        return !visible_ || (blink_ && ((now - epoch_) / interval & 1))
+                   ? screen.width * screen.height
+                   : position_;
     }
 };
 }

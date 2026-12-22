@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Reboot interrupted ext4 roots through the embedded Tunix checker."""
 import argparse
 from pathlib import Path

@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Assemble a removable GPT disk image from FAT32 and root volumes."""
 
 import os

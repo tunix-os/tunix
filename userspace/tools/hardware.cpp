@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <tunix/hardware_info.h>
 #include <stdio.h>
 #include <string.h>
@@ -77,21 +80,23 @@ const char* filesystem_name(unsigned type) {
                                  : "?";
 }
 
-void block_record(const tunix_block_record& r, tunix_block_detail detail, const tunix_block_media& media,
-                  const tunix_partition_record* parts, unsigned count, bool json) {
+void block_record(const tunix_block_record& r, tunix_block_detail detail,
+                  const tunix_block_media& media, const tunix_partition_record* parts,
+                  unsigned count, bool json) {
     detail.model[sizeof(detail.model) - 1] = 0;
     detail.serial[sizeof(detail.serial) - 1] = 0;
     clean(detail.model);
     clean(detail.serial);
-    const char* transport = detail.transport == TU_DISK_AHCI ? "ahci"
-                          : detail.transport == TU_DISK_NVME ? "nvme"
-                          : detail.transport == TU_DISK_USB ? "usb" : "unknown";
+    const char* transport = detail.transport == TU_DISK_AHCI   ? "ahci"
+                            : detail.transport == TU_DISK_NVME ? "nvme"
+                            : detail.transport == TU_DISK_USB  ? "usb"
+                                                               : "unknown";
     if (json) {
         printf("{\"transport\":\"%s\",\"unit\":%u,\"model\":\"%s\",\"serial\":\"%s\","
                "\"pci_valid\":%s,\"segment\":%u,\"bus\":%u,\"slot\":%u,\"function\":%u,",
                transport, detail.unit, detail.model, detail.serial,
-               detail.flags & TU_BLOCK_PCI_VALID ? "true" : "false", detail.segment,
-               detail.bus, detail.slot, detail.function);
+               detail.flags & TU_BLOCK_PCI_VALID ? "true" : "false", detail.segment, detail.bus,
+               detail.slot, detail.function);
         printf("\"identity\":%llu,\"name\":\"disk%llu\",\"sectors\":%llu,"
                "\"sector_bytes\":%u,\"max_sectors\":%u,\"flags\":%u,"
                "\"partitions_known\":%s,\"media_flags\":%u,\"partitions\":[",
@@ -103,12 +108,13 @@ void block_record(const tunix_block_record& r, tunix_block_detail detail, const 
                (unsigned long long)r.sectors, r.sector_bytes,
                unsigned(bool(r.flags & TU_BLOCK_WRITABLE)),
                unsigned(bool(r.flags & TU_BLOCK_FLUSH)));
-        printf("    transport=%s unit=%u model=%s serial=%s", transport, detail.unit,
-               detail.model, detail.serial);
+        printf("    transport=%s unit=%u model=%s serial=%s", transport, detail.unit, detail.model,
+               detail.serial);
         if (media.flags & TU_MEDIA_OFFLINE)
             fputs(" offline", stdout);
         if (detail.flags & TU_BLOCK_PCI_VALID)
-            printf(" pci=%04x:%02x:%02x.%u", detail.segment, detail.bus, detail.slot, detail.function);
+            printf(" pci=%04x:%02x:%02x.%u", detail.segment, detail.bus, detail.slot,
+                   detail.function);
         putchar('\n');
         if (!(media.flags & TU_MEDIA_CATALOG_KNOWN))
             puts("    partition catalog: unknown");
@@ -142,7 +148,10 @@ void block_record(const tunix_block_record& r, tunix_block_detail detail, const 
 template <typename Record> struct Snapshot {
     Record* records{};
     unsigned count{};
-    ~Snapshot() { free(records); }
+
+    ~Snapshot() {
+        free(records);
+    }
 
     bool read(unsigned kind, uint64_t& generation, unsigned& status) {
         struct tunix_hardware_query q{};
@@ -163,7 +172,8 @@ template <typename Record> struct Snapshot {
                     return false;
                 }
                 if (total) {
-                    auto* storage = static_cast<Record*>(realloc(records, size_t(total) * sizeof(Record)));
+                    auto* storage =
+                        static_cast<Record*>(realloc(records, size_t(total) * sizeof(Record)));
                     if (!storage)
                         return false;
                     records = storage;
@@ -212,7 +222,8 @@ int block_main(bool json) {
             const auto& disk = disks.records[i];
             const auto& medium = media.records[i];
             complete = disk.identity == details.records[i].identity &&
-                       disk.identity == medium.identity && medium.partitions <= parts.count - cursor;
+                       disk.identity == medium.identity &&
+                       medium.partitions <= parts.count - cursor;
             for (unsigned j = 0; complete && j < medium.partitions; ++j)
                 complete = parts.records[cursor++].disk == disk.identity;
         }
@@ -333,8 +344,8 @@ int hardware_main(int argc, char** argv, unsigned kind) {
             perror("hardware query");
             return 1;
         }
-        if (tunix_hardware_query(&detail) || detail.count != q.count ||
-            detail.cursor != q.cursor || detail.total != q.total) {
+        if (tunix_hardware_query(&detail) || detail.count != q.count || detail.cursor != q.cursor ||
+            detail.total != q.total) {
             fputs("hardware detail query failed or disagreed with inventory\n", stderr);
             return 1;
         }
@@ -345,7 +356,8 @@ int hardware_main(int argc, char** argv, unsigned kind) {
                        state(q.status), q.total);
             else {
                 printf("CPU: %s, %u records\n", state(q.status), q.total);
-                puts("CPU APIC VENDOR        SIGNATURE CORE PACKAGE LLC-KiB PCID-active CET-active");
+                puts(
+                    "CPU APIC VENDOR        SIGNATURE CORE PACKAGE LLC-KiB PCID-active CET-active");
             }
             header = true;
         }

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 /* Deliberately tiny DSO. The worker must be able to open this exact image
  * after confinement, unload it and use a new mapping on the next iteration. */
 #include "presentation.h"

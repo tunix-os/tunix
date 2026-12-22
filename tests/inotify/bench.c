@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 // Use the same benchmark on Linux and Tunix. "unwatched" also runs on a
 // pre-inotify Tunix kernel, with exactly the same binary and filesystem.
 #include <fcntl.h>

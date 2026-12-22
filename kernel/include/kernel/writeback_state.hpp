@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <kernel/heap.hpp>
 #include <kernel/object_index.hpp>
@@ -18,12 +21,27 @@ struct SyncRanges {
     SyncRanges() = default;
     SyncRanges(const SyncRanges&) = delete;
     SyncRanges& operator=(const SyncRanges&) = delete;
-    ~SyncRanges() { clear(); }
 
-    size_t count() const { return ranges_.count(); }
-    bool needs_full_sync() const { return untracked_; }
-    void require_full_sync() { untracked_ = true; }
-    const Range* first() const { return range(ranges_.lower_bound(0)); }
+    ~SyncRanges() {
+        clear();
+    }
+
+    size_t count() const {
+        return ranges_.count();
+    }
+
+    bool needs_full_sync() const {
+        return untracked_;
+    }
+
+    void require_full_sync() {
+        untracked_ = true;
+    }
+
+    const Range* first() const {
+        return range(ranges_.lower_bound(0));
+    }
+
     const Range* next(const Range& previous) const {
         return range(ranges_.lower_bound(previous.first + 1));
     }

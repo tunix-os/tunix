@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <pty.h>
 #include <stdlib.h>
 #include <unistd.h>
@@ -69,14 +72,14 @@ void pair_capacity() {
         pollfd event{masters[i], POLLIN, 0};
         char received;
         check(poll(&event, 1, 2000) == 1 && (event.revents & POLLIN) &&
-              read(masters[i], &received, 1) == 1 && received == char('a' + i % 26),
+                  read(masters[i], &received, 1) == 1 && received == char('a' + i % 26),
               "isolated readiness and output across status pages");
     }
 
     const uint64_t lowered = count - 1;
     check(pair_setting("kernel.pty.max", &lowered) == lowered &&
-          posix_openpt(O_RDWR | O_NOCTTY) == -1 && errno == ENOSPC &&
-          pair_setting("kernel.pty.nr") == count,
+              posix_openpt(O_RDWR | O_NOCTTY) == -1 && errno == ENOSPC &&
+              pair_setting("kernel.pty.nr") == count,
           "lowering the live limit refuses new pairs without invalidating existing ones");
     check(pair_setting("kernel.pty.max", &prior_limit) == prior_limit, "restore PTY policy");
     for (size_t i = 0; i < count; ++i) {
@@ -279,8 +282,10 @@ void shared_roundtrips() {
             1, sizeof(binding), TU_INTERFACE_TERMINAL, 0, master, 0, 0, 0, 0, 0};
         check(!tunix_service_binding_control(TU_BINDING_ENROLL, &binding), "inspect parked PTY");
         auto* control = reinterpret_cast<const tunix_terminal_control_page*>(binding.control);
-        auto* response = reinterpret_cast<const tunix_terminal_response_page*>(control->response_address);
-        for (unsigned i = 0; i < 500 && !__atomic_load_n(&response->owner_armed, __ATOMIC_ACQUIRE); ++i)
+        auto* response =
+            reinterpret_cast<const tunix_terminal_response_page*>(control->response_address);
+        for (unsigned i = 0; i < 500 && !__atomic_load_n(&response->owner_armed, __ATOMIC_ACQUIRE);
+             ++i)
             usleep(1000);
         check(__atomic_load_n(&response->owner_armed, __ATOMIC_ACQUIRE), "idle direct owner armed");
         usleep(25000);
@@ -315,10 +320,11 @@ void shared_roundtrips() {
         request->operation = TU_TERMINAL_READ;
         request->size = 1;
         __atomic_store_n(&request->sequence, sequence, __ATOMIC_RELEASE);
-        tunix_service_binding wait{1, sizeof(wait), TU_INTERFACE_TERMINAL, 0, -1, 0,
-                                   control->identity, 0, sequence, 0};
+        tunix_service_binding wait{
+            1, sizeof(wait), TU_INTERFACE_TERMINAL, 0, -1, 0, control->identity, 0, sequence, 0};
         check(!tunix_service_binding_control(TU_BINDING_WAIT, &wait) &&
-                  response->sequence == sequence && response->result == 1 && response->data[0] == 'x',
+                  response->sequence == sequence && response->result == 1 &&
+                  response->data[0] == 'x',
               "expose read without acknowledgement");
         pollfd readable{slave, POLLIN, 0};
         check(!poll(&readable, 1, 0) && poll(&readable, 1, 8000) == 1 &&
@@ -336,6 +342,7 @@ void jobs() {
         ssize_t input, output;
         int read_error, write_error;
     } hangup{};
+
     int reports[2];
     check(!pipe(reports), "hangup reports");
     int master;
@@ -456,8 +463,8 @@ void jobs() {
     check(report == sizeof(hangup), "read hangup report");
     const bool clean = hangup.input == 0 && hangup.output == -1 && hangup.write_error == EIO;
     if (!clean)
-        dprintf(2, "pty: hangup read=%ld errno=%d write=%ld errno=%d\n",
-                long(hangup.input), hangup.read_error, long(hangup.output), hangup.write_error);
+        dprintf(2, "pty: hangup read=%ld errno=%d write=%ld errno=%d\n", long(hangup.input),
+                hangup.read_error, long(hangup.output), hangup.write_error);
     check(clean, "clean peer hangup");
     close(reports[0]);
     reap(child);

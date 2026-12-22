@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 /** Real broker/owner/UDP loopback execution. This responder supplies controlled
  * bytes through ordinary socket FDs, not a private resolver test hook. */
 static int network_resolver_live() {
@@ -254,18 +257,18 @@ static int network_resolver_live() {
           "DNS PTR page name");
     const int ptr_fd = tunix_resolve_start(&paged);
     tunix_resolve_target_page ptr{};
-    check(ptr_fd >= 0 && read(ptr_fd, &ptr, sizeof(ptr)) == sizeof(ptr) &&
-              ptr.offset == 0 && ptr.count == 8 && ptr.total == 19 &&
-              ptr.status == TU_RESOLVE_SUCCESS &&
-              tunix::dns::decode(ptr.targets[0], ptr.targets_bytes[0],
-                                 reverse_name, sizeof(reverse_name)) &&
+    check(ptr_fd >= 0 && read(ptr_fd, &ptr, sizeof(ptr)) == sizeof(ptr) && ptr.offset == 0 &&
+              ptr.count == 8 && ptr.total == 19 && ptr.status == TU_RESOLVE_SUCCESS &&
+              tunix::dns::decode(ptr.targets[0], ptr.targets_bytes[0], reverse_name,
+                                 sizeof(reverse_name)) &&
               !strcmp(reverse_name, "native.example"),
           "DNS first PTR page");
-    check(read(ptr_fd, reinterpret_cast<void*>(uintptr_t(1)), sizeof(ptr)) == -1 && errno == EFAULT &&
-              read(ptr_fd, &ptr, sizeof(ptr)) == sizeof(ptr) && ptr.offset == 8 && ptr.count == 8 &&
-              read(ptr_fd, &ptr, sizeof(ptr)) == sizeof(ptr) && ptr.offset == 16 && ptr.count == 3 &&
-              tunix::dns::decode(ptr.targets[2], ptr.targets_bytes[2],
-                                 reverse_name, sizeof(reverse_name)) &&
+    check(read(ptr_fd, reinterpret_cast<void*>(uintptr_t(1)), sizeof(ptr)) == -1 &&
+              errno == EFAULT && read(ptr_fd, &ptr, sizeof(ptr)) == sizeof(ptr) &&
+              ptr.offset == 8 && ptr.count == 8 && read(ptr_fd, &ptr, sizeof(ptr)) == sizeof(ptr) &&
+              ptr.offset == 16 && ptr.count == 3 &&
+              tunix::dns::decode(ptr.targets[2], ptr.targets_bytes[2], reverse_name,
+                                 sizeof(reverse_name)) &&
               !strcmp(reverse_name, "native.exampls") && read(ptr_fd, &ptr, sizeof(ptr)) == 0,
           "DNS remaining PTR pages survive failed copyout");
     close(ptr_fd);
@@ -286,7 +289,8 @@ static int network_resolver_live() {
     check(read(page_fd, &page, sizeof(page)) == sizeof(page) && page.offset == 0 &&
               page.count == 64 && page.total == 165 && page.ipv6_total == 90,
           "DNS first page and both family totals");
-    check(read(page_fd, reinterpret_cast<void*>(uintptr_t(1)), sizeof(page)) == -1 && errno == EFAULT,
+    check(read(page_fd, reinterpret_cast<void*>(uintptr_t(1)), sizeof(page)) == -1 &&
+              errno == EFAULT,
           "DNS failed page copyout");
     check(read(page_fd, &page, sizeof(page)) == sizeof(page) && page.offset == 64 &&
               page.count == 64 && page.addresses[25][15] == 90 && page.addresses[26][3] == 1,
@@ -438,12 +442,14 @@ static int network_resolver_live() {
     dump.operation = TU_NET_RESOLVER_DUMP;
     check(!tunix_network_management(reader, &dump), "wide DNS policy header");
     const auto old_generation = dump.generation;
+
     struct {
         tunix_dns_policy_header header;
         tunix_dns_upstream servers[72];
         tunix_dns_suffix routes[22];
         uint32_t members[22];
     } wide{};
+
     wide.header.options = dump.resolver_dump.header.options;
     wide.header.server_count = 72;
     wide.header.route_count = wide.header.member_count = 22;
@@ -466,8 +472,8 @@ static int network_resolver_live() {
     check(bytes.reserve(sizeof(wide)), "wide DNS payload");
     memcpy(bytes.entries, &wide, sizeof(wide));
     bytes.count = sizeof(wide);
-    tunix_net_vector edit{TUNIX_NET_VERSION, sizeof(edit), TU_NET_VECTOR_DNS, 0,
-                          0, old_generation, 0, 0, 0, -1, 0};
+    tunix_net_vector edit{
+        TUNIX_NET_VERSION, sizeof(edit), TU_NET_VECTOR_DNS, 0, 0, old_generation, 0, 0, 0, -1, 0};
     check(!network_admin::replace(reader, edit, bytes) && errno == EPERM,
           "wide DNS readonly refusal");
     check(network_admin::replace(admin, edit, bytes), "wide DNS sealed replacement");

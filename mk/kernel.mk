@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 # Controller families may have nested directories. Keep
 # architecture selection explicit; do not recursively build other architectures.
 # Keep auto-dependencies valid when a fixture passes the build directory by
@@ -23,6 +26,9 @@ endif
 
 # Keep diagnostic code out of production images at source selection time.
 # Linker garbage collection additionally removes unused helpers and assembly.
+ifeq ($(SHA256_BENCHMARK),1)
+CPPFLAGS += -DTUNIX_SHA256_BENCHMARK=1
+endif
 ifeq ($(PERF_TESTS),0)
 KERNEL_CPP := $(filter-out kernel/tests/performance.cpp,$(KERNEL_CPP))
 endif
@@ -88,9 +94,11 @@ else
 KERNEL_LINK_OBJS := $(KERNEL_OBJS)
 endif
 
+SHA256_LEAF := $(BUILD_DIR)/kernel/arch/$(ARCH)/sha256_ni.o
+audit_gprs = $(PYTHON) tools/check_gpr.py --objdump "$(OBJDUMP)" --sha256-leaf "$(SHA256_LEAF)" $(GPR_OBJS)
 .PHONY: check-gpr
-check-gpr: $(GPR_OBJS)
-	$(PYTHON) tools/check_gpr.py --objdump "$(OBJDUMP)" $(GPR_OBJS)
+check-gpr: $(GPR_OBJS) $(SHA256_LEAF)
+	$(audit_gprs)
 
 .PHONY: kernel force-kernel-flags
 
@@ -116,12 +124,14 @@ $(KERNEL_ELF): $(KERNEL_LINK_OBJS) kernel/arch/$(ARCH)/linker.ld tools/check_gpr
 	rm "$@.reloc" "$@.fixups.S" "$@.fixups.o"
 	$(GRUB_FILE) --is-x86-multiboot2 "$@"
 ifeq ($(KERNEL_LTO_ENABLED),1)
-	$(PYTHON) tools/check_gpr.py --objdump "$(OBJDUMP)" $(GPR_OBJS)
+	$(audit_gprs)
 endif
 
 # Production C++ and its entire hard-IRQ call chain never implicitly use SIMD.
 # Explicit state tests are isolated SIMD code; their IRQ handlers opt in.
-# Crypto SIMD is isolated behind random.cpp's bounded full-xstate preservation scope.
+# ChaCha borrows full xstate in random.cpp. SHA-NI preserves only the XMM
+# registers used by its assembly leaf. Its C++ dispatch stays in the GPR audit.
+$(BUILD_DIR)/kernel/crypto/sha256.o: private CPPFLAGS += -DTUNIX_SHA256_KERNEL
 $(BUILD_DIR)/kernel/%.o: kernel/%.cpp mk/config.mk mk/kernel.mk $(BUILD_DIR)/kernel/flags
 	@mkdir -p "$(@D)"
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $(if $(filter $@,$(KERNEL_LTO_INPUTS)),$(LTO_FLAGS),-fno-lto) $(if $(filter kernel/arch/x86_64/cpu_policy.cpp,$<),,$(MODERN_GPR_FLAGS)) $(if $(filter kernel/tests/xstate.cpp kernel/tests/scheduler.cpp kernel/crypto/chacha_simd.cpp,$<),,-mgeneral-regs-only) -MMD -MP $(kernel_dep_target) -c "$<" -o "$@"

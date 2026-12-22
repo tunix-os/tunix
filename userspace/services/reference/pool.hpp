@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 
 #include "protocol.hpp"
@@ -46,9 +49,9 @@ public:
 
 private:
     int map(uint32_t slots, uint32_t payload_bytes, bool server);
-    int fd_[2]{-1, -1}; ///< Owned input/output shared-object descriptors.
+    int fd_[2]{-1, -1};  ///< Owned input/output shared-object descriptors.
     uint8_t* view_[2]{}; ///< Local mappings with side-specific write permissions.
-    size_t size_{}; ///< Byte extent of each mapped payload object.
+    size_t size_{};      ///< Byte extent of each mapped payload object.
     uint32_t slots_{}, stride_{};
     bool server_{}; ///< Selects which side may write each payload object.
 };

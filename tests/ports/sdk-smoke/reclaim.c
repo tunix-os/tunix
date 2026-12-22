@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 /* Exercise real image faults while other CPUs execute, fork and use the loader. */
 #include <dlfcn.h>
 #include <pthread.h>

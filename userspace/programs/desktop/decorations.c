@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "desktop.h"
 
 // Compositor-owned chrome. The buffer is immutable after scene publication.
@@ -6,24 +9,24 @@ struct TitleImage {
     uint32_t pixels[];
 };
 
-static void title_destroy(struct wlr_buffer *buffer) {
-    struct TitleImage *image = wl_container_of(buffer, image, base);
+static void title_destroy(struct wlr_buffer* buffer) {
+    struct TitleImage* image = wl_container_of(buffer, image, base);
     wlr_buffer_finish(buffer);
     free(image);
 }
 
-static bool title_pixels(struct wlr_buffer *buffer, uint32_t flags, void **data, uint32_t *format,
-                         size_t *stride) {
+static bool title_pixels(struct wlr_buffer* buffer, uint32_t flags, void** data, uint32_t* format,
+                         size_t* stride) {
     if (flags & WLR_BUFFER_DATA_PTR_ACCESS_WRITE)
         return false;
-    struct TitleImage *image = wl_container_of(buffer, image, base);
+    struct TitleImage* image = wl_container_of(buffer, image, base);
     *data = image->pixels;
     *format = DRM_FORMAT_ARGB8888;
     *stride = (size_t)buffer->width * sizeof(uint32_t);
     return true;
 }
 
-static void title_unlock(struct wlr_buffer *buffer) {
+static void title_unlock(struct wlr_buffer* buffer) {
     (void)buffer;
 }
 
@@ -36,35 +39,35 @@ static const struct wlr_buffer_impl title_impl = {
 // GTK 3 negotiates via KDE's surface protocol. The request can precede
 // the xdg role or arrive after the first configure. Resolve it once, then
 // sample its mode at surface commits without scanning other windows.
-static void legacy_destroy(struct wl_listener *listener, void *data) {
+static void legacy_destroy(struct wl_listener* listener, void* data) {
     (void)data;
-    struct View *view = wl_container_of(listener, view, legacy_destroy);
+    struct View* view = wl_container_of(listener, view, legacy_destroy);
     wl_list_remove(&listener->link);
     view->legacy_frame = NULL;
 }
 
-static void attach_frame(struct View *view, struct wlr_server_decoration *frame) {
+static void attach_frame(struct View* view, struct wlr_server_decoration* frame) {
     if (view->legacy_frame)
         return;
     view->legacy_frame = frame;
     subscribe(&frame->events.destroy, &view->legacy_destroy, legacy_destroy);
 }
 
-void new_legacy_frame(struct wl_listener *listener, void *data) {
+void new_legacy_frame(struct wl_listener* listener, void* data) {
     (void)listener;
-    struct wlr_server_decoration *frame = data;
-    struct wlr_xdg_surface *xdg = wlr_xdg_surface_try_from_wlr_surface(frame->surface);
+    struct wlr_server_decoration* frame = data;
+    struct wlr_xdg_surface* xdg = wlr_xdg_surface_try_from_wlr_surface(frame->surface);
     if (xdg && xdg->role == WLR_XDG_SURFACE_ROLE_TOPLEVEL && xdg->data) {
-        struct wlr_scene_tree *content = xdg->data;
+        struct wlr_scene_tree* content = xdg->data;
         if (content->node.data)
             attach_frame(content->node.data, frame);
     }
 }
 
-void find_legacy_frame(struct View *view) {
+void find_legacy_frame(struct View* view) {
     if (view->legacy_frame || view->decoration)
         return;
-    struct wlr_server_decoration *frame;
+    struct wlr_server_decoration* frame;
     wl_list_for_each(frame, &view->desktop->legacy_frames->decorations, link) {
         if (frame->surface == view->toplevel->base->surface) {
             attach_frame(view, frame);
@@ -73,7 +76,7 @@ void find_legacy_frame(struct View *view) {
     }
 }
 
-bool framed(const struct View *view) {
+bool framed(const struct View* view) {
     if (is_fullscreen(view) || view->background)
         return false;
     if (view->decoration)
@@ -82,7 +85,7 @@ bool framed(const struct View *view) {
            view->legacy_frame->mode == WLR_SERVER_DECORATION_MANAGER_MODE_SERVER;
 }
 
-int button_left(const struct DecorationTheme *theme, int width, int index) {
+int button_left(const struct DecorationTheme* theme, int width, int index) {
     return width - theme->border - (BUTTON_COUNT - index) * theme->title_height;
 }
 
@@ -93,7 +96,7 @@ static uint32_t title_ink(uint32_t rgb, uint32_t alpha) {
     return alpha << 24 | red << 16 | green << 8 | blue;
 }
 
-static bool draw_text(struct TitleImage *image, FT_Face face, const char *text, uint32_t ink,
+static bool draw_text(struct TitleImage* image, FT_Face face, const char* text, uint32_t ink,
                       int pen, int start, int end, int text_end, int height) {
     const int span = end - start;
     bool complete = true;
@@ -145,12 +148,12 @@ static bool draw_text(struct TitleImage *image, FT_Face face, const char *text, 
 }
 
 // Shared text rasterizer for trusted UI, overview cards and decoration labels.
-bool label_buffer(struct Desktop *desktop, struct wlr_scene_buffer *node, const char *text,
+bool label_buffer(struct Desktop* desktop, struct wlr_scene_buffer* node, const char* text,
                   uint32_t color, int width, int height, enum LabelFit fit) {
     if (!desktop->title_font || width <= 0 || height <= 0 ||
         (size_t)width > (SIZE_MAX - sizeof(struct TitleImage)) / sizeof(uint32_t) / height)
         return false;
-    struct TitleImage *image =
+    struct TitleImage* image =
         calloc(1, sizeof(*image) + (size_t)width * height * sizeof(uint32_t));
     if (!image)
         return false;
@@ -165,7 +168,7 @@ bool label_buffer(struct Desktop *desktop, struct wlr_scene_buffer *node, const 
     return true;
 }
 
-static void paint_title(struct View *view, int width, int height) {
+static void paint_title(struct View* view, int width, int height) {
     const int output_width = view_output(view)->bounds.width;
     int start = 0, end = width;
     // A client can declare geometry wider than the output. Render at most
@@ -184,10 +187,10 @@ static void paint_title(struct View *view, int width, int height) {
         view->title_width = 0;
         return;
     }
-    struct TitleImage *image = calloc(1, sizeof(*image) + (size_t)span * height * sizeof(uint32_t));
+    struct TitleImage* image = calloc(1, sizeof(*image) + (size_t)span * height * sizeof(uint32_t));
     if (!image)
         return;
-    const struct DecorationTheme *theme = &view->desktop->decor_theme;
+    const struct DecorationTheme* theme = &view->desktop->decor_theme;
     const int text_end = button_left(theme, width, 0) - 5;
     const bool vector = theme->style == APPEARANCE_VECTOR;
     // Vector adds a slanted lead mark and cut separators beside the controls.
@@ -241,7 +244,7 @@ static void paint_title(struct View *view, int width, int height) {
 
 // Only the frame and client surface may receive a click. Sampling a
 // stretched edge of another window's shadow must leave hit-testing intact.
-static bool transparent_corner(struct wlr_scene_buffer *buffer, double *x, double *y) {
+static bool transparent_corner(struct wlr_scene_buffer* buffer, double* x, double* y) {
     (void)buffer;
     (void)x;
     (void)y;
@@ -253,9 +256,9 @@ static bool transparent_corner(struct wlr_scene_buffer *buffer, double *x, doubl
 // The untouched center costs no memory or blend work.
 enum { radius = 14 };
 
-static bool create_shadow(struct View *view) {
+static bool create_shadow(struct View* view) {
     const int span = radius * 2 + 1;
-    struct TitleImage *image = calloc(1, sizeof(*image) + span * span * sizeof(uint32_t));
+    struct TitleImage* image = calloc(1, sizeof(*image) + span * span * sizeof(uint32_t));
     if (!image)
         return false;
     for (int y = -radius; y <= radius; y++) {
@@ -272,7 +275,7 @@ static bool create_shadow(struct View *view) {
         wlr_scene_node_lower_to_bottom(&view->shadow->node);
         for (int i = 0; i < 8; i++) {
             int slot = i + (i >= 4), x = slot % 3, y = slot / 3;
-            struct wlr_scene_buffer *edge = wlr_scene_buffer_create(view->shadow, &image->base);
+            struct wlr_scene_buffer* edge = wlr_scene_buffer_create(view->shadow, &image->base);
             if (!edge) {
                 wlr_scene_node_destroy(&view->shadow->node);
                 view->shadow = NULL;
@@ -289,7 +292,7 @@ static bool create_shadow(struct View *view) {
     return view->shadow != NULL;
 }
 
-static void paint_shadow(struct View *view, int width, int height, bool focused) {
+static void paint_shadow(struct View* view, int width, int height, bool focused) {
     bool enabled = view->desktop->appearance.shadows && !view->maximized && !view->tiled &&
                    !view->zone.width && width > 0 && height > 0;
     if (enabled && !view->shadow && !create_shadow(view))
@@ -302,21 +305,21 @@ static void paint_shadow(struct View *view, int width, int height, bool focused)
     int left[] = {-radius, 0, width}, top[] = {-radius, 0, height};
     for (int i = 0; i < 8; i++) {
         int slot = i + (i >= 4), x = slot % 3, y = slot / 3;
-        struct wlr_scene_buffer *edge = view->shade[i];
+        struct wlr_scene_buffer* edge = view->shade[i];
         wlr_scene_buffer_set_opacity(edge, focused ? 1.f : .63f);
         wlr_scene_buffer_set_dest_size(edge, x == 1 ? width : radius, y == 1 ? height : radius);
         wlr_scene_node_set_position(&edge->node, left[x], top[y]);
     }
 }
 
-void paint_frame(struct View *view) {
+void paint_frame(struct View* view) {
     if (!framed(view)) {
         if (view->chrome)
             wlr_scene_node_set_enabled(&view->chrome->node, false);
         return;
     }
 
-    const struct DecorationTheme *theme = &view->desktop->decor_theme;
+    const struct DecorationTheme* theme = &view->desktop->decor_theme;
     if (!view->chrome) {
         view->chrome = wlr_scene_tree_create(view->tree);
         if (!view->chrome)
@@ -355,7 +358,7 @@ void paint_frame(struct View *view) {
     wlr_scene_node_set_enabled(&view->chrome->node, true);
 }
 
-void select_decoration(struct View *view) {
+void select_decoration(struct View* view) {
     const bool client = view->background || view->decoration->requested_mode ==
                                                 WLR_XDG_TOPLEVEL_DECORATION_V1_MODE_CLIENT_SIDE;
     wlr_xdg_toplevel_decoration_v1_set_mode(
@@ -363,9 +366,9 @@ void select_decoration(struct View *view) {
                                  : WLR_XDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE);
 }
 
-static void decoration_mode(struct wl_listener *listener, void *data) {
+static void decoration_mode(struct wl_listener* listener, void* data) {
     (void)data;
-    struct View *view = wl_container_of(listener, view, decoration_mode);
+    struct View* view = wl_container_of(listener, view, decoration_mode);
     if (view->toplevel->base->initialized) {
         select_decoration(view);
         if (!view->background)
@@ -373,9 +376,9 @@ static void decoration_mode(struct wl_listener *listener, void *data) {
     }
 }
 
-static void decoration_destroy(struct wl_listener *listener, void *data) {
+static void decoration_destroy(struct wl_listener* listener, void* data) {
     (void)data;
-    struct View *view = wl_container_of(listener, view, decoration_destroy);
+    struct View* view = wl_container_of(listener, view, decoration_destroy);
     wl_list_remove(&view->decoration_mode.link);
     wl_list_remove(&view->decoration_destroy.link);
     view->decoration = NULL;
@@ -383,13 +386,13 @@ static void decoration_destroy(struct wl_listener *listener, void *data) {
         layout_view(view, false);
 }
 
-void new_decoration(struct wl_listener *listener, void *data) {
+void new_decoration(struct wl_listener* listener, void* data) {
     (void)listener;
-    struct wlr_xdg_toplevel_decoration_v1 *decoration = data;
-    struct wlr_scene_tree *content = decoration->toplevel->base->data;
+    struct wlr_xdg_toplevel_decoration_v1* decoration = data;
+    struct wlr_scene_tree* content = decoration->toplevel->base->data;
     if (!content)
         return;
-    struct View *view = content->node.data;
+    struct View* view = content->node.data;
     view->decoration = decoration;
     subscribe(&decoration->events.request_mode, &view->decoration_mode, decoration_mode);
     subscribe(&decoration->events.destroy, &view->decoration_destroy, decoration_destroy);
@@ -400,19 +403,19 @@ void new_decoration(struct wl_listener *listener, void *data) {
     }
 }
 
-static void read_decoration_theme(struct DecorationTheme *theme, const char *path) {
-    FILE *file = fopen(path, "r");
+static void read_decoration_theme(struct DecorationTheme* theme, const char* path) {
+    FILE* file = fopen(path, "r");
     if (!file)
         return;
-    char *line = NULL;
+    char* line = NULL;
     size_t capacity = 0;
     while (getline(&line, &capacity, file) >= 0) {
         line[strcspn(line, "\r\n")] = 0;
-        char *value = strchr(line, '=');
+        char* value = strchr(line, '=');
         if (!value)
             continue;
         *value++ = 0;
-        char *end;
+        char* end;
         long number = strtol(value, &end, 10);
         if (!strcmp(line, "border") && !*end && number >= 1 && number <= 16)
             theme->border = number;
@@ -425,7 +428,7 @@ static void read_decoration_theme(struct DecorationTheme *theme, const char *pat
             for (int i = 0; i < BUTTON_COUNT; ++i)
                 theme->buttons[i] = value[i] == '-' ? MINIMIZE : value[i] == '+' ? MAXIMIZE : CLOSE;
         } else if (value[0] == '#' && strlen(value) == 7) {
-            float *color = !strcmp(line, "active")     ? theme->active
+            float* color = !strcmp(line, "active")     ? theme->active
                            : !strcmp(line, "inactive") ? theme->inactive
                                                        : NULL;
             unsigned long rgb = strtoul(value + 1, &end, 16);
@@ -438,7 +441,7 @@ static void read_decoration_theme(struct DecorationTheme *theme, const char *pat
     fclose(file);
 }
 
-void load_decoration_theme(struct Desktop *desktop) {
+void load_decoration_theme(struct Desktop* desktop) {
     desktop->decor_theme = (struct DecorationTheme){
         .border = 3,
         .title_height = 26,
@@ -449,7 +452,7 @@ void load_decoration_theme(struct Desktop *desktop) {
         .font = "/usr/share/fonts/truetype/firacode/FiraCode-Regular.ttf",
     };
     read_decoration_theme(&desktop->decor_theme, "/etc/tunix-desktop.conf");
-    const char *home = getenv("HOME");
+    const char* home = getenv("HOME");
     char path[PATH_MAX];
     if (home) {
         const int length = snprintf(path, sizeof(path), "%s/.config/tunix-desktop/theme", home);
@@ -475,7 +478,7 @@ void load_decoration_theme(struct Desktop *desktop) {
                 ((presets[preset].inactive >> shift) & 255) / 255.f;
         }
     }
-    struct DecorationTheme *theme = &desktop->decor_theme;
+    struct DecorationTheme* theme = &desktop->decor_theme;
     theme->style = desktop->appearance.style;
     if (theme->style == APPEARANCE_TRACE) {
         theme->border = 1;

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "scheduling_internal.hpp"
 #include <spawn.h>
 #include <stdlib.h>
@@ -14,9 +17,9 @@ namespace {
 tunix::sync::Lock system_lock;
 unsigned system_users;
 struct sigaction system_int, system_quit;
-constexpr short supported =
-    POSIX_SPAWN_RESETIDS | POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK |
-    POSIX_SPAWN_SETSCHEDPARAM | POSIX_SPAWN_SETSCHEDULER;
+constexpr short supported = POSIX_SPAWN_RESETIDS | POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSIGDEF |
+                            POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSCHEDPARAM |
+                            POSIX_SPAWN_SETSCHEDULER;
 
 struct SavedErrno {
     int value = errno;
@@ -31,6 +34,7 @@ bool valid_fd(int fd) {
 }
 
 constexpr unsigned inline_actions = 32;
+
 enum Action { close_fd = 1, duplicate_fd, open_path, change_directory, change_directory_fd };
 
 template <class List> auto* items(List* list) {
@@ -42,8 +46,7 @@ int add(posix_spawn_file_actions_t* actions, int kind, int fd, int target, const
     SavedErrno saved;
     if (!actions)
         return EINVAL;
-    if ((kind != change_directory && !valid_fd(fd)) ||
-        (kind == duplicate_fd && !valid_fd(target)))
+    if ((kind != change_directory && !valid_fd(fd)) || (kind == duplicate_fd && !valid_fd(target)))
         return EBADF;
     if (actions->count >= UINT_MAX / 2)
         return ENOMEM;
@@ -58,8 +61,8 @@ int add(posix_spawn_file_actions_t* actions, int kind, int fd, int target, const
             return ENOMEM;
     }
     auto* entries = items(actions);
-    const auto capacity = actions->count <= inline_actions ? inline_actions
-                                                         : actions->overflow.capacity;
+    const auto capacity =
+        actions->count <= inline_actions ? inline_actions : actions->overflow.capacity;
     if (actions->count == capacity) {
         void* heap = actions->count == inline_actions ? nullptr : entries;
         auto* grown = static_cast<tunix_spawn_action*>(
@@ -157,14 +160,16 @@ int spawn(bool search, pid_t* output, const char* file, const posix_spawn_file_a
         int error = 0;
         if (attr.flags & (POSIX_SPAWN_SETSCHEDULER | POSIX_SPAWN_SETSCHEDPARAM)) {
             const bool set_policy = attr.flags & POSIX_SPAWN_SETSCHEDULER;
-            tunix_thread_schedule request{{}, {set_policy ? attr.sched_policy : 0, attr.sched_priority}};
-            const auto operation = TU_SCHED_PROCESS |
-                                   (set_policy ? TU_SCHED_SET : TU_SCHED_SET_PRIORITY);
-            const auto result = tunix_syscall6(TU_THREAD_SCHEDULE, operation,
-                                               uintptr_t(&request), 0, 0, 0, 0);
+            tunix_thread_schedule request{
+                {}, {set_policy ? attr.sched_policy : 0, attr.sched_priority}};
+            const auto operation =
+                TU_SCHED_PROCESS | (set_policy ? TU_SCHED_SET : TU_SCHED_SET_PRIORITY);
+            const auto result =
+                tunix_syscall6(TU_THREAD_SCHEDULE, operation, uintptr_t(&request), 0, 0, 0, 0);
             error = int(-result);
         }
-        if (!error && (attr.flags & POSIX_SPAWN_RESETIDS) && (setegid(getgid()) || seteuid(getuid())))
+        if (!error && (attr.flags & POSIX_SPAWN_RESETIDS) &&
+            (setegid(getgid()) || seteuid(getuid())))
             error = errno;
         if (!error && (attr.flags & POSIX_SPAWN_SETPGROUP) && setpgid(0, attr.pgroup))
             error = errno;
@@ -324,7 +329,8 @@ static void finish_system(void* argument) {
     const auto& wait = *static_cast<const SystemWait*>(argument);
     if (wait.child > 0) {
         kill(wait.child, SIGKILL);
-        while (waitpid(wait.child, nullptr, 0) < 0 && errno == EINTR) {}
+        while (waitpid(wait.child, nullptr, 0) < 0 && errno == EINTR) {
+        }
     }
     system_lock.lock();
     if (!--system_users) {
@@ -361,8 +367,10 @@ int system(const char* command) {
     }
     if (!error) {
         ++system_users;
-        if (system_int.sa_handler != SIG_IGN) sigaddset(&defaults, SIGINT);
-        if (system_quit.sa_handler != SIG_IGN) sigaddset(&defaults, SIGQUIT);
+        if (system_int.sa_handler != SIG_IGN)
+            sigaddset(&defaults, SIGINT);
+        if (system_quit.sa_handler != SIG_IGN)
+            sigaddset(&defaults, SIGQUIT);
     }
     system_lock.unlock();
     if (error) {
@@ -386,13 +394,19 @@ int system(const char* command) {
     pthread_cleanup_push(finish_system, &wait);
     if (!error) {
         pid_t result;
-        do result = waitpid(child, &status, 0); while (result < 0 && errno == EINTR);
-        if (result < 0) { error = errno; status = -1; }
+        do
+            result = waitpid(child, &status, 0);
+        while (result < 0 && errno == EINTR);
+        if (result < 0) {
+            error = errno;
+            status = -1;
+        }
         wait.child = 0;
     } else if (error == ENOENT || error == ENOEXEC || error == EACCES)
         status = 127 << 8;
     pthread_cleanup_pop(1);
-    if (error) errno = error;
+    if (error)
+        errno = error;
     return status;
 }
 

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "internal.hpp"
 #include <kernel/clock.hpp>
 #include <kernel/thread.hpp>
@@ -43,8 +46,7 @@ bool hub_probe(Controller& c, Controller::Device& hub, const Configuration& conf
         return true;
     }
     hub.hub = true;
-    if ((hub.rate != Speed::high && hub.rate != Speed::full) ||
-        interface->protocol > 2)
+    if ((hub.rate != Speed::high && hub.rate != Speed::full) || interface->protocol > 2)
         return false;
     size_t actual;
     // Linux probes the hub interface after configuration; its class descriptor

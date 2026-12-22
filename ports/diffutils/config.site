@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 # Native libc_environment.cpp exercises C/POSIX case comparisons and refusal
 # of unsupported locale selection. The upstream runtime probe has no cross
 # fallback; this answer describes Tunix, not execution on the Linux build host.

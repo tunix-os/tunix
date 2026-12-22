@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Independent host-codec interoperability fixtures; never run target programs."""
 import bz2
 import gzip

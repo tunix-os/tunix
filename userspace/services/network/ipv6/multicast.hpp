@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include "configuration.hpp"
 
@@ -16,6 +19,7 @@ class Multicast {
         unsigned changes{};
         uint64_t change_at = UINT64_MAX, query_at = UINT64_MAX;
     };
+
     network::configuration::Buffer<Group> groups_;
 
     static constexpr uint64_t second = Configuration::second, never = UINT64_MAX;

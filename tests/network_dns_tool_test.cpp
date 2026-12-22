@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "userspace/tools/network_dns.cpp"
 #include "userspace/services/network/resolver/policy.hpp"
 #include <string>
@@ -95,23 +98,25 @@ int main() {
     exercise(
         "nameserver 192.0.2.1 dev wan0\nsearch corp.example 0\nroute blocked.example\noption ndots 2\n",
         true);
-    assert(current.upstreams[0].scope.interface_id == 2 && current.upstreams[0].scope.attachment == 7 &&
-           current.routes.count == 2 && current.routes[0].flags == TUNIX_DNS_DOMAIN_SEARCH &&
+    assert(current.upstreams[0].scope.interface_id == 2 &&
+           current.upstreams[0].scope.attachment == 7 && current.routes.count == 2 &&
+           current.routes[0].flags == TUNIX_DNS_DOMAIN_SEARCH &&
            current.routes[0].member_count == 1 && current.members[0] == 0 &&
-           current.routes[1].member_count == 0 &&
-           current.options.ndots == 2);
+           current.routes[1].member_count == 0 && current.options.ndots == 2);
     exercise("nameserver 192.0.2.1 dev missing\n", false);
     exercise("nameserver 192.0.2.1\nsearch corp.example 0\n", false, true);
     exercise(
         "nameserver [2001:db8::53]:5353\nnameserver fe80::53 dev wan0\nnameserver 192.0.2.1\nsearch corp.example 0 1\n",
         true);
-    assert(current.upstreams.count == 3 && current.upstreams[0].family == AF_INET6 &&
-           current.upstreams[1].family == AF_INET6 && current.upstreams[2].family == AF_INET &&
-           current.upstreams[0].scope.port == 5353 && current.upstreams[1].scope.interface_id == 2 &&
-           current.upstreams[1].scope.attachment == 7 && current.upstreams[0].address6[15] == 0x53 &&
-           current.routes[0].member_count == 2 && current.members[1] == 1);
+    assert(
+        current.upstreams.count == 3 && current.upstreams[0].family == AF_INET6 &&
+        current.upstreams[1].family == AF_INET6 && current.upstreams[2].family == AF_INET &&
+        current.upstreams[0].scope.port == 5353 && current.upstreams[1].scope.interface_id == 2 &&
+        current.upstreams[1].scope.attachment == 7 && current.upstreams[0].address6[15] == 0x53 &&
+        current.routes[0].member_count == 2 && current.members[1] == 1);
     exercise("nameserver [fe80::53%wan0]:5353\n", true);
-    assert(current.upstreams[0].scope.interface_id == 2 && current.upstreams[0].scope.attachment == 7);
+    assert(current.upstreams[0].scope.interface_id == 2 &&
+           current.upstreams[0].scope.attachment == 7);
     exercise("nameserver fe80::53%2\n", true);
     exercise("nameserver fe80::53%0\n", false);
     exercise("nameserver fe80::53%missing\n", false);

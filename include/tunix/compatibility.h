@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 /** @file
  * Fixed signed public-observation bridge and opt-in namespace factory.
  * The scope authorizes a reviewed private view, not arbitrary mounts, providers

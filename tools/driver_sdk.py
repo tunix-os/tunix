@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Generate the driver contract shared by the SDK, core and bundled drivers."""
 import argparse
 import hashlib
@@ -124,6 +127,7 @@ def install(root, contracts):
 
 def package(directory, contracts, api):
     import ports
+    import port_notices
     import tpkg
     from tpkg_image import system_manifest, TARGET
     directory.mkdir(parents=True, exist_ok=True)
@@ -135,6 +139,7 @@ def package(directory, contracts, api):
         # Package metadata must be independent of the builder's umask.
         for path in root.rglob('*'):
             path.chmod(0o755 if path.is_dir() or path.name == 'driverctl' else 0o644)
+        port_notices.install(root, manifest['name'], port_notices.project(manifest['name']))
         manifest['files'] = ports.inventory(root)
         output = Path(temporary) / f'tunix-driver-dev-{api}.tpkg'
         tpkg.pack(output, manifest, root)

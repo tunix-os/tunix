@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <new>
 #include <kernel/heap.hpp>
 #include <kernel/usb/service.hpp>
@@ -101,7 +104,9 @@ long control(unsigned operation, uintptr_t pointer) {
     }
     if (operation == TU_INPUT_OBSERVE) {
         const tunix_input_wait observation{runtime::sequence(), UINT64_MAX};
-        return user::copy_to(*process.space, pointer, &observation, sizeof(observation)) ? 0 : -TU_EFAULT;
+        return user::copy_to(*process.space, pointer, &observation, sizeof(observation))
+                   ? 0
+                   : -TU_EFAULT;
     }
     if (operation == TU_INPUT_WAIT || operation == TU_INPUT_WAIT_LATENCY_SENSITIVE) {
         tunix_input_wait observation{};
@@ -111,11 +116,12 @@ long control(unsigned operation, uintptr_t pointer) {
             return runtime::sequence() != static_cast<tunix_input_wait*>(p)->sequence;
         };
         user::InterruptWait registration(runtime::waiters());
-        const auto enrollment = operation == TU_INPUT_WAIT_LATENCY_SENSITIVE
-            ? sched::WakeEnrollment{&runtime::wake_source(), process.incarnation}
-            : sched::WakeEnrollment{};
+        const auto enrollment =
+            operation == TU_INPUT_WAIT_LATENCY_SENSITIVE
+                ? sched::WakeEnrollment{&runtime::wake_source(), process.incarnation}
+                : sched::WakeEnrollment{};
         const auto result = runtime::waiters().wait(changed, &observation, observation.deadline_ns,
-                                                   true, nullptr, enrollment);
+                                                    true, nullptr, enrollment);
         if (result == thread::WaitResult::interrupted)
             return -TU_EINTR;
         return result == thread::WaitResult::invalid ? -TU_EINVAL : 0;
@@ -149,8 +155,8 @@ long control(unsigned operation, uintptr_t pointer) {
     }
     if (operation == TU_INPUT_OUTPUT || operation == TU_INPUT_OUTPUT_RESULT ||
         operation == TU_INPUT_OUTPUT_BUFFERED || operation == TU_INPUT_OUTPUT_RESULT_BUFFERED) {
-        const bool buffered = operation == TU_INPUT_OUTPUT_BUFFERED ||
-                              operation == TU_INPUT_OUTPUT_RESULT_BUFFERED;
+        const bool buffered =
+            operation == TU_INPUT_OUTPUT_BUFFERED || operation == TU_INPUT_OUTPUT_RESULT_BUFFERED;
         const bool submit = operation == TU_INPUT_OUTPUT || operation == TU_INPUT_OUTPUT_BUFFERED;
         tunix_input_output legacy{};
         tunix_input_output_buffer message{};
@@ -160,7 +166,7 @@ long control(unsigned operation, uintptr_t pointer) {
         } else {
             if (!user::copy_from(*process.space, &legacy, pointer, sizeof(legacy)))
                 return -TU_EFAULT;
-            message = {legacy.handle, legacy.ticket, 0, legacy.result, legacy.bytes,
+            message = {legacy.handle,    legacy.ticket,  0, legacy.result, legacy.bytes,
                        legacy.report_id, legacy.reserved};
         }
         if (message.reserved || message.handle.reserved)
@@ -193,8 +199,8 @@ long control(unsigned operation, uintptr_t pointer) {
             {
                 LockedIrq held(lock);
                 error = owner == &process
-                    ? runtime::output_submit(process.incarnation, *slot, message.ticket)
-                    : -TU_EPERM;
+                            ? runtime::output_submit(process.incarnation, *slot, message.ticket)
+                            : -TU_EPERM;
             }
             if (error) {
                 memory::deallocate(slot);
@@ -226,8 +232,8 @@ long control(unsigned operation, uintptr_t pointer) {
                 return -TU_EINVAL;
         }
         runtime::Event event;
-        const auto result = runtime::next(event,
-            buffered ? buffer.capacity : sizeof(tunix_input_event::data));
+        const auto result =
+            runtime::next(event, buffered ? buffer.capacity : sizeof(tunix_input_event::data));
         if (result == runtime::Fetch::empty)
             return -TU_EAGAIN;
         if (result == runtime::Fetch::short_buffer) {
@@ -246,8 +252,8 @@ long control(unsigned operation, uintptr_t pointer) {
             buffer.sequence = event.sequence;
             buffer.kind = unsigned(event.kind);
             buffer.bytes = event.bytes;
-            copied = (!event.bytes ||
-                      user::copy_to(*process.space, buffer.data_address, event.data(), event.bytes)) &&
+            copied = (!event.bytes || user::copy_to(*process.space, buffer.data_address,
+                                                    event.data(), event.bytes)) &&
                      user::copy_to(*process.space, pointer, &buffer, sizeof(buffer));
         } else {
             tunix_input_event output{handle, event.sequence, unsigned(event.kind), event.bytes, {}};

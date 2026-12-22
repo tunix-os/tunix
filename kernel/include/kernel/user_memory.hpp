@@ -1,5 +1,13 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
-namespace kernel::cap_profile { struct Generation; struct RemoteSession; }
+
+namespace kernel::cap_profile {
+struct Generation;
+struct RemoteSession;
+}
+
 #include <kernel/virtual_memory.hpp>
 #include <kernel/object_index.hpp>
 #include <kernel/cpu_bitmap.hpp>
@@ -15,9 +23,19 @@ struct FileSizeLimit;
 struct Transfer;
 struct ResidentIo;
 }
-namespace kernel::file_pages { struct Source; }
-namespace kernel::user::owned { struct Page; }
-namespace kernel::vm::compressed { struct Scratch; }
+
+namespace kernel::file_pages {
+struct Source;
+}
+
+namespace kernel::user::owned {
+struct Page;
+}
+
+namespace kernel::vm::compressed {
+struct Scratch;
+}
+
 namespace kernel::user {
 constexpr uintptr_t bottom = 0x10000;
 constexpr uintptr_t top = 0x00007ffffffff000ull;
@@ -57,7 +75,8 @@ struct Space {
     }
 
     // Pinned by this exec image. Ordinary fork starts a new, unprofiled space.
-    cap_profile::RemoteSession* remote_session = nullptr; // Owned by this image; ordinary fork starts empty.
+    cap_profile::RemoteSession* remote_session =
+        nullptr; // Owned by this image; ordinary fork starts empty.
     cap_profile::Generation* cap_generation = nullptr;
     bool image_code_only = false; ///< Only admitted ELF code or explicitly granted native JIT.
     bool restricted_code = false; ///< Application ceiling requires ELF or native JIT publication.
@@ -67,7 +86,7 @@ struct Space {
     }
 
     bool jit_disabled = false; ///< Irreversible opt-out inherited by fork and exec.
-    size_t draft_bytes = 0; ///< Writable code in preparation excludes foreign CLONE_VM owners.
+    size_t draft_bytes = 0;    ///< Writable code in preparation excludes foreign CLONE_VM owners.
     uint64_t cap_accounts = 0; ///< Exact account provider admitted for remote authentication.
     uint64_t cap_compatibility = 0; ///< Exact compatibility provider at profiled exec.
     uint64_t cap_network = 0;
@@ -82,34 +101,36 @@ struct Space {
 
     PageDomain domains[domain_count];
     RegionIndex regions;
-    ObjectIndex huge; ///< Deposited PTE tables at 2 MiB leaf bases. Topology protected.
+    ObjectIndex huge;          ///< Deposited PTE tables at 2 MiB leaf bases. Topology protected.
     unsigned thp_disabled = 0; ///< Process opt-out. Protected by the topology lock.
     Space* promotion_next = nullptr;
     Space** promotion_link = nullptr; ///< Weak, unlinked on final space release.
-    uintptr_t promotion_cursor = 0, promotion_end = 0; ///< Queued PMD interval under promotion lock.
-    ObjectIndex attachments; ///< SysV attachment records keyed by exclusive end VA.
-    uint64_t generation = 0; ///< Incremented on successful topology/permission edits.
-    uint64_t root = 0; ///< Kernel-side page-table root physical address.
-    uint64_t user_root = 0; ///< Shared lower tables, private restricted supervisor tables.
+    uintptr_t promotion_cursor = 0,
+              promotion_end = 0; ///< Queued PMD interval under promotion lock.
+    ObjectIndex attachments;     ///< SysV attachment records keyed by exclusive end VA.
+    uint64_t generation = 0;     ///< Incremented on successful topology/permission edits.
+    uint64_t root = 0;           ///< Kernel-side page-table root physical address.
+    uint64_t user_root = 0;      ///< Shared lower tables, private restricted supervisor tables.
     unsigned references = 1;
     SpinLock resident_pin_lock; ///< Short residency reservations, ordered after topology.
-    ObjectIndex resident_pins; ///< VA-keyed wait/monitor pins survive private COW replacement.
-    thread::Mutex memory_lock_operation; ///< Serialize residency preparation without holding topology.
-    size_t locked_bytes = 0; ///< Topology-protected charge, including preparation.
+    ObjectIndex resident_pins;  ///< VA-keyed wait/monitor pins survive private COW replacement.
+    thread::Mutex
+        memory_lock_operation;       ///< Serialize residency preparation without holding topology.
+    size_t locked_bytes = 0;         ///< Topology-protected charge, including preparation.
     bool future_memory_lock = false; ///< Topology-protected policy for new ordinary mappings.
-    bool lock_policy_edit = false; ///< Blocks new mappings during a combined CURRENT/FUTURE edit.
-    unsigned lock_publications = 0; ///< New extents being populated before returning to callers.
-    unsigned process_owners = 1; ///< Includes unpublished process creation reservations.
+    bool lock_policy_edit = false;   ///< Blocks new mappings during a combined CURRENT/FUTURE edit.
+    unsigned lock_publications = 0;  ///< New extents being populated before returning to callers.
+    unsigned process_owners = 1;     ///< Includes unpublished process creation reservations.
     size_t service_reservations = 0; ///< Includes inert addresses retained until VM teardown.
-    size_t service_bytes = 0; ///< Charge for prepared and retained inert pages, as bytes.
+    size_t service_bytes = 0;        ///< Charge for prepared and retained inert pages, as bytes.
     size_t stream_history = 0;  ///< Retired stream VMA and leaf metadata, before page rounding.
     uint64_t stream_sink[2]{};  ///< Immutable zero and private discard frames for retired streams.
     size_t stream_aliases[2]{}; ///< Retired leaves per sink, under the VM topology lock.
     unsigned live_service_mappings = 0; ///< Topology lock; excludes inert retired rings.
     UserLayout layout;
-    size_t page_count = 0; ///< Resident leaf references, including inactive PROT_NONE.
+    size_t page_count = 0;  ///< Resident leaf references, including inactive PROT_NONE.
     size_t paged_count = 0; ///< Nonpresent owned aliases; includes resident backing in peer spaces.
-    size_t mmio_pages = 0; ///< Topology-exclusive; excludes DMA RAM and terminal RAM.
+    size_t mmio_pages = 0;  ///< Topology-exclusive; excludes DMA RAM and terminal RAM.
 
     size_t resident_pages() const {
         auto resident = __atomic_load_n(&page_count, __ATOMIC_RELAXED) - mmio_pages;
@@ -128,7 +149,7 @@ struct Space {
     uintptr_t initial_shadow = 0;
     uintptr_t checked_copy = 0; ///< Immutable executable helper; zero before ELF setup.
     uintptr_t tls_layout = 0;
-    uintptr_t clock_page = 0; ///< Permanent read-only kernel clock alias.
+    uintptr_t clock_page = 0;     ///< Permanent read-only kernel clock alias.
     uintptr_t main_stack_top = 0; ///< Fixed main-stack ceiling; topology lease required.
     uintptr_t main_stack_low = 0; ///< Lowest usable VMA address, or zero after withdrawal.
 };
@@ -250,8 +271,8 @@ long revoke_file(file_pages::Source&, uint64_t first, uint64_t count, FileRevoke
  * invalidate one canonical page with fault admission closed through retirement.
  * No backend/VM locks on entry; private modified pages are retained. */
 long reclaim_immutable_page(cache::Object&, uint64_t page, bool age = false);
-long map_file(Space&, uintptr_t hint, size_t bytes, unsigned permissions,
-              vfs::File&, file_pages::Source&, uint64_t offset, bool shared, unsigned allowed,
+long map_file(Space&, uintptr_t hint, size_t bytes, unsigned permissions, vfs::File&,
+              file_pages::Source&, uint64_t offset, bool shared, unsigned allowed,
               unsigned placement = 0);
 long sync_file_range(Space&, uintptr_t address, size_t bytes);
 /// Page daemon: reconsider one previously populated anonymous span.
@@ -342,7 +363,8 @@ struct FutexKey {
     bool wide = false;
     uint64_t frame = 0; ///< Original frame pin, retired after wait/monitor unsubscription.
     ResidentPin* resident_pin = nullptr; ///< VA reservation follows COW to its replacement frame.
-    Backing* pinned_backing = nullptr; ///< Keeps original source/lease alive through a private wait.
+    Backing* pinned_backing =
+        nullptr; ///< Keeps original source/lease alive through a private wait.
     SharedObject* backing_object = nullptr; ///< Also retained for PRIVATE keys on shared storage.
     FutexKey* previous = nullptr;
     FutexKey* next = nullptr;
@@ -353,6 +375,7 @@ bool acquire_futex_key(Space& space, uintptr_t address, bool private_key, FutexK
                        uint64_t& value, bool wide = false);
 void release_futex_key(FutexKey& key);
 bool load_futex_word(const FutexKey& key, uint64_t& value);
+
 /** Optional nonblocking callbacks around a word transition. The interlock
  * follows VM locks and precedes any scheduler locks acquired by a callback. */
 struct FutexTransition {
@@ -361,6 +384,7 @@ struct FutexTransition {
     SpinLock* interlock = nullptr;
     bool (*allowed)(void*) = nullptr;
 };
+
 /** Compare and exchange a writable ordinary word under its VM read lease.
  * A shared key must still name the same object and byte offset. A committed
  * callback runs before preemption, under the optional interlock. */
@@ -401,7 +425,15 @@ bool protect(Space& space, uintptr_t address, size_t bytes, unsigned permissions
 long copy_resident(Space&, uintptr_t address, const vfs::ResidentIo&);
 bool copy_from(Space& space, void* output, uintptr_t address, size_t bytes);
 bool copy_to(Space& space, uintptr_t address, const void* input, size_t bytes);
-enum class FaultResult { resolved, unmapped, protection, backing_eof, backing_allocation, allocation, retry };
+enum class FaultResult {
+    resolved,
+    unmapped,
+    protection,
+    backing_eof,
+    backing_allocation,
+    allocation,
+    retry
+};
 /// Typed page-fault outcome; checked copies continue to return failure to their caller.
 FaultResult resolve_fault_result(Space& space, uintptr_t address, uint64_t error);
 bool resolve_fault(Space& space, uintptr_t address, uint64_t error);

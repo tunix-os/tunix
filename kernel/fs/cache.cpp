@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/storage_profile.hpp>
 #include <kernel/folio.hpp>
 #include <kernel/frame_cache.hpp>
@@ -2686,9 +2689,10 @@ void schedule_read(Object& object, uint64_t start, uint64_t end, uint64_t limit,
     uint64_t generation;
     {
         LockedIrq guard(index_lock);
-        plan = explicit_range ? Readahead::Range{start, unsigned(end - start < maximum
-                                                                  ? end - start : maximum)}
-                              : object.readahead.observe(start, end, limit, maximum, eager);
+        plan =
+            explicit_range
+                ? Readahead::Range{start, unsigned(end - start < maximum ? end - start : maximum)}
+                : object.readahead.observe(start, end, limit, maximum, eager);
         if (!read_worker_started || !plan.pages || failure(object))
             return;
         for (const auto& job : read_jobs)

@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Boot the existing core with an independently endorsed replacement NIC."""
 import argparse
 import errno

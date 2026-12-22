@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "userspace/services/network/tcp/directory.hpp"
 #include <assert.h>
 #include <atomic>
@@ -8,7 +11,9 @@
 using namespace network::tcp;
 
 struct CollidingFamily : network::IPv4Family {
-    static uint64_t hash(Address, Address) { return 0; }
+    static uint64_t hash(Address, Address) {
+        return 0;
+    }
 };
 
 int main() {
@@ -22,7 +27,8 @@ int main() {
     for (unsigned i = 0; i < 8; ++i) {
         workers.emplace_back([&, i] {
             const Tuple tuple{0x7f000001, 0x7f000002 + i, 18080, uint16_t(20000 + i)};
-            while (!start.load()) std::this_thread::yield();
+            while (!start.load())
+                std::this_thread::yield();
             for (unsigned round = 0; round < 2000; ++round) {
                 Binding child{100 + round * 8 + i, tuple, 0, false, true};
                 assert(!directory.child(listener.endpoint, child));
@@ -41,19 +47,22 @@ int main() {
         });
         workers.emplace_back([&, i] {
             const Tuple tuple{0x7f000001, 0x7f000002 + i, 18080, uint16_t(20000 + i)};
-            while (!start.load()) std::this_thread::yield();
+            while (!start.load())
+                std::this_thread::yield();
             for (unsigned round = 0; round < 10000; ++round) {
                 Binding found;
                 assert(directory.lookup(tuple, found));
                 if (!found.listener) {
                     assert(found.tuple == tuple && found.endpoint >= 100);
                     assert((found.endpoint - 100) % 8 == i);
-                } else assert(found.endpoint == listener.endpoint);
+                } else
+                    assert(found.endpoint == listener.endpoint);
             }
         });
     }
     start = true;
-    for (auto& worker : workers) worker.join();
+    for (auto& worker : workers)
+        worker.join();
 
     // Accepted publications remain reachable after the listener disappears.
     Binding child{200000, {0x7f000001, 0x7f000002, 18080, 21000}, 0, false, true};
@@ -77,11 +86,16 @@ int main() {
     for (unsigned owner = 0; owner < 8; ++owner)
         workers.emplace_back([&, owner] {
             for (unsigned i = owner; i < many.size(); i += 8) {
-                many[i] = {i + 2, {0x7f000001, 0x7f000002, 19000, uint16_t(20000 + i)}, owner, false, true};
+                many[i] = {i + 2,
+                           {0x7f000001, 0x7f000002, 19000, uint16_t(20000 + i)},
+                           owner,
+                           false,
+                           true};
                 assert(!growing.child(hot.endpoint, many[i]));
             }
         });
-    for (auto& worker : workers) worker.join();
+    for (auto& worker : workers)
+        worker.join();
     growing.release(hot);
     for (auto& value : many) {
         assert(growing.lookup(value.tuple, found) && found.endpoint == value.endpoint);
@@ -109,5 +123,6 @@ int main() {
     assert(collisions.lookup(b.tuple, selected) && selected.endpoint == 3);
     collisions.release(b);
     collisions.release(wildcard);
-    puts("network TCP directory: 4,096 live tuples in one shard, concurrent lookup and retirement passed");
+    puts(
+        "network TCP directory: 4,096 live tuples in one shard, concurrent lookup and retirement passed");
 }

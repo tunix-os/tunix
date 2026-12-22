@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include "../internet/routes.hpp"
 #include "../internet/wire.hpp"
@@ -50,7 +53,7 @@ struct Reply {
     Message message{};
     uint32_t address{}, server{}, mask{};
     uint32_t lifetime{}, t1{}, t2{}; ///< Seconds. Zero T1/T2 use the defaults.
-    uint16_t mtu{};                 ///< Zero means no MTU option.
+    uint16_t mtu{};                  ///< Zero means no MTU option.
     bool has_mask{}, classless{};
     configuration::SharedArray<uint32_t> dns;
     configuration::Buffer<uint32_t> routers;
@@ -90,8 +93,10 @@ inline size_t encode(const Request& request, uint8_t* destination, size_t capaci
     write32(destination + bootp_size, cookie);
 
     auto* out = destination + options_offset;
-    const auto message = discovering ? Message::discover : declining ? Message::decline
-                                      : releasing ? Message::release : Message::request;
+    const auto message = discovering ? Message::discover
+                         : declining ? Message::decline
+                         : releasing ? Message::release
+                                     : Message::request;
     *out++ = 53;
     *out++ = 1;
     *out++ = uint8_t(message);
@@ -157,6 +162,7 @@ struct Options {
     Option<4> server, mask, lifetime, t1, t2;
     Option<2> mtu;
     Option<255> client_id;
+
     struct Variable {
         configuration::Buffer<uint8_t> bytes;
 
@@ -170,29 +176,44 @@ struct Options {
             return Decode::okay;
         }
 
-        Bytes span() const { return {bytes.entries, bytes.count}; }
+        Bytes span() const {
+            return {bytes.entries, bytes.count};
+        }
     } routers, dns, routes;
+
     unsigned overload{};
 
     Decode option(unsigned code, Bytes value, bool main) {
         switch (code) {
-        case 1: return mask.append(value);
-        case 3: return routers.append(value);
-        case 6: return dns.append(value);
-        case 26: return mtu.append(value);
-        case 51: return lifetime.append(value);
+        case 1:
+            return mask.append(value);
+        case 3:
+            return routers.append(value);
+        case 6:
+            return dns.append(value);
+        case 26:
+            return mtu.append(value);
+        case 51:
+            return lifetime.append(value);
         case 52:
             if (!main || overload || value.size != 1 || !value.data[0] || value.data[0] > 3)
                 return Decode::malformed;
             overload = value.data[0];
             return Decode::okay;
-        case 53: return message.append(value);
-        case 54: return server.append(value);
-        case 58: return t1.append(value);
-        case 59: return t2.append(value);
-        case 61: return client_id.append(value);
-        case 121: return routes.append(value);
-        default: return Decode::okay;
+        case 53:
+            return message.append(value);
+        case 54:
+            return server.append(value);
+        case 58:
+            return t1.append(value);
+        case 59:
+            return t2.append(value);
+        case 61:
+            return client_id.append(value);
+        case 121:
+            return routes.append(value);
+        default:
+            return Decode::okay;
         }
     }
 
@@ -288,8 +309,7 @@ inline Decode decode_reply(Bytes packet, const Identity& expected, Reply& output
         return Decode::unrelated;
     reply.address = read32(p + 16); // yiaddr. The exchange checks the selected address.
     reply.server = read32(options.server.data);
-    if (!physical_unicast(reply.server) ||
-        (reply.address && !physical_unicast(reply.address)) ||
+    if (!physical_unicast(reply.server) || (reply.address && !physical_unicast(reply.address)) ||
         (reply.message == Message::offer && !reply.address) ||
         (reply.message == Message::nak && reply.address))
         return Decode::malformed;

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "internal.hpp"
 #include <kernel/usb/xhci_ring.hpp>
 #include <kernel/usb/xhci_start.hpp>
@@ -16,8 +19,8 @@ constexpr unsigned dcbaa_page = 0, command_page = 1, event_page = 2;
 constexpr unsigned page_trbs = memory::page_size / sizeof(Trb);
 
 unsigned event_segments(const Capability& capability) {
-    return capability.event_segments < default_event_segments ? capability.event_segments :
-                                                                default_event_segments;
+    return capability.event_segments < default_event_segments ? capability.event_segments
+                                                              : default_event_segments;
 }
 
 Controller* controllers;
@@ -76,8 +79,8 @@ bool allocate_dma(Controller& c, memory::PageAllocation& backing, unsigned first
         if (!e.submission_mutex().lock())
             return false;
         if (!finish(e, mapped,
-                    e.map(c.domain, iova(first + page), m.physical.value & ~4095ull, true,
-                          true, &mapped)))
+                    e.map(c.domain, iova(first + page), m.physical.value & ~4095ull, true, true,
+                          &mapped)))
             return false;
     }
     return true;
@@ -107,9 +110,8 @@ bool release_slot_dma(Controller& c, Controller::Device& d) {
 using namespace detail;
 
 bool retain(size_t index, uint64_t bar, size_t bytes) {
-    if (index >= pci::platform_inventory().count || !bar ||
-        bytes < 4096 || bytes > UINT32_MAX || (bytes & (bytes - 1)) ||
-        (bar & (bytes - 1)) || bar > UINT64_MAX - bytes)
+    if (index >= pci::platform_inventory().count || !bar || bytes < 4096 || bytes > UINT32_MAX ||
+        (bytes & (bytes - 1)) || (bar & (bytes - 1)) || bar > UINT64_MAX - bytes)
         return false;
     for (auto* c = controllers; c; c = c->next)
         if (c->index == index || c->physical == bar)
@@ -143,7 +145,8 @@ bool enroll(iommu::Engine* engines, size_t n, const iommu::TakeoverPlan& plan, p
         const auto& fw = acpi::platform().io;
         const auto route = iommu::resolve_unreserved(fw, inv, config, c.index, c.source);
         if (route != iommu::ScopeError::none) {
-            KLOG(error, "xhci", "route refused controller=%u error=%u", uint64_t(i), uint64_t(route));
+            KLOG(error, "xhci", "route refused controller=%u error=%u", uint64_t(i),
+                 uint64_t(route));
             return false;
         }
         for (size_t u = 0; u < n; ++u) {
@@ -169,16 +172,17 @@ bool enroll(iommu::Engine* engines, size_t n, const iommu::TakeoverPlan& plan, p
             return false;
         }
         const unsigned pointer_pages = (c.capability.scratchpads + 511) / 512;
-        const unsigned common = event_page + event_segments(c.capability) + 1 +
-                                pointer_pages + c.capability.scratchpads;
+        const unsigned common = event_page + event_segments(c.capability) + 1 + pointer_pages +
+                                c.capability.scratchpads;
         c.payload_page = ((common + 16) & ~15u) - 1;
         const auto slots = c.payload_page + storage::BulkOnly::payload_bytes / 4096;
         // iova(page) adds one page. Report buffers start on 16-KiB boundaries
         // so one Normal TRB cannot cross xHCI's 64-KiB buffer boundary.
         c.device_page = (slots + hid_report_pages) / hid_report_pages * hid_report_pages - 1;
         const unsigned end_page = 1 + c.device_page + slot_stride * c.capability.slots;
-        if (!c.devices.allocate(c.capability.slots) || !inventory::provision(i, c.capability.slots) ||
-            !c.engine || !c.engine->attach(c.domain, c.source, (end_page + 511) / 512) ||
+        if (!c.devices.allocate(c.capability.slots) ||
+            !inventory::provision(i, c.capability.slots) || !c.engine ||
+            !c.engine->attach(c.domain, c.source, (end_page + 511) / 512) ||
             !c.engine->block(c.domain))
             return false;
         KLOG(info, "xhci", "enrolled controller=%u requester=%x ports=%u scratchpads=%u",
@@ -204,7 +208,8 @@ bool startup_test(pci::Config transport, bool (*open_path)(iommu::Engine&, pci::
         auto* msi = reinterpret_cast<volatile uint16_t*>(config + f.capabilities[pci::msi] + 2);
         // The handoff provider must retire firmware MSI-X before we select MSI.
         if (f.capabilities[pci::msix] &&
-            (*reinterpret_cast<volatile uint16_t*>(config + f.capabilities[pci::msix] + 2) & 0x8000))
+            (*reinterpret_cast<volatile uint16_t*>(config + f.capabilities[pci::msix] + 2) &
+             0x8000))
             return false;
         if ((*command & 4) || (*msi & 1) || !(*msi & 128))
             return false;

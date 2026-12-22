@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 /* Force fragmentation without exhausting the free-page pool. Use public VM
  * operations only. A retained page in every huge span also catches lost data
  * after either synchronous migration or a deferred scan. */

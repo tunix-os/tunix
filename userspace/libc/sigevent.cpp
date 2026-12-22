@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <signal.h>
 #include <stdlib.h>
 #include <time.h>
@@ -23,6 +26,7 @@ struct Registration {
 };
 
 enum : uint32_t { stopped, starting, running };
+
 tunix::sync::Lock registry;
 Registration** buckets;
 size_t capacity, registered;

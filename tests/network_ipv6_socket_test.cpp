@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "userspace/services/network/tcp/server.hpp"
 #include "userspace/services/network/udp/server.hpp"
 #include <assert.h>
@@ -69,8 +72,8 @@ void udp_socket() {
     udp::Bindings<16, 64, IPv6Family> bindings(1);
     Transport transport;
     socket::Tokens tokens;
-    auto server = std::make_unique<udp::Server<Pool, Transport, IPv6Family>>(0, bindings,
-                                                                                transport, tokens);
+    auto server =
+        std::make_unique<udp::Server<Pool, Transport, IPv6Family>>(0, bindings, transport, tokens);
     auto create = request(socket::Operation::create);
     create.request.argument[0] = IPv6Family::udp_kind;
     const socket::DatagramBuffers buffers{212992, 212992};
@@ -105,9 +108,8 @@ void tcp_socket() {
     tcp::Directory<16, IPv6Family> directory(1);
     Transport transport;
     socket::Tokens tokens;
-    auto server =
-        std::make_unique<tcp::Server<Transport, tcp::ReceiveBuffer<65536>, IPv6Family>>(
-            0, directory, transport, tokens);
+    auto server = std::make_unique<tcp::Server<Transport, tcp::ReceiveBuffer<65536>, IPv6Family>>(
+        0, directory, transport, tokens);
     auto create = request(socket::Operation::create);
     create.request.argument[0] = IPv6Family::tcp_kind;
     server->request(create, 0);

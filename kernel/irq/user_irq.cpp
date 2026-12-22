@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "../proc/user_internal.hpp"
 #include <kernel/irq.hpp>
 #include <kernel/x86_io.hpp>

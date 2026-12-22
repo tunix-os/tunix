@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 /** @file
  * Passive, boot-local hardware tree and pollable change stream.
  * See @ref device_management "Device discovery and policy". No observation

@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Exercise the installed userland through PS/2 reports and terminal-srv."""
 import time
 import re

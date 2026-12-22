@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <tunix/storage_service.h>
 #include <stddef.h>
@@ -42,8 +45,8 @@ inline bool valid(const tunix_storage_service_request& r, uint64_t next, unsigne
                     return false;
             return true;
         }
-        if (descriptors || !r.device ||
-            r.kind < TU_STORAGE_BROKER_DATA || r.kind > TU_STORAGE_BROKER_LAYOUT_READ)
+        if (descriptors || !r.device || r.kind < TU_STORAGE_BROKER_DATA ||
+            r.kind > TU_STORAGE_BROKER_LAYOUT_READ)
             return false;
         if (r.kind == TU_STORAGE_BROKER_DATA)
             return r.access && !(r.access & ~(TU_STORAGE_READ | TU_STORAGE_WRITE)) && !r.slots[0] &&

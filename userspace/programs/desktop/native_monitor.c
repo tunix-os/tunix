@@ -1,8 +1,11 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "native_internal.h"
 #include "native_topology.h"
 #include <drm_fourcc.h>
 
-bool native_open_lease(struct NativeDesktop *native, int scope) {
+bool native_open_lease(struct NativeDesktop* native, int scope) {
     const uint64_t previous = native->metadata.output;
     const uint64_t provider = native->metadata.provider;
     native->had_frame = false;
@@ -40,14 +43,14 @@ bool native_open_lease(struct NativeDesktop *native, int scope) {
     return true;
 }
 
-static void name_output(struct NativeDesktop *head) {
+static void name_output(struct NativeDesktop* head) {
     char name[64];
     snprintf(name, sizeof(name), "TUNIX-%llu-%llu", (unsigned long long)head->metadata.provider,
              (unsigned long long)head->metadata.output);
     wlr_output_set_name(&head->output, name);
 }
 
-static bool start_head(struct NativeDesktop *head, int scope) {
+static bool start_head(struct NativeDesktop* head, int scope) {
     if (!head->frame_timer ||
         !wlr_drm_format_set_add(&head->formats, DRM_FORMAT_XRGB8888, DRM_FORMAT_MOD_LINEAR) ||
         !wlr_drm_format_set_add(&head->formats, DRM_FORMAT_XRGB8888, DRM_FORMAT_MOD_INVALID) ||
@@ -60,27 +63,27 @@ static bool start_head(struct NativeDesktop *head, int scope) {
 // A previous core can still run the revised desktop on its primary head.
 #pragma weak tunix_display_snapshot
 
-bool native_start_seat(struct NativeDesktop *seat, int scope) {
+bool native_start_seat(struct NativeDesktop* seat, int scope) {
     if (!start_head(seat, scope))
         return false;
     // Older drivers only nominate one connector. Never infer permission to
     // activate a second output from EDID, enumeration order or a GPU model.
     if (!seat->metadata.revision || !tunix_display_snapshot)
         return true;
-    struct tunix_display_inventory *snapshot = tunix_display_snapshot(scope);
+    struct tunix_display_inventory* snapshot = tunix_display_snapshot(scope);
     if (!snapshot || snapshot->provider != seat->metadata.provider) {
         free(snapshot);
         return false;
     }
-    const struct tunix_display_connector *outputs = (const void *)(snapshot + 1);
-    struct NativeDesktop *last = seat;
+    const struct tunix_display_connector* outputs = (const void*)(snapshot + 1);
+    struct NativeDesktop* last = seat;
     bool ready = true;
     for (unsigned i = 0; i < snapshot->count; ++i) {
         const unsigned flags = outputs[i].enabled;
         if (!(flags & TU_DISPLAY_SEAT_MEMBER) ||
             (flags & (TU_DISPLAY_SEAT_OUTPUT | TU_DISPLAY_DETACHED)))
             continue;
-        struct NativeDesktop *head =
+        struct NativeDesktop* head =
             native_allocate_head(seat->display, seat, seat->accelerated, i);
         if (!head || !start_head(head, scope) ||
             head->metadata.provider != seat->metadata.provider ||
@@ -98,13 +101,13 @@ bool native_start_seat(struct NativeDesktop *seat, int scope) {
     return ready;
 }
 
-void native_on_output(struct NativeDesktop *seat, bool (*attach)(void *, struct NativeDesktop *),
-                      void *context) {
+void native_on_output(struct NativeDesktop* seat, bool (*attach)(void*, struct NativeDesktop*),
+                      void* context) {
     seat->attach = attach;
     seat->attach_context = context;
 }
 
-void native_stop_monitor(struct NativeDesktop *seat) {
+void native_stop_monitor(struct NativeDesktop* seat) {
     if (seat->monitor_source)
         wl_event_source_remove(seat->monitor_source);
     seat->monitor_source = NULL;
@@ -120,8 +123,8 @@ void native_stop_monitor(struct NativeDesktop *seat) {
 // Read a complete revision before touching the current layout. The driver
 // pins this revision from notification through acknowledgment. Mode zero
 // need not be the active timing.
-static bool read_target(struct NativeDesktop *seat, struct NativeTarget *target,
-                        const struct tunix_display_connector *connector, unsigned index,
+static bool read_target(struct NativeDesktop* seat, struct NativeTarget* target,
+                        const struct tunix_display_connector* connector, unsigned index,
                         uint64_t revision) {
     if (!(connector->enabled & 1) || !(connector->enabled & TU_DISPLAY_HAS_METADATA) ||
         !connector->width || !connector->height || connector->width > INT_MAX / 4 ||
@@ -129,7 +132,7 @@ static bool read_target(struct NativeDesktop *seat, struct NativeTarget *target,
         return false;
     struct tunix_display_query query = {TU_DISPLAY_QUERY_METADATA, index,   0, 0,
                                         seat->metadata.provider,   revision};
-    struct tunix_display_metadata *mode = &target->mode;
+    struct tunix_display_metadata* mode = &target->mode;
     do {
         if (tunix_display_query_output(seat->scope, &query, mode) ||
             !(mode->flags & TU_DISPLAY_CONNECTED))
@@ -142,14 +145,14 @@ static bool read_target(struct NativeDesktop *seat, struct NativeTarget *target,
     return false;
 }
 
-static struct NativeTopology *read_targets(struct NativeDesktop *seat, uint64_t revision) {
-    struct tunix_display_inventory *packet = tunix_display_snapshot(seat->scope);
+static struct NativeTopology* read_targets(struct NativeDesktop* seat, uint64_t revision) {
+    struct tunix_display_inventory* packet = tunix_display_snapshot(seat->scope);
     if (!packet || packet->provider != seat->metadata.provider) {
         free(packet);
         return NULL;
     }
-    const struct tunix_display_connector *connectors = (const void *)(packet + 1);
-    struct NativeTopology *snapshot =
+    const struct tunix_display_connector* connectors = (const void*)(packet + 1);
+    struct NativeTopology* snapshot =
         calloc(1, sizeof(*snapshot) + (size_t)packet->count * sizeof(struct NativeTarget));
     bool valid = snapshot != NULL, primary = false;
     for (unsigned i = 0; valid && i < packet->count; ++i) {
@@ -157,7 +160,7 @@ static struct NativeTopology *read_targets(struct NativeDesktop *seat, uint64_t 
         bool bootstrap = flags & TU_DISPLAY_SEAT_OUTPUT;
         if (!bootstrap && (!(flags & TU_DISPLAY_SEAT_MEMBER) || (flags & TU_DISPLAY_DETACHED)))
             continue;
-        struct NativeTarget *target = &snapshot->targets[snapshot->count];
+        struct NativeTarget* target = &snapshot->targets[snapshot->count];
         if (!read_target(seat, target, &connectors[i], i, revision) || (bootstrap && primary) ||
             bootstrap != (target->mode.output == seat->metadata.output)) {
             valid = false;
@@ -175,13 +178,13 @@ static struct NativeTopology *read_targets(struct NativeDesktop *seat, uint64_t 
     return snapshot;
 }
 
-static bool held(const struct NativeDesktop *head) {
+static bool held(const struct NativeDesktop* head) {
     return head->pool || head->lease.lease || head->gpu.fd >= 0;
 }
 
-static bool prepare_target(struct NativeDesktop *seat, struct NativeTarget *target,
-                           struct NativeDesktop **last) {
-    struct NativeDesktop *head = target->head;
+static bool prepare_target(struct NativeDesktop* seat, struct NativeTarget* target,
+                           struct NativeDesktop** last) {
+    struct NativeDesktop* head = target->head;
     bool attach = !head || head->detached;
     if (!head) {
         head = native_allocate_head(seat->display, seat, seat->accelerated, target->connector);
@@ -219,15 +222,15 @@ static bool prepare_target(struct NativeDesktop *seat, struct NativeTarget *targ
 // Add replacements before withdrawing the last surviving output, so a
 // monitor swap moves complete workspace trees in a single main-loop turn.
 // Unaffected heads continue to present during retirement.
-bool native_apply_topology(struct NativeDesktop *seat) {
+bool native_apply_topology(struct NativeDesktop* seat) {
     if (seat->asleep || seat->sleep_requested || seat->park_pending)
         return true;
-    struct NativeTopology *snapshot = seat->topology;
+    struct NativeTopology* snapshot = seat->topology;
     bool waiting = false;
-    struct NativeDesktop *last = seat;
-    for (struct NativeDesktop *head = seat; head; head = head->next) {
+    struct NativeDesktop* last = seat;
+    for (struct NativeDesktop* head = seat; head; head = head->next) {
         last = head;
-        struct NativeTarget *target = find_target(snapshot, head->metadata.output);
+        struct NativeTarget* target = find_target(snapshot, head->metadata.output);
         if (target) {
             if (target->head && target->head != head)
                 return false;
@@ -241,9 +244,9 @@ bool native_apply_topology(struct NativeDesktop *seat) {
     }
     if (waiting)
         return true;
-    for (struct NativeDesktop *head = seat; head; head = head->next)
+    for (struct NativeDesktop* head = seat; head; head = head->next)
         if (held(head) && !head->enabled) {
-            struct NativeTarget *target = find_target(snapshot, head->metadata.output);
+            struct NativeTarget* target = find_target(snapshot, head->metadata.output);
             if ((!target || !same_target(&head->metadata, &target->mode)) && !native_park(head))
                 return false;
         }
@@ -251,7 +254,7 @@ bool native_apply_topology(struct NativeDesktop *seat) {
         if (!prepare_target(seat, &snapshot->targets[i], &last))
             return false;
 
-    for (struct NativeDesktop *head = seat; head; head = head->next) {
+    for (struct NativeDesktop* head = seat; head; head = head->next) {
         if (head->detached || find_target(snapshot, head->metadata.output))
             continue;
         wlr_log(WLR_DEBUG, "Disconnected %s", head->output.name);
@@ -272,8 +275,8 @@ bool native_apply_topology(struct NativeDesktop *seat) {
            native_publish(seat);
 }
 
-static int monitor_event(int fd, uint32_t mask, void *opaque) {
-    struct NativeDesktop *seat = opaque;
+static int monitor_event(int fd, uint32_t mask, void* opaque) {
+    struct NativeDesktop* seat = opaque;
     struct tunix_display_notice notice;
     const ssize_t count = recv(fd, &notice, sizeof(notice), MSG_DONTWAIT | MSG_TRUNC);
     if (count < 0 && (errno == EINTR || (errno == EAGAIN && !(mask & WL_EVENT_HANGUP))))
@@ -293,7 +296,7 @@ static int monitor_event(int fd, uint32_t mask, void *opaque) {
 
 #pragma weak tunix_display_watch_outputs
 
-bool native_start_monitor(struct NativeDesktop *seat) {
+bool native_start_monitor(struct NativeDesktop* seat) {
     if (seat->monitor >= 0 || !(seat->metadata.flags & TU_DISPLAY_REPORTS_CHANGES) ||
         !tunix_display_watch_outputs || !tunix_display_snapshot)
         return true;

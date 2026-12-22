@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "../userspace/libc/thread_internal.hpp"
 #include <kernel/user_deadline.hpp>
 #include <tunix/futex_hash.hpp>
@@ -87,14 +90,17 @@ int main() {
         if (tunix::tls::valid(invalid.header))
             return 11;
     }
+
     struct {
         tunix::tls::LayoutHeader header;
         tunix::tls::Module records[40];
     } large{};
+
     large.header = {tunix::tls::sized_version, sizeof(large), 40, 0, 40 * 64, 0, 0};
     for (unsigned i = 0; i < 40; ++i)
         large.records[i] = {0, 0, 1, 64, (i + 1) * 64, i * 2 + 1, 0};
-    if (!tunix::tls::valid(large.header) || tunix::tls::find(large.header, 79) != &large.records[39] ||
+    if (!tunix::tls::valid(large.header) ||
+        tunix::tls::find(large.header, 79) != &large.records[39] ||
         tunix::tls::find(large.header, 80) || tunix::tls::find(large.header, 38))
         return 13;
     --large.header.bytes;

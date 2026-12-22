@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <cassert>
 #include <vector>
 #include <string>
@@ -125,9 +128,9 @@ int main() {
         source.push_back(record);
     }
     const auto palette = run(false, 0, "--color=always");
-    for (const char* tag : {"\033[91m[error]\033[0m", "\033[93m[warn]\033[0m",
-                            "\033[96m[info]\033[0m", "\033[92m[debug]\033[0m",
-                            "\033[90m[trace]\033[0m"})
+    for (const char* tag :
+         {"\033[91m[error]\033[0m", "\033[93m[warn]\033[0m", "\033[96m[info]\033[0m",
+          "\033[92m[debug]\033[0m", "\033[90m[trace]\033[0m"})
         assert(palette.find(tag) != std::string::npos);
     source = saved_source;
 
@@ -188,5 +191,6 @@ int main() {
     assert(large.find("cpu=63 [info] test: high CPU") < large.find("test: sample"));
     source[0].version++;
     run(false, 1);
-    puts("kernel log command: timestamps, severity colors, plain recordings, ordering and escaping passed");
+    puts(
+        "kernel log command: timestamps, severity colors, plain recordings, ordering and escaping passed");
 }

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
@@ -9,12 +12,21 @@ class ByteBudget {
 
 public:
     explicit ByteBudget(uint64_t limit) : limit_(limit) {}
+
     ByteBudget(const ByteBudget&) = delete;
     ByteBudget& operator=(const ByteBudget&) = delete;
 
-    uint64_t limit() const { return __atomic_load_n(&limit_, __ATOMIC_ACQUIRE); }
-    void limit(uint64_t bytes) { __atomic_store_n(&limit_, bytes, __ATOMIC_RELEASE); }
-    uint64_t used() const { return __atomic_load_n(&used_, __ATOMIC_RELAXED); }
+    uint64_t limit() const {
+        return __atomic_load_n(&limit_, __ATOMIC_ACQUIRE);
+    }
+
+    void limit(uint64_t bytes) {
+        __atomic_store_n(&limit_, bytes, __ATOMIC_RELEASE);
+    }
+
+    uint64_t used() const {
+        return __atomic_load_n(&used_, __ATOMIC_RELAXED);
+    }
 
     /// Admission hint only. A charge still arbitrates with other producers.
     bool available(size_t bytes) const {
@@ -33,6 +45,8 @@ public:
         return true;
     }
 
-    void release(size_t bytes) { __atomic_fetch_sub(&used_, bytes, __ATOMIC_RELAXED); }
+    void release(size_t bytes) {
+        __atomic_fetch_sub(&used_, bytes, __ATOMIC_RELAXED);
+    }
 };
 }

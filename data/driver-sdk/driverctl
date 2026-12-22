@@ -1,4 +1,7 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 # Driver build and trust operations. Activation belongs to controlled launch.
 set -eu
 umask 077

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "priority_inheritance.hpp"
 #include <kernel/heap.hpp>
 #include <new>
@@ -85,8 +88,8 @@ void refresh(Mutex* mutex) {
         if (!mutex->owner)
             return;
         auto& owner = *mutex->owner;
-        const auto changed = thread::update_priority(*owner.thread, *mutex->donation,
-                                                     top ? priority(*top) : 0);
+        const auto changed =
+            thread::update_priority(*owner.thread, *mutex->donation, top ? priority(*top) : 0);
         if (changed == -TU_ESRCH)
             return; // Off-stack retirement withdraws the existing source.
         if (changed)

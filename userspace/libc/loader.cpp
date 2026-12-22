@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <tunix/vm.h>
 #include <tunix.h>
 #include <string.h>
@@ -19,8 +22,8 @@ extern "C" tunix::thread::Control* __tunix_loader_current();
 extern "C" void* __tls_get_addr(const size_t*);
 extern "C" void __tunix_adapters_prefork();
 extern "C" void __tunix_adapters_postfork(long);
-extern "C" __attribute__((visibility("hidden")))
-void __tunix_finalize_atexit(bool (*)(uintptr_t, const void*), const void*);
+extern "C" __attribute__((visibility("hidden"))) void
+__tunix_finalize_atexit(bool (*)(uintptr_t, const void*), const void*);
 
 namespace {
 using namespace tunix::loader;
@@ -30,7 +33,9 @@ unsigned startup_count;
 constexpr uint64_t runtime_tls_bit = uint64_t(1) << 63;
 uint64_t tls_generation = 1;
 
-Object& object_at(unsigned slot) { return registry.module(slot).image; }
+Object& object_at(unsigned slot) {
+    return registry.module(slot).image;
+}
 
 uint64_t tls_identity(unsigned slot) {
     return slot < startup_count ? slot + 1 : runtime_tls_bit | registry.module(slot).identity;
@@ -46,7 +51,8 @@ void finish_process();
 // publication also lets unrelated callers wait for a constructing incarnation.
 void lock() {
     uint32_t unlocked = 0;
-    if (__atomic_compare_exchange_n(&gate, &unlocked, 1u, false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
+    if (__atomic_compare_exchange_n(&gate, &unlocked, 1u, false, __ATOMIC_ACQUIRE,
+                                    __ATOMIC_RELAXED))
         return;
     // A contended owner inherits the wake obligation. The common uncontended
     // open, symbol lookup and unwind paths need no wake syscall.
@@ -91,8 +97,8 @@ uint64_t additions, removals;
 
 void publish(Registry::Module& m) {
     m.link = {m.image.base, const_cast<char*>(selected_path(m.image)),
-              reinterpret_cast<Elf64_Dyn*>(const_cast<Dynamic*>(m.image.dynamic)),
-              nullptr, last_module ? &last_module->link : nullptr};
+              reinterpret_cast<Elf64_Dyn*>(const_cast<Dynamic*>(m.image.dynamic)), nullptr,
+              last_module ? &last_module->link : nullptr};
     m.previous = last_module;
     if (last_module) {
         last_module->next = &m;
@@ -293,9 +299,9 @@ void finish_process() {
 void public_scope(Registry::Mark& set) {
     for (unsigned i = 0; i < registry.size(); ++i) {
         const auto& module = registry.module(i);
-        if (module.global && (module.phase == Registry::Phase::ready ||
-                              (module.phase == Registry::Phase::initializing &&
-                               module.owner == self())))
+        if (module.global &&
+            (module.phase == Registry::Phase::ready ||
+             (module.phase == Registry::Phase::initializing && module.owner == self())))
             registry.mark(set, i);
     }
 }
@@ -455,7 +461,11 @@ bool stage(const char* path, Vector<unsigned>& created, int& root, const char*& 
 bool constructor_order(const Vector<unsigned>& created, Vector<unsigned>& order,
                        const char*& reason) {
     // Frames and marks are needed only until the first application callback.
-    struct Frame { Registry::Module* module; size_t next; };
+    struct Frame {
+        Registry::Module* module;
+        size_t next;
+    };
+
     Vector<Frame> stack;
     const auto push = [&](Registry::Module& module) {
         module.traversal = 1;
@@ -510,6 +520,7 @@ struct ThreadData {
         size_t mapping_bytes, data_bytes;
         void* mapping;
     };
+
     Storage<Block> blocks;
     uint64_t generation = 0;
 
@@ -527,7 +538,8 @@ struct ThreadData {
 
     const Block* find(uint64_t identity) const {
         const auto index = lower_bound(identity);
-        return index < blocks.count && blocks[index].identity == identity ? &blocks[index] : nullptr;
+        return index < blocks.count && blocks[index].identity == identity ? &blocks[index]
+                                                                          : nullptr;
     }
 
     void refresh() {
@@ -680,11 +692,12 @@ extern "C" void* dlopen(const char* path, int flags) {
             break;
         }
         okay = relocate_packed(object, reason) &&
-               relocate(object, object.rela, object.rela_bytes, tls_identity(i), false,
-                        resolver, reason) &&
+               relocate(object, object.rela, object.rela_bytes, tls_identity(i), false, resolver,
+                        reason) &&
                relocate(object, object.plt, object.plt_bytes, tls_identity(i), false, resolver,
                         reason) &&
-               callbacks(object, false, module.initialize) && callbacks(object, true, module.finalize);
+               callbacks(object, false, module.initialize) &&
+               callbacks(object, true, module.finalize);
         if (!okay)
             break;
     }
@@ -863,7 +876,7 @@ extern "C" __attribute__((noinline)) void* dlsym(void* handle, const char* text)
 }
 
 extern "C" __attribute__((noinline)) void* dlvsym(void* handle, const char* text,
-                                                const char* version) {
+                                                  const char* version) {
     if (!version || !*version) {
         error("missing symbol version");
         return nullptr;
@@ -923,10 +936,14 @@ extern "C" int dl_iterate_phdr(int (*callback)(dl_phdr_info*, size_t, void*), vo
         if (!visible(*m))
             continue;
         auto& image = m->image;
-        dl_phdr_info info{image.base, selected_path(image),
+        dl_phdr_info info{image.base,
+                          selected_path(image),
                           reinterpret_cast<const Elf64_Phdr*>(image.phdr),
-                          Elf64_Half(image.count), additions, removals,
-                          image.tls ? tls_identity(m->slot) : 0, tls_address(m->slot, 0, false)};
+                          Elf64_Half(image.count),
+                          additions,
+                          removals,
+                          image.tls ? tls_identity(m->slot) : 0,
+                          tls_address(m->slot, 0, false)};
         if (m->references == UINT32_MAX || !entries.push({m, info})) {
             entries.clear();
             unlock();
@@ -1005,7 +1022,8 @@ extern "C" int dladdr(const void* address, Dl_info* info) {
             (symbol.info & 15) == 6 || symbol.value > pc - image.base)
             continue;
         const auto start = image.base + symbol.value;
-        if (start < uintptr_t(info->dli_saddr) || (symbol.size ? pc - start >= symbol.size : pc != start))
+        if (start < uintptr_t(info->dli_saddr) ||
+            (symbol.size ? pc - start >= symbol.size : pc != start))
             continue;
         if (const char* text = name(image, symbol.name)) {
             info->dli_sname = text;
@@ -1042,7 +1060,8 @@ extern "C" void* __tunix_loader_pin(void* handle, const uintptr_t* callbacks, si
             continue;
         bool executable = false;
         for (unsigned i = 0; i < registry.size(); ++i)
-            if (registry.contains(closure, i) && registry.module(i).phase == Registry::Phase::ready &&
+            if (registry.contains(closure, i) &&
+                registry.module(i).phase == Registry::Phase::ready &&
                 range(object_at(i), callbacks[n], 1, 1))
                 executable = true;
         valid = executable;
@@ -1120,14 +1139,15 @@ extern "C" int __cxa_thread_atexit_impl(void (*function)(void*), void* argument,
     int slot = -1;
     for (unsigned i = 0; i < registry.size(); ++i)
         if (registry.module(i).phase != Registry::Phase::empty &&
-            range(object_at(i), uintptr_t(dso), 1) && range(object_at(i), uintptr_t(function), 1, 5)) {
+            range(object_at(i), uintptr_t(dso), 1) &&
+            range(object_at(i), uintptr_t(function), 1, 5)) {
             slot = int(i);
             break;
         }
     auto* state = slot >= 0 ? data(c) : nullptr;
-    auto* record = state ? static_cast<ThreadData::Destructor*>(
-                               malloc(sizeof(ThreadData::Destructor)))
-                         : nullptr;
+    auto* record =
+        state ? static_cast<ThreadData::Destructor*>(malloc(sizeof(ThreadData::Destructor)))
+              : nullptr;
     if (!record || !registry.pin_tls(slot)) {
         free(record);
         unlock();

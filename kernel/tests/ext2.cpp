@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/block_observation.hpp>
 #include <kernel/ext2_vfs.hpp>
 #include <kernel/debug.hpp>
@@ -49,8 +52,7 @@ void boot_test() {
         vfs::drain_images();
         require(!vfs::image_statistics().objects && entry.references == 2);
         node.bytes = task_resource::limits().bytes;
-        require(vfs::snapshot(source, 1001, output) == -TU_ENOMEM &&
-                output.data() == sentinel);
+        require(vfs::snapshot(source, 1001, output) == -TU_ENOMEM && output.data() == sentinel);
         const auto partial_read = backend.image_read;
         backend.image_read = [](const vfs::Node&, uint64_t offset, void* out,
                                 size_t bytes) -> long {
@@ -124,8 +126,7 @@ void boot_test() {
     auto* disk = block::device(0);
     partition::ReadOnlyView whole;
     require(disk && !whole.open_disk(*disk));
-    require(whole.discover(scratch->workspace, scratch->catalog) ==
-                partition::Error::none &&
+    require(whole.discover(scratch->workspace, scratch->catalog) == partition::Error::none &&
             scratch->catalog.count == 1);
     // Exercise the same VFS contract on either on-disk format. Detect only
     // the fixture family here. Normal mount admission validates the whole ABI.
@@ -150,8 +151,7 @@ void boot_test() {
         require(!vfs::information(a, allocation) && allocation.block_bytes &&
                 allocation.blocks >= allocation.blocks_free &&
                 allocation.blocks_free >= allocation.blocks_available &&
-                allocation.inodes >= allocation.inodes_free &&
-                (allocation.flags & TU_FS_READONLY));
+                allocation.inodes >= allocation.inodes_free && (allocation.flags & TU_FS_READONLY));
         require(!vfs::resolve(vfs::root(), "/mnt/hard", b) && a->node == b->node);
         const auto fd = vfs::open(*files, vfs::root(), "/mnt/hello", TU_O_RDONLY);
         require(fd >= 0 && !vfs::get(*files, fd, TU_RIGHT_READ, retained));
@@ -225,7 +225,8 @@ void boot_test() {
             do {
                 require(!block::observation::query(query));
                 for (unsigned i = 0; i < query.count; ++i)
-                    if (query.records.partitions[i].disk == 1 && query.records.partitions[i].number == 1)
+                    if (query.records.partitions[i].disk == 1 &&
+                        query.records.partitions[i].number == 1)
                         return query.records.partitions[i];
             } while (query.count);
             return tunix_partition_record{};

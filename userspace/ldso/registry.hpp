@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <stdint.h>
 #include <stddef.h>
@@ -66,7 +69,9 @@ public:
     Registry(const Registry&) = delete;
     Registry& operator=(const Registry&) = delete;
 
-    unsigned size() const { return unsigned(modules_.count); }
+    unsigned size() const {
+        return unsigned(modules_.count);
+    }
 
     int reserve(uint64_t owner, bool permanent = false) {
         if (next_module_ == UINT64_MAX / 2)
@@ -96,8 +101,13 @@ public:
         return int(module->slot);
     }
 
-    Module& module(unsigned slot) { return *modules_[slot]; }
-    const Module& module(unsigned slot) const { return *modules_[slot]; }
+    Module& module(unsigned slot) {
+        return *modules_[slot];
+    }
+
+    const Module& module(unsigned slot) const {
+        return *modules_[slot];
+    }
 
     Module* by_identity(uint64_t id) const {
         auto* node = identities_.find(id);
@@ -130,7 +140,9 @@ public:
         return {mark_};
     }
 
-    bool contains(Mark mark, unsigned slot) const { return module(slot).mark == mark.epoch; }
+    bool contains(Mark mark, unsigned slot) const {
+        return module(slot).mark == mark.epoch;
+    }
 
     void mark(Mark& set, unsigned slot) {
         auto& item = module(slot);
@@ -215,8 +227,7 @@ public:
     }
 
     bool unpin_tls(unsigned slot, uint64_t identity) {
-        if (slot >= size() || module(slot).identity != identity ||
-            !module(slot).tls_destructors)
+        if (slot >= size() || module(slot).identity != identity || !module(slot).tls_destructors)
             return false;
         --module(slot).tls_destructors;
         return true;

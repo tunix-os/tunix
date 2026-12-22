@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 // Run with and without per-monitor terminals. The control channel is the
 // normal private shell connection. No fixture globals exist in the compositor.
 struct Snapshot {
@@ -8,11 +11,11 @@ struct Snapshot {
     char primary[32], secondary[32];
 };
 
-static void monitor(void *data, struct tvvt_shell_v1 *control, const char *slot, const char *name,
+static void monitor(void* data, struct tvvt_shell_v1* control, const char* slot, const char* name,
                     int32_t x, int32_t y, int32_t width, int32_t height, uint32_t rate,
                     uint32_t terminal) {
     (void)control;
-    struct Snapshot *state = data;
+    struct Snapshot* state = data;
     if (*name)
         ++state->active;
     else
@@ -31,24 +34,24 @@ static void monitor(void *data, struct tvvt_shell_v1 *control, const char *slot,
     }
 }
 
-static void snapshot_done(void *data, struct tvvt_shell_v1 *control) {
+static void snapshot_done(void* data, struct tvvt_shell_v1* control) {
     (void)control;
-    ((struct Snapshot *)data)->done = true;
+    ((struct Snapshot*)data)->done = true;
 }
 
-static void shell_result(void *data, struct tvvt_shell_v1 *control, int32_t error) {
+static void shell_result(void* data, struct tvvt_shell_v1* control, int32_t error) {
     (void)control;
-    struct Snapshot *state = data;
+    struct Snapshot* state = data;
     state->error = error;
     ++state->replies;
 }
 
-static void outputs_changed(void *data, struct tvvt_shell_v1 *control) {
+static void outputs_changed(void* data, struct tvvt_shell_v1* control) {
     (void)data;
     (void)control;
 }
 
-static void read_outputs(struct Probe *probe, struct Snapshot *state, unsigned terminals) {
+static void read_outputs(struct Probe* probe, struct Snapshot* state, unsigned terminals) {
     for (unsigned i = 0; i < 200; ++i) {
         state->active = state->detached = state->terminals = 0;
         state->done = state->side = false;
@@ -62,15 +65,15 @@ static void read_outputs(struct Probe *probe, struct Snapshot *state, unsigned t
     CHECK(state->terminals == terminals);
 }
 
-static void command(struct Probe *shell, struct Snapshot *state, const char *action,
-                    const char *arg, int error) {
+static void command(struct Probe* shell, struct Snapshot* state, const char* action,
+                    const char* arg, int error) {
     unsigned before = state->replies;
     tvvt_shell_v1_action(shell->control, action, arg);
     CHECK(wl_display_roundtrip(shell->display) >= 0 && state->replies == before + 1 &&
           state->error == error);
 }
 
-static void size_is(struct Probe *window, unsigned w, unsigned h) {
+static void size_is(struct Probe* window, unsigned w, unsigned h) {
     for (int i = 0; i < 4; ++i) {
         CHECK(wl_display_roundtrip(window->display) >= 0);
         if (window->width == w && window->height == h)
@@ -83,7 +86,7 @@ static void size_is(struct Probe *window, unsigned w, unsigned h) {
     CHECK(wl_display_roundtrip(window->display) >= 0);
 }
 
-static void verify_zones(struct Probe *shell, struct Snapshot *state, struct Probe *window) {
+static void verify_zones(struct Probe* shell, struct Snapshot* state, struct Probe* window) {
     command(shell, state, "snap", "left", 0);
     size_is(window, 474, 568);
     command(shell, state, "snap", "up-right", 0);
@@ -94,7 +97,7 @@ static void verify_zones(struct Probe *shell, struct Snapshot *state, struct Pro
     command(shell, state, "snap", "restore", 0);
     size_is(window, 634, 368);
     struct Probe client = {0};
-    struct xdg_toplevel *top = open_window(&client, false, "fixture.csd", "Custom frame");
+    struct xdg_toplevel* top = open_window(&client, false, "fixture.csd", "Custom frame");
     size_is(&client, 640, 400);
     command(shell, state, "snap", "down-left", 0);
     size_is(&client, 480, 300);
@@ -134,7 +137,7 @@ static void verify_zones(struct Probe *shell, struct Snapshot *state, struct Pro
             .motion = motion,
             .frame = frame,
         };
-        struct wl_pointer *pointer = wl_seat_get_pointer(client.seat);
+        struct wl_pointer* pointer = wl_seat_get_pointer(client.seat);
         CHECK(!wl_pointer_add_listener(pointer, &events, &client));
         CHECK(wl_display_roundtrip(client.display) >= 0);
         // The host compositor overlaps the two nested outputs. Synchronize
@@ -169,7 +172,7 @@ static void verify_zones(struct Probe *shell, struct Snapshot *state, struct Pro
 
 // A maximized window changes its client extent on each move. This catches
 // a shell inventory changing while the window still belongs to the old head.
-static void verify_order(struct Probe *panel, struct Snapshot *state, struct Probe *window) {
+static void verify_order(struct Probe* panel, struct Snapshot* state, struct Probe* window) {
     const unsigned terminals = state->terminals;
     command(panel, state, "monitor-layout", "invalid", EINVAL);
     command(panel, state, "maximize", "", 0);
@@ -205,7 +208,9 @@ static int virtual_panel(bool wallpaper) {
     struct Probe probe = {.spaces = &spaces};
     struct Snapshot state = {0};
     static const struct tvvt_shell_v1_listener events = {
-        .monitor = monitor, .done = snapshot_done, .result = shell_result,
+        .monitor = monitor,
+        .done = snapshot_done,
+        .result = shell_result,
         .changed = outputs_changed,
     };
     connect_display(&probe);
@@ -213,7 +218,7 @@ static int virtual_panel(bool wallpaper) {
     read_outputs(&probe, &state, !wallpaper);
     CHECK(state.active == 1 && state.primary[0]);
     verify_spaces(&probe);
-    struct wl_output *primary = probe.output;
+    struct wl_output* primary = probe.output;
     tvvt_shell_v1_attach(probe.control, "", -1, 400, 0);
     CHECK(wl_display_roundtrip(probe.display) >= 0 && state.replies == 1 && state.error == EINVAL);
     tvvt_shell_v1_attach(probe.control, "", 700, 520, 24000);
@@ -229,7 +234,7 @@ static int virtual_panel(bool wallpaper) {
     tvvt_shell_v1_action(probe.control, "move-monitor", "right");
     CHECK(wl_display_roundtrip(probe.display) >= 0 && !state.error);
     verify_scale(&probe, &state, &window);
-    struct wl_output *side = probe.output;
+    struct wl_output* side = probe.output;
     CHECK(side != primary);
     tvvt_shell_v1_detach(probe.control, side);
     read_outputs(&probe, &state, wallpaper ? 0 : 2);
@@ -255,7 +260,7 @@ static int virtual_panel(bool wallpaper) {
         // output is advertised, including while its child is starting. The
         // initial configure or map may still be queued at withdrawal.
         for (unsigned i = 0; i < 3; ++i) {
-            struct wl_output *previous = probe.output;
+            struct wl_output* previous = probe.output;
             // Capture the new opaque ID in the same roundtrip as attach.
             // An earlier retired slot cannot name the next 700x520 output.
             state.active = state.detached = state.terminals = 0;
@@ -288,7 +293,7 @@ static int virtual_panel(bool wallpaper) {
 }
 
 static bool virtual_session(bool wallpaper, int seat) {
-    const char *name = wallpaper ? "wallpaper" : "mobile";
+    const char* name = wallpaper ? "wallpaper" : "mobile";
     pid_t desktop = fork();
     if (!desktop) {
         setenv("TVVT_VIRTUAL", name, 1);
@@ -299,7 +304,7 @@ static bool virtual_session(bool wallpaper, int seat) {
     CHECK(desktop > 0);
     char path[256];
     snprintf(path, sizeof(path), "%s/%s.ready", directory, name);
-    const char *steps[] = {"split.begin", "split.resize", "split.cancel"};
+    const char* steps[] = {"split.begin", "split.resize", "split.cancel"};
     unsigned step = 0;
     for (unsigned tick = 0; tick < 250; ++tick) {
         if (wallpaper && step < sizeof(steps) / sizeof(*steps)) {

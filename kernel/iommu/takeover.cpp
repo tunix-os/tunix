@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/iommu_takeover.hpp>
 
 namespace kernel::iommu {
@@ -7,9 +10,8 @@ bool TakeoverPlan::prepare(const acpi::IoFirmware& firmware, const pci::Discover
 }
 
 bool TakeoverPlan::prepare_physical(const acpi::IoFirmware& firmware,
-                                    const pci::Discovery& discovery,
-                                    const pci::Catalog& catalog, pci::Config config,
-                                    PhysicalTakeoverPolicy policy) {
+                                    const pci::Discovery& discovery, const pci::Catalog& catalog,
+                                    pci::Config config, PhysicalTakeoverPolicy policy) {
     if (attempted_ || !policy.review)
         return false;
     physical_ = policy;
@@ -24,7 +26,8 @@ bool TakeoverPlan::prepare_impl(const acpi::IoFirmware& firmware, const pci::Dis
     const auto& inventory = discovery.inventory;
     if (discovery.state != pci::DiscoveryState::complete || !catalog.epoch || !config.read ||
         !inventory.count || inventory.count > inventory.functions.size ||
-        catalog.count > catalog.records.size || inventory.count != catalog.count || !catalog.groups || catalog.groups > catalog.count)
+        catalog.count > catalog.records.size || inventory.count != catalog.count ||
+        !catalog.groups || catalog.groups > catalog.count)
         return false;
     // Every selected unit has a routing record and at least one PCI member.
     // One IVHD may have several firmware formats for the same remapper.
@@ -43,7 +46,8 @@ bool TakeoverPlan::prepare_impl(const acpi::IoFirmware& firmware, const pci::Dis
     if (!units_.allocate(possible) || !preserved_.allocate(possible) ||
         !sources_.allocate(inventory.count) || !membership_.allocate(inventory.count) ||
         !retained_dma_.allocate(inventory.count) || !platform_only_.allocate(inventory.count) ||
-        !blocked_groups.allocate(catalog.groups) || (reservations && !ranges.allocate(reservations)))
+        !blocked_groups.allocate(catalog.groups) ||
+        (reservations && !ranges.allocate(reservations)))
         return false;
 
     discovery_ = &discovery;
@@ -60,8 +64,9 @@ bool TakeoverPlan::prepare_impl(const acpi::IoFirmware& firmware, const pci::Dis
             return false;
         size_t ranges_count = 0;
         error_ = physical_.review && firmware.dmar.length
-            ? inspect_intel_route(firmware, inventory, config, i, sources_[i], ranges.data, ranges.size, ranges_count)
-            : resolve(firmware, inventory, config, i, sources_[i]);
+                     ? inspect_intel_route(firmware, inventory, config, i, sources_[i], ranges.data,
+                                           ranges.size, ranges_count)
+                     : resolve(firmware, inventory, config, i, sources_[i]);
         if (error_ == ScopeError::absent && physical_.platform_function &&
             physical_.platform_function(f, sources_[i])) {
             platform_only_[i] = true;
@@ -110,7 +115,8 @@ bool TakeoverPlan::prepare_impl(const acpi::IoFirmware& firmware, const pci::Dis
         }
         if (ranges_count) {
             auto& reservations = preserved_[unit];
-            if (!reservations.requesters.ensure(reservations.count + 1)) return false;
+            if (!reservations.requesters.ensure(reservations.count + 1))
+                return false;
             auto& dma = reservations.requesters[reservations.count];
             if (!dma.ranges.allocate(ranges_count))
                 return false;
@@ -130,7 +136,8 @@ bool TakeoverPlan::prepare_impl(const acpi::IoFirmware& firmware, const pci::Dis
                 return false; // One actual requester cannot belong to two engines.
             }
             if (membership_[j] == unit && sources_[j].requester == source.requester) {
-                if (retained_dma_[i] || retained_dma_[j]) return false;
+                if (retained_dma_[i] || retained_dma_[j])
+                    return false;
                 alias = true;
             }
         }
@@ -189,9 +196,9 @@ bool TakeoverPlan::inspect(size_t i, bool stopped) const {
     uint32_t identity, command;
     if (physical_.review) {
         const auto* dma = retained_dma_[i]
-            ? &preserved_[membership_[i]].requesters[retained_dma_[i] - 1] : nullptr;
-        if (!physical_.review(physical_.context, f, sources_[i],
-                              dma ? dma->ranges.data : nullptr,
+                              ? &preserved_[membership_[i]].requesters[retained_dma_[i] - 1]
+                              : nullptr;
+        if (!physical_.review(physical_.context, f, sources_[i], dma ? dma->ranges.data : nullptr,
                               dma ? dma->count : 0))
             return false;
     }
@@ -264,7 +271,8 @@ bool TakeoverPlan::covers(size_t index, uint16_t requester) const {
 
 const PreservedDma* TakeoverPlan::preserved(size_t index, size_t ordinal) const {
     return ready_ && current() && index < count_ && ordinal < preserved_[index].count
-        ? &preserved_[index].requesters[ordinal] : nullptr;
+               ? &preserved_[index].requesters[ordinal]
+               : nullptr;
 }
 
 bool TakeoverPlan::consume(size_t index, Scope& output) {

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <stddef.h>
 #include <stdlib.h>
@@ -6,8 +9,7 @@
 
 /** History owns completed rows. The viewport follows a row identity while
  * new output arrives and falls forward only if that row has been evicted. */
-template<typename Cell>
-class TerminalHistory {
+template <typename Cell> class TerminalHistory {
 public:
     struct Row {
         Row *older, *newer;

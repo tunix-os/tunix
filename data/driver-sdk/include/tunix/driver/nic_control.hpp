@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include "nic_contract.hpp"
 #include <string.h>
@@ -83,7 +86,8 @@ public:
             break;
         case ControlOperation::setup:
             memcpy(&result.setup, body, sizeof(Setup));
-            if (result.setup.reserved || (result.setup.features & ~(shared_notifications | tcp4_segmentation)) ||
+            if (result.setup.reserved ||
+                (result.setup.features & ~(shared_notifications | tcp4_segmentation)) ||
                 (result.setup.features && result.setup.direction != 1))
                 return fail();
             break;

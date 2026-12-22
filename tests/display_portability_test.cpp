@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "display_selection.hpp"
 #include "native_topology.h"
 #include <stdlib.h>
@@ -13,7 +16,8 @@
 // A watcher can see suppressed, reordered and new connectors. Ordinals
 // are valid within one revision only. Retain only matching output leases.
 static void topology_changes() {
-    auto* t = static_cast<NativeTopology*>(calloc(1, sizeof(NativeTopology) + 3 * sizeof(NativeTarget)));
+    auto* t =
+        static_cast<NativeTopology*>(calloc(1, sizeof(NativeTopology) + 3 * sizeof(NativeTarget)));
     assert(t);
     assert(index_targets(t) && !find_target(t, 9));
     const uint64_t outputs[] = {UINT64_MAX, 9, 0x100000009ull};
@@ -66,8 +70,8 @@ int main(int argc, char** argv) {
     char path[] = "/tmp/display-pixels-XXXXXX";
     const int backing = mkstemp(path);
     assert(backing >= 0 && !unlink(path) && !ftruncate(backing, 4096));
-    auto* page = static_cast<unsigned char*>(mmap(nullptr, 4096, PROT_READ | PROT_WRITE,
-                                                   MAP_SHARED, backing, 0));
+    auto* page = static_cast<unsigned char*>(
+        mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, backing, 0));
     assert(page != MAP_FAILED);
     memset(page, 0xff, 4096);
     int events[2];
@@ -87,7 +91,12 @@ int main(int argc, char** argv) {
     uint64_t provider;
     tunix_display_connector output;
     assert(!tunix::display::receive_connector(pair[0], connector, output, provider));
-    tunix_display_open open{tunix_display_software_session(output.enabled), connector, output.width, output.height, provider, 1};
+    tunix_display_open open{tunix_display_software_session(output.enabled),
+                            connector,
+                            output.width,
+                            output.height,
+                            provider,
+                            1};
     tunix_display_query query{TU_DISPLAY_QUERY_METADATA, connector, 0, 0, provider, 0};
     tunix_display_metadata metadata{};
     auto inspect = [&] {
@@ -102,11 +111,12 @@ int main(int argc, char** argv) {
     inspect();
     assert(!metadata.error && metadata.timing != preferred && metadata.refresh_mhz == 75000 &&
            (metadata.flags & TU_DISPLAY_CURRENT_MODE));
-    tunix_display_checked_open checked{TU_DISPLAY_CHECKED_OPEN, 0, metadata.revision,
-                                       metadata.output, metadata.timing, open};
+    tunix_display_checked_open checked{
+        TU_DISPLAY_CHECKED_OPEN, 0, metadata.revision, metadata.output, metadata.timing, open};
     auto hotplug = [&](char event) {
         char ack;
-        assert(send(events[0], &event, 1, 0) == 1 && recv(events[0], &ack, 1, 0) == 1 && ack == event);
+        assert(send(events[0], &event, 1, 0) == 1 && recv(events[0], &ack, 1, 0) == 1 &&
+               ack == event);
     };
     hotplug('-');
     inspect();
@@ -122,7 +132,8 @@ int main(int argc, char** argv) {
            stale.layout.surface.error == ESTALE);
     query.mode = 1;
     inspect();
-    assert(!metadata.error && metadata.revision != checked.revision && metadata.output != checked.output);
+    assert(!metadata.error && metadata.revision != checked.revision &&
+           metadata.output != checked.output);
     checked.revision = metadata.revision;
     checked.output = metadata.output;
     assert(send(pair[0], &checked, sizeof(checked), 0) == sizeof(checked));
@@ -130,7 +141,9 @@ int main(int argc, char** argv) {
     const auto received = recv(pair[0], &layout, sizeof(layout), MSG_TRUNC);
     uint32_t stride;
     uint64_t offset;
-    assert(received >= 0 && tunix_display_decode_linear(&layout, received, open.version, output.width, output.height, &stride, &offset));
+    assert(received >= 0 &&
+           tunix_display_decode_linear(&layout, received, open.version, output.width, output.height,
+                                       &stride, &offset));
     for (unsigned y = 0; y < output.height; ++y)
         memset(page + offset + y * stride, y, output.width * 4);
     assert(send(pair[0], "p", 1, 0) == 1);

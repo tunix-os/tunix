@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Emit a read-only Linux i915 reference capture for offline Tunix driver replay."""
 import base64
 import json

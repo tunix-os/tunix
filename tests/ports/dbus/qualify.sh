@@ -1,4 +1,7 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 set -e
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin
 trap 'test "$?" = 0 || { sv status dbus; cat /var/log/dbus/current; }' EXIT

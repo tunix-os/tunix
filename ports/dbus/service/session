@@ -1,4 +1,7 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 # Sourced by the graphical session launcher. Each login owns its own runsv
 # state in its newly created private runtime directory, even for the same uid.
 start_session_bus() {

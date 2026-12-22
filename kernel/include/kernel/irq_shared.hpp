@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <kernel/stable_index.hpp>
 
@@ -32,6 +35,7 @@ private:
         Entry* previous = nullptr;
         size_t slot = 0;
     };
+
     StableIndex<Entry> entries_;
     Entry* active_ = nullptr;
     Entry* free_ = nullptr;

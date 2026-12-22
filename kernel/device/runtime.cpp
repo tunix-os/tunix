@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/device_runtime.hpp>
 #include <kernel/device_tree.hpp>
 #include <kernel/intel_display.hpp>
@@ -53,7 +56,11 @@ struct Device {
     const Provider* provider = nullptr;
     DeviceLimits limits{}; // Device geometry, narrowed from the provider policy before publication.
     QueueGeometry queues;
-    ~Device() { memory::deallocate(queues.transport); }
+
+    ~Device() {
+        memory::deallocate(queues.transport);
+    }
+
     uint64_t record = 0;
     bool firmware_display = false;
     bool denial_reported = false; // Bounded boot-long diagnostic, controller submission held.
@@ -254,12 +261,15 @@ bool register_window(const Device& d, const RegisterRegion& region, uint64_t epo
                      uint64_t& address) {
     uint64_t base = d.physical, bytes = d.provider->register_bytes;
     if (d.provider->retained_firmware) {
-        if (region.bar != d.provider->register_bar) return false;
+        if (region.bar != d.provider->register_bar)
+            return false;
     } else {
         const auto* acquired = pci::retained_acquisition(epoch, d.record);
-        if (!acquired) return false;
+        if (!acquired)
+            return false;
         const auto& function = pci::platform_inventory().functions[d.record - 1];
-        if (!pci::assigned_memory_bar(function, region.bar, base)) return false;
+        if (!pci::assigned_memory_bar(function, region.bar, base))
+            return false;
         bytes = 0;
         for (size_t i = 0; i < acquired->count; ++i) {
             const auto& bar = acquired->extents[i];
@@ -304,7 +314,8 @@ bool review_member(void* context, uint64_t record, const pci::Function& f,
         // Firmware handoff owns every endpoint BAR and its configuration for the
         // boot lifetime. It is not a Q35 acquisition or a synthetic resource
         // token; validate that distinct retained proof explicitly.
-        if (!device->provider->retained_firmware(record - 1, physical_address, device->provider->register_bytes))
+        if (!device->provider->retained_firmware(record - 1, physical_address,
+                                                 device->provider->register_bytes))
             return false;
     } else {
         const auto* acquired = pci::retained_acquisition(authority.epoch, record);
@@ -437,13 +448,15 @@ size_t arena_pages(const Device& d) {
 
 uint64_t dma_frame(const Grant& g, size_t page) {
     return g.dma_frames.size ? g.dma_frames[page]
-                             : g.physical ? g.physical + page * memory::page_size : 0;
+           : g.physical      ? g.physical + page * memory::page_size
+                             : 0;
 }
 
 // The GPU writes queue completions, but only reads the linear pixel backing.
 bool device_writable(const Device& d, size_t page) {
-    return (d.limits.dma_access & device_write) && (!d.queues.surfaces.bootstrap_bytes ||
-           page * memory::page_size < d.queues.surfaces.protected_prefix);
+    return (d.limits.dma_access & device_write) &&
+           (!d.queues.surfaces.bootstrap_bytes ||
+            page * memory::page_size < d.queues.surfaces.protected_prefix);
 }
 
 uint64_t provider_frame(const Device& d, const Grant& g) {
@@ -525,7 +538,8 @@ bool translate_display(Device& d, const DisplayBacking& backing, bool map) {
                 uncertain();
             if (capacity == iommu::QueueSpace::ready) {
                 if (!engine.update_pages(*d.domain, d.limits.iova.begin + backing.offset,
-                                         map ? backing.frames.data : nullptr, backing.frames.size, done, backing.driver_private)) {
+                                         map ? backing.frames.data : nullptr, backing.frames.size,
+                                         done, backing.driver_private)) {
                     if (!map || !engine.healthy())
                         uncertain();
                     return false; // No leaf changed on failed map preflight.
@@ -545,12 +559,13 @@ bool translate_display(Device& d, const DisplayBacking& backing, bool map) {
     return true;
 }
 
-long allocate_display(Grant& g, Device& d, user::Process& p,
-                      vfs::Transfer& transfer, tunix_display_surface& r) {
+long allocate_display(Grant& g, Device& d, user::Process& p, vfs::Transfer& transfer,
+                      tunix_display_surface& r) {
     const auto aperture = d.provider->policy->limits.dma_bytes;
     const bool driver_private = r.operation == TU_DISPLAY_PRIVATE_ALLOCATE;
-    if (r.identity || r.address || (driver_private ? r.peer != -1 : r.peer < 0) || !r.bytes || ((r.offset | r.bytes) & 4095) ||
-        r.offset < driver_bytes(d) || r.offset >= aperture || r.bytes > aperture - r.offset)
+    if (r.identity || r.address || (driver_private ? r.peer != -1 : r.peer < 0) || !r.bytes ||
+        ((r.offset | r.bytes) & 4095) || r.offset < driver_bytes(d) || r.offset >= aperture ||
+        r.bytes > aperture - r.offset)
         return -TU_EINVAL;
     for (auto* b = g.display_backing; b; b = b->next)
         if (r.offset < b->offset + b->bytes && b->offset < r.offset + r.bytes)
@@ -590,9 +605,8 @@ long allocate_display(Grant& g, Device& d, user::Process& p,
         r.address = backing->address;
         error = transfer.out(transfer.context, 0, &r, sizeof(r)) ? 0 : -TU_EFAULT;
     } else {
-        error = display_surface::offer(g.surfaces, p, backing->frames.data, pages,
-                                              driver_bytes(d), transfer, r,
-                                              r.offset, backing->address);
+        error = display_surface::offer(g.surfaces, p, backing->frames.data, pages, driver_bytes(d),
+                                       transfer, r, r.offset, backing->address);
     }
     if (error) {
         if (!user::revoke_device(*g.space, backing->address, backing))
@@ -611,7 +625,8 @@ long allocate_display(Grant& g, Device& d, user::Process& p,
 }
 
 long withdraw_display(Grant& g, Device& d, uint64_t identity, bool driver_private = false) {
-    const auto error = driver_private ? -TU_ENOENT : display_surface::withdraw(g.surfaces, identity);
+    const auto error =
+        driver_private ? -TU_ENOENT : display_surface::withdraw(g.surfaces, identity);
     auto** link = &g.display_backing;
     while (*link && ((*link)->driver_private != driver_private ||
                      (driver_private ? (*link)->offset : (*link)->identity) != identity))
@@ -646,20 +661,23 @@ void release_dma(Grant& g, const Device& d) {
 void interrupt(void* context) {
     auto& d = *static_cast<Device*>(context);
     const bool latched = d.provider->latched_irq;
-    if (!latched) d.provider->ack(regs(d));
+    if (!latched)
+        d.provider->ack(regs(d));
     if (auto* g = __atomic_load_n(&d.routed, __ATOMIC_ACQUIRE)) {
         {
             LockedIrq guard(g->event_lock);
             // A posted MSI can arrive after REARM already claimed its W1C
             // cause. Only a fresh cause needs a new queue scan.
-            if (latched && !d.provider->pending(regs(d)) && g->event_active) return;
+            if (latched && !d.provider->pending(regs(d)) && g->event_active)
+                return;
             mask(d);
             g->event.publish();
         }
         g->notify_irq(d.provider->take_display_change != nullptr);
     } else {
         mask(d);
-        if (latched) d.provider->ack(regs(d));
+        if (latched)
+            d.provider->ack(regs(d));
     }
 }
 
@@ -1349,16 +1367,15 @@ long prepare(Grant& g, user::Process& p, tunix_device_request& request, vfs::Tra
             registers_ready = false;
             break;
         }
-        g.registers[i] = user::reserve_device(*g.space, address, region.bytes,
-                                              memory::Cache::uncached, &g);
+        g.registers[i] =
+            user::reserve_device(*g.space, address, region.bytes, memory::Cache::uncached, &g);
         registers_ready = g.registers[i] != 0;
     }
     const auto bytes = driver_bytes(d);
-    g.arena = g.dma_frames.size
-                  ? user::reserve_device_pages(*g.space, g.dma_frames.data,
-                                               bytes / memory::page_size, &g)
-                  : user::reserve_device(*g.space, g.physical, bytes,
-                                         memory::Cache::write_back, &g, true);
+    g.arena = g.dma_frames.size ? user::reserve_device_pages(*g.space, g.dma_frames.data,
+                                                             bytes / memory::page_size, &g)
+                                : user::reserve_device(*g.space, g.physical, bytes,
+                                                       memory::Cache::write_back, &g, true);
     // Reserve stable handler/vector storage before any device-visible setup.
     if (registers_ready && g.arena) {
         Bsp control_cpu;
@@ -1502,8 +1519,8 @@ long activate(Grant& g, user::Process& p, vfs::File& input) {
             uncertain();
         }
         for (unsigned page = 0; page < first; ++page) {
-            if (!c.engine->map(*d.domain, d.limits.iova.begin + page * 4096,
-                               dma_frame(g, page), true, device_writable(d, page), &completion)) {
+            if (!c.engine->map(*d.domain, d.limits.iova.begin + page * 4096, dma_frame(g, page),
+                               true, device_writable(d, page), &completion)) {
                 uncertain();
             }
         }
@@ -1536,9 +1553,9 @@ long activate(Grant& g, user::Process& p, vfs::File& input) {
                     uncertain();
                 if (space == iommu::QueueSpace::ready) {
                     for (size_t page = first; page < first + count; ++page)
-                        if (!c.engine->map(*d.domain,
-                                           d.limits.iova.begin + page * 4096,
-                                           dma_frame(g, page), true, device_writable(d, page), &completion))
+                        if (!c.engine->map(*d.domain, d.limits.iova.begin + page * 4096,
+                                           dma_frame(g, page), true, device_writable(d, page),
+                                           &completion))
                             uncertain();
                     submitted = true;
                 }
@@ -1640,7 +1657,8 @@ long activate(Grant& g, user::Process& p, vfs::File& input) {
     // through both aliases; cleanup serializes after it and includes either one.
     bool mapped = user::activate_device(*g.space, g.arena, &g);
     for (size_t i = 0; mapped && i < g.registers.size; ++i)
-        mapped = user::activate_device(*g.space, g.registers[i], &g, d.provider->policy->regions[i].writable);
+        mapped = user::activate_device(*g.space, g.registers[i], &g,
+                                       d.provider->policy->regions[i].writable);
     if (!g.lifecycle.finish(g.publication)) {
         uncertain();
     }
@@ -1666,8 +1684,10 @@ long activate(Grant& g, user::Process& p, vfs::File& input) {
 }
 
 long ioctl(vfs::File& file, uint64_t command, vfs::Transfer& transfer, uint64_t) {
-    const bool render = command == TU_RENDER_CREATE || command == TU_RENDER_IMPORT || command == TU_RENDER_RESERVE;
-    if (!render && command != TUNIX_DEVICE_IOCTL && command != TUNIX_DEVICE_CATALOG_IOCTL && command != TU_DISPLAY_SURFACE_IOCTL) {
+    const bool render =
+        command == TU_RENDER_CREATE || command == TU_RENDER_IMPORT || command == TU_RENDER_RESERVE;
+    if (!render && command != TUNIX_DEVICE_IOCTL && command != TUNIX_DEVICE_CATALOG_IOCTL &&
+        command != TU_DISPLAY_SURFACE_IOCTL) {
         return -TU_ENOTTY;
     }
     tunix_device_request request{};
@@ -1682,7 +1702,8 @@ long ioctl(vfs::File& file, uint64_t command, vfs::Transfer& transfer, uint64_t)
             request.descriptors[1] || request.descriptors[2] || request.state ||
             request.generation || request.sequence || request.bytes || request.reserved[0] ||
             request.reserved[1] || ((request.id || request.epoch || request.policy) && !selector) ||
-            (request.argument && request.operation != TUNIX_DEVICE_ARM && request.operation != TUNIX_DEVICE_REGION_INFO)) {
+            (request.argument && request.operation != TUNIX_DEVICE_ARM &&
+             request.operation != TUNIX_DEVICE_REGION_INFO)) {
             return -TU_EINVAL;
         }
     }
@@ -1712,8 +1733,8 @@ long ioctl(vfs::File& file, uint64_t command, vfs::Transfer& transfer, uint64_t)
         auto& d = devices[g.device];
         {
             LockedIrq guard(catalog_lock);
-            if (!d.queues.surfaces.bootstrap_bytes || !admission(g) ||
-                !owner_is(g, p) || g.lifecycle.phase() != Phase::active)
+            if (!d.queues.surfaces.bootstrap_bytes || !admission(g) || !owner_is(g, p) ||
+                g.lifecycle.phase() != Phase::active)
                 return -TU_EPERM;
         }
         if (render) {
@@ -1721,24 +1742,29 @@ long ioctl(vfs::File& file, uint64_t command, vfs::Transfer& transfer, uint64_t)
                 return -TU_ENOTSUP;
             if (command == TU_RENDER_RESERVE)
                 return render_allocation::reserve(g.render_objects, p, transfer);
-            return command == TU_RENDER_CREATE ? render_allocation::create(g.render_objects, p, g.generation, transfer)
-                                               : render_allocation::import(p, g.generation, transfer);
+            return command == TU_RENDER_CREATE
+                       ? render_allocation::create(g.render_objects, p, g.generation, transfer)
+                       : render_allocation::import(p, g.generation, transfer);
         }
         tunix_display_surface surface{};
-        if (!transfer.in(transfer.context, 0, &surface, sizeof(surface))) return -TU_EFAULT;
-        if (surface.version != 1 || surface.size != sizeof(surface)) return -TU_EINVAL;
-        if (surface.operation == TU_DISPLAY_WITHDRAW && surface.peer == -1 &&
-            surface.identity && !surface.offset && !surface.bytes && !surface.address)
+        if (!transfer.in(transfer.context, 0, &surface, sizeof(surface)))
+            return -TU_EFAULT;
+        if (surface.version != 1 || surface.size != sizeof(surface))
+            return -TU_EINVAL;
+        if (surface.operation == TU_DISPLAY_WITHDRAW && surface.peer == -1 && surface.identity &&
+            !surface.offset && !surface.bytes && !surface.address)
             return withdraw_display(g, d, surface.identity);
         if (surface.operation == TU_DISPLAY_PRIVATE_RELEASE && surface.peer == -1 &&
             surface.offset && !surface.identity && !surface.bytes && !surface.address)
             return withdraw_display(g, d, surface.offset, true);
-        if (surface.operation == TU_DISPLAY_ALLOCATE || surface.operation == TU_DISPLAY_PRIVATE_ALLOCATE)
+        if (surface.operation == TU_DISPLAY_ALLOCATE ||
+            surface.operation == TU_DISPLAY_PRIVATE_ALLOCATE)
             return allocate_display(g, d, p, transfer, surface);
-        if (surface.operation != TU_DISPLAY_OFFER) return -TU_EINVAL;
+        if (surface.operation != TU_DISPLAY_OFFER)
+            return -TU_EINVAL;
         const auto queue = d.queues.surfaces.protected_prefix;
-        return display_surface::offer(g.surfaces, p, g.dma_frames.data,
-                                      driver_bytes(d) / 4096, queue, transfer, surface);
+        return display_surface::offer(g.surfaces, p, g.dma_frames.data, driver_bytes(d) / 4096,
+                                      queue, transfer, surface);
     }
     if (command == TUNIX_DEVICE_CATALOG_IOCTL) {
         return catalog(p, file, transfer);
@@ -1815,16 +1841,17 @@ long ioctl(vfs::File& file, uint64_t command, vfs::Transfer& transfer, uint64_t)
                     request.bytes = region.bytes;
                     request.flags = region.writable;
                 }
-                return transfer.out(transfer.context, 0, &request, sizeof(request)) ? 0 : -TU_EFAULT;
+                return transfer.out(transfer.context, 0, &request, sizeof(request)) ? 0
+                                                                                    : -TU_EFAULT;
             }
             if (h.kind == Kind::operating && request.operation == TUNIX_DEVICE_GPU_INFO) {
                 Lock control(g.control);
                 const auto& d = devices[g.device];
-                if (!admission(g) || g.lifecycle.phase() != Phase::active ||
-                    !d.provider->gpu_info)
+                if (!admission(g) || g.lifecycle.phase() != Phase::active || !d.provider->gpu_info)
                     return -TU_EPERM;
                 d.provider->gpu_info(d.queues, request);
-                return transfer.out(transfer.context, 0, &request, sizeof(request)) ? 0 : -TU_EFAULT;
+                return transfer.out(transfer.context, 0, &request, sizeof(request)) ? 0
+                                                                                    : -TU_EFAULT;
             }
             if (h.kind == Kind::operating && request.operation == TUNIX_DEVICE_NIC_INFO) {
                 Lock control(g.control);
@@ -1857,9 +1884,9 @@ long ioctl(vfs::File& file, uint64_t command, vfs::Transfer& transfer, uint64_t)
             }
             const bool display = request.operation == TUNIX_DEVICE_DISPLAY_REARM &&
                                  devices[g.device].provider->take_display_change;
-            if (h.kind == Kind::interrupt && (request.operation == TUNIX_DEVICE_ARM ||
-                                              request.operation == TUNIX_DEVICE_REARM_PENDING ||
-                                              display)) {
+            if (h.kind == Kind::interrupt &&
+                (request.operation == TUNIX_DEVICE_ARM ||
+                 request.operation == TUNIX_DEVICE_REARM_PENDING || display)) {
                 auto& d = devices[g.device];
                 LockedIrq guard(g.event_lock);
                 if (!g.event_active || __atomic_load_n(&g.revoked, __ATOMIC_ACQUIRE)) {
@@ -1867,8 +1894,8 @@ long ioctl(vfs::File& file, uint64_t command, vfs::Transfer& transfer, uint64_t)
                 }
                 // A pending event masks the vector and coalesces further causes until
                 // this point. The device-specific recheck below closes the arm race.
-                const auto observed = request.operation == TUNIX_DEVICE_ARM
-                                          ? request.argument : g.event.sequence;
+                const auto observed =
+                    request.operation == TUNIX_DEVICE_ARM ? request.argument : g.event.sequence;
                 if (!g.event.acknowledge(observed)) {
                     return -TU_EINVAL;
                 }
@@ -1937,7 +1964,8 @@ bool initialize(iommu::Engine* const* units, iommu::Domain* domains, const acpi:
             pci::ecam_for_bus(io.ecam, io.ecam_count, f.address.segment, f.address.bus);
         uint64_t address;
         d.provider = reviewed_provider(f);
-        if (const auto* acquired = pci::retained_acquisition(pci::platform_catalog().epoch, d.record))
+        if (const auto* acquired =
+                pci::retained_acquisition(pci::platform_catalog().epoch, d.record))
             d.firmware_display = acquired->firmware_display;
         if (!d.provider)
             return false;
@@ -1946,8 +1974,7 @@ bool initialize(iommu::Engine* const* units, iommu::Domain* domains, const acpi:
             ++gpus;
         else if (d.provider->driver_class == DriverClass::ethernet)
             ++nics;
-        if (!ecam || !d.record || !valid_policy(*d.provider->policy) ||
-            !d.limits.iova.begin ||
+        if (!ecam || !d.record || !valid_policy(*d.provider->policy) || !d.limits.iova.begin ||
             d.limits.iova.end > domains[i].arena_bytes() ||
             d.provider->private_dma_pages >= arena_pages(d) ||
             !pci::ecam_address(*ecam, f.address, 0, 4, address) || domains[i].attached) {
@@ -1967,11 +1994,14 @@ bool initialize(iommu::Engine* const* units, iommu::Domain* domains, const acpi:
         pci::message_table::Bar bars[6]{};
         uint8_t snapshot[256];
         if (d.provider->message_msix || d.provider->validate_transport) {
-            const auto* acquired = pci::retained_acquisition(pci::platform_catalog().epoch, d.record);
-            if (!acquired || f.ambiguous_capabilities) return false;
+            const auto* acquired =
+                pci::retained_acquisition(pci::platform_catalog().epoch, d.record);
+            if (!acquired || f.ambiguous_capabilities)
+                return false;
             for (size_t n = 0; n < acquired->count; ++n) {
                 const auto& extent = acquired->extents[n];
-                if (extent.index >= 6 || bars[extent.index].bytes || extent.range.end <= extent.range.begin)
+                if (extent.index >= 6 || bars[extent.index].bytes ||
+                    extent.range.end <= extent.range.begin)
                     return false;
                 bars[extent.index] = {extent.range.end - extent.range.begin, !extent.io};
             }
@@ -1981,7 +2011,8 @@ bool initialize(iommu::Engine* const* units, iommu::Domain* domains, const acpi:
         }
         if (const auto bytes = d.provider->transport_bytes) {
             d.queues.transport = memory::allocate(bytes, d.provider->transport_align);
-            if (!d.queues.transport) return false;
+            if (!d.queues.transport)
+                return false;
         }
         const auto& policy = *d.provider->policy;
         if (d.provider->validate_transport &&
@@ -1998,7 +2029,8 @@ bool initialize(iommu::Engine* const* units, iommu::Domain* domains, const acpi:
                 const pci::message_table::Region protected_regions[]{table, pending};
                 for (const auto protected_region : protected_regions)
                     if (window.bar == protected_region.bar &&
-                        window.offset < uint64_t(protected_region.offset) + protected_region.bytes &&
+                        window.offset <
+                            uint64_t(protected_region.offset) + protected_region.bytes &&
                         protected_region.offset < window.offset + window.bytes)
                         return false;
             }
@@ -2011,7 +2043,8 @@ bool initialize(iommu::Engine* const* units, iommu::Domain* domains, const acpi:
             const auto offset = table_address % memory::page_size;
             const auto pages = (offset + table.bytes + memory::page_size - 1) / memory::page_size;
             d.message_table = memory::map_device({table_address - offset}, pages);
-            if (!d.message_table.base || !d.message_registers.initialize_msix(
+            if (!d.message_table.base ||
+                !d.message_registers.initialize_msix(
                     reinterpret_cast<volatile uint16_t*>(config + cap + 2),
                     reinterpret_cast<volatile uint32_t*>(uintptr_t(d.message_table.base) + offset),
                     vectors, 0))
@@ -2033,7 +2066,8 @@ bool initialize(iommu::Engine* const* units, iommu::Domain* domains, const acpi:
                 const auto& surface = d.queues.surfaces;
                 if (d.provider->driver_class != DriverClass::graphics ||
                     surface.protected_prefix > surface.bootstrap_bytes ||
-                    ((surface.protected_prefix | surface.bootstrap_bytes) & (memory::page_size - 1)) ||
+                    ((surface.protected_prefix | surface.bootstrap_bytes) &
+                     (memory::page_size - 1)) ||
                     d.provider->private_dma_pages)
                     return false;
                 d.limits.dma_bytes = surface.bootstrap_bytes;
@@ -2050,7 +2084,8 @@ bool initialize(iommu::Engine* const* units, iommu::Domain* domains, const acpi:
         }
     }
     const auto& catalog = pci::platform_catalog();
-    if (!user::prepare_service_devices(catalog.epoch, catalog.count, nics, gpus + intel_display::count()))
+    if (!user::prepare_service_devices(catalog.epoch, catalog.count, nics,
+                                       gpus + intel_display::count()))
         return false;
     for (unsigned i = 0; i < controller_count; ++i) {
         auto& c = controllers[i];
@@ -2127,19 +2162,22 @@ long service_device_count(const service_policy::Profile& profile) {
 // Snapshot a candidate for image selection. Grant installation rechecks this
 // exact identity under the same lock if another launch wins the race.
 long select_driver(const service_policy::Profile& profile, service_instance::DeviceIdentity& exact,
-                service_policy::Launch& launch, unsigned ordinal) {
+                   service_policy::Launch& launch, unsigned ordinal) {
     const bool graphics = profile.role == service_image::Role::gpu_driver;
     const auto retained = graphics ? intel_display::count() : 0;
     // Enumerate the retained firmware display first. Exact restarts use its
     // original record. The ordinary queue/IRQ grants keep their own registry.
     if (graphics && (intel_display::contains(exact) || (ordinal && ordinal <= retained)))
         return intel_display::select(exact, launch, ordinal);
-    if (ordinal) ordinal -= retained;
+    if (ordinal)
+        ordinal -= retained;
     if (!initialized)
-        return graphics && exact.empty() ? intel_display::select(exact, launch, ordinal) : -TU_ENODEV;
+        return graphics && exact.empty() ? intel_display::select(exact, launch, ordinal)
+                                         : -TU_ENODEV;
     const auto epoch = pci::platform_catalog().epoch;
     LockedIrq guard(catalog_lock);
-    if (!exact.empty() && exact.epoch != epoch) return -TU_ENODEV;
+    if (!exact.empty() && exact.epoch != epoch)
+        return -TU_ENODEV;
     const bool indexed = ordinal != 0;
     bool eligible = false;
     // Enumerate the verified boot display first, then the remaining matches
@@ -2147,14 +2185,18 @@ long select_driver(const service_policy::Profile& profile, service_instance::Dev
     const bool prefer_boot = indexed && profile.role == service_image::Role::gpu_driver;
     for (unsigned pass = 0; pass <= unsigned(prefer_boot); ++pass) {
         for (const auto& d : devices) {
-            if (prefer_boot && d.firmware_display != (pass == 0)) continue;
-            if (!eligible_for_service(d, profile) || (!exact.empty() && exact.record != d.record)) continue;
+            if (prefer_boot && d.firmware_display != (pass == 0))
+                continue;
+            if (!eligible_for_service(d, profile) || (!exact.empty() && exact.record != d.record))
+                continue;
             // The controlled launcher enumerates the boot inventory in the same
             // order as service_device_count. Restart instead carries an exact ID.
-            if (ordinal && --ordinal) continue;
+            if (ordinal && --ordinal)
+                continue;
             eligible = true;
             if (d.grant || __atomic_load_n(&d.controller->failed, __ATOMIC_ACQUIRE)) {
-                if (indexed) return -TU_EBUSY;
+                if (indexed)
+                    return -TU_EBUSY;
                 continue;
             }
             exact = {epoch, d.record};
@@ -2191,7 +2233,8 @@ long service_grant(user::Process& p, const service_policy::Profile& profile,
     // profile, not a userspace device-family selector.
     bool available = false;
     for (const auto& d : devices) {
-        available |= eligible_for_service(d, profile) && (exact.empty() || d.record == exact.record);
+        available |=
+            eligible_for_service(d, profile) && (exact.empty() || d.record == exact.record);
     }
     if (!available) {
         KLOG(warning, "device", "no eligible binding devices=%u rules=%u", uint64_t(devices.size),
@@ -2214,17 +2257,17 @@ long service_grant(user::Process& p, const service_policy::Profile& profile,
                     (exact.empty() || devices[i].record == exact.record) &&
                     !__atomic_load_n(&devices[i].controller->failed, __ATOMIC_ACQUIRE)) {
                     g = new (storage) Grant(++generation, i);
-                    if (!user::service_device_charge(
-                            p, devices[i].provider->policy->id, {epoch, devices[i].record},
-                            devices[i].limits, g->service_charge)) {
+                    if (!user::service_device_charge(p, devices[i].provider->policy->id,
+                                                     {epoch, devices[i].record}, devices[i].limits,
+                                                     g->service_charge)) {
                         g->~Grant();
                         g = nullptr;
                         continue;
                     }
                     const auto& catalog = pci::platform_catalog();
-                    g->authority = {
-                        catalog.epoch, p.incarnation, catalog.records[devices[i].record - 1].group,
-                        devices[i].provider->policy, devices[i].limits};
+                    g->authority = {catalog.epoch, p.incarnation,
+                                    catalog.records[devices[i].record - 1].group,
+                                    devices[i].provider->policy, devices[i].limits};
                     g->service_owner = &p;
                     user::retain(p);
                     ++retained;
@@ -2248,9 +2291,8 @@ long service_grant(user::Process& p, const service_policy::Profile& profile,
         {
             Lock groups(group_control);
             Lock unit(c.engine->submission_mutex());
-            const auto error =
-                platform_group_claims().acquire(g->authority, d.record, d.limits,
-                                                provider, g->lifecycle, g->group);
+            const auto error = platform_group_claims().acquire(g->authority, d.record, d.limits,
+                                                               provider, g->lifecycle, g->group);
             if (error != AdmissionError::none) {
                 result = error == AdmissionError::busy ? -TU_EBUSY : -TU_ENOTSUP;
             }
@@ -2324,8 +2366,12 @@ void owner_lost(user::Process& p) {
 
 void exec_detach(user::Process& p) {
     owner_lost(p);
-    cpu_retired.wait([](void* pointer) { return !__atomic_load_n(&static_cast<user::Process*>(pointer)->device_claims, __ATOMIC_ACQUIRE); },
-                     &p);
+    cpu_retired.wait(
+        [](void* pointer) {
+            return !__atomic_load_n(&static_cast<user::Process*>(pointer)->device_claims,
+                                    __ATOMIC_ACQUIRE);
+        },
+        &p);
 }
 
 bool may_fork(const user::Process& p) {

@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 # Destructive utility tests use fresh NVMe namespaces, never host devices.
 FS_PORT_TEST_DIR := $(BUILD_DIR)/fs-port-tests
 FS_PORT_TEST_fat := dosfstools util-linux vim diffutils tar coreutils grep sed

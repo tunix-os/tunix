@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include "dhcp4_lease.hpp"
 
@@ -6,8 +9,18 @@ inline constexpr uint64_t second = 1000000000;
 inline constexpr uint64_t never = UINT64_MAX;
 
 enum class State : uint32_t {
-    disabled, discovering, requesting, probing, publishing, bound, renewing, rebinding,
-    declining, releasing, withdrawing, cooling
+    disabled,
+    discovering,
+    requesting,
+    probing,
+    publishing,
+    bound,
+    renewing,
+    rebinding,
+    declining,
+    releasing,
+    withdrawing,
+    cooling
 };
 
 /** One owner and attachment. The adapter provides send(Request, next-hop MAC),
@@ -48,11 +61,13 @@ class Client {
         due_ = active_.renew_at > now ? active_.renew_at : now + second;
     }
 
-    template <class Link> bool send(Link& link, Exchange exchange, uint32_t address,
-                                    uint32_t server, Mac hop, uint64_t now) {
+    template <class Link>
+    bool send(Link& link, Exchange exchange, uint32_t address, uint32_t server, Mac hop,
+              uint64_t now) {
         const auto elapsed = (now - started_) / second;
         return link.send({identity_, exchange, address, server,
-                          uint16_t(elapsed < UINT16_MAX ? elapsed : UINT16_MAX)}, hop);
+                          uint16_t(elapsed < UINT16_MAX ? elapsed : UINT16_MAX)},
+                         hop);
     }
 
     template <class Link> void retry(Link& link, uint64_t now, bool accepted) {
@@ -72,9 +87,17 @@ class Client {
     }
 
 public:
-    State state() const { return state_; }
-    const Lease& lease() const { return active_; }
-    const Identity& identity() const { return identity_; }
+    State state() const {
+        return state_;
+    }
+
+    const Lease& lease() const {
+        return active_;
+    }
+
+    const Identity& identity() const {
+        return identity_;
+    }
 
     uint64_t deadline() const {
         if (!active_.address || state_ == State::withdrawing || state_ == State::publishing)
@@ -136,7 +159,8 @@ public:
             }
             return;
         }
-        if (!make_lease(reply, renewing ? active_.address : offer_, renewing, sent_, now, candidate_))
+        if (!make_lease(reply, renewing ? active_.address : offer_, renewing, sent_, now,
+                        candidate_))
             return;
         candidate_hop_ = hop;
         probes_ = 0;
@@ -203,8 +227,7 @@ public:
             state_ = State::withdrawing;
             due_ = now;
         }
-        if (state_ == State::cooling ||
-            (state_ == State::requesting && now >= give_up_))
+        if (state_ == State::cooling || (state_ == State::requesting && now >= give_up_))
             begin(State::discovering, now, link.random());
         if (state_ == State::bound) {
             if (announcements_) {
@@ -230,8 +253,10 @@ public:
             const bool discovery = state_ == State::discovering;
             const bool selection = state_ == State::requesting;
             const bool renewal = state_ == State::renewing;
-            const auto exchange = discovery ? Exchange::discover : selection ? Exchange::select
-                                   : renewal ? Exchange::renew : Exchange::rebind;
+            const auto exchange = discovery   ? Exchange::discover
+                                  : selection ? Exchange::select
+                                  : renewal   ? Exchange::renew
+                                              : Exchange::rebind;
             const auto address = discovery ? 0 : selection ? offer_ : active_.address;
             const auto server = selection ? server_ : renewal ? active_.server : 0;
             const bool accepted = send(link, exchange, address, server, active_hop_, now);

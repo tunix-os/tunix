@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <kernel/usb/reports.hpp>
 
@@ -19,7 +22,9 @@ public:
         Output output;
         uint64_t owner = 0;
         long result = 0;
+
         enum { queued, running, done } state = queued;
+
         ObjectNode ticket_node, queue_node;
         Slot* retired_next = nullptr;
     };

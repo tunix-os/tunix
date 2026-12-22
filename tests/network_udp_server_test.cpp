@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "userspace/services/network/udp/server.hpp"
 #include <assert.h>
 #include <stdio.h>
@@ -217,9 +220,11 @@ int main() {
     receive.request.argument[0] = 2;
     server.request(receive);
     assert(receive.reply.outcome == socket::Outcome::offered);
-    server.withdraw([](uint32_t) { return false; }, [&](socket::Message& m) {
-        assert(m.state_endpoint == endpoints[1] && (m.readiness & (POLLERR | POLLHUP)));
-    });
+    server.withdraw([](uint32_t) { return false; },
+                    [&](socket::Message& m) {
+                        assert(m.state_endpoint == endpoints[1] &&
+                               (m.readiness & (POLLERR | POLLHUP)));
+                    });
     udp::Binding retired;
     assert(!bindings.lookup(1, 0x7f000001, 12345, 0x7f000001, 50000, retired));
     commit = request(Op::acknowledge);

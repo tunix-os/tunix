@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 
 #include <errno.h>
@@ -18,8 +21,13 @@ struct SeatLink {
 #endif
     bool resync = false;
 
-    bool text() const { return route.fd == TU_SEAT_TERMINAL; }
-    bool active() const { return route.fd >= 0; }
+    bool text() const {
+        return route.fd == TU_SEAT_TERMINAL;
+    }
+
+    bool active() const {
+        return route.fd >= 0;
+    }
 
     bool observe(tunix_input_wait& wait) {
         tunix_graphical_seat next{route.generation, 0, 0, 0, 0};

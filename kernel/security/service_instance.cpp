@@ -1,10 +1,13 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/service_instance.hpp>
 
 namespace kernel::service_instance {
 namespace {
 using service_policy::Budget;
 constexpr uint64_t Budget::* fields[]{&Budget::device_grants, &Budget::dma_bytes,
-                                      &Budget::dma_objects,   &Budget::irq_routes,
+                                      &Budget::dma_objects, &Budget::irq_routes,
                                       &Budget::publications};
 
 bool empty(const Budget& budget) {
@@ -54,8 +57,9 @@ bool Ledger::reserve(Lease& lease, Role role, uint64_t incarnation, uint64_t ima
     const auto* profile = service_policy::lookup(role);
     const auto* ceiling = device_ceiling(role);
     if (lease.owner_ || !profile || index(role) >= service_image::role_count || !incarnation ||
-        !image || (ceiling ? retained_[index(role)] >= ceiling->instances
-                                           : !service_policy::instance_fits(retained_[index(role)], *profile))) {
+        !image ||
+        (ceiling ? retained_[index(role)] >= ceiling->instances
+                 : !service_policy::instance_fits(retained_[index(role)], *profile))) {
         return false;
     }
     ++retained_[index(role)];
@@ -131,13 +135,13 @@ bool Ledger::charge(Lease& lease, uint64_t incarnation, uint64_t image, const Bu
     return true;
 }
 
-bool Ledger::resize_dma(Lease& lease, uint64_t incarnation, uint64_t image,
-                        Charge& charge, uint64_t bytes) {
+bool Ledger::resize_dma(Lease& lease, uint64_t incarnation, uint64_t image, Charge& charge,
+                        uint64_t bytes) {
     const auto current = role(lease, incarnation, image);
     const auto amount = charge.amount_;
-    if (current == Role::none || charge.owner_ != this || charge.lease_ != &lease ||
-        !bytes || !amount.dma_bytes || amount.device_grants || amount.dma_objects ||
-        amount.irq_routes || amount.publications)
+    if (current == Role::none || charge.owner_ != this || charge.lease_ != &lease || !bytes ||
+        !amount.dma_bytes || amount.device_grants || amount.dma_objects || amount.irq_routes ||
+        amount.publications)
         return false;
     auto& total = used_[index(current)];
     if (bytes > amount.dma_bytes) {

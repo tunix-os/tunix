@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 extern "C" int device_retirement_tests(int);
 extern "C" void device_queue_tests(int);
 extern "C" bool service_device_tests();

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <tunix.h>
 #include <tunix/crypto/sha256.hpp>
 #include <tunix/kernel_log.h>
@@ -48,8 +51,8 @@ void show_boot_storage() {
     }
     char line[512];
     while (fgets(line, sizeof(line), trace))
-        if (strstr(line, "[handoff]") || strstr(line, " usb-storage:") ||
-            strstr(line, " root:") || (strstr(line, " xhci:") && strstr(line, "[error]")) ||
+        if (strstr(line, "[handoff]") || strstr(line, " usb-storage:") || strstr(line, " root:") ||
+            (strstr(line, " xhci:") && strstr(line, "[error]")) ||
             (strstr(line, "handoff:") && !strstr(line, "bus master "))) {
             line[strcspn(line, "\r\n")] = 0;
             dprintf(2, "%s\r\n", line);
@@ -112,8 +115,8 @@ bool observe(int directory, const char* destination, const char* program, const 
             waited = waitpid(child, &status, 0);
         } while (waited < 0 && errno == EINTR);
     }
-    return finish(file, child > 0 && waited == child && WIFEXITED(status) &&
-                        WEXITSTATUS(status) == 0);
+    return finish(file,
+                  child > 0 && waited == child && WIFEXITED(status) && WEXITSTATUS(status) == 0);
 }
 
 bool checksum(int directory, int sums, const char* name) {
@@ -195,20 +198,21 @@ extern "C" int main(int argc, char**, char**) {
                         (unsigned long long)tunix_sync_usable_waits());
     for (const auto& query : queries) {
         const bool complete = observe(directory, query.file, query.binary, query.option);
-        used += snprintf(manifest + used, sizeof(manifest) - size_t(used), "%s %s\n",
-                         query.file, complete ? "ok" : "unavailable-or-partial");
+        used += snprintf(manifest + used, sizeof(manifest) - size_t(used), "%s %s\n", query.file,
+                         complete ? "ok" : "unavailable-or-partial");
     }
     if (!write_text(directory, "manifest", manifest))
         stop("Could not save the manifest.");
     const int sums = create(directory, "SHA256SUMS");
     if (sums < 0)
         stop("Could not create the checksum file.");
-    bool okay = checksum(directory, sums, "manifest") && checksum(directory, sums, "boot-transcript.txt");
+    bool okay =
+        checksum(directory, sums, "manifest") && checksum(directory, sums, "boot-transcript.txt");
     for (const auto& query : queries)
         okay = checksum(directory, sums, query.file) && okay;
     if (!finish(sums, okay) || fsync(directory) || fsync(parent) ||
-        !write_text(directory, "COMPLETE", "tunix survey complete\n") ||
-        fsync(directory) || close(directory) || close(parent))
+        !write_text(directory, "COMPLETE", "tunix survey complete\n") || fsync(directory) ||
+        close(directory) || close(parent))
         stop("Could not complete or synchronize the report.");
 
     dprintf(1, "Tunix survey saved /surveys/%s. Powering off.\r\n", name);

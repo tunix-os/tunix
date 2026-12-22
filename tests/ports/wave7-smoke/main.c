@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 /* Exercise native ELF programs and libraries on a disposable ext2 root. */
 #include <stdio.h>
 #include <stdlib.h>
@@ -9,9 +12,13 @@
 #include <uuid/uuid.h>
 #include <sched.h>
 
-#define CHECK(x) do { if (!(x)) { \
-    printf("Wave7 failure line=%u errno=%d: %s\n", __LINE__, errno, #x); exit(73); \
-} } while (0)
+#define CHECK(x)                                                                                   \
+    do {                                                                                           \
+        if (!(x)) {                                                                                \
+            printf("Wave7 failure line=%u errno=%d: %s\n", __LINE__, errno, #x);                   \
+            exit(73);                                                                              \
+        }                                                                                          \
+    } while (0)
 
 static char output[16384];
 
@@ -38,9 +45,11 @@ static void execute(const char* const args[], const char* input) {
     char chunk[2048];
     for (;;) {
         ssize_t n = read(pipefd[0], chunk, sizeof(chunk));
-        if (n < 0 && errno == EINTR) continue;
+        if (n < 0 && errno == EINTR)
+            continue;
         CHECK(n >= 0);
-        if (!n) break;
+        if (!n)
+            break;
         size_t keep = (size_t)n < sizeof(output) - used - 1 ? (size_t)n : sizeof(output) - used - 1;
         memcpy(output + used, chunk, keep);
         used += keep;
@@ -48,7 +57,8 @@ static void execute(const char* const args[], const char* input) {
     output[used] = 0;
     int status;
     CHECK(!close(pipefd[0]) && waitpid(child, &status, 0) == child);
-    if (status) printf("Wave7 command=%s status=%d output=%s\n", args[0], status, output);
+    if (status)
+        printf("Wave7 command=%s status=%d output=%s\n", args[0], status, output);
     CHECK(WIFEXITED(status) && !WEXITSTATUS(status));
 }
 
@@ -82,7 +92,8 @@ int main(void) {
     execute(editor, "a\nalpha\nbeta\n.\n1s/alpha/edited/\nw /home/ed-result\nq\n");
     int file = open("/home/ed-result", O_RDONLY | O_CLOEXEC);
     char edited[32] = {0};
-    CHECK(file >= 0 && read(file, edited, sizeof(edited)) == 12 && !strcmp(edited, "edited\nbeta\n"));
+    CHECK(file >= 0 && read(file, edited, sizeof(edited)) == 12 &&
+          !strcmp(edited, "edited\nbeta\n"));
     CHECK(!fsync(file) && !close(file));
 
     file = open("/home/wave7-disk.img", O_CREAT | O_TRUNC | O_RDWR | O_CLOEXEC, 0600);
@@ -95,7 +106,8 @@ int main(void) {
     const char* list[] = {"/usr/sbin/fdisk", "--list", "/home/wave7-disk.img", NULL};
     execute(list, NULL);
     CHECK(strstr(output, "Linux filesystem") && strstr(output, "33554432"));
-    const char* probe[] = {"/usr/sbin/blkid", "--probe", "--output", "export", "/home/wave7-disk.img", NULL};
+    const char* probe[] = {"/usr/sbin/blkid",      "--probe", "--output", "export",
+                           "/home/wave7-disk.img", NULL};
     execute(probe, NULL);
     CHECK(strstr(output, "PTTYPE=gpt"));
     file = open("/home/wave7-disk.img", O_RDONLY | O_CLOEXEC);

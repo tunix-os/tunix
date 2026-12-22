@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <kernel/object_index.hpp>
 
@@ -29,7 +32,9 @@ public:
     long make_shared(uint64_t);
     State* take_retired();
 
-    size_t size() const { return groups_.count(); }
+    size_t size() const {
+        return groups_.count();
+    }
 
 private:
     ObjectIndex groups_;

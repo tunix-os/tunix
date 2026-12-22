@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "user_internal.hpp"
 #include <tunix/hardware_info.h>
 #include <kernel/smp.hpp>
@@ -135,10 +138,10 @@ long hardware_query(uintptr_t address) {
             out.bus = m.bus;
             out.slot = m.slot;
             out.function = m.function;
-            out.transport = m.transport == block::Transport::ahci ? TU_DISK_AHCI
-                          : m.transport == block::Transport::nvme ? TU_DISK_NVME
-                          : m.transport == block::Transport::usb ? TU_DISK_USB
-                                                                 : TU_DISK_UNKNOWN;
+            out.transport = m.transport == block::Transport::ahci   ? TU_DISK_AHCI
+                            : m.transport == block::Transport::nvme ? TU_DISK_NVME
+                            : m.transport == block::Transport::usb  ? TU_DISK_USB
+                                                                    : TU_DISK_UNKNOWN;
             for (size_t n = 0; n < sizeof(out.model); ++n)
                 out.model[n] = m.model[n];
             for (size_t n = 0; n < sizeof(out.serial); ++n)

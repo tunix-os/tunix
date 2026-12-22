@@ -1,3 +1,6 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* Copyright (c) 2026 Tunix contributors */
+
 OUTPUT_FORMAT(elf64-x86-64)
 ENTRY(_start)
 PHDRS { text PT_LOAD FLAGS(5); rodata PT_LOAD FLAGS(4); data PT_LOAD FLAGS(6); property PT_GNU_PROPERTY FLAGS(4); tls PT_TLS FLAGS(4); }

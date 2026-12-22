@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <kernel/virtio_pci.hpp>
 #include <tunix/virtio_ring_layout.hpp>
@@ -15,7 +18,7 @@ struct Control {
 /** Caller holds the device transition lock, has observed reset complete, and
  * owns the common registers. Refuse DMA without modern protected transport.
  * This initializes controlq only. The software text cursor needs no cursorq. */
-template<class Registers>
+template <class Registers>
 bool prepare(Registers& r, const Layout& layout, unsigned budget_depth, Control& out,
              bool render_fixture = false) {
     if (!tunix::virtio::valid_depth(budget_depth) || budget_depth < 2 || r.read8(20))
@@ -51,7 +54,7 @@ bool prepare(Registers& r, const Layout& layout, unsigned budget_depth, Control&
 /** Program only a provider-owned ring in a mapped DMA extent. Issuing
  * DRIVER_OK requires separate completion of IRQ and IOMMU admission.
  * A failed readback after a write requires acknowledged reset for reuse. */
-template<class Registers>
+template <class Registers>
 bool bind(Registers& r, const Layout& layout, Control control, uint64_t iova, size_t extent,
           uint16_t vector) {
     const auto ring = tunix::virtio::RingLayout::for_depth(control.depth);

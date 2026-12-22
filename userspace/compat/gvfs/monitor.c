@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 // Native enumeration never needs an activated daemon or mount authority.
 #include "volumes.h"
 #include <errno.h>
@@ -8,13 +10,13 @@
 #include <unistd.h>
 
 typedef struct {
-    GHashTable *by_id[KINDS]; ///< Strong references, keyed by immutable item IDs.
-    GHashTable *children;     ///< Borrowed edges, indexed for linear Computer enumeration.
+    GHashTable* by_id[KINDS]; ///< Strong references, keyed by immutable item IDs.
+    GHashTable* children;     ///< Borrowed edges, indexed for linear Computer enumeration.
 } Catalog;
 
 struct TuMonitor {
     GNativeVolumeMonitor base;
-    Catalog *current;
+    Catalog* current;
     gboolean stale, updating;
     int devices, mounts;
     guint device_source, mount_source, retry_source, retry_delay;
@@ -24,13 +26,13 @@ struct TuMonitor {
 // also run on a GTask worker. Only exchange immutable views and take item
 // references under this lock. Never run guest I/O or callbacks with it held.
 static GMutex gate;
-static Catalog *published; // Borrowed while the owning monitor remains live.
+static Catalog* published; // Borrowed while the owning monitor remains live.
 
 typedef GNativeVolumeMonitorClass TuMonitorClass;
 G_DEFINE_TYPE(TuMonitor, tu_monitor, G_TYPE_NATIVE_VOLUME_MONITOR)
 
-static Catalog *catalog_new(void) {
-    Catalog *view = g_new0(Catalog, 1);
+static Catalog* catalog_new(void) {
+    Catalog* view = g_new0(Catalog, 1);
     for (int i = 0; i < KINDS; i++)
         view->by_id[i] = g_hash_table_new_full(g_int64_hash, g_int64_equal, NULL, g_object_unref);
     view->children = g_hash_table_new_full(g_direct_hash, g_direct_equal, NULL,
@@ -38,7 +40,7 @@ static Catalog *catalog_new(void) {
     return view;
 }
 
-static void catalog_free(Catalog *view) {
+static void catalog_free(Catalog* view) {
     if (!view)
         return;
     g_hash_table_unref(view->children);
@@ -47,17 +49,17 @@ static void catalog_free(Catalog *view) {
     g_free(view);
 }
 
-static TuItem *add_item(TuMonitor *owner, Catalog *view, Kind kind, TuItem *parent,
-                        const ItemInfo *info) {
+static TuItem* add_item(TuMonitor* owner, Catalog* view, Kind kind, TuItem* parent,
+                        const ItemInfo* info) {
     // Refresh runs in the default context. Nothing mutates a published graph.
-    TuItem *old = owner && owner->current
+    TuItem* old = owner && owner->current
                       ? g_hash_table_lookup(owner->current->by_id[kind], &info->id)
                       : NULL;
-    TuItem *item =
+    TuItem* item =
         item_matches(old, parent, info) ? g_object_ref(old) : item_new(kind, owner, parent, info);
     g_hash_table_insert(view->by_id[kind], &item->id, item);
     if (parent) {
-        GPtrArray *links = g_hash_table_lookup(view->children, parent);
+        GPtrArray* links = g_hash_table_lookup(view->children, parent);
         if (!links) {
             links = g_ptr_array_new();
             g_hash_table_insert(view->children, parent, links);
@@ -67,13 +69,13 @@ static TuItem *add_item(TuMonitor *owner, Catalog *view, Kind kind, TuItem *pare
     return item;
 }
 
-GList *item_children(TuItem *item) {
-    TuMonitor *owner = g_weak_ref_get(&item->monitor);
+GList* item_children(TuItem* item) {
+    TuMonitor* owner = g_weak_ref_get(&item->monitor);
     if (!owner)
         return NULL;
-    GList *result = NULL;
+    GList* result = NULL;
     g_mutex_lock(&gate);
-    GPtrArray *links = g_hash_table_lookup(owner->current->children, item);
+    GPtrArray* links = g_hash_table_lookup(owner->current->children, item);
     if (links)
         for (guint i = links->len; i > 0; --i)
             result = g_list_prepend(result, g_object_ref(links->pdata[i - 1]));
@@ -82,20 +84,20 @@ GList *item_children(TuItem *item) {
     return result;
 }
 
-TuItem *item_first_child(TuItem *item) {
-    TuMonitor *owner = g_weak_ref_get(&item->monitor);
+TuItem* item_first_child(TuItem* item) {
+    TuMonitor* owner = g_weak_ref_get(&item->monitor);
     if (!owner)
         return NULL;
     g_mutex_lock(&gate);
-    GPtrArray *links = g_hash_table_lookup(owner->current->children, item);
-    TuItem *first = links ? g_object_ref(links->pdata[0]) : NULL;
+    GPtrArray* links = g_hash_table_lookup(owner->current->children, item);
+    TuItem* first = links ? g_object_ref(links->pdata[0]) : NULL;
     g_mutex_unlock(&gate);
     g_object_unref(owner);
     return first;
 }
 
-gboolean item_current(TuItem *item) {
-    TuMonitor *owner = g_weak_ref_get(&item->monitor);
+gboolean item_current(TuItem* item) {
+    TuMonitor* owner = g_weak_ref_get(&item->monitor);
     if (!owner)
         return FALSE;
     g_mutex_lock(&gate);
@@ -106,7 +108,7 @@ gboolean item_current(TuItem *item) {
     return current;
 }
 
-static const char *transport(unsigned type) {
+static const char* transport(unsigned type) {
     switch (type) {
     case TU_DISK_USB:
         return "USB";
@@ -119,7 +121,7 @@ static const char *transport(unsigned type) {
     }
 }
 
-static const char *filesystem(unsigned type) {
+static const char* filesystem(unsigned type) {
     switch (type) {
     case TU_DEV_FS_EXT2:
         return "ext2";
@@ -132,22 +134,22 @@ static const char *filesystem(unsigned type) {
     }
 }
 
-static gboolean usable(const struct tunix_device_record *r) {
+static gboolean usable(const struct tunix_device_record* r) {
     return (r->flags & TU_DEV_F_READY) &&
            !(r->flags & (TU_DEV_F_BUSY | TU_DEV_F_FAULT | TU_DEV_F_REMOVING));
 }
 
 // Join device snapshots by parent identity. Source names describe the join
 // to a mount row only. No mount method ever sends the name to the broker.
-static void collect_devices(TuMonitor *owner, Catalog *view, GHashTable *sources,
-                            const struct tunix_device_list *list) {
+static void collect_devices(TuMonitor* owner, Catalog* view, GHashTable* sources,
+                            const struct tunix_device_list* list) {
     for (size_t i = 0; i < list->count; i++) {
-        const struct tunix_device_record *r = &list->records[i];
+        const struct tunix_device_record* r = &list->records[i];
         if (r->kind != TU_DEV_DISK || !r->source || (r->flags & TU_DEV_F_REMOVING))
             continue;
-        g_autofree char *device = g_strdup_printf("/dev/disk%" G_GUINT64_FORMAT, r->source - 1);
-        g_autofree char *size = g_format_size(r->sectors * r->sector_bytes);
-        g_autofree char *name =
+        g_autofree char* device = g_strdup_printf("/dev/disk%" G_GUINT64_FORMAT, r->source - 1);
+        g_autofree char* size = g_format_size(r->sectors * r->sector_bytes);
+        g_autofree char* name =
             g_strdup_printf("%s %s (%s)", size, transport(r->transport), device + strlen("/dev/"));
         ItemInfo info = {.id = r->id,
                          .device = device,
@@ -157,15 +159,15 @@ static void collect_devices(TuMonitor *owner, Catalog *view, GHashTable *sources
         add_item(owner, view, DRIVE, NULL, &info);
     }
     for (size_t i = 0; i < list->count; i++) {
-        const struct tunix_device_record *r = &list->records[i];
+        const struct tunix_device_record* r = &list->records[i];
         if (r->kind != TU_DEV_PARTITION || !usable(r) || !filesystem(r->filesystem))
             continue;
-        TuItem *drive = g_hash_table_lookup(view->by_id[DRIVE], &r->parent);
+        TuItem* drive = g_hash_table_lookup(view->by_id[DRIVE], &r->parent);
         if (!drive || !drive->ready)
             continue;
-        g_autofree char *device = g_strdup_printf("%sp%u", drive->device, r->unit);
-        g_autofree char *size = g_format_size(r->sectors * r->sector_bytes);
-        g_autofree char *name = g_strdup_printf("%s %s (%s)", size, filesystem(r->filesystem),
+        g_autofree char* device = g_strdup_printf("%sp%u", drive->device, r->unit);
+        g_autofree char* size = g_format_size(r->sectors * r->sector_bytes);
+        g_autofree char* name = g_strdup_printf("%s %s (%s)", size, filesystem(r->filesystem),
                                                 device + strlen("/dev/"));
         ItemInfo info = {.id = r->id,
                          .revision = r->revision,
@@ -175,7 +177,7 @@ static void collect_devices(TuMonitor *owner, Catalog *view, GHashTable *sources
                          .usb = drive->usb,
                          .ready = TRUE,
                          .writable = !!(r->flags & TU_DEV_F_WRITABLE)};
-        TuItem *volume = add_item(owner, view, VOLUME, drive, &info);
+        TuItem* volume = add_item(owner, view, VOLUME, drive, &info);
         g_hash_table_insert(sources, volume->device + strlen("/dev/"), volume);
     }
 }
@@ -190,7 +192,7 @@ static int open_topology(unsigned operation) {
     return tunix_mount_control(&request);
 }
 
-static gboolean collect_mounts(TuMonitor *owner, Catalog *view, GHashTable *sources) {
+static gboolean collect_mounts(TuMonitor* owner, Catalog* view, GHashTable* sources) {
     int fd = open_topology(TU_MOUNT_SNAPSHOT);
     if (fd < 0)
         return FALSE;
@@ -202,10 +204,10 @@ static gboolean collect_mounts(TuMonitor *owner, Catalog *view, GHashTable *sour
             continue;
         if (n != sizeof row)
             break;
-        TuItem *volume = g_hash_table_lookup(sources, row.source);
+        TuItem* volume = g_hash_table_lookup(sources, row.source);
         if (!volume)
             continue; // Internal and synthetic filesystems have no block volume.
-        g_autofree char *personal =
+        g_autofree char* personal =
             g_strdup_printf("/run/media/%u/%" G_GUINT64_FORMAT, geteuid(), volume->id);
         ItemInfo info = {.id = row.attachment,
                          .device = volume->device,
@@ -221,11 +223,11 @@ static gboolean collect_mounts(TuMonitor *owner, Catalog *view, GHashTable *sour
     return n == 0;
 }
 
-static Catalog *capture(TuMonitor *owner) {
+static Catalog* capture(TuMonitor* owner) {
     struct tunix_device_list list = {0};
     if (tunix_device_snapshot(owner ? owner->devices : -1, &list))
         return NULL;
-    Catalog *view = catalog_new();
+    Catalog* view = catalog_new();
     g_autoptr(GHashTable) sources = g_hash_table_new(g_str_hash, g_str_equal);
     collect_devices(owner, view, sources, &list);
     tunix_device_list_free(&list);
@@ -238,11 +240,11 @@ static Catalog *capture(TuMonitor *owner) {
 
 // A caller can enter GIO recursively while handling a signal. The entire
 // next view is visible before any callbacks and both sets retain their items.
-static void announce(TuMonitor *owner, Catalog *old, Catalog *view) {
-    static const char *const added[] = {"drive-connected", "volume-added", "mount-added"};
-    static const char *const removed[] = {"drive-disconnected", "volume-removed", "mount-removed"};
-    static const char *const retired[] = {"disconnected", "removed", "unmounted"};
-    static const char *const changed[] = {"drive-changed", "volume-changed", "mount-changed"};
+static void announce(TuMonitor* owner, Catalog* old, Catalog* view) {
+    static const char* const added[] = {"drive-connected", "volume-added", "mount-added"};
+    static const char* const removed[] = {"drive-disconnected", "volume-removed", "mount-removed"};
+    static const char* const retired[] = {"disconnected", "removed", "unmounted"};
+    static const char* const changed[] = {"drive-changed", "volume-changed", "mount-changed"};
     GHashTableIter it;
     gpointer key, item;
     for (int k = MOUNT; k >= DRIVE; --k) {
@@ -261,8 +263,8 @@ static void announce(TuMonitor *owner, Catalog *old, Catalog *view) {
                 g_signal_emit_by_name(owner, added[k], item);
                 continue;
             }
-            GPtrArray *a = g_hash_table_lookup(old->children, item);
-            GPtrArray *b = g_hash_table_lookup(view->children, item);
+            GPtrArray* a = g_hash_table_lookup(old->children, item);
+            GPtrArray* b = g_hash_table_lookup(view->children, item);
             if (a == b || (a && b && a->len == b->len &&
                            !memcmp(a->pdata, b->pdata, a->len * sizeof(gpointer))))
                 continue;
@@ -274,7 +276,7 @@ static void announce(TuMonitor *owner, Catalog *old, Catalog *view) {
 
 static gboolean retry(gpointer data);
 
-static void disarm(TuMonitor *owner) {
+static void disarm(TuMonitor* owner) {
     g_clear_handle_id(&owner->mount_source, g_source_remove);
     g_clear_handle_id(&owner->device_source, g_source_remove);
     if (owner->devices >= 0)
@@ -287,13 +289,13 @@ static void disarm(TuMonitor *owner) {
 static gboolean changed(int fd, GIOCondition condition, gpointer data) {
     (void)fd;
     (void)condition;
-    TuMonitor *owner = g_object_ref(data);
+    TuMonitor* owner = g_object_ref(data);
     monitor_refresh(owner);
     g_object_unref(owner);
     return G_SOURCE_CONTINUE;
 }
 
-gboolean monitor_refresh(TuMonitor *owner) {
+gboolean monitor_refresh(TuMonitor* owner) {
     if (owner->updating)
         return FALSE;
     owner->updating = TRUE;
@@ -306,7 +308,7 @@ gboolean monitor_refresh(TuMonitor *owner) {
     // Acknowledge topology first. A successful device snapshot advances
     // even an overflowed cursor. Any later change will re-arm the sources.
     guint64 revision;
-    Catalog *next = NULL;
+    Catalog* next = NULL;
     if (owner->mounts >= 0) {
         ssize_t n;
         do
@@ -318,7 +320,7 @@ gboolean monitor_refresh(TuMonitor *owner) {
     const gboolean denied = !next && (errno == EPERM || errno == EACCES || errno == ENOSYS);
 
     g_mutex_lock(&gate);
-    Catalog *old = owner->current;
+    Catalog* old = owner->current;
     owner->stale = !next;
     if (next)
         owner->current = next;
@@ -353,16 +355,16 @@ gboolean monitor_refresh(TuMonitor *owner) {
 }
 
 static gboolean retry(gpointer data) {
-    TuMonitor *owner = g_object_ref(data);
+    TuMonitor* owner = g_object_ref(data);
     owner->retry_source = 0;
     monitor_refresh(owner);
     g_object_unref(owner);
     return G_SOURCE_REMOVE;
 }
 
-static GList *list_items(GVolumeMonitor *monitor, Kind kind) {
-    TuMonitor *owner = (TuMonitor *)monitor;
-    GList *result = NULL;
+static GList* list_items(GVolumeMonitor* monitor, Kind kind) {
+    TuMonitor* owner = (TuMonitor*)monitor;
+    GList* result = NULL;
     g_mutex_lock(&gate);
     GHashTableIter it;
     gpointer item;
@@ -373,21 +375,27 @@ static GList *list_items(GVolumeMonitor *monitor, Kind kind) {
     return result;
 }
 
-static GList *drives(GVolumeMonitor *m) { return list_items(m, DRIVE); }
+static GList* drives(GVolumeMonitor* m) {
+    return list_items(m, DRIVE);
+}
 
-static GList *volumes(GVolumeMonitor *m) { return list_items(m, VOLUME); }
+static GList* volumes(GVolumeMonitor* m) {
+    return list_items(m, VOLUME);
+}
 
-static GList *mounts(GVolumeMonitor *m) { return list_items(m, MOUNT); }
+static GList* mounts(GVolumeMonitor* m) {
+    return list_items(m, MOUNT);
+}
 
-static TuItem *find_uuid(GVolumeMonitor *monitor, Kind kind, const char *uuid) {
-    TuMonitor *owner = (TuMonitor *)monitor;
-    TuItem *match = NULL;
+static TuItem* find_uuid(GVolumeMonitor* monitor, Kind kind, const char* uuid) {
+    TuMonitor* owner = (TuMonitor*)monitor;
+    TuItem* match = NULL;
     g_mutex_lock(&gate);
     GHashTableIter it;
     gpointer data;
     g_hash_table_iter_init(&it, owner->current->by_id[kind]);
     while (g_hash_table_iter_next(&it, NULL, &data)) {
-        TuItem *item = data;
+        TuItem* item = data;
         if (item->uuid && !g_ascii_strcasecmp(uuid, item->uuid)) {
             // A cloned disk may have the same filesystem UUID. Match
             // devfs and decline ambiguous aliases instead of guessing.
@@ -404,15 +412,15 @@ static TuItem *find_uuid(GVolumeMonitor *monitor, Kind kind, const char *uuid) {
     return match;
 }
 
-static GVolume *volume_by_uuid(GVolumeMonitor *m, const char *uuid) {
+static GVolume* volume_by_uuid(GVolumeMonitor* m, const char* uuid) {
     return G_VOLUME(find_uuid(m, VOLUME, uuid));
 }
 
-static GMount *mount_by_uuid(GVolumeMonitor *m, const char *uuid) {
+static GMount* mount_by_uuid(GVolumeMonitor* m, const char* uuid) {
     return G_MOUNT(find_uuid(m, MOUNT, uuid));
 }
 
-static GMount *mount_by_path(const char *path, GCancellable *cancel) {
+static GMount* mount_by_path(const char* path, GCancellable* cancel) {
     // A path can be reused before the main loop processes an unmount.
     // Require the exact attachment from this caller's namespace snapshot.
     if (g_cancellable_is_cancelled(cancel))
@@ -432,7 +440,7 @@ static GMount *mount_by_path(const char *path, GCancellable *cancel) {
         return NULL;
 
     g_mutex_lock(&gate);
-    TuItem *live = published ? g_hash_table_lookup(published->by_id[MOUNT], &row.attachment) : NULL;
+    TuItem* live = published ? g_hash_table_lookup(published->by_id[MOUNT], &row.attachment) : NULL;
     if (live)
         g_object_ref(live);
     g_mutex_unlock(&gate);
@@ -441,18 +449,18 @@ static GMount *mount_by_path(const char *path, GCancellable *cancel) {
 
     // GFile also works without an application volume monitor. A detached
     // description is useful for display but cannot initiate a media action.
-    Catalog *view = capture(NULL);
+    Catalog* view = capture(NULL);
     if (!view)
         return NULL;
-    GMount *match = g_hash_table_lookup(view->by_id[MOUNT], &row.attachment);
+    GMount* match = g_hash_table_lookup(view->by_id[MOUNT], &row.attachment);
     if (match)
         g_object_ref(match);
     catalog_free(view);
     return match;
 }
 
-static void tu_monitor_finalize(GObject *object) {
-    TuMonitor *owner = (TuMonitor *)object;
+static void tu_monitor_finalize(GObject* object) {
+    TuMonitor* owner = (TuMonitor*)object;
     disarm(owner);
     g_clear_handle_id(&owner->retry_source, g_source_remove);
     g_mutex_lock(&gate);
@@ -463,11 +471,13 @@ static void tu_monitor_finalize(GObject *object) {
     G_OBJECT_CLASS(tu_monitor_parent_class)->finalize(object);
 }
 
-static gboolean supported(void) { return TRUE; }
+static gboolean supported(void) {
+    return TRUE;
+}
 
-static void tu_monitor_class_init(TuMonitorClass *klass) {
-    GObjectClass *object = G_OBJECT_CLASS(klass);
-    GVolumeMonitorClass *monitor = G_VOLUME_MONITOR_CLASS(klass);
+static void tu_monitor_class_init(TuMonitorClass* klass) {
+    GObjectClass* object = G_OBJECT_CLASS(klass);
+    GVolumeMonitorClass* monitor = G_VOLUME_MONITOR_CLASS(klass);
     object->finalize = tu_monitor_finalize;
     monitor->is_supported = supported;
     monitor->get_connected_drives = drives;
@@ -478,13 +488,13 @@ static void tu_monitor_class_init(TuMonitorClass *klass) {
     klass->get_mount_for_mount_path = mount_by_path;
 }
 
-static void tu_monitor_init(TuMonitor *owner) {
+static void tu_monitor_init(TuMonitor* owner) {
     owner->devices = owner->mounts = -1;
     if (!monitor_refresh(owner))
         owner->current = catalog_new();
 }
 
-G_MODULE_EXPORT void g_io_module_load(GIOModule *module) {
+G_MODULE_EXPORT void g_io_module_load(GIOModule* module) {
     // Static GTypes and asynchronous callbacks keep code pointers for the
     // process lifetime. The module is loaded lazily on first volume query.
     g_type_module_use(G_TYPE_MODULE(module));
@@ -492,8 +502,10 @@ G_MODULE_EXPORT void g_io_module_load(GIOModule *module) {
                                    tu_monitor_get_type(), "tunix", 20);
 }
 
-G_MODULE_EXPORT void g_io_module_unload(GIOModule *module) { (void)module; }
+G_MODULE_EXPORT void g_io_module_unload(GIOModule* module) {
+    (void)module;
+}
 
-G_MODULE_EXPORT char **g_io_module_query(void) {
+G_MODULE_EXPORT char** g_io_module_query(void) {
     return g_strsplit(G_NATIVE_VOLUME_MONITOR_EXTENSION_POINT_NAME, ",", -1);
 }

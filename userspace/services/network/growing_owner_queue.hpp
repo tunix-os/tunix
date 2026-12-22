@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include "byte_budget.hpp"
 #include "owner_queue.hpp"
@@ -11,11 +14,12 @@ namespace network::runtime {
  * chunks, and the consumer reclaims each exhausted predecessor after seeing
  * the successor's first published record. A failed push retains the item.
  */
-template<class T, size_t Records> class GrowingOwnerQueue {
+template <class T, size_t Records> class GrowingOwnerQueue {
     struct Chunk {
         Chunk* next = nullptr;
         T values[Records]{};
     };
+
     static_assert(alignof(Chunk) <= alignof(max_align_t));
     OwnerQueue<T, Records> ready_;
     ByteBudget& budget_;
@@ -71,7 +75,9 @@ template<class T, size_t Records> class GrowingOwnerQueue {
 
 public:
     static constexpr size_t inline_records = Records;
+
     explicit GrowingOwnerQueue(ByteBudget& budget) : budget_(budget) {}
+
     GrowingOwnerQueue(const GrowingOwnerQueue&) = delete;
     GrowingOwnerQueue& operator=(const GrowingOwnerQueue&) = delete;
 
@@ -133,8 +139,7 @@ public:
 
     size_t occupancy() const {
         const auto tail = __atomic_load_n(&spill_tail_, __ATOMIC_RELAXED);
-        return (tail - __atomic_load_n(&spill_head_, __ATOMIC_ACQUIRE)) +
-               ready_.occupancy();
+        return (tail - __atomic_load_n(&spill_head_, __ATOMIC_ACQUIRE)) + ready_.occupancy();
     }
 
     bool available() const {
@@ -143,12 +148,17 @@ public:
                 budget_.available(sizeof(Chunk)));
     }
 
-    void close() { __atomic_store_n(&closed_, true, __ATOMIC_RELEASE); }
+    void close() {
+        __atomic_store_n(&closed_, true, __ATOMIC_RELEASE);
+    }
 
-    bool drained() const { return __atomic_load_n(&closed_, __ATOMIC_ACQUIRE) && empty(); }
+    bool drained() const {
+        return __atomic_load_n(&closed_, __ATOMIC_ACQUIRE) && empty();
+    }
 
 #if TUNIX_NETWORK_BENCHMARK
     using Statistics = typename OwnerQueue<T, Records>::Statistics;
+
     Statistics statistics() const {
         return {publications_, pressure_, peak_};
     }

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "desktop.h"
 #include <ctype.h>
 #include <strings.h>
@@ -14,11 +17,11 @@ struct Binding {
 };
 
 struct Shortcuts {
-    struct Binding *items;
+    struct Binding* items;
     size_t count, capacity;
 };
 
-static void release(struct Shortcuts *config) {
+static void release(struct Shortcuts* config) {
     if (!config)
         return;
     for (size_t i = 0; i < config->count; ++i)
@@ -27,19 +30,19 @@ static void release(struct Shortcuts *config) {
     free(config);
 }
 
-void free_shortcuts(struct Desktop *desktop) {
+void free_shortcuts(struct Desktop* desktop) {
     release(desktop->bindings);
     desktop->bindings = NULL;
 }
 
-static int compare(const void *lhs, const void *rhs) {
+static int compare(const void* lhs, const void* rhs) {
     const struct Binding *a = lhs, *b = rhs;
     if (a->mods != b->mods)
         return a->mods < b->mods ? -1 : 1;
     return (a->sym > b->sym) - (a->sym < b->sym);
 }
 
-static char *trim(char *s) {
+static char* trim(char* s) {
     s += strspn(s, " \t");
     size_t len = strlen(s);
     while (len && isspace((unsigned char)s[len - 1]))
@@ -47,10 +50,10 @@ static char *trim(char *s) {
     return s;
 }
 
-static bool chord(struct Binding *binding, char *s) {
-    for (char *separator; (separator = strchr(s, '+')); s = separator + 1) {
+static bool chord(struct Binding* binding, char* s) {
+    for (char* separator; (separator = strchr(s, '+')); s = separator + 1) {
         *separator = 0;
-        char *word = trim(s);
+        char* word = trim(s);
         uint32_t bit = !strcasecmp(word, "Shift")   ? WLR_MODIFIER_SHIFT
                        : !strcasecmp(word, "Ctrl")  ? WLR_MODIFIER_CTRL
                        : !strcasecmp(word, "Alt")   ? WLR_MODIFIER_ALT
@@ -60,7 +63,7 @@ static bool chord(struct Binding *binding, char *s) {
             return false;
         binding->mods |= bit;
     }
-    char *word = trim(s);
+    char* word = trim(s);
     xkb_keysym_t key = !strcasecmp(word, "Enter")
                            ? XKB_KEY_Return
                            : xkb_keysym_from_name(word, XKB_KEYSYM_CASE_INSENSITIVE);
@@ -69,32 +72,12 @@ static bool chord(struct Binding *binding, char *s) {
            !(key == XKB_KEY_BackSpace && binding->mods == (WLR_MODIFIER_CTRL | WLR_MODIFIER_ALT));
 }
 
-static bool valid(const char *name, const char *arg) {
-    static const char *const plain[] = {
-        "off",
-        "toggle-terminal",
-        "terminal",
-        "files",
-        "launcher",
-        "logout",
-        "cycle",
-        "cycle-reverse",
-        "close",
-        "fullscreen",
-        "maximize",
-        "minimize",
-        "reload",
-        "restore-defaults",
-        "pin-workspace",
-        "overview",
-        "lock",
-        "screenshot",
-        "region",
-        "sharing",
-        "revoke-actions",
-        "floating",
-        "swap",
-        NULL,
+static bool valid(const char* name, const char* arg) {
+    static const char* const plain[] = {
+        "off",    "toggle-terminal",  "terminal",       "files",      "launcher", "logout",
+        "cycle",  "cycle-reverse",    "close",          "fullscreen", "maximize", "minimize",
+        "reload", "restore-defaults", "pin-workspace",  "overview",   "lock",     "screenshot",
+        "region", "sharing",          "revoke-actions", "floating",   "swap",     NULL,
     };
     for (size_t i = 0; plain[i]; ++i)
         if (!strcmp(name, plain[i]))
@@ -127,7 +110,7 @@ static bool valid(const char *name, const char *arg) {
     if (!strcmp(name, "split"))
         return !strcmp(arg, "horizontal") || !strcmp(arg, "vertical") || !strcmp(arg, "toggle");
     if (!strcmp(name, "ratio")) {
-        char *end;
+        char* end;
         long n = strtol(arg, &end, 10);
         return !*end && n && n > -100 && n < 100;
     }
@@ -139,12 +122,12 @@ static bool valid(const char *name, const char *arg) {
            (!strcmp(name, "snap") && parse_zone(arg, &zone));
 }
 
-static bool parse(struct Shortcuts *config, char *text, size_t line) {
-    char *s = trim(text);
+static bool parse(struct Shortcuts* config, char* text, size_t line) {
+    char* s = trim(text);
     if (!*s || *s == '#')
         return true;
     struct Binding item = {.line = line};
-    char *end = strchr(s, '=');
+    char* end = strchr(s, '=');
     if (!end)
         return false;
     *end = 0;
@@ -164,7 +147,7 @@ static bool parse(struct Shortcuts *config, char *text, size_t line) {
         size_t size = config->capacity ? config->capacity * 2 : 8;
         if (size > SIZE_MAX / sizeof(item))
             goto reject;
-        void *items = realloc(config->items, size * sizeof(item));
+        void* items = realloc(config->items, size * sizeof(item));
         if (!items)
             goto reject;
         config->items = items;
@@ -177,8 +160,8 @@ reject:
     return false;
 }
 
-static bool finish(struct Shortcuts *config) {
-    struct Binding *items = config->items;
+static bool finish(struct Shortcuts* config) {
+    struct Binding* items = config->items;
     qsort(items, config->count, sizeof(*items), compare);
     // Validate duplicate chords first so error cleanup still owns every string.
     size_t previous = 0;
@@ -212,24 +195,24 @@ static bool finish(struct Shortcuts *config) {
     return true;
 }
 
-static struct Shortcuts *read_config(const char *file, bool optional) {
-    struct Shortcuts *config = calloc(1, sizeof(*config));
+static struct Shortcuts* read_config(const char* file, bool optional) {
+    struct Shortcuts* config = calloc(1, sizeof(*config));
     char builtin[sizeof(defaults)];
     memcpy(builtin, defaults, sizeof(defaults));
-    char *state = NULL;
+    char* state = NULL;
     if (!config)
         return NULL;
-    for (char *s = strtok_r(builtin, "\n", &state); s; s = strtok_r(NULL, "\n", &state))
+    for (char* s = strtok_r(builtin, "\n", &state); s; s = strtok_r(NULL, "\n", &state))
         if (!parse(config, s, 0))
             goto fail;
     if (file) {
-        FILE *input = fopen(file, "r");
+        FILE* input = fopen(file, "r");
         if (!input && !(optional && errno == ENOENT)) {
             perror(file);
             goto fail;
         }
         if (input) {
-            char *line = NULL;
+            char* line = NULL;
             size_t capacity = 0, number = 0;
             ssize_t bytes;
             while ((bytes = getline(&line, &capacity, input)) >= 0) {
@@ -253,8 +236,8 @@ fail:
     return NULL;
 }
 
-int check_shortcuts(const char *file) {
-    struct Shortcuts *config = read_config(file, false);
+int check_shortcuts(const char* file) {
+    struct Shortcuts* config = read_config(file, false);
     if (!config)
         return 1;
     release(config);
@@ -265,11 +248,11 @@ int list_shortcuts(void) {
     return fputs(defaults, stdout) < 0;
 }
 
-static bool replace(struct Desktop *desktop, struct Shortcuts *next) {
+static bool replace(struct Desktop* desktop, struct Shortcuts* next) {
     if (!next)
         return false;
     // A palette-only reload must preserve registered action peers.
-    struct Shortcuts *old = desktop->bindings;
+    struct Shortcuts* old = desktop->bindings;
     if (old && old->count == next->count) {
         size_t i = 0;
         for (; i < old->count; ++i) {
@@ -288,28 +271,28 @@ static bool replace(struct Desktop *desktop, struct Shortcuts *next) {
     return true;
 }
 
-bool load_shortcuts(struct Desktop *desktop) {
+bool load_shortcuts(struct Desktop* desktop) {
     const char *home = getenv("HOME"), *dir = getenv("XDG_CONFIG_HOME");
-    char *file = NULL;
+    char* file = NULL;
     if (dir && *dir == '/')
         asprintf(&file, "%s/tvvt-wc/shortcuts.conf", dir);
     else if (home && *home == '/')
         asprintf(&file, "%s/.config/tvvt-wc/shortcuts.conf", home);
-    struct Shortcuts *next = read_config(file, true);
+    struct Shortcuts* next = read_config(file, true);
     free(file);
     return replace(desktop, next) ||
            (!desktop->bindings && replace(desktop, read_config(NULL, false)));
 }
 
-bool action_configured(struct Desktop *desktop, const char *name) {
-    struct Shortcuts *config = desktop->bindings;
+bool action_configured(struct Desktop* desktop, const char* name) {
+    struct Shortcuts* config = desktop->bindings;
     for (size_t i = 0; config && i < config->count; ++i)
         if (!strcmp(config->items[i].action, "notify") && !strcmp(config->items[i].argument, name))
             return true;
     return false;
 }
 
-bool handle_shortcut(struct Desktop *desktop, struct wlr_keyboard *device, uint32_t keycode) {
+bool handle_shortcut(struct Desktop* desktop, struct wlr_keyboard* device, uint32_t keycode) {
     const uint32_t mods =
         wlr_keyboard_get_modifiers(device) &
         (WLR_MODIFIER_SHIFT | WLR_MODIFIER_CTRL | WLR_MODIFIER_ALT | WLR_MODIFIER_LOGO);
@@ -319,13 +302,13 @@ bool handle_shortcut(struct Desktop *desktop, struct wlr_keyboard *device, uint3
     }
     // Match the unshifted symbol in the active layout. Caps Lock, Num Lock
     // and Shift's transformation of digits must not change a binding.
-    const xkb_keysym_t *syms;
+    const xkb_keysym_t* syms;
     xkb_layout_index_t layout = xkb_state_key_get_layout(device->xkb_state, keycode + 8);
     if (xkb_keymap_key_get_syms_by_level(device->keymap, keycode + 8, layout, 0, &syms) != 1)
         return desktop->prompt || desktop->region || desktop->overview;
     struct Binding key = {.mods = mods, .sym = xkb_keysym_to_lower(syms[0])};
-    struct Shortcuts *config = desktop->bindings;
-    struct Binding *b = bsearch(&key, config->items, config->count, sizeof(key), compare);
+    struct Shortcuts* config = desktop->bindings;
+    struct Binding* b = bsearch(&key, config->items, config->count, sizeof(key), compare);
     if (b && !strcmp(b->action, "lock")) {
         protect_login(desktop);
         return true;

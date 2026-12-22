@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include "configuration.hpp"
 #include "../autoconf/dhcp4_lease.hpp"
@@ -5,8 +8,8 @@
 namespace network::management {
 inline bool dhcp_enabled(const Configuration& config, unsigned device) {
     const auto* link = config.link(device + 2);
-    return link && (link->flags & (TUNIX_NET_UP | TUNIX_NET_DHCP)) ==
-                       (TUNIX_NET_UP | TUNIX_NET_DHCP);
+    return link &&
+           (link->flags & (TUNIX_NET_UP | TUNIX_NET_DHCP)) == (TUNIX_NET_UP | TUNIX_NET_DHCP);
 }
 
 /** Compose the static record set and current lease contributions. Check both
@@ -65,7 +68,8 @@ inline int with_leases(const Configuration& base, const autoconf::dhcp4::Lease* 
                 return ENOMEM;
         }
     }
-    const auto error = Configuration::prepare(records.entries, records.count, base, devices, out, mtu.entries);
+    const auto error =
+        Configuration::prepare(records.entries, records.count, base, devices, out, mtu.entries);
     if (!error)
         for (size_t i = base.records.count; i < out.records.count; ++i)
             out.records[i].flags = TUNIX_NET_LEARNED;

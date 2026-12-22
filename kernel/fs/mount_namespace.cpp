@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "mount_namespace_internal.hpp"
 #include <kernel/heap.hpp>
 #include <kernel/memory.hpp>
@@ -19,7 +22,7 @@ size_t mount_namespace_uid_default() {
     // Its x86-64 baseline uses four 4-KiB pages per kernel stack and one eighth
     // of boot-available RAM for those stacks. Use Tunix's managed-page count.
     const auto limit = memory::pages.managed_pages() / 64;
-    constexpr size_t min_count = 10; // Linux MIN_THREADS / 2.
+    constexpr size_t min_count = 10;              // Linux MIN_THREADS / 2.
     constexpr size_t max_count = 0x3fffffffu / 2; // Linux FUTEX_TID_MASK / 2.
     return limit < min_count ? min_count : limit > max_count ? max_count : limit;
 }
@@ -132,8 +135,8 @@ long allocate_namespace(MountNamespace*& result, uint32_t uid = 0) {
         return error;
     task_resource::Ticket reservation;
     if (task_resource::reserve(reservation, task_resource::Kind::metadata,
-                               task_resource::Origin::user, sizeof(MountNamespace)) !=
-        task_resource::Error::none) {
+                               task_resource::Origin::user,
+                               sizeof(MountNamespace)) != task_resource::Error::none) {
         release_uid(*charge);
         return -TU_ENOMEM;
     }
@@ -169,8 +172,8 @@ MountView* allocate_view(const Path& root, const Path& covered, unsigned restric
 #endif
     task_resource::Ticket reservation;
     if (task_resource::reserve(reservation, task_resource::Kind::metadata,
-                               task_resource::Origin::user, sizeof(OwnedView)) !=
-        task_resource::Error::none)
+                               task_resource::Origin::user,
+                               sizeof(OwnedView)) != task_resource::Error::none)
         return nullptr;
     auto* storage = memory::allocate(sizeof(OwnedView), alignof(OwnedView));
     const auto id = identity(next_view);
@@ -525,6 +528,7 @@ long clone_mount_namespace(MountNamespace& source, const Path& root, const Path&
     if ((subtree && !root.same_location(cwd)) || result || new_root || new_cwd ||
         &new_root == &new_cwd || !root || !cwd || !directory(*root) || !directory(*cwd))
         return -TU_EINVAL;
+
     struct CloneEntry {
         Path original;
         ObjectNode lookup;
@@ -533,6 +537,7 @@ long clone_mount_namespace(MountNamespace& source, const Path& root, const Path&
         bool shared = false;
         mount_detail::PreparedGroup storage;
     };
+
     unsigned capacity;
     {
         Read topology(source);
@@ -628,8 +633,7 @@ long clone_mount_namespace(MountNamespace& source, const Path& root, const Path&
     {
         NamespaceWrite ancestry;
         Read topology(source);
-        if (source.topology.revision() != revision ||
-            mount_detail::epoch != captured_epoch)
+        if (source.topology.revision() != revision || mount_detail::epoch != captured_epoch)
             return -TU_EAGAIN;
         // A backing rename can change which mounts lie below the directory
         // without advancing either topology counter. Check both inclusion

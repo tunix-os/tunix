@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "desktop.h"
 #include "tvvt-shell-v1-server.h"
 
@@ -5,14 +8,14 @@
 // a connection capability. A PID, app_id or arbitrary same-user client cannot
 // substitute for the socketpair created by launch().
 struct Shell {
-    struct Desktop *desktop;
-    struct wl_resource *resource;
+    struct Desktop* desktop;
+    struct wl_resource* resource;
     struct wl_list link;
     bool dirty;
 };
 
-void announce_outputs(struct Desktop *desktop) {
-    struct Shell *shell;
+void announce_outputs(struct Desktop* desktop) {
+    struct Shell* shell;
     wl_list_for_each(shell, &desktop->shells, link) {
         if (!shell->dirty) {
             tvvt_shell_v1_send_changed(shell->resource);
@@ -21,10 +24,10 @@ void announce_outputs(struct Desktop *desktop) {
     }
 }
 
-static void enumerate(struct wl_client *client, struct wl_resource *resource) {
+static void enumerate(struct wl_client* client, struct wl_resource* resource) {
     (void)client;
-    struct Shell *shell = wl_resource_get_user_data(resource);
-    struct Output *output;
+    struct Shell* shell = wl_resource_get_user_data(resource);
+    struct Output* output;
     wl_list_for_each(output, &shell->desktop->outputs, link) {
         if (output->retired)
             continue;
@@ -42,45 +45,44 @@ static void enumerate(struct wl_client *client, struct wl_resource *resource) {
     shell->dirty = false;
 }
 
-static struct Output *find_slot(struct Desktop *desktop, const char *id) {
+static struct Output* find_slot(struct Desktop* desktop, const char* id) {
     if (!*id || strspn(id, "0123456789") != strlen(id))
         return NULL;
     errno = 0;
     uint64_t number = strtoull(id, NULL, 10);
     if (errno)
         return NULL;
-    struct Output *output;
-    wl_list_for_each(output, &desktop->outputs, link)
-        if (output->id == number && !output->retired)
-            return output;
+    struct Output* output;
+    wl_list_for_each(output, &desktop->outputs,
+                     link) if (output->id == number && !output->retired) return output;
     return NULL;
 }
 
-static void attach(struct wl_client *client, struct wl_resource *resource, const char *slot,
+static void attach(struct wl_client* client, struct wl_resource* resource, const char* slot,
                    int32_t width, int32_t height, uint32_t millihertz) {
     (void)client;
-    struct Shell *shell = wl_resource_get_user_data(resource);
-    struct Output *reuse = find_slot(shell->desktop, slot);
+    struct Shell* shell = wl_resource_get_user_data(resource);
+    struct Output* reuse = find_slot(shell->desktop, slot);
     int error =
         *slot && !reuse ? ENOENT : attach_virtual(shell->desktop, reuse, width, height, millihertz);
     tvvt_shell_v1_send_result(resource, error);
 }
 
-static void detach(struct wl_client *client, struct wl_resource *resource,
-                   struct wl_resource *object) {
+static void detach(struct wl_client* client, struct wl_resource* resource,
+                   struct wl_resource* object) {
     (void)client;
-    struct Shell *shell = wl_resource_get_user_data(resource);
-    struct wlr_output *output = wlr_output_from_resource(object);
+    struct Shell* shell = wl_resource_get_user_data(resource);
+    struct wlr_output* output = wlr_output_from_resource(object);
     int error = !output ? ESTALE : shell->desktop->native ? EACCES : 0;
     if (!error)
         wlr_output_destroy(output);
     tvvt_shell_v1_send_result(resource, error);
 }
 
-static void retire(struct wl_client *client, struct wl_resource *resource, const char *slot) {
+static void retire(struct wl_client* client, struct wl_resource* resource, const char* slot) {
     (void)client;
-    struct Shell *shell = wl_resource_get_user_data(resource);
-    struct Output *output = find_slot(shell->desktop, slot);
+    struct Shell* shell = wl_resource_get_user_data(resource);
+    struct Output* output = find_slot(shell->desktop, slot);
     int error = !output ? ENOENT : output->wlr ? EBUSY : 0;
     if (!error) {
         // Closing the private connection hangs up this PTY. Let SIGCHLD
@@ -94,7 +96,7 @@ static void retire(struct wl_client *client, struct wl_resource *resource, const
     tvvt_shell_v1_send_result(resource, error);
 }
 
-int desktop_action(struct Desktop *desktop, const char *name, const char *argument) {
+int desktop_action(struct Desktop* desktop, const char* name, const char* argument) {
     if (desktop->idle.parked || desktop->idle.locking)
         return EBUSY;
     if (!strcmp(name, "lock-style"))
@@ -124,7 +126,7 @@ int desktop_action(struct Desktop *desktop, const char *name, const char *argume
         return spawn_application(desktop, "/usr/bin/tvvtt", "--window") ? 0 : errno;
     if (!strcmp(name, "files")) {
         // Respect the user's directory handler and the public Wayland socket.
-        const char *home = getenv("HOME");
+        const char* home = getenv("HOME");
         if (!home || *home != '/')
             return ENOENT;
         return spawn_application(desktop, "/usr/bin/xdg-open", home) ? 0 : errno;
@@ -135,7 +137,7 @@ int desktop_action(struct Desktop *desktop, const char *name, const char *argume
         revoke_actions(desktop);
         return 0;
     }
-    struct View *view = desktop->input.focus;
+    struct View* view = desktop->input.focus;
     if (view && !view->background) {
         if (!strcmp(name, "close")) {
             wlr_xdg_toplevel_send_close(view->toplevel);
@@ -163,39 +165,39 @@ int desktop_action(struct Desktop *desktop, const char *name, const char *argume
     return 0;
 }
 
-static void action(struct wl_client *client, struct wl_resource *resource, const char *name,
-                   const char *argument) {
+static void action(struct wl_client* client, struct wl_resource* resource, const char* name,
+                   const char* argument) {
     (void)client;
-    struct Shell *shell = wl_resource_get_user_data(resource);
+    struct Shell* shell = wl_resource_get_user_data(resource);
     tvvt_shell_v1_send_result(resource, desktop_action(shell->desktop, name, argument));
 }
 
-static void destroy(struct wl_client *client, struct wl_resource *resource) {
+static void destroy(struct wl_client* client, struct wl_resource* resource) {
     (void)client;
     wl_resource_destroy(resource);
 }
 
-static void media(struct wl_client *client, struct wl_resource *resource, uint32_t cookie,
-                  const char *id, const char *operation, const char *attachment) {
+static void media(struct wl_client* client, struct wl_resource* resource, uint32_t cookie,
+                  const char* id, const char* operation, const char* attachment) {
     (void)client;
-    struct Shell *shell = wl_resource_get_user_data(resource);
+    struct Shell* shell = wl_resource_get_user_data(resource);
     request_media(shell->desktop, resource, cookie, id, operation, attachment);
 }
 
-static void cancel(struct wl_client *client, struct wl_resource *resource, uint32_t cookie) {
+static void cancel(struct wl_client* client, struct wl_resource* resource, uint32_t cookie) {
     (void)client;
-    struct Shell *shell = wl_resource_get_user_data(resource);
+    struct Shell* shell = wl_resource_get_user_data(resource);
     if (cookie)
         cancel_media(shell->desktop, resource, cookie);
 }
 
-struct Desktop *shell_desktop(struct wl_resource *resource) {
-    struct Shell *shell = wl_resource_get_user_data(resource);
+struct Desktop* shell_desktop(struct wl_resource* resource) {
+    struct Shell* shell = wl_resource_get_user_data(resource);
     return shell->desktop;
 }
 
-static void release_shell(struct wl_resource *resource) {
-    struct Shell *shell = wl_resource_get_user_data(resource);
+static void release_shell(struct wl_resource* resource) {
+    struct Shell* shell = wl_resource_get_user_data(resource);
     if (shell->desktop->launcher_owner == resource) {
         shell->desktop->launcher_owner = NULL;
         close_launcher(shell->desktop);
@@ -205,7 +207,7 @@ static void release_shell(struct wl_resource *resource) {
     free(shell);
 }
 
-void bind_shell(struct wl_client *client, void *data, uint32_t version, uint32_t id) {
+void bind_shell(struct wl_client* client, void* data, uint32_t version, uint32_t id) {
     static const struct tvvt_shell_v1_interface methods = {
         .destroy = destroy,
         .enumerate = enumerate,
@@ -219,12 +221,12 @@ void bind_shell(struct wl_client *client, void *data, uint32_t version, uint32_t
         .finish_launcher = finish_launcher,
         .resume_launcher = resume_launcher,
     };
-    struct Desktop *desktop = data;
+    struct Desktop* desktop = data;
     if (desktop->panel_child.connection != client) {
         wl_client_post_implementation_error(client, "shell connection required");
         return;
     }
-    struct Shell *shell = calloc(1, sizeof(*shell));
+    struct Shell* shell = calloc(1, sizeof(*shell));
     if (!shell ||
         !(shell->resource = wl_resource_create(client, &tvvt_shell_v1_interface, version, id))) {
         free(shell);

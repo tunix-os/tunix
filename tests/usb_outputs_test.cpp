@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/usb/outputs.hpp>
 #include <cassert>
 #include <cstdio>
@@ -21,8 +24,8 @@ int main() {
     assert(queue.submit(9, slots[0], ticket));
     Output running;
     assert(!queue.take(70000, running) && queue.take(70001, running));
-    assert(running.ticket == ticket && running.bytes == sizeof(report) &&
-           running.data[0] == 7 && running.data[4096] == 143);
+    assert(running.ticket == ticket && running.bytes == sizeof(report) && running.data[0] == 7 &&
+           running.data[4096] == 143);
     long result;
     assert(!queue.collect(9, ticket, result));
     assert(!queue.retire(9)); // Running orphan remains owned by the controller.

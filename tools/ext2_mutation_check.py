@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Verify preserved native xattrs using e2fsprogs, never a host mount."""
 from pathlib import Path
 import subprocess

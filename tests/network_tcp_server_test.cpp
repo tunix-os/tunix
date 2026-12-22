@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "userspace/services/network/tcp/server.hpp"
 #include <assert.h>
 #include <stdlib.h>
@@ -48,7 +51,8 @@ socket::Message request(socket::Operation operation, uint64_t endpoint = 0, uint
 }
 }
 
-template <bool Pooled = false, bool Manual = false> void scenario(bool distributed, unsigned abandon = 0) {
+template <bool Pooled = false, bool Manual = false>
+void scenario(bool distributed, unsigned abandon = 0) {
     Directory<> directory(1);
     socket::Tokens tokens;
     Transport transport;
@@ -57,10 +61,10 @@ template <bool Pooled = false, bool Manual = false> void scenario(bool distribut
     using Receiver = std::conditional_t<Pooled, ReceiveBuffer<(1u << 30), PooledReceiveStorage<>>,
                                         ReceiveBuffer<65536>>;
     using Streams = Server<Transport, Receiver>;
-    auto server = std::make_unique<Streams>(1, directory, transport, tokens,
-                                           Pooled ? &first_pool : nullptr);
-    auto peer = std::make_unique<Streams>(0, directory, transport, tokens,
-                                         Pooled ? &second_pool : nullptr);
+    auto server =
+        std::make_unique<Streams>(1, directory, transport, tokens, Pooled ? &first_pool : nullptr);
+    auto peer =
+        std::make_unique<Streams>(0, directory, transport, tokens, Pooled ? &second_pool : nullptr);
     auto* flow = distributed ? peer.get() : server.get();
     flow->receive_window(65535);
     using Op = socket::Operation;
@@ -308,7 +312,8 @@ template <bool Pooled = false, bool Manual = false> void scenario(bool distribut
     flow->request(rcv, 12);
     uint64_t size = 0;
     memcpy(&size, rcv.data, sizeof(size));
-    assert(!rcv.reply.error && rcv.reply.payload_bytes == 8 && size == (Manual ? (17u << 20) : 65535u));
+    assert(!rcv.reply.error && rcv.reply.payload_bytes == 8 &&
+           size == (Manual ? (17u << 20) : 65535u));
     auto snd = request(Op::get_option, child, 88);
     snd.request.argument[0] = 3;
     flow->request(snd, 12);
@@ -326,9 +331,11 @@ void cold_connect() {
     ReceiveBudget budget(5 * sizeof(ReceiveChunk));
     ReceivePool pool(budget);
     using Receiver = ReceiveBuffer<(1u << 30), PooledReceiveStorage<>>;
-    auto server = std::make_unique<Server<Transport, Receiver>>(0, directory, transport, tokens, &pool);
+    auto server =
+        std::make_unique<Server<Transport, Receiver>>(0, directory, transport, tokens, &pool);
     using Op = socket::Operation;
-    auto create = request(Op::create); create.request.argument[0] = 1;
+    auto create = request(Op::create);
+    create.request.argument[0] = 1;
     server->request(create, 0);
     const auto id = create.reply.result;
     auto commit = request(Op::acknowledge, id);
@@ -346,18 +353,24 @@ void cold_connect() {
     server->request(set, 0);
     assert(!set.reply.error);
     socket::Address address{};
-    write32(address.address, 0x7f000002); write16(address.port, 9000);
+    write32(address.address, 0x7f000002);
+    write16(address.port, 9000);
     auto connect = request(Op::connect, id);
     connect.request.payload_bytes = sizeof(address);
     memcpy(connect.data, &address, sizeof(address));
     server->request(connect, 1);
     assert(connect.reply.error == ENOBUFS && transport.packets.empty());
-    auto name = request(Op::local_name, id); server->request(name, 1);
-    socket::Address unbound{}; memcpy(&unbound, name.data, sizeof(unbound));
+    auto name = request(Op::local_name, id);
+    server->request(name, 1);
+    socket::Address unbound{};
+    memcpy(&unbound, name.data, sizeof(unbound));
     assert(!name.reply.error && !read16(unbound.port)); // Failure did not bind a port.
-    pool.service(); pool.collect();
-    connect = request(Op::connect, id); connect.request.payload_bytes = sizeof(address);
-    memcpy(connect.data, &address, sizeof(address)); server->request(connect, 2);
+    pool.service();
+    pool.collect();
+    connect = request(Op::connect, id);
+    connect.request.payload_bytes = sizeof(address);
+    memcpy(connect.data, &address, sizeof(address));
+    server->request(connect, 2);
     assert(connect.reply.error == EINPROGRESS && transport.packets.size() == 1);
     assert(transport.packets.front().window == 256);
     assert(server->placement_load() == 1);
@@ -371,13 +384,24 @@ void cold_connect() {
 static void shared_receive_window() {
     struct Stream {
         unsigned offset{};
-        unsigned readable() const { return 32 - offset; }
+
+        unsigned readable() const {
+            return 32 - offset;
+        }
+
         unsigned copy(uint8_t* out, unsigned n, unsigned skip = 0) {
-            for (unsigned i = 0; i < n; ++i) out[i] = offset + skip + i;
+            for (unsigned i = 0; i < n; ++i)
+                out[i] = offset + skip + i;
             return n;
         }
-        bool consume(unsigned n) { assert(n <= readable()); offset += n; return true; }
+
+        bool consume(unsigned n) {
+            assert(n <= readable());
+            offset += n;
+            return true;
+        }
     } stream;
+
     alignas(4096) uint8_t data[8192]{};
     receive::Cursor cursor{receive::closed};
     receive::Attachment mapping{17, uintptr_t(&cursor), uintptr_t(data), 2, 0};
@@ -393,7 +417,8 @@ static void shared_receive_window() {
     cursor.position |= receive::busy;
     assert(!window.withdraw(stream, 12) && header.withdrawing);
     cursor.position = first + 11;
-    assert(window.withdraw(stream, 13) && stream.offset == 11 && cursor.position == receive::closed);
+    assert(window.withdraw(stream, 13) && stream.offset == 11 &&
+           cursor.position == receive::closed);
     window.refresh(stream);
     assert(cursor.position > first + 31 && receive::payload(&header)[0] == 11);
     cursor.position |= receive::busy;

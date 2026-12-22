@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include "continuation.hpp"
 #include "pending.hpp"
@@ -60,8 +63,7 @@ struct Lookup {
  * FD publication. Shutdown must drain completions and producer registrations
  * before this object or the native socket engines are destroyed.
  */
-template <class Backend, unsigned Jobs = 8, unsigned Waiters = 32, unsigned Wires = 4>
-class Owner {
+template <class Backend, unsigned Jobs = 8, unsigned Waiters = 32, unsigned Wires = 4> class Owner {
     static_assert(Jobs);
     using Registry = Pending<Jobs, Waiters>;
 
@@ -76,6 +78,7 @@ class Owner {
         ContinuationStatus step = ContinuationStatus::invalid;
         Answer result;
     };
+
     socket::SocketTable<Job, &Job::group> jobs_;
 
     Backend& backend_;
@@ -218,8 +221,7 @@ private:
 
 public:
     explicit Owner(Backend& backend, uint64_t cache_seed, uint64_t first_group = 1)
-        : backend_(backend), transport_(backend), pending_(first_group),
-          cache_(cache_seed) {}
+        : backend_(backend), transport_(backend), pending_(first_group), cache_(cache_seed) {}
 
     Owner(const Owner&) = delete;
     Owner& operator=(const Owner&) = delete;

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/acpi_runtime.hpp>
 #include <kernel/device_ownership.hpp>
 #include <kernel/pci.hpp>
@@ -93,7 +96,8 @@ LiveMap* detach_mapping(void* pointer, size_t bytes, bool mapped) {
     LockedIrq guard(access_lock);
     for (LiveMap** link = &maps; *link; link = &(*link)->next) {
         auto* node = *link;
-        if (node->pointer == pointer && node->bytes == bytes && bool(node->mapping.base) == mapped) {
+        if (node->pointer == pointer && node->bytes == bytes &&
+            bool(node->mapping.base) == mapped) {
             *link = node->next;
             return node;
         }

@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Independent bounded RFC wire peer for the isolated two-NIC QEMU fixture.
 
 No TAP, host address or external network access. Frames and checksums are built

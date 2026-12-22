@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "../build_version.hpp"
 #include "../benchmark_wait.hpp"
 #include "protocol.hpp"
@@ -75,14 +78,17 @@ struct Worker {
     bool irq_pending{};
     // Advisory samples only: the dispatcher never reads mutable queue state.
     uint64_t sampled_tx{}, sampled_rx{}, sampled_dropped{}, sampled_waits{};
+
     void sample() {
         __atomic_store_n(&sampled_tx, raw_tx + shared.tx, __ATOMIC_RELAXED);
         __atomic_store_n(&sampled_rx, raw_rx + shared.rx, __ATOMIC_RELAXED);
-        __atomic_store_n(&sampled_dropped, shared.dropped + hardware.wire_drops(), __ATOMIC_RELAXED);
+        __atomic_store_n(&sampled_dropped, shared.dropped + hardware.wire_drops(),
+                         __ATOMIC_RELAXED);
         __atomic_store_n(&sampled_waits, waits, __ATOMIC_RELAXED);
     }
 
     Worker(Driver& d, unsigned i, uint64_t instance) : driver(d), index(i), shared(instance) {}
+
     bool stopped() const;
     SharedEvent event();
     bool wait(uint64_t observed, pollfd* input, uint64_t deadline, bool shared_wait = false);
@@ -98,13 +104,17 @@ struct Driver {
     static constexpr uint64_t policy = driver_policy;
     volatile uint8_t* realtek_registers = nullptr;
     uint8_t* realtek_arena = nullptr;
+
     int counters(uint8_t* out) const {
         using namespace tunix::rtl8169;
-        if (!realtek_registers) return ENOTSUP;
+        if (!realtek_registers)
+            return ENOTSUP;
         auto* reg = reinterpret_cast<volatile uint32_t*>(realtek_registers);
-        if (reg[0x10 / 4] & 9) return EBUSY;
+        if (reg[0x10 / 4] & 9)
+            return EBUSY;
         const auto command = realtek_registers[0x37];
-        if (command == 0xff || !(command & 8)) return EIO;
+        if (command == 0xff || !(command & 8))
+            return EIO;
         // RTL8168H CounterDump DMA. A timed-out command retains its dedicated
         // destination for the entire grant, and a busy dump is never replaced.
         reg[0x14 / 4] = 0;
@@ -113,7 +123,8 @@ struct Driver {
         reg[0x10 / 4] = (iova + tally) | 8;
         const auto deadline = now() + 10000000;
         while (reg[0x10 / 4] & 8) {
-            if (now() >= deadline) return ETIMEDOUT;
+            if (now() >= deadline)
+                return ETIMEDOUT;
             sched_yield();
         }
         __atomic_thread_fence(__ATOMIC_ACQUIRE);
@@ -125,29 +136,41 @@ struct Driver {
 
     uint32_t reported_link = UINT32_MAX;
     uint64_t next_link_sample = 0;
+
     uint32_t link() const {
-        if (!realtek_registers) return 0; // Other backends do not promise carrier sampling yet.
+        if (!realtek_registers)
+            return 0; // Other backends do not promise carrier sampling yet.
         const auto status = realtek_registers[0x6c];
-        if (status == 0xff) return 0;
+        if (status == 0xff)
+            return 0;
         const unsigned speed = status & 16 ? 1000 : status & 8 ? 100 : status & 4 ? 10 : 0;
         return status & 2 ? (3 | (status & 1 ? 4 : 0) | (speed << 16)) : 1;
     }
+
     void report_link() {
-        if (!realtek_registers || now() < next_link_sample) return;
+        if (!realtek_registers || now() < next_link_sample)
+            return;
         next_link_sample = now() + 1000000000;
         const auto state = link();
         if (state != reported_link) {
             const bool up = (state & 3) == 3;
             const auto phy = up ? realtek_registers[0x6c] : 0;
             dprintf(2, "rtl8169: carrier=%s speed=%u duplex=%s pause-rx=%u pause-tx=%u\n",
-                    !(state & 1) ? "unknown" : up ? "up" : "down", state >> 16,
-                    !up ? "unknown" : state & 4 ? "full" : "half",
+                    !(state & 1) ? "unknown"
+                    : up         ? "up"
+                                 : "down",
+                    state >> 16,
+                    !up         ? "unknown"
+                    : state & 4 ? "full"
+                                : "half",
                     unsigned(bool(phy & 0x20)), unsigned(bool(phy & 0x40)));
             reported_link = state;
         }
     }
+
     void statistics(uint8_t* out) const {
-        put(out, policy, 4); put(out + 4, link(), 4);
+        put(out, policy, 4);
+        put(out + 4, link(), 4);
         uint64_t tx = 0, rx = 0, dropped = 0, waits = 0;
         for (unsigned i = 0; i < pairs; ++i) {
             tx += __atomic_load_n(&workers[i]->sampled_tx, __ATOMIC_RELAXED);
@@ -155,15 +178,22 @@ struct Driver {
             dropped += __atomic_load_n(&workers[i]->sampled_dropped, __ATOMIC_RELAXED);
             waits += __atomic_load_n(&workers[i]->sampled_waits, __ATOMIC_RELAXED);
         }
-        put(out + 8, tx, 8); put(out + 16, rx, 8); put(out + 24, dropped, 8);
-        put(out + 32, __atomic_load_n(&interrupts, __ATOMIC_RELAXED), 8); put(out + 40, waits, 8);
+        put(out + 8, tx, 8);
+        put(out + 16, rx, 8);
+        put(out + 24, dropped, 8);
+        put(out + 32, __atomic_load_n(&interrupts, __ATOMIC_RELAXED), 8);
+        put(out + 40, waits, 8);
     }
+
     int irq = -1;
     bool stop{}, failed{};
     EventState* events{};
     Worker** workers{};
 
-    void publish(unsigned index) { check(!SharedEvent{events[index]}.publish(), "worker event"); }
+    void publish(unsigned index) {
+        check(!SharedEvent{events[index]}.publish(), "worker event");
+    }
+
     void fail() {
         __atomic_store_n(&failed, true, __ATOMIC_RELEASE);
         publish(pairs);
@@ -185,9 +215,11 @@ struct Driver {
         r = request(TUNIX_DEVICE_ACTIVATE);
         check(call(0, r), "NIC activation");
         r = request(TUNIX_DEVICE_NIC_INFO);
-        check(call(0, r) && r.bytes == max_frame && r.argument && !(r.argument & 1) &&
-                  r.sequence && r.sequence <= UINT16_MAX, "NIC identity and queue capacity");
-        mac = r.argument; pairs = r.sequence;
+        check(call(0, r) && r.bytes == max_frame && r.argument && !(r.argument & 1) && r.sequence &&
+                  r.sequence <= UINT16_MAX,
+              "NIC identity and queue capacity");
+        mac = r.argument;
+        pairs = r.sequence;
         check(r.mapping[0] <= UINT16_MAX && r.mapping[1] <= UINT16_MAX, "NIC descriptor counts");
         const unsigned rx_depth = r.mapping[0], tx_depth = r.mapping[1];
         if (policy == 3) {
@@ -200,58 +232,74 @@ struct Driver {
         const auto event_bytes = (event_count * sizeof(EventState) + 4095) & ~size_t(4095);
         const int object = tunix_shm_create(event_bytes, O_CLOEXEC);
         check(object >= 0, "private worker event backing");
-        events = static_cast<EventState*>(mmap(nullptr, event_bytes, PROT_READ | PROT_WRITE,
-                                               MAP_SHARED, object, 0));
+        events = static_cast<EventState*>(
+            mmap(nullptr, event_bytes, PROT_READ | PROT_WRITE, MAP_SHARED, object, 0));
         close(object);
         check(events != MAP_FAILED, "private worker events");
-        for (size_t i = 0; i < event_count; ++i) new (&events[i]) EventState{};
+        for (size_t i = 0; i < event_count; ++i)
+            new (&events[i]) EventState{};
         for (unsigned i = 0; i < pairs; ++i) {
             auto* storage = malloc(sizeof(Worker));
             check(storage != nullptr, "queue worker storage");
             workers[i] = new (storage) Worker(*this, i, instance);
             check(workers[i]->hardware.initialize(policy, registers, arena, arena_bytes, i,
-                                                 rx_depth, tx_depth),
+                                                  rx_depth, tx_depth),
                   "NIC queue backend");
         }
         r = request(TUNIX_DEVICE_START_IO);
         check(call(0, r), "enable configured RX/TX queues");
-        dprintf(2, "nic: backend=%s DMA-bytes=%llu queue-pairs=%u instance=%llu RX-depth=%u TX-depth=%u\n",
-                policy == 4 ? "rtl8169" : policy == 3 ? "virtio-net" : "e1000e",
-                (unsigned long long)arena_bytes, pairs, (unsigned long long)instance,
-                rx_depth, tx_depth);
+        dprintf(
+            2,
+            "nic: backend=%s DMA-bytes=%llu queue-pairs=%u instance=%llu RX-depth=%u TX-depth=%u\n",
+            policy == 4   ? "rtl8169"
+            : policy == 3 ? "virtio-net"
+                          : "e1000e",
+            (unsigned long long)arena_bytes, pairs, (unsigned long long)instance, rx_depth,
+            tx_depth);
     }
 };
 
-bool Worker::stopped() const { return __atomic_load_n(&driver.stop, __ATOMIC_ACQUIRE); }
-SharedEvent Worker::event() { return {driver.events[index]}; }
+bool Worker::stopped() const {
+    return __atomic_load_n(&driver.stop, __ATOMIC_ACQUIRE);
+}
+
+SharedEvent Worker::event() {
+    return {driver.events[index]};
+}
 
 // A single-pair device has exactly one descriptor consumer. Include its IRQ
 // directly in that consumer's wait set. The dispatcher fans out only shared
 // multi-pair interrupts, where the hardware does not identify a single owner.
 bool Worker::wait(uint64_t observed, pollfd* input, uint64_t deadline, bool shared_wait) {
-    if (stopped()) return false;
-    if (deadline && deadline != UINT64_MAX && now() >= deadline) return false;
+    if (stopped())
+        return false;
+    if (deadline && deadline != UINT64_MAX && now() >= deadline)
+        return false;
     if (irq_pending) {
         auto arm = request(TUNIX_DEVICE_REARM_PENDING);
-        if (!call(driver.irq, arm)) return false;
+        if (!call(driver.irq, arm))
+            return false;
         irq_pending = false;
     }
     pollfd descriptors[2]{{driver.pairs == 1 ? driver.irq : -1, POLLIN, 0}};
-    if (input) descriptors[1] = *input;
+    if (input)
+        descriptors[1] = *input;
     bool ready;
     ++waits;
     sample();
     int result;
     if (shared_wait) {
         auto* peer = &shared.notification();
-        result = event().wait_many(observed, &peer, 1, descriptors, input ? 2 : 1,
-                                   deadline, ready, (waits & 63) != 0 && deadline);
+        result = event().wait_many(observed, &peer, 1, descriptors, input ? 2 : 1, deadline, ready,
+                                   (waits & 63) != 0 && deadline);
     } else {
         result = event().wait(observed, descriptors, input ? 2 : 1, deadline, ready);
     }
-    if (input) input->revents = result >= 0 ? descriptors[1].revents : 0;
+    if (input)
+        input->revents = result >= 0 ? descriptors[1].revents : 0;
     if (result >= 0 && descriptors[0].revents) {
-        if (descriptors[0].revents & (POLLERR | POLLHUP | POLLNVAL)) return false;
+        if (descriptors[0].revents & (POLLERR | POLLHUP | POLLNVAL))
+            return false;
         irq_pending = true;
         __atomic_fetch_add(&driver.interrupts, uint64_t(1), __ATOMIC_RELAXED);
     }
@@ -260,17 +308,20 @@ bool Worker::wait(uint64_t observed, pollfd* input, uint64_t deadline, bool shar
 
 bool Worker::transmit(const uint8_t* bytes, unsigned size) {
     const auto deadline = now() + 3000000000;
-    if (!hardware.submit(raw_tx + 1, bytes, size)) return false;
+    if (!hardware.submit(raw_tx + 1, bytes, size))
+        return false;
     hardware.flush();
     for (;;) {
         const auto observed = event().observe();
         HardwareQueue::Result result{};
         if (hardware.reap(result)) {
-            if (result.error || result.request != raw_tx + 1 || result.length != size) return false;
+            if (result.error || result.request != raw_tx + 1 || result.length != size)
+                return false;
             ++raw_tx;
             return true;
         }
-        if (hardware.failed() || !wait(observed, nullptr, deadline)) return false;
+        if (hardware.failed() || !wait(observed, nullptr, deadline))
+            return false;
     }
 }
 
@@ -281,7 +332,10 @@ unsigned Worker::receive(uint8_t* bytes) {
         unsigned size = 0;
         const auto result = hardware.receive(bytes, size);
         hardware.flush();
-        if (result == HardwareQueue::Receive::frame) { ++raw_rx; return size; }
+        if (result == HardwareQueue::Receive::frame) {
+            ++raw_rx;
+            return size;
+        }
         if (result == HardwareQueue::Receive::malformed || !wait(observed, nullptr, deadline))
             return 0;
     }
@@ -291,15 +345,18 @@ bool Worker::connection(int fd) {
     uint8_t message[max_message]{};
     Header h = first;
     auto* payload = message + header_size;
-    put(payload, driver.mac, 6); put(payload + 6, max_frame, 2);
+    put(payload, driver.mac, 6);
+    put(payload + 6, max_frame, 2);
     const bool geometry = h.operation == queue_geometry || h.operation == queue_capabilities;
     const bool opening = geometry || h.operation == queue_open;
     const bool extended = h.operation == queue_capabilities;
     h.bytes = extended ? 24 : opening ? 16 : 8;
     shared.allow_tso(extended && driver.policy == 2);
-    if (extended) put(payload + 16, driver.policy == 2 ? network::nic::tcp4_segmentation : 0, 8);
+    if (extended)
+        put(payload + 16, driver.policy == 2 ? network::nic::tcp4_segmentation : 0, 8);
     if (opening) {
-        put(payload + 8, driver.pairs, 2); put(payload + 10, index, 2);
+        put(payload + 8, driver.pairs, 2);
+        put(payload + 10, index, 2);
         put(payload + 12, 0, 4); // Legacy queue_open retains its reserved field.
         if (geometry) {
             // A records page already backs 64 slots. A deeper hardware ring
@@ -322,72 +379,102 @@ bool Worker::connection(int fd) {
         // must prevent the following event wait from sleeping indefinitely.
         const auto observed = event().observe();
         shared.capture();
-        if (stopped()) return true;
+        if (stopped())
+            return true;
         const auto completed = shared.tx + shared.rx + shared.dropped;
         bool saturated = false;
-        if (shared_client && (!shared.tick(hardware, saturated) || !shared.flush(fd))) return false;
+        if (shared_client && (!shared.tick(hardware, saturated) || !shared.flush(fd)))
+            return false;
         if (shared_client && driver.pairs == 1 && shared.notification().active()) {
             const auto progress = shared.tx + shared.rx + shared.dropped - completed;
             drain_work += unsigned(progress);
             // Rescan while making progress. At one hardware-ring worth of work
             // also inspect control FDs so a busy client cannot conceal closure.
-            if (progress && drain_work < hardware.capacity()) continue;
+            if (progress && drain_work < hardware.capacity())
+                continue;
             saturated |= progress != 0;
             drain_work = 0;
         }
-        pollfd input{fd, short((!shared_client || shared.input() ? POLLIN : 0) |
-                              (shared_client && shared.output() ? POLLOUT : 0)), 0};
+        pollfd input{fd,
+                     short((!shared_client || shared.input() ? POLLIN : 0) |
+                           (shared_client && shared.output() ? POLLOUT : 0)),
+                     0};
         if (!wait(observed, &input, saturated ? 0 : UINT64_MAX, shared.notification().active()))
             return stopped();
-        if (!(input.revents & (POLLIN | POLLHUP | POLLERR))) continue;
-        if (shared_client && !shared.input()) continue;
+        if (!(input.revents & (POLLIN | POLLHUP | POLLERR)))
+            continue;
+        if (shared_client && !shared.input())
+            continue;
         iovec vector{message, sizeof(message)};
         alignas(cmsghdr) uint8_t ancillary[CMSG_SPACE(4 * sizeof(int))]{};
         msghdr msg{};
-        msg.msg_iov = &vector; msg.msg_iovlen = 1;
-        msg.msg_control = ancillary; msg.msg_controllen = sizeof(ancillary);
+        msg.msg_iov = &vector;
+        msg.msg_iovlen = 1;
+        msg.msg_control = ancillary;
+        msg.msg_controllen = sizeof(ancillary);
         const auto bytes = recvmsg(fd, &msg, MSG_DONTWAIT | MSG_CMSG_CLOEXEC);
-        if (bytes < 0 && (errno == EINTR || errno == EAGAIN)) continue;
-        int handles[4]{}; unsigned handle_count = 0;
+        if (bytes < 0 && (errno == EINTR || errno == EAGAIN))
+            continue;
+        int handles[4]{};
+        unsigned handle_count = 0;
         for (auto* c = CMSG_FIRSTHDR(&msg); c; c = CMSG_NXTHDR(&msg, c)) {
-            if (c->cmsg_level != SOL_SOCKET || c->cmsg_type != SCM_RIGHTS || c->cmsg_len < CMSG_LEN(0)) {
-                msg.msg_flags |= MSG_CTRUNC; continue;
+            if (c->cmsg_level != SOL_SOCKET || c->cmsg_type != SCM_RIGHTS ||
+                c->cmsg_len < CMSG_LEN(0)) {
+                msg.msg_flags |= MSG_CTRUNC;
+                continue;
             }
             const auto count = (c->cmsg_len - CMSG_LEN(0)) / sizeof(int);
             for (unsigned i = 0; i < count; ++i) {
-                int handle; memcpy(&handle, CMSG_DATA(c) + i * sizeof(int), sizeof(handle));
-                if (handle_count < 4) handles[handle_count++] = handle;
-                else { close(handle); msg.msg_flags |= MSG_CTRUNC; }
+                int handle;
+                memcpy(&handle, CMSG_DATA(c) + i * sizeof(int), sizeof(handle));
+                if (handle_count < 4)
+                    handles[handle_count++] = handle;
+                else {
+                    close(handle);
+                    msg.msg_flags |= MSG_CTRUNC;
+                }
             }
         }
         const bool record = delegated && bytes > 0 &&
-            ((bytes == 1 && message[0] == 0) || (bytes >= 4 && get(message, 4) == network::nic::version));
+                            ((bytes == 1 && message[0] == 0) ||
+                             (bytes >= 4 && get(message, 4) == network::nic::version));
         if (record && !msg.msg_flags) {
             shared_client = true;
             const bool okay = shared.control(fd, message, size_t(bytes), handles, handle_count);
-            for (unsigned i = 0; i < handle_count; ++i) close(handles[i]);
-            if (!okay) return false;
+            for (unsigned i = 0; i < handle_count; ++i)
+                close(handles[i]);
+            if (!okay)
+                return false;
             continue;
         }
-        for (unsigned i = 0; i < handle_count; ++i) close(handles[i]);
-        if (shared_client && (shared.active() || bytes > 0 || msg.msg_flags)) return false;
-        if (!bytes && !handle_count && !msg.msg_flags) return true;
+        for (unsigned i = 0; i < handle_count; ++i)
+            close(handles[i]);
+        if (shared_client && (shared.active() || bytes > 0 || msg.msg_flags))
+            return false;
+        if (!bytes && !handle_count && !msg.msg_flags)
+            return true;
         if (bytes < 0 || handle_count || msg.msg_flags || !decode(message, size_t(bytes), h) ||
             (h.operation & reply) || h.instance != driver.instance || h.sequence <= last)
             return true; // Invalid raw framing closes this idle connection only.
         last = h.sequence;
         if (h.operation == info) {
-            put(payload, driver.mac, 6); put(payload + 6, max_frame, 2); h.bytes = 8;
+            put(payload, driver.mac, 6);
+            put(payload + 6, max_frame, 2);
+            h.bytes = 8;
         } else if (h.operation == raw_nic::transmit) {
-            if (!transmit(payload, h.bytes)) return false;
+            if (!transmit(payload, h.bytes))
+                return false;
             h.bytes = 0;
         } else if (h.operation == raw_nic::receive) {
             h.bytes = receive(payload);
-            if (!h.bytes) return false;
-        } else return true; // Queue selection is immutable for this connection.
+            if (!h.bytes)
+                return false;
+        } else
+            return true; // Queue selection is immutable for this connection.
         h.operation |= reply;
         encode(message, h);
-        if (send(fd, message, header_size + h.bytes, MSG_NOSIGNAL) != ssize_t(header_size + h.bytes))
+        if (send(fd, message, header_size + h.bytes, MSG_NOSIGNAL) !=
+            ssize_t(header_size + h.bytes))
             return true; // Raw completion already retired its DMA lease.
     }
 }
@@ -396,7 +483,10 @@ void Worker::run() {
 #if TUNIX_NETWORK_BENCHMARK
     struct Report {
         unsigned index;
-        ~Report() { network_benchmark::counters("nic", index); }
+
+        ~Report() {
+            network_benchmark::counters("nic", index);
+        }
     } report{index};
 #endif
     unsigned actual;
@@ -411,15 +501,26 @@ void Worker::run() {
     asm volatile("rdtscp; lfence" : "=a"(low), "=d"(high), "=c"(actual) : : "memory");
     const char* placement = "scheduler-managed";
 #endif
-    dprintf(2, "nic: instance=%llu queue=%u cpu=%u %s\n",
-            (unsigned long long)driver.instance, index, actual, placement);
+    dprintf(2, "nic: instance=%llu queue=%u cpu=%u %s\n", (unsigned long long)driver.instance,
+            index, actual, placement);
     __atomic_store_n(&ready, true, __ATOMIC_RELEASE);
     for (;;) {
         const auto observed = event().observe();
-        if (stopped()) return;
+        if (stopped())
+            return;
         const auto fd = __atomic_load_n(&client, __ATOMIC_ACQUIRE);
-        if (fd < 0) { if (!wait(observed, nullptr, UINT64_MAX)) { if (!stopped()) driver.fail(); return; } continue; }
-        if (!connection(fd)) { driver.fail(); return; }
+        if (fd < 0) {
+            if (!wait(observed, nullptr, UINT64_MAX)) {
+                if (!stopped())
+                    driver.fail();
+                return;
+            }
+            continue;
+        }
+        if (!connection(fd)) {
+            driver.fail();
+            return;
+        }
         // Make the slot reusable before close publishes EOF to the old peer.
         // A reconnect observing EOF must not spuriously collide with a retired
         // client. Only the local fd is touched after this release.
@@ -476,9 +577,10 @@ bool accept_peer(int listener, Driver& driver, Handshakes& pending, uint64_t now
     tunix_service_peer delegation{};
     socklen_t size = sizeof(delegation);
     const bool delegated = !getsockopt(fd, SOL_SOCKET, TUNIX_SO_SERVICE_PEER, &delegation, &size) &&
-        size == sizeof(delegation) && delegation.role == TU_ROLE_NETWORK &&
-        delegation.flags == TUNIX_SERVICE_PEER_DELEGATED && delegation.incarnation &&
-        delegation.image && delegation.provider == driver.instance;
+                           size == sizeof(delegation) && delegation.role == TU_ROLE_NETWORK &&
+                           delegation.flags == TUNIX_SERVICE_PEER_DELEGATED &&
+                           delegation.incarnation && delegation.image &&
+                           delegation.provider == driver.instance;
     if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &bytes) || bytes != sizeof(peer) ||
         (peer.uid != 0 && !delegated)) {
         close(fd);
@@ -494,18 +596,23 @@ bool accept_peer(int listener, Driver& driver, Handshakes& pending, uint64_t now
 bool handle_peer(Pending& p, Driver& driver) {
     uint8_t wire[header_size + 4];
     iovec vector{wire, sizeof(wire)};
-    msghdr message{}; message.msg_iov = &vector; message.msg_iovlen = 1;
+    msghdr message{};
+    message.msg_iov = &vector;
+    message.msg_iovlen = 1;
     // No ancillary buffer: transferred FDs are discarded by recvmsg and
     // MSG_CTRUNC rejects the first message before any queue publication.
     const auto bytes = recvmsg(p.fd, &message, MSG_DONTWAIT | MSG_CMSG_CLOEXEC);
-    if (bytes < 0 && (errno == EINTR || errno == EAGAIN)) return false;
+    if (bytes < 0 && (errno == EINTR || errno == EAGAIN))
+        return false;
     Header h{};
     unsigned group = 0;
-    bool okay = bytes > 0 && !message.msg_flags && decode(wire, bytes, h) &&
+    bool okay =
+        bytes > 0 && !message.msg_flags && decode(wire, bytes, h) &&
         h.instance == driver.instance &&
         (h.operation == info || h.operation == queue_open || h.operation == queue_geometry ||
-         h.operation == queue_capabilities || h.operation == statistics || h.operation == counters ||
-         h.operation == rx_pressure || h.operation == rx_latency || h.operation == moderation);
+         h.operation == queue_capabilities || h.operation == statistics ||
+         h.operation == counters || h.operation == rx_pressure || h.operation == rx_latency ||
+         h.operation == moderation);
     if (okay && h.operation == moderation) {
         uint8_t response[header_size + 2]{};
         h.operation |= reply;
@@ -514,7 +621,8 @@ bool handle_peer(Pending& p, Driver& driver) {
             h.bytes = 0;
         } else {
             auto* reg = reinterpret_cast<volatile uint16_t*>(driver.realtek_registers + 0xe2);
-            if (h.bytes == 2) *reg = uint16_t(get(wire + header_size, 2));
+            if (h.bytes == 2)
+                *reg = uint16_t(get(wire + header_size, 2));
             const uint16_t value = *reg;
             put(response + header_size, value, 2);
             h.bytes = 2;
@@ -523,7 +631,8 @@ bool handle_peer(Pending& p, Driver& driver) {
         (void)send(p.fd, response, header_size + h.bytes, MSG_DONTWAIT | MSG_NOSIGNAL);
         return true;
     }
-    if (okay && (h.operation == counters || h.operation == rx_pressure || h.operation == rx_latency)) {
+    if (okay &&
+        (h.operation == counters || h.operation == rx_pressure || h.operation == rx_latency)) {
         const unsigned payload = h.operation == rx_latency ? 72 : 24;
         uint8_t response[header_size + 72]{};
         if (p.delegated || !driver.realtek_registers) {
@@ -540,7 +649,8 @@ bool handle_peer(Pending& p, Driver& driver) {
             h.error = EINVAL;
         } else {
             auto& s = driver.workers[0]->shared;
-            if (h.bytes && (__atomic_load_n(&s.measure_rx, __ATOMIC_RELAXED) & 1) != wire[header_size])
+            if (h.bytes &&
+                (__atomic_load_n(&s.measure_rx, __ATOMIC_RELAXED) & 1) != wire[header_size])
                 __atomic_fetch_add(&s.measure_rx, 1ull, __ATOMIC_RELAXED);
             auto* out = response + header_size;
             put(out, __atomic_load_n(&s.rx_blocked, __ATOMIC_RELAXED), 8);
@@ -556,12 +666,14 @@ bool handle_peer(Pending& p, Driver& driver) {
     if (okay && h.operation == statistics) {
         uint8_t response[header_size + 48]{};
         driver.statistics(response + header_size);
-        h.operation |= reply; h.bytes = 48;
+        h.operation |= reply;
+        h.bytes = 48;
         encode(response, h);
         (void)send(p.fd, response, sizeof(response), MSG_DONTWAIT | MSG_NOSIGNAL);
         return true;
     }
-    if (okay && (h.operation == queue_open || h.operation == queue_geometry || h.operation == queue_capabilities)) {
+    if (okay && (h.operation == queue_open || h.operation == queue_geometry ||
+                 h.operation == queue_capabilities)) {
         group = get(wire + header_size, 4);
         okay = p.delegated && group < driver.pairs;
     }
@@ -581,7 +693,8 @@ bool handle_peer(Pending& p, Driver& driver) {
             return true;
         }
         if (okay) {
-            w.first = h; w.delegated = p.delegated;
+            w.first = h;
+            w.delegated = p.delegated;
             __atomic_store_n(&w.client, p.fd, __ATOMIC_RELEASE);
             driver.publish(group);
             p.fd = -1;
@@ -599,8 +712,11 @@ extern "C" int main(int argc, char** argv, char** env) {
 #if TUNIX_NETWORK_BENCHMARK
     network_benchmark::configure_wait("nic");
 #endif
-    if (tunix_service_role() != TU_ROLE_NIC) return 77;
-    if (argc == 2 && !strcmp(argv[1], "--service-bootstrap")) for (;;) pause();
+    if (tunix_service_role() != TU_ROLE_NIC)
+        return 77;
+    if (argc == 2 && !strcmp(argv[1], "--service-bootstrap"))
+        for (;;)
+            pause();
     check(argc == 3 && !strcmp(argv[1], "--service-device") && env && !*env &&
               geteuid() == tunix::accounts::core::nic,
           "controlled NIC context");
@@ -608,14 +724,20 @@ extern "C" int main(int argc, char** argv, char** env) {
     const auto instance = strtoull(argv[2], nullptr, 10);
     check(instance != 0, "NIC instance");
     driver.initialize(instance);
-    const int listener = tunix_service_listen(3, "ethernet", SOCK_SEQPACKET | SOCK_NONBLOCK, UINT32_MAX);
+    const int listener =
+        tunix_service_listen(3, "ethernet", SOCK_SEQPACKET | SOCK_NONBLOCK, UINT32_MAX);
     check(listener >= 0, "private NIC listener");
     close(3);
     check(!tunix_cap_enter(), "NIC confinement");
     for (unsigned i = 0; i < driver.pairs; ++i)
-        check(!pthread_create(&driver.workers[i]->thread, nullptr,
-                             [](void* p) -> void* { static_cast<Worker*>(p)->run(); return nullptr; },
-                             driver.workers[i]), "start NIC worker");
+        check(!pthread_create(
+                  &driver.workers[i]->thread, nullptr,
+                  [](void* p) -> void* {
+                      static_cast<Worker*>(p)->run();
+                      return nullptr;
+                  },
+                  driver.workers[i]),
+              "start NIC worker");
     const auto ready_deadline = now() + 5000000000;
     for (unsigned i = 0; i < driver.pairs; ++i)
         while (!__atomic_load_n(&driver.workers[i]->ready, __ATOMIC_ACQUIRE)) {
@@ -623,7 +745,8 @@ extern "C" int main(int argc, char** argv, char** env) {
             sched_yield();
         }
     const char ready = 1;
-    check(write(5, &ready, 1) == 1, "NIC readiness"); close(5);
+    check(write(5, &ready, 1) == 1, "NIC readiness");
+    close(5);
     driver.report_link();
     Handshakes pending;
     service::control::PollArray poll_storage;
@@ -655,8 +778,8 @@ extern "C" int main(int argc, char** argv, char** env) {
             link = &peer->next;
         }
         bool event_ready;
-        const auto count = SharedEvent{driver.events[driver.pairs]}.wait(observed, fds, n, deadline,
-                                                                        event_ready);
+        const auto count =
+            SharedEvent{driver.events[driver.pairs]}.wait(observed, fds, n, deadline, event_ready);
         if (count < 0 && errno == EINTR)
             continue;
         check(count >= 0, "NIC dispatcher wait");
@@ -664,12 +787,16 @@ extern "C" int main(int argc, char** argv, char** env) {
             break;
         if (fds[2].revents) {
             auto r = request(TUNIX_DEVICE_STATUS);
-            if (!call(driver.irq, r) || r.state != TUNIX_DEVICE_ACTIVE || !r.sequence) break;
+            if (!call(driver.irq, r) || r.state != TUNIX_DEVICE_ACTIVE || !r.sequence)
+                break;
             const auto sequence = r.sequence;
-            r = request(TUNIX_DEVICE_ARM); r.argument = sequence;
-            if (!call(driver.irq, r)) break;
+            r = request(TUNIX_DEVICE_ARM);
+            r.argument = sequence;
+            if (!call(driver.irq, r))
+                break;
             __atomic_fetch_add(&driver.interrupts, uint64_t(1), __ATOMIC_RELAXED);
-            for (unsigned i = 0; i < driver.pairs; ++i) driver.publish(i);
+            for (unsigned i = 0; i < driver.pairs; ++i)
+                driver.publish(i);
         }
         unsigned i = 3;
         for (auto** link = &pending.first; auto* peer = *link;) {
@@ -689,7 +816,8 @@ extern "C" int main(int argc, char** argv, char** env) {
     while (pending.first)
         pending.remove(&pending.first);
     __atomic_store_n(&driver.stop, true, __ATOMIC_RELEASE);
-    for (unsigned i = 0; i < driver.pairs; ++i) driver.publish(i);
+    for (unsigned i = 0; i < driver.pairs; ++i)
+        driver.publish(i);
     for (unsigned i = 0; i < driver.pairs; ++i)
         check(!pthread_join(driver.workers[i]->thread, nullptr), "join NIC worker");
     // All userspace owners are gone. Kernel revoke additionally withdraws CPU
@@ -699,14 +827,18 @@ extern "C" int main(int argc, char** argv, char** env) {
     uint64_t tx = 0, rx = 0;
     for (unsigned i = 0; i < driver.pairs; ++i) {
         auto& w = *driver.workers[i];
-        dprintf(2, "nic: queue=%u shared-TX=%llu shared-RX=%llu drops=%llu peak-TX=%u waits=%llu instance=%llu\n", i,
-                (unsigned long long)w.shared.tx, (unsigned long long)w.shared.rx,
-                (unsigned long long)w.shared.dropped, w.shared.peak_tx, (unsigned long long)w.waits,
-                (unsigned long long)driver.instance);
-        tx += w.raw_tx; rx += w.raw_rx;
-        if (revoked) w.shared.retired();
+        dprintf(
+            2,
+            "nic: queue=%u shared-TX=%llu shared-RX=%llu drops=%llu peak-TX=%u waits=%llu instance=%llu\n",
+            i, (unsigned long long)w.shared.tx, (unsigned long long)w.shared.rx,
+            (unsigned long long)w.shared.dropped, w.shared.peak_tx, (unsigned long long)w.waits,
+            (unsigned long long)driver.instance);
+        tx += w.raw_tx;
+        rx += w.raw_rx;
+        if (revoked)
+            w.shared.retired();
     }
-    dprintf(2, "nic: raw service stopped TX=%llu RX=%llu IRQ=%llu\n",
-            (unsigned long long)tx, (unsigned long long)rx, (unsigned long long)driver.interrupts);
+    dprintf(2, "nic: raw service stopped TX=%llu RX=%llu IRQ=%llu\n", (unsigned long long)tx,
+            (unsigned long long)rx, (unsigned long long)driver.interrupts);
     return __atomic_load_n(&driver.failed, __ATOMIC_ACQUIRE) ? 1 : 0;
 }

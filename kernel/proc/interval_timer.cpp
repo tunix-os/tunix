@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "user_internal.hpp"
 #include <kernel/interval_timer_model.hpp>
 #include <kernel/clock.hpp>
@@ -9,11 +12,15 @@ namespace model = kernel::interval_timer;
 
 struct Control {
     thread::Mutex& lock;
+
     explicit Control(RealTimer& value) : lock(value.control) {
         if (!lock.lock())
             debug::panic("itimer", "control outside process context");
     }
-    ~Control() { lock.unlock(); }
+
+    ~Control() {
+        lock.unlock();
+    }
 };
 
 uint64_t remaining(const RealTimer& value, uint64_t now) {
@@ -38,12 +45,20 @@ void disable(RealTimer& value) {
 void quiesce(RealTimer& value) {
     if (value.owner == UINT32_MAX)
         return;
-    struct Request { timer::Timer* event; bool done = false; } request{&value.event};
+
+    struct Request {
+        timer::Timer* event;
+        bool done = false;
+    } request{&value.event};
+
     do {
-        if (!smp::call(x86::CpuId{value.owner}, [](void* pointer) {
-                auto& request = *static_cast<Request*>(pointer);
-                request.done = timer::cancel(*request.event);
-            }, &request))
+        if (!smp::call(
+                x86::CpuId{value.owner},
+                [](void* pointer) {
+                    auto& request = *static_cast<Request*>(pointer);
+                    request.done = timer::cancel(*request.event);
+                },
+                &request))
             debug::panic("itimer", "owner cancellation RPC unavailable");
         if (!request.done)
             thread::yield();
@@ -91,14 +106,22 @@ long replace(Process& process, tunix_itimerval input, uintptr_t previous, uint32
                 value.retained = true;
             }
             value.owner = x86::current_cpu().id.value;
-            struct Request { timer::Timer* event; uint64_t deadline; } request{&value.event, deadline};
-            if (!smp::call(x86::CpuId{value.owner}, [](void* pointer) {
-                    auto& request = *static_cast<Request*>(pointer);
-                    // Periodic reload is committed by our callback under state
-                    // exclusion, not by a second independent timer period.
-                    if (!timer::arm(*request.event, request.deadline))
-                        debug::panic("itimer", "quiescent timer rejected");
-                }, &request))
+
+            struct Request {
+                timer::Timer* event;
+                uint64_t deadline;
+            } request{&value.event, deadline};
+
+            if (!smp::call(
+                    x86::CpuId{value.owner},
+                    [](void* pointer) {
+                        auto& request = *static_cast<Request*>(pointer);
+                        // Periodic reload is committed by our callback under state
+                        // exclusion, not by a second independent timer period.
+                        if (!timer::arm(*request.event, request.deadline))
+                            debug::panic("itimer", "quiescent timer rejected");
+                    },
+                    &request))
                 debug::panic("itimer", "owner arm RPC unavailable");
         } else if (value.retained) {
             value.retained = false;

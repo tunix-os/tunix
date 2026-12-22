@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 // External libfuse event loop. A single worker deliberately completes the
 // second pread before the first, after freeing the first request buffer.
 #define FUSE_USE_VERSION 31

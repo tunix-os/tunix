@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include "configuration.hpp"
 #include "neighbor.hpp"
@@ -59,8 +62,8 @@ template <class Output> class Owner {
             return false;
         if (remember && payload.size >= 8) {
             const auto previous = sent_.deadline();
-            sent_.remember({source, destination, next, Quoted::prefix(payload.data), 0, 0,
-                            protocol}, now);
+            sent_.remember(
+                {source, destination, next, Quoted::prefix(payload.data), 0, 0, protocol}, now);
             timers_changed_ |= sent_.deadline() < previous;
         }
         return true;
@@ -189,8 +192,8 @@ template <class Output> class Owner {
         Address next;
         if (!configuration_.route(destination, next, now))
             return;
-        if (!sent_.contains({source, destination, next, Quoted::prefix(quote + 40),
-                             0, 0, quote[6]}, now))
+        if (!sent_.contains({source, destination, next, Quoted::prefix(quote + 40), 0, 0, quote[6]},
+                            now))
             return;
         uint8_t protocol = quote[6];
         Bytes upper{quote + 40, bytes.size - 48};
@@ -319,7 +322,9 @@ public:
         return timers_changed_ || egress_.front();
     }
 
-    bool output_ready() const { return egress_.front(); }
+    bool output_ready() const {
+        return egress_.front();
+    }
 
     Configuration& configuration() {
         return configuration_;
@@ -386,8 +391,8 @@ public:
     unsigned path_mtu(Address destination, uint64_t now) const {
         Address next;
         return configuration_.route(destination, next, now)
-            ? paths_.limit(destination, next, configuration_.mtu(), now)
-            : configuration_.mtu();
+                   ? paths_.limit(destination, next, configuration_.mtu(), now)
+                   : configuration_.mtu();
     }
 
     int send(Address source, Address destination, uint8_t protocol, Bytes payload, uint64_t now) {
@@ -411,8 +416,8 @@ public:
             return EAGAIN;
 
         const bool multicast = destination.multicast();
-        const auto hop_limit = multicast && destination.multicast_scope() <= 2
-            ? 1 : configuration_.hop_limit();
+        const auto hop_limit =
+            multicast && destination.multicast_scope() <= 2 ? 1 : configuration_.hop_limit();
         auto* neighbor = multicast ? nullptr : neighbors_.resolve(next, now, &timers_changed_);
         if (!multicast && !neighbor)
             return ENOBUFS;
@@ -421,8 +426,9 @@ public:
         const bool resolved = multicast || neighbor->usable();
         auto& peer = multicast ? multicast_output_ : *static_cast<EgressPeer*>(neighbor);
         if (resolved && !fragmented && !peer.head)
-            return frame(source, destination, multicast ? destination.ethernet_multicast() : neighbor->mac,
-                         protocol, hop_limit, payload, now, true, next)
+            return frame(source, destination,
+                         multicast ? destination.ethernet_multicast() : neighbor->mac, protocol,
+                         hop_limit, payload, now, true, next)
                        ? 0
                        : EAGAIN;
 
@@ -469,8 +475,7 @@ public:
         if (decoded == Decode::fragment) {
             timers_changed_ = true;
             size_t length;
-            if (reassembly_.insert(packet, now, assembled_, length) !=
-                Reassembly::Result::complete)
+            if (reassembly_.insert(packet, now, assembled_, length) != Reassembly::Result::complete)
                 return;
             if (decode({assembled_.entries, length}, packet) != Decode::okay)
                 return;

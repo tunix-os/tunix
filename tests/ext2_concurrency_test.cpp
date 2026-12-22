@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/ext2_concurrency.hpp>
 #include <kernel/ext2_mutation.hpp>
 #include <atomic>
@@ -271,21 +274,20 @@ int main(int argc, char** argv) {
     disk.groups = std::make_unique<std::mutex[]>(parent.groups());
     {
         std::vector<unsigned> held;
-        ext2::GroupLeases leases(1200, {
-            &held,
-            [](void* p, unsigned group) {
-                auto& held = *static_cast<std::vector<unsigned>*>(p);
-                assert(held.empty() || held.back() < group);
-                if (group == 1173)
-                    return -long(TU_ENOMEM);
-                held.push_back(group);
-                return 0L;
-            },
-            [](void* p, unsigned group) {
-                auto& held = *static_cast<std::vector<unsigned>*>(p);
-                assert(!held.empty() && held.back() == group);
-                held.pop_back();
-            }});
+        ext2::GroupLeases leases(1200, {&held,
+                                        [](void* p, unsigned group) {
+                                            auto& held = *static_cast<std::vector<unsigned>*>(p);
+                                            assert(held.empty() || held.back() < group);
+                                            if (group == 1173)
+                                                return -long(TU_ENOMEM);
+                                            held.push_back(group);
+                                            return 0L;
+                                        },
+                                        [](void* p, unsigned group) {
+                                            auto& held = *static_cast<std::vector<unsigned>*>(p);
+                                            assert(!held.empty() && held.back() == group);
+                                            held.pop_back();
+                                        }});
         assert(!leases.begin());
         for (unsigned group = 1100; group < 1124; ++group) {
             if (leases.require(group)) {
@@ -335,7 +337,9 @@ int main(int argc, char** argv) {
             assert(peer->write(b, b.size, data, 1024) == 1024);
         };
         // Primary descriptor table begins at block two in this 1-KiB image.
-        const auto group_one_free = [&] { return Disk::get(disk.data.data() + 2048 + 32 + 12) & 0xffff; };
+        const auto group_one_free = [&] {
+            return Disk::get(disk.data.data() + 2048 + 32 + 12) & 0xffff;
+        };
         const auto previous = group_one_free();
         assert(allocating->write(crossing, 0, data, 2048) == 2048);
         assert(interleaved && group_one_free() + 2 == previous);

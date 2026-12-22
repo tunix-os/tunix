@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include "hid/keyboard.hpp"
 
@@ -9,13 +12,19 @@ using Emit = bool (*)(void*, const uint8_t*, size_t);
 class Layout {
 public:
     bool update(const hid::Keys&, uint64_t now, Emit, void*);
-    uint64_t repeat_deadline() const { return repeat_ ? next_ : UINT64_MAX; }
+
+    uint64_t repeat_deadline() const {
+        return repeat_ ? next_ : UINT64_MAX;
+    }
+
     bool tick(uint64_t now, Emit, void*);
     void reset();
+
     void synchronize(const hid::Keys& keys) {
         keys_ = keys;
         repeat_ = 0;
     }
+
     // Optional trusted seat action; applications never receive this chord.
     bool (*switch_console)(void*, unsigned) = nullptr;
 

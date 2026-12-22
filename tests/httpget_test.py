@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Exercise the production HTTP client against fragmented hostile HTTP peers."""
 from pathlib import Path
 import socket

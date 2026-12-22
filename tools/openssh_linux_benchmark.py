@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Measure the Linux guest sender using the same local QEMU e1000e SSH path.
 
 Uses an unprivileged initramfs with host OpenSSH binaries, busybox and the

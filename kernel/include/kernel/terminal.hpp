@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <kernel/vfs.hpp>
 #include <kernel/terminal_control.hpp>
@@ -28,7 +31,8 @@ uint64_t wire(const Instance&);
 Instance& instance(const vfs::File&);
 Instance& instance(user::TerminalAuthority&);
 void metadata(Instance&, tunix_stat&);
-long open_description(vfs::File&, Instance&, unsigned flags, const security::Credentials&, bool alias = false);
+long open_description(vfs::File&, Instance&, unsigned flags, const security::Credentials&,
+                      bool alias = false);
 void close_description(vfs::File&);
 void bootstrap_description(vfs::File&); // Kernel-created console sinks only; never a user ioctl.
 uint64_t description_epoch(const vfs::File&);
@@ -58,18 +62,21 @@ private:
     Instance* instance_ = nullptr;
     void enter(bool withdraw);
 };
+
 bool direct_allowed();
 bool direct_allowed(Instance&);
 void hangup();
 void hangup(Instance&);
 void signal_foreground(int, unsigned index = 0);
 long open_alias();
-void opened(Instance&, unsigned flags); // Only after successful physical terminal descriptor publication.
-void lost_input();      // Discard an unfinished line after keyboard queue overflow.
+void opened(Instance&,
+            unsigned flags); // Only after successful physical terminal descriptor publication.
+void lost_input();           // Discard an unfinished line after keyboard queue overflow.
 unsigned readiness(Instance&);
 ipc::PollSource* poll_source(Instance&);
 long read(Instance&, vfs::Transfer& transfer, size_t bytes, bool nonblocking, uint64_t epoch = 0);
 long write(Instance&, vfs::Transfer& transfer, size_t bytes, uint64_t epoch = 0);
-long ioctl(Instance&, uint64_t command, vfs::Transfer&, uint64_t argument, bool master = false, uint64_t epoch = 0);
+long ioctl(Instance&, uint64_t command, vfs::Transfer&, uint64_t argument, bool master = false,
+           uint64_t epoch = 0);
 long ioctl(uint64_t command, vfs::Transfer& transfer, uint64_t argument, uint64_t epoch = 0);
 }

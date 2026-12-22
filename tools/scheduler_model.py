@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Exact-rational scheduler specifications; never imported into the kernel.
 
 LocalEEVDF models a weighted-average virtual clock with delayed sleep accounting.

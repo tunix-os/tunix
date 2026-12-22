@@ -1,3 +1,6 @@
+" SPDX-License-Identifier: GPL-2.0-or-later
+" Copyright (c) 2026 Tunix contributors
+
 " Exercise Vim's upstream PTY/job/channel paths against the native services.
 set nocompatible nomore
 

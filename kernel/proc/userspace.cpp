@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "account_launch.hpp"
 #include "worker.hpp"
 #include <kernel/disk_driver.hpp>
@@ -313,8 +316,9 @@ Process* prepare_process(Process* parent, uint64_t flags, task_resource::Error* 
     const unsigned online = smp::online_count();
     const size_t words = online / 64 + bool(online % 64);
     task_resource::Ticket metadata;
-    const auto denied = task_resource::reserve(metadata, task_resource::Kind::metadata,
-                                               task_resource::Origin::user, sizeof(Process) + (words - 1) * sizeof(uint64_t));
+    const auto denied =
+        task_resource::reserve(metadata, task_resource::Kind::metadata, task_resource::Origin::user,
+                               sizeof(Process) + (words - 1) * sizeof(uint64_t));
     if (denied != task_resource::Error::none) {
         if (error)
             *error = denied;
@@ -329,8 +333,8 @@ Process* prepare_process(Process* parent, uint64_t flags, task_resource::Error* 
         return nullptr;
     }
     for (size_t word = 0; word < words; ++word)
-        p->allowed_cpus.store(word, parent ? parent->allowed_cpus[word] :
-                                             x86::cpu_bits(online - word * 64));
+        p->allowed_cpus.store(word, parent ? parent->allowed_cpus[word]
+                                           : x86::cpu_bits(online - word * 64));
     const char* observed = controlled_service ? controlled_service->executable
                            : parent           ? parent->observed_name
                                               : "init";
@@ -457,16 +461,15 @@ Process* prepare_process(Process* parent, uint64_t flags, task_resource::Error* 
             p->capabilities = 1ull << TU_DEVICE_PIT;
         }
     }
-    if (!reserve_user_process(*p) ||
-        (p->resource_limits.cpu.current != TU_RLIM_INFINITY &&
-         set_cpu_limit(*p, p->resource_limits.cpu, true))) {
+    if (!reserve_user_process(*p) || (p->resource_limits.cpu.current != TU_RLIM_INFINITY &&
+                                      set_cpu_limit(*p, p->resource_limits.cpu, true))) {
         put(*p);
         return nullptr;
     }
     auto* initial_workload = controlled_service
-        ? workload::create(TU_WORKLOAD_SERVICE, workload::system(), UINT32_MAX,
-                           unsigned(controlled_service->role))
-        : nullptr;
+                                 ? workload::create(TU_WORKLOAD_SERVICE, workload::system(),
+                                                    UINT32_MAX, unsigned(controlled_service->role))
+                                 : nullptr;
     if (controlled_service && !initial_workload) {
         put(*p);
         return nullptr;
@@ -512,10 +515,11 @@ Task* prepare_task(Process& p, const x86::InterruptFrame& frame, const Task* sou
             workload::drop_task(owner);
         }
     } slot{p.controller};
+
     ResourceCharge admission;
     const size_t state_pages = (x86::xstate::bytes() + 4095) / 4096;
-    const auto shadow_bytes = source && !fresh_stack ? source->shadow_charge.bytes()
-                                                     : shadow_initial_bytes;
+    const auto shadow_bytes =
+        source && !fresh_stack ? source->shadow_charge.bytes() : shadow_initial_bytes;
     const size_t bytes =
         sizeof(Task) + sizeof(thread::Thread) + (24 + state_pages + 3) * 4096 + shadow_bytes;
     auto denied = reserve_user_task(p, admission, bytes);
@@ -804,8 +808,8 @@ bool seal_relro(Space& space, const Loaded& object) {
             continue;
         if (p.address > top - object.bias || !valid_range(object.bias + p.address, p.memory_bytes))
             return false;
-        if (!tunix::loader::visit_relro(object.segments.data, object.elf->phnum, p,
-                                        object.bias, [&](uintptr_t address, size_t bytes) {
+        if (!tunix::loader::visit_relro(object.segments.data, object.elf->phnum, p, object.bias,
+                                        [&](uintptr_t address, size_t bytes) {
                                             return protect(space, address, bytes, read);
                                         }))
             return false;
@@ -884,6 +888,7 @@ bool relocate_static(Space& space, const Loaded& object, bool allow_ifunc = fals
         for (size_t offset = 0; offset < table_bytes; offset += 24) {
             if (offset && !(offset % (1024 * 24)))
                 thread::reschedule_if_needed();
+
             struct Rela {
                 uint64_t address, info;
                 int64_t addend;
@@ -1026,8 +1031,7 @@ Space* load(const Image& image, x86::InterruptFrame& frame, uintptr_t& tls,
         const size_t alignment = main.tls && main.tls->alignment ? main.tls->alignment : 1;
         size_t extent = 0;
         tunix::tls::Area bootstrap;
-        if ((main.tls &&
-             !tunix::tls::aligned_size(main.tls->memory_bytes, alignment, extent)) ||
+        if ((main.tls && !tunix::tls::aligned_size(main.tls->memory_bytes, alignment, extent)) ||
             !bootstrap.prepare(extent, 4096, alignment))
             goto fail;
         const auto tls_base = map_anonymous(*space, 0, bootstrap.bytes, read | write, Arena::tls);
@@ -1284,7 +1288,8 @@ long resolve_scripts(Process& p, const security::Credentials& authority, const c
 
 long initial_stack(Space& space, x86::InterruptFrame& frame, const Arguments& args,
                    const security::Credentials& identity = {}, bool secure = false,
-                   uint64_t limit = ResourceLimits::default_stack, const char* executable = nullptr) {
+                   uint64_t limit = ResourceLimits::default_stack,
+                   const char* executable = nullptr) {
     // A single exec-time draw also serves protected DSOs loaded later. Fork
     // retains the guard because the child inherits active protected frames.
     uint64_t seed[2];
@@ -1293,28 +1298,51 @@ long initial_stack(Space& space, x86::InterruptFrame& frame, const Arguments& ar
     const auto path_bytes = executable ? string_bytes(executable) : 0;
     const auto path_address = seed_address - path_bytes;
     const auto strings = path_address - args.used;
-    const uintptr_t auxv[] = {
-        6, 4096,                       // AT_PAGESZ
-        9, space.image_entry,          // AT_ENTRY, including when ld.so starts first
-        3, space.image_phdr,           // AT_PHDR
-        4, sizeof(Segment),            // AT_PHENT
-        5, space.image_phnum,          // AT_PHNUM
-        7, space.interpreter_base,     // AT_BASE
-        11, identity.user.real, 12, identity.user.effective,
-        13, identity.group.real, 14, identity.group.effective,
-        seeded ? 25u : 1u, seeded ? seed_address : 0, // AT_RANDOM or AT_IGNORE
-        23, secure,                    // AT_SECURE is a kernel decision.
-        31, executable ? path_address : 0, // AT_EXECFN comes from the pinned image path.
-        TU_AT_CHECKED_COPY_V1, space.checked_copy,
-        TU_AT_ROBUST_UNLOCK_V1, robust_unlock_helper(space),
-        tunix::loader::auxiliary, 0,   // Filled by the native interpreter.
-        TU_AT_CPU_FEATURES_V1, x86::xstate::userspace_features(),
-        TU_AT_STATIC_IFUNC_V1, space.static_ifunc,
-        TU_AT_PHYSICAL_PAGES_V1, memory::pages.managed_pages(),
-        tunix::clock::auxiliary, space.clock_page,
-        tunix::tls::auxiliary, space.tls_layout,
-        0, 0
-    };
+    const uintptr_t auxv[] = {6,
+                              4096, // AT_PAGESZ
+                              9,
+                              space.image_entry, // AT_ENTRY, including when ld.so starts first
+                              3,
+                              space.image_phdr, // AT_PHDR
+                              4,
+                              sizeof(Segment), // AT_PHENT
+                              5,
+                              space.image_phnum, // AT_PHNUM
+                              7,
+                              space.interpreter_base, // AT_BASE
+                              11,
+                              identity.user.real,
+                              12,
+                              identity.user.effective,
+                              13,
+                              identity.group.real,
+                              14,
+                              identity.group.effective,
+                              seeded ? 25u : 1u,
+                              seeded ? seed_address : 0, // AT_RANDOM or AT_IGNORE
+                              23,
+                              secure, // AT_SECURE is a kernel decision.
+                              31,
+                              executable ? path_address
+                                         : 0, // AT_EXECFN comes from the pinned image path.
+                              TU_AT_CHECKED_COPY_V1,
+                              space.checked_copy,
+                              TU_AT_ROBUST_UNLOCK_V1,
+                              robust_unlock_helper(space),
+                              tunix::loader::auxiliary,
+                              0, // Filled by the native interpreter.
+                              TU_AT_CPU_FEATURES_V1,
+                              x86::xstate::userspace_features(),
+                              TU_AT_STATIC_IFUNC_V1,
+                              space.static_ifunc,
+                              TU_AT_PHYSICAL_PAGES_V1,
+                              memory::pages.managed_pages(),
+                              tunix::clock::auxiliary,
+                              space.clock_page,
+                              tunix::tls::auxiliary,
+                              space.tls_layout,
+                              0,
+                              0};
     const size_t pointers = size_t(args.argc) + args.envc + 3;
     const auto high = frame.rsp;
     frame.rsp = (strings - pointers * sizeof(uintptr_t) - sizeof(auxv)) & ~uintptr_t(15);
@@ -1672,10 +1700,15 @@ long workload::enter_workload_app(Process& process, uintptr_t address) {
         return -TU_EPERM;
     if (!process.workload_gate.lock())
         return -TU_EINTR;
+
     struct Gate {
         thread::Mutex& lock;
-        ~Gate() { lock.unlock(); }
+
+        ~Gate() {
+            lock.unlock();
+        }
     } gate{process.workload_gate};
+
     if (!creates_job(*process.workload_group))
         return -TU_EPERM;
     if (process.workload_app_entered)
@@ -1888,11 +1921,11 @@ long create_child(x86::InterruptFrame& frame, uint64_t flags, uintptr_t stack, u
     if (flags & TU_CLONE_NEWNS) {
         auto* context = create_fs_context();
         const auto error =
-            context ? vfs::clone_mount_namespace(*child->filesystem->mounts,
-                                                 child->filesystem->root, child->filesystem->cwd,
-                                                 context->mounts, context->root, context->cwd,
-                                                 credentials(parent).user.effective)
-                    : -TU_ENOMEM;
+            context
+                ? vfs::clone_mount_namespace(*child->filesystem->mounts, child->filesystem->root,
+                                             child->filesystem->cwd, context->mounts, context->root,
+                                             context->cwd, credentials(parent).user.effective)
+                : -TU_ENOMEM;
         if (error) {
             release_fs_context(context);
             remove_process(*child);
@@ -2175,7 +2208,7 @@ long wait_child(int32_t pid, uintptr_t status_address, unsigned options) {
         return -TU_ECHILD;
     auto& parent = *current_task()->process;
     const ChildSelector selector =
-        pid > 0   ? ChildSelector{TU_P_PID, pid}
+        pid > 0    ? ChildSelector{TU_P_PID, pid}
         : pid < -1 ? ChildSelector{TU_P_PGID, -pid}
         : pid == 0 ? ChildSelector{TU_P_PGID, __atomic_load_n(&parent.group, __ATOMIC_ACQUIRE)}
                    : ChildSelector{TU_P_ALL, 0};
@@ -2185,8 +2218,7 @@ long wait_child(int32_t pid, uintptr_t status_address, unsigned options) {
 long wait_child_info(int type, uint32_t id, uintptr_t result_address, unsigned options) {
     constexpr unsigned events = TU_WEXITED | TU_WUNTRACED | TU_WCONTINUED;
     if (!(options & events) || (options & ~(events | TU_WNOWAIT | TU_WNOHANG)) ||
-        (type != TU_P_ALL && type != TU_P_PID && type != TU_P_PGID) ||
-        (type == TU_P_PID && !id))
+        (type != TU_P_ALL && type != TU_P_PID && type != TU_P_PGID) || (type == TU_P_PID && !id))
         return -TU_EINVAL;
     if (!result_address)
         return -TU_EFAULT;
@@ -2195,8 +2227,8 @@ long wait_child_info(int type, uint32_t id, uintptr_t result_address, unsigned o
     auto& parent = *current_task()->process;
     if (type == TU_P_PGID && !id)
         id = __atomic_load_n(&parent.group, __ATOMIC_ACQUIRE);
-    return report_child(parent, {type, type == TU_P_ALL ? 0 : int32_t(id)}, options,
-                        result_address, true);
+    return report_child(parent, {type, type == TU_P_ALL ? 0 : int32_t(id)}, options, result_address,
+                        true);
 }
 
 long process_group(int operation, int32_t pid, int32_t group) {
@@ -2294,14 +2326,15 @@ long execute_image(x86::InterruptFrame& frame, uintptr_t path, uintptr_t argv, u
     if (confined && !from_fd)
         return -TU_EPERM;
     // The root account writer cannot shed its role while retaining its DAC identity.
-    if (service_role(p) == service_image::Role::users || __atomic_load_n(&p.dying, __ATOMIC_ACQUIRE))
+    if (service_role(p) == service_image::Role::users ||
+        __atomic_load_n(&p.dying, __ATOMIC_ACQUIRE))
         return -TU_EPERM;
     const auto authority = credentials(p);
-    if (generation && (authority.user.effective != generation->spec.launcher_uid ||
-                       authority.user.real != authority.user.effective ||
-                       p.no_new_privileges || confined || !cap_profile::boot_view(p) ||
-                       service_role(p) != service_image::Role::none ||
-                       __atomic_load_n(&generation->revoked, __ATOMIC_ACQUIRE)))
+    if (generation &&
+        (authority.user.effective != generation->spec.launcher_uid ||
+         authority.user.real != authority.user.effective || p.no_new_privileges || confined ||
+         !cap_profile::boot_view(p) || service_role(p) != service_image::Role::none ||
+         __atomic_load_n(&generation->revoked, __ATOMIC_ACQUIRE)))
         return -TU_EPERM;
     const bool monitor = generation && (generation->spec.service_flags & TU_CAP_SESSION_MONITOR);
     auto* handoff = p.space->remote_session;
@@ -2331,8 +2364,8 @@ long execute_image(x86::InterruptFrame& frame, uintptr_t path, uintptr_t argv, u
             __builtin_memcpy(name, generation->spec.entry, sizeof(name));
         else if (auto error = string(*p.space, path, name, sizeof(name)))
             return error;
-        if (auto error =
-                vfs::image(current_directory(p), name, image, &authority, false, p.filesystem->mounts, &resolved))
+        if (auto error = vfs::image(current_directory(p), name, image, &authority, false,
+                                    p.filesystem->mounts, &resolved))
             return error;
     }
     const auto limit = main_stack_limit(*p.space);
@@ -2358,16 +2391,15 @@ long execute_image(x86::InterruptFrame& frame, uintptr_t path, uintptr_t argv, u
     }
 
     if (!from_fd && !generation)
-        if (auto error =
-                resolve_scripts(p, launch ? launch->target : authority, name, image, args, resolved, launch))
+        if (auto error = resolve_scripts(p, launch ? launch->target : authority, name, image, args,
+                                         resolved, launch))
             return error;
     if (launch && (launch->peer.flags & TU_ACCOUNT_PTY))
         if (auto error = launch->monitor(image))
             return error;
     security::ExecIdentity identity;
-    if (auto error =
-            security::exec_identity(authority, image.metadata(), p.no_new_privileges || confined,
-                                    identity))
+    if (auto error = security::exec_identity(authority, image.metadata(),
+                                             p.no_new_privileges || confined, identity))
         return error;
     if (pinned)
         identity.secure = true;
@@ -2408,7 +2440,7 @@ long execute_image(x86::InterruptFrame& frame, uintptr_t path, uintptr_t argv, u
         executable = name;
     resolved.reset();
     if (auto error = initial_stack(*space, replacement, args, identity.credentials, identity.secure,
-                                    limit, executable)) {
+                                   limit, executable)) {
         release_space(*space);
         return error;
     }
@@ -2668,16 +2700,18 @@ void service_release_charge(DeviceCharge& charge) {
 
 // All outputs remain unpublished until the caller's final descriptor commit.
 long service_startup_files(Process& parent, Process& child, uintptr_t output,
-                           vfs::File* replacement, int scope_descriptor,
-                           const int32_t* scopes, unsigned scope_count, int user_scope) {
+                           vfs::File* replacement, int scope_descriptor, const int32_t* scopes,
+                           unsigned scope_count, int user_scope) {
     constexpr unsigned startup_descriptors = 3;
     const unsigned delegates = scope_count + (user_scope >= 0);
     vfs::Descriptor inline_files[startup_descriptors + 2]{};
     OwnedArray<vfs::Descriptor> overflow;
     const auto child_count = startup_descriptors + delegates;
-    if (child_count > sizeof(inline_files) / sizeof(*inline_files) && !overflow.allocate(child_count))
+    if (child_count > sizeof(inline_files) / sizeof(*inline_files) &&
+        !overflow.allocate(child_count))
         return -TU_ENOMEM;
     auto* child_files = overflow.data ? overflow.data : inline_files;
+
     struct Files {
         vfs::File *publication = nullptr, *connection = nullptr;
         vfs::File* stop[2]{};
@@ -2801,7 +2835,8 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint
     }
     if (operation == TU_SERVICE_SEAT_OFFER || operation == TU_SERVICE_SEAT_REDEEM ||
         operation == TU_SERVICE_SEAT_RELEASE) {
-        if (scope || (operation == TU_SERVICE_SEAT_OFFER ? target != 0 : target >= vfs::max_descriptors))
+        if (scope ||
+            (operation == TU_SERVICE_SEAT_OFFER ? target != 0 : target >= vfs::max_descriptors))
             return -TU_EINVAL;
         auto& caller = *current_task()->process;
         ImageGuard image(caller);
@@ -2834,12 +2869,17 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint
         if (wire.reserved || !wire.serial || wire.pid <= 0 || wire.pid == caller.pid)
             return -TU_EINVAL;
         tunix_login_peer peer{};
+
         struct ChannelPin {
             vfs::File* file;
-            ~ChannelPin() { vfs::put(file); }
+
+            ~ChannelPin() {
+                vfs::put(file);
+            }
         } channel{local_socket::pin_login_connection(int(target), peer)};
-        if (!channel.file || peer.process != wire.process ||
-            peer.pid != wire.pid || !peer.login.identity)
+
+        if (!channel.file || peer.process != wire.process || peer.pid != wire.pid ||
+            !peer.login.identity)
             return -TU_EPERM;
         if (operation == TU_SERVICE_SEAT_RELEASE)
             usb::seat::end_login(caller, *channel.file);
@@ -2862,7 +2902,8 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint
                 }
             } else if (seat_login_generation(*recipient, generation)) {
                 auto offer = *recipient->seat_offer;
-                if (offer.redeem(recipient->image_epoch, generation, wire.serial, caller.incarnation)) {
+                if (offer.redeem(recipient->image_epoch, generation, wire.serial,
+                                 caller.incarnation)) {
                     result = usb::seat::watch_login(caller, *recipient, *channel.file);
                     if (!result)
                         *recipient->seat_offer = offer;
@@ -2904,10 +2945,12 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint
         return image ? terminal::service::park_display() : -TU_EAGAIN;
     }
     if (operation == TU_SERVICE_REBIND_DISPLAY_TERMINAL) {
-        if (scope >= vfs::max_descriptors || output || target != TU_ROLE_TERMINAL) return -TU_EINVAL;
+        if (scope >= vfs::max_descriptors || output || target != TU_ROLE_TERMINAL)
+            return -TU_EINVAL;
         auto& caller = *current_task()->process;
         const auto role = service_role(caller);
-        if ((role != Role::init && role != Role::display_policy) || capability_mode(caller)) return -TU_EPERM;
+        if ((role != Role::init && role != Role::display_policy) || capability_mode(caller))
+            return -TU_EPERM;
         ImageGuard image(caller);
         if (!image)
             return -TU_EAGAIN;
@@ -2924,18 +2967,25 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint
         if (!image)
             return -TU_EAGAIN;
         const auto role = service_role(caller);
-        if ((role != Role::init && role != Role::display_policy) ||
-            capability_mode(caller) || target == unsigned(caller.pid))
+        if ((role != Role::init && role != Role::display_policy) || capability_mode(caller) ||
+            target == unsigned(caller.pid))
             return -TU_EPERM;
         if (seat_control && !target && (scope == TU_SEAT_PAUSE || scope == TU_SEAT_TEXT))
             return usb::seat::set_idle(caller, scope == TU_SEAT_TEXT);
-        if (seat_control && (!target || (scope != TU_SEAT_PREPARE && scope != TU_SEAT_PREPARE_BOOT_VT &&
-                                          scope != TU_SEAT_PREPARE_UNLOCK && scope != TU_SEAT_ACTIVATE)))
+        if (seat_control &&
+            (!target || (scope != TU_SEAT_PREPARE && scope != TU_SEAT_PREPARE_BOOT_VT &&
+                         scope != TU_SEAT_PREPARE_UNLOCK && scope != TU_SEAT_ACTIVATE)))
             return -TU_EINVAL;
+
         struct Pin {
             Process* process;
-            ~Pin() { if (process) put(*process); }
+
+            ~Pin() {
+                if (process)
+                    put(*process);
+            }
         } child{lookup(int32_t(target))};
+
         if (!child.process)
             return -TU_ESRCH;
         auto& recipient = *child.process;
@@ -2956,7 +3006,8 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint
             const auto& offer = *recipient.seat_offer;
             if (role != Role::display_policy || offer.supervisor != caller.incarnation ||
                 offer.admitted_image != recipient.image_epoch ||
-                !seat_login_generation(recipient, generation) || generation != offer.terminal_generation)
+                !seat_login_generation(recipient, generation) ||
+                generation != offer.terminal_generation)
                 return -TU_EPERM;
         }
         if (seat_control) {
@@ -2966,9 +3017,11 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint
                 return usb::seat::activate(caller, recipient);
             const bool prelogin = scope == TU_SEAT_PREPARE_BOOT_VT;
             const bool unlocking = scope == TU_SEAT_PREPARE_UNLOCK;
-            if ((prelogin || unlocking) && (parent.process != &caller || role != Role::display_policy))
+            if ((prelogin || unlocking) &&
+                (parent.process != &caller || role != Role::display_policy))
                 return -TU_EPERM;
-            return usb::seat::prepare(caller, recipient, parent.process != &caller, prelogin, unlocking);
+            return usb::seat::prepare(caller, recipient, parent.process != &caller, prelogin,
+                                      unlocking);
         }
         vfs::File* file = nullptr;
         if (auto error = ipc::create_compositor_delegation(recipient, int(scope), file))
@@ -3020,7 +3073,8 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint
             return -TU_EINVAL;
         if (scope)
             return service_binding::notify(unsigned(target), scope, output);
-        if (target == TU_BINDING_ENROLL || target == TU_BINDING_RELEASE || target >= TU_BINDING_RECEIVE_WINDOW) {
+        if (target == TU_BINDING_ENROLL || target == TU_BINDING_RELEASE ||
+            target >= TU_BINDING_RECEIVE_WINDOW) {
             auto& process = *current_task()->process;
             ImageGuard image(process);
             return image ? service_binding::control(unsigned(target), output) : -TU_EAGAIN;
@@ -3052,7 +3106,8 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint
     const bool display_policy = operation == TU_SERVICE_START_DISPLAY_POLICY || display_candidates;
     if (display_terminal && (target != TU_ROLE_TERMINAL || scope >= vfs::max_descriptors))
         return -TU_EINVAL;
-    if (display_policy && (target != TU_ROLE_DISPLAY_POLICY || (!display_candidates && scope >= vfs::max_descriptors)))
+    if (display_policy && (target != TU_ROLE_DISPLAY_POLICY ||
+                           (!display_candidates && scope >= vfs::max_descriptors)))
         return -TU_EINVAL;
     const bool storage_start = operation == TU_SERVICE_START_STORAGE;
     tunix_storage_launch storage{};
@@ -3066,18 +3121,21 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint
             return -TU_EINVAL;
     }
     const bool restart = operation == TU_SERVICE_RESTART_DEVICE ||
-        operation == TU_SERVICE_RESTART_PROVIDER || (storage_start && storage.replacement_scope >= 0);
+                         operation == TU_SERVICE_RESTART_PROVIDER ||
+                         (storage_start && storage.replacement_scope >= 0);
     const bool network_start = operation == TU_SERVICE_START_NETWORK;
-    const bool provider = storage_start || network_start || operation == TU_SERVICE_START_PROVIDER ||
+    const bool provider = storage_start || network_start ||
+                          operation == TU_SERVICE_START_PROVIDER ||
                           operation == TU_SERVICE_RESTART_PROVIDER;
     const int restart_scope = storage_start ? storage.replacement_scope : int(scope);
     const bool indexed = operation == TU_SERVICE_START_DEVICE_AT;
     if (indexed && (scope >= UINT32_MAX || (target != TU_ROLE_GPU && target != TU_ROLE_NIC)))
         return -TU_EINVAL;
-    const bool hardware = indexed ||
-        operation == TU_SERVICE_START_DEVICE || operation == TU_SERVICE_RESTART_DEVICE;
+    const bool hardware =
+        indexed || operation == TU_SERVICE_START_DEVICE || operation == TU_SERVICE_RESTART_DEVICE;
     const bool endpoint = hardware || provider;
-    if ((!indexed && !restart && !network_start && !storage_start && !display_terminal && !display_policy && scope) ||
+    if ((!indexed && !restart && !network_start && !storage_start && !display_terminal &&
+         !display_policy && scope) ||
         (restart && (restart_scope < 0 || unsigned(restart_scope) >= vfs::max_descriptors))) {
         return -TU_EINVAL;
     }
@@ -3090,8 +3148,8 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint
     if (operation == TU_SERVICE_SELF) {
         return target ? -TU_EINVAL : long(service_role(parent));
     }
-    if ((operation != TU_SERVICE_START && !display_terminal && !display_policy && !endpoint) || target > UINT32_MAX ||
-        (endpoint && !valid_range(output, sizeof(tunix_service_launch)))) {
+    if ((operation != TU_SERVICE_START && !display_terminal && !display_policy && !endpoint) ||
+        target > UINT32_MAX || (endpoint && !valid_range(output, sizeof(tunix_service_launch)))) {
         return -TU_EINVAL;
     }
     ImageGuard image_guard(parent);
@@ -3106,12 +3164,12 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint
     // Both start entries use a compiled image, fresh credentials and fixed
     // startup arguments. Hardware selection remains inside the kernel.
     const auto* entry = service_policy::launch(role);
-    if (!entry || (hardware && !service_policy::lookup(role)->device_count) || (network_start && role != Role::network) || (storage_start && role != Role::storage) ||
-        (provider && !network_start && !storage_start && role != Role::compatibility && role != Role::stream &&
-         role != Role::users && role != Role::device_policy) ||
-        (role == Role::gpu_driver && !hardware) ||
-        (role == Role::users && !provider) || (role == Role::storage && !storage_start) ||
-        (role == Role::device_policy && !provider) ||
+    if (!entry || (hardware && !service_policy::lookup(role)->device_count) ||
+        (network_start && role != Role::network) || (storage_start && role != Role::storage) ||
+        (provider && !network_start && !storage_start && role != Role::compatibility &&
+         role != Role::stream && role != Role::users && role != Role::device_policy) ||
+        (role == Role::gpu_driver && !hardware) || (role == Role::users && !provider) ||
+        (role == Role::storage && !storage_start) || (role == Role::device_policy && !provider) ||
         (role == Role::display_policy && !display_policy)) {
         return -TU_EPERM;
     }
@@ -3120,9 +3178,12 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint
     if (display_candidates) {
         // The fresh child retains stdout and stderr. Each candidate consumes a
         // descriptor and is authenticated separately during installation.
-        if (!output || !scope) return -TU_EINVAL;
-        if (output > TU_OPEN_MAX - 2) return -TU_EMFILE;
-        if (!display_inputs.allocate(output)) return -TU_ENOMEM;
+        if (!output || !scope)
+            return -TU_EINVAL;
+        if (output > TU_OPEN_MAX - 2)
+            return -TU_EMFILE;
+        if (!display_inputs.allocate(output))
+            return -TU_ENOMEM;
         if (!copy_from(*parent.space, display_inputs.data, scope, output * sizeof(int32_t)))
             return -TU_EFAULT;
     }
@@ -3150,8 +3211,8 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint
                 return -TU_EMFILE;
             if (network.count && !network_vector.allocate(network.count))
                 return -TU_ENOMEM;
-            if (network.count &&
-                !copy_from(*parent.space, network_vector.data, vector, network.count * sizeof(int32_t)))
+            if (network.count && !copy_from(*parent.space, network_vector.data, vector,
+                                            network.count * sizeof(int32_t)))
                 return -TU_EFAULT;
             for (const auto fd : network_vector)
                 if (fd < 0 || unsigned(fd) >= vfs::max_descriptors)
@@ -3196,24 +3257,30 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint
         const auto* ceiling = service_policy::lookup(role);
         const device::DevicePolicy* device = nullptr;
         for (size_t i = 0; i < ceiling->device_count; ++i)
-            if (ceiling->devices[i].policy->id == policy) device = ceiling->devices[i].policy;
-        if (!device) return -TU_ENODEV;
+            if (ceiling->devices[i].policy->id == policy)
+                device = ceiling->devices[i].policy;
+        if (!device)
+            return -TU_ENODEV;
         auto vendor = device->vendor;
         auto product = device->device;
         if (restart_device.valid()) {
             const auto& inventory = pci::platform_inventory();
-            if (restart_device.record > inventory.count) return -TU_ENODEV;
+            if (restart_device.record > inventory.count)
+                return -TU_ENODEV;
             const auto& function = inventory.functions[restart_device.record - 1];
             vendor = function.vendor;
             product = function.device_id;
         }
-        if (auto error = candidate.select(parent.filesystem->root, parent.filesystem->mounts,
-                                          *device, selected, vendor, product, restart_device.record)) {
+        if (auto error =
+                candidate.select(parent.filesystem->root, parent.filesystem->mounts, *device,
+                                 selected, vendor, product, restart_device.record)) {
             if (error != -TU_ECANCELED)
-                KLOG(error, "driver", "disk admission refused policy=%u errno=%u", policy, uint64_t(-error));
+                KLOG(error, "driver", "disk admission refused policy=%u errno=%u", policy,
+                     uint64_t(-error));
             return error;
         }
-        if (!service_policy::valid_launch(*ceiling, selected)) return -TU_EPERM;
+        if (!service_policy::valid_launch(*ceiling, selected))
+            return -TU_EPERM;
         entry = &selected;
     }
     // An endorsed disk image carries its own authenticated backing. Consult
@@ -3249,8 +3316,11 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint
             value /= 10;
         } while (value);
     }
-    const char* words[]{entry->executable, endpoint ? entry->device_entry : display_terminal ? "--service-display" :
-                        display_candidates ? "--display-candidates" : entry->bootstrap,
+    const char* words[]{entry->executable,
+                        endpoint             ? entry->device_entry
+                        : display_terminal   ? "--service-display"
+                        : display_candidates ? "--display-candidates"
+                                             : entry->bootstrap,
                         endpoint ? number : nullptr};
     for (auto* word : words) {
         if (word) {
@@ -3301,13 +3371,15 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint
         unsigned installed = 0;
         for (size_t i = 0; i < count; ++i) {
             vfs::File* delegation = nullptr;
-            error = display_terminal ? ipc::create_gpu_delegation(*child, inputs[i], delegation)
-                                     : ipc::create_display_policy_delegation(*child, inputs[i], delegation);
+            error = display_terminal
+                        ? ipc::create_gpu_delegation(*child, inputs[i], delegation)
+                        : ipc::create_display_policy_delegation(*child, inputs[i], delegation);
             if (error == -TU_ECONNREFUSED && display_candidates && i) {
                 error = 0; // A retired incarnation cannot hide another live GPU.
                 continue;
             }
-            if (error) break;
+            if (error)
+                break;
             const long fd = vfs::install_reference(*child->files, *delegation, true,
                                                    TU_RIGHT_LOOKUP | TU_RIGHT_STAT);
             vfs::put(delegation);
@@ -3318,7 +3390,8 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint
             }
             ++installed;
         }
-        if (!error && !installed) error = -TU_ENODEV;
+        if (!error && !installed)
+            error = -TU_ENODEV;
         if (error) {
             revoke_service(*child);
             discard_task(*task);
@@ -3327,10 +3400,9 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint
         }
     }
     if (endpoint) {
-        auto error =
-            hardware ? device::service_grant(*child, *service_policy::lookup(role), restart_device,
-                                             entry->executable)
-                     : 0;
+        auto error = hardware ? device::service_grant(*child, *service_policy::lookup(role),
+                                                      restart_device, entry->executable)
+                              : 0;
         if (provider) {
             // Device launches occupy slot zero with their operating handle.
             // Software providers receive an inert stdin so the common private
@@ -3344,12 +3416,15 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint
         }
         if (!error) {
             error = service_startup_files(parent, *child, output, replacement.file,
-                                          storage_start ? restart_scope : network_start ? 0 : int(scope),
+                                          storage_start   ? restart_scope
+                                          : network_start ? 0
+                                                          : int(scope),
                                           network_scopes, network.count,
                                           storage_start ? storage.user_scope : -1);
         }
         if (error) {
-            KLOG(warning, "service-launch", "controlled role=%u device/startup errno=%u", uint64_t(role), uint64_t(-error));
+            KLOG(warning, "service-launch", "controlled role=%u device/startup errno=%u",
+                 uint64_t(role), uint64_t(-error));
             revoke_service(*child);
             device::owner_lost(*child);
             discard_task(*task);

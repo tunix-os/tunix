@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include "discovery.hpp"
 
@@ -49,6 +52,7 @@ private:
         Address network, gateway;
         unsigned prefix{}, metric{};
     };
+
     network::configuration::Buffer<Route> routes_;
 
     internet::Mac mac_;
@@ -273,8 +277,7 @@ public:
         return false;
     }
 
-    template <class Predicate>
-    void remove_if(Origin origin, Predicate predicate) {
+    template <class Predicate> void remove_if(Origin origin, Predicate predicate) {
         for (auto& local : locals_)
             if (local.state != State::empty && local.origin == origin && predicate(local))
                 local = {};

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/interactive_profile.hpp>
 #include <kernel/timer.hpp>
 #include <kernel/cpu.hpp>
@@ -92,7 +95,8 @@ void Timer::deliver(void* pointer) {
         if (timer.cancelled)
             return;
 #if TUNIX_SCHED_WAKE_PROFILE
-        thread::interactive::latency(thread::interactive::deferred_delivery, clock::now() - timer.profile_irq);
+        thread::interactive::latency(thread::interactive::deferred_delivery,
+                                     clock::now() - timer.profile_irq);
 #endif
         timer.running = true;
     }

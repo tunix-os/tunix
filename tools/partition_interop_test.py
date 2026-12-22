@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Check partition fixtures against util-linux and parse util-linux's own tables."""
 import argparse
 import json

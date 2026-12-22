@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <time.h>
 #include <stdio.h>
 #include <errno.h>
@@ -58,7 +61,6 @@ double difftime(time_t end, time_t start) {
     }
     return -double(uint64_t(start) - uint64_t(end));
 }
-
 }
 
 extern "C" char* asctime_r(const tm* value, char* output) {
@@ -67,12 +69,15 @@ extern "C" char* asctime_r(const tm* value, char* output) {
         return nullptr;
     }
     const long year = 1900L + value->tm_year;
-    if (year < 0 || year > 9999) { errno = EOVERFLOW; return nullptr; }
+    if (year < 0 || year > 9999) {
+        errno = EOVERFLOW;
+        return nullptr;
+    }
     static const char weekdays[] = "SunMonTueWedThuFriSat";
     static const char months[] = "JanFebMarAprMayJunJulAugSepOctNovDec";
-    if (snprintf(output, 26, "%.3s %.3s%3d %02d:%02d:%02d %4ld\n",
-                 weekdays + value->tm_wday * 3, months + value->tm_mon * 3,
-                 value->tm_mday, value->tm_hour, value->tm_min, value->tm_sec, year) != 25) {
+    if (snprintf(output, 26, "%.3s %.3s%3d %02d:%02d:%02d %4ld\n", weekdays + value->tm_wday * 3,
+                 months + value->tm_mon * 3, value->tm_mday, value->tm_hour, value->tm_min,
+                 value->tm_sec, year) != 25) {
         errno = EOVERFLOW;
         return nullptr;
     }

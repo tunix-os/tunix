@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Real Linux TCP peer in an explicitly created private test network namespace.
 
 Run the NIC test with `unshare -Urn ... --tcp-peer linux`. This creates only

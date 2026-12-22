@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <tunix.h>
 #include <string.h>
 #include <pthread.h>
@@ -34,7 +37,8 @@ extern "C" int main(int argc, char** argv, char** envp) {
         return 37;
     for (unsigned i = 0; i != 2; ++i) {
         auto* library = dlopen("libdisk-tls-73.so", RTLD_NOW);
-        auto* runtime = library ? reinterpret_cast<int (*)()>(dlsym(library, "disk_tls_73")) : nullptr;
+        auto* runtime =
+            library ? reinterpret_cast<int (*)()>(dlsym(library, "disk_tls_73")) : nullptr;
         if (!runtime || runtime() != 74 || dlclose(library))
             return 38;
     }

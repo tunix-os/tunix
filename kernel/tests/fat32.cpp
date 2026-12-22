@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/block_observation.hpp>
 #include <kernel/fat32_vfs.hpp>
 #include <kernel/heap.hpp>
@@ -26,8 +29,7 @@ void boot_test() {
     partition::ReadOnlyView whole;
     auto* disk = block::device(0);
     require(disk && !whole.open_disk(*disk));
-    require(whole.discover(scratch->work, scratch->catalog) ==
-            partition::Error::none);
+    require(whole.discover(scratch->work, scratch->catalog) == partition::Error::none);
     require(scratch->catalog.count == 1);
     vfs::Path covered;
     require(!vfs::resolve(vfs::root(), "/mnt", covered));
@@ -112,7 +114,8 @@ void boot_test() {
             do {
                 require(!block::observation::query(query));
                 for (unsigned i = 0; i < query.count; ++i)
-                    if (query.records.partitions[i].disk == 1 && query.records.partitions[i].number == 1)
+                    if (query.records.partitions[i].disk == 1 &&
+                        query.records.partitions[i].number == 1)
                         return query.records.partitions[i];
             } while (query.count);
             return tunix_partition_record{};
@@ -140,7 +143,8 @@ void boot_test() {
         require(!temporary.open_writable(*disk, 1) && !temporary.attach(covered));
         auto* detached_files = vfs::create_files();
         require(detached_files);
-        const auto detached_fd = vfs::open(*detached_files, vfs::root(), "/mnt/hello.txt", TU_O_RDONLY);
+        const auto detached_fd =
+            vfs::open(*detached_files, vfs::root(), "/mnt/hello.txt", TU_O_RDONLY);
         require(detached_fd >= 0);
         const auto retained_identity = observation().identity;
         temporary.reset();

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 
 #include "handoff.hpp"
@@ -17,7 +20,10 @@
 namespace {
 #if TUNIX_WAYLAND_OUTPUT_TEST >= 2
 volatile sig_atomic_t switching;
-void switch_output(int) { switching = 1; }
+
+void switch_output(int) {
+    switching = 1;
+}
 #endif
 
 bool qualify_wayland_output(int scope, unsigned uid = 65534, bool crash = false) {
@@ -64,7 +70,8 @@ bool qualify_wayland_output(int scope, unsigned uid = 65534, bool crash = false)
             pollfd notify{report[0], POLLIN, 0};
             poll(&notify, 1, 100);
             timespec now{};
-            if (!clock_gettime(CLOCK_MONOTONIC, &now) && now.tv_sec - start.tv_sec >= (TUNIX_WAYLAND_OUTPUT_TEST == 4 ? 240 : 20)) {
+            if (!clock_gettime(CLOCK_MONOTONIC, &now) &&
+                now.tv_sec - start.tv_sec >= (TUNIX_WAYLAND_OUTPUT_TEST == 4 ? 240 : 20)) {
                 kill(process, SIGKILL);
                 waitpid(process, &status, 0);
                 return false;
@@ -80,16 +87,17 @@ bool qualify_wayland_output(int scope, unsigned uid = 65534, bool crash = false)
         char fd[16];
         snprintf(fd, sizeof(fd), "%d", channel[1]);
 #if TUNIX_WAYLAND_OUTPUT_TEST == 2 || TUNIX_WAYLAND_OUTPUT_TEST == 4
-        const char *program = TUNIX_WAYLAND_OUTPUT_TEST == 4 && !access("/usr/bin/twc-trace", X_OK)
-                              ? "/usr/bin/twc-trace" : "/usr/bin/twc";
-        execl(program, "twc", "--socket", "scene-test",
-              "--gpu", "--managed-seat", "--supervisor-fd", fd, nullptr);
+        const char* program = TUNIX_WAYLAND_OUTPUT_TEST == 4 && !access("/usr/bin/twc-trace", X_OK)
+                                  ? "/usr/bin/twc-trace"
+                                  : "/usr/bin/twc";
+        execl(program, "twc", "--socket", "scene-test", "--gpu", "--managed-seat",
+              "--supervisor-fd", fd, nullptr);
 #elif TUNIX_WAYLAND_OUTPUT_TEST == 3
-        execl("/usr/bin/twc", "twc", "--socket", "scene-test",
-              "--capture", capture, "--managed-seat", "--supervisor-fd", fd, nullptr);
+        execl("/usr/bin/twc", "twc", "--socket", "scene-test", "--capture", capture,
+              "--managed-seat", "--supervisor-fd", fd, nullptr);
 #else
-        execl("/usr/bin/twc", "twc", "--socket", "scene-test",
-              "--capture", capture, "--supervisor-fd", fd, nullptr);
+        execl("/usr/bin/twc", "twc", "--socket", "scene-test", "--capture", capture,
+              "--supervisor-fd", fd, nullptr);
 #endif
         _exit(127);
     }
@@ -103,12 +111,15 @@ bool qualify_wayland_output(int scope, unsigned uid = 65534, bool crash = false)
             ready = handoff.launch(server);
         } else {
             const int delegated = tunix_delegate_display(scope, server);
-            ready = delegated >= 0 && send(channel[0], &delegated, sizeof(delegated), MSG_NOSIGNAL) ==
-                                       sizeof(delegated) && handoff.expect('r');
+            ready = delegated >= 0 &&
+                    send(channel[0], &delegated, sizeof(delegated), MSG_NOSIGNAL) ==
+                        sizeof(delegated) &&
+                    handoff.expect('r');
         }
     }
     if (!ready)
-        dprintf(2, "Wayland bootstrap failed pid=%d exec-ready=%d errno=%d\n", server, exec_ready, errno);
+        dprintf(2, "Wayland bootstrap failed pid=%d exec-ready=%d errno=%d\n", server, exec_ready,
+                errno);
     bool pass = false;
     bool killed = false;
     if (ready) {
@@ -122,7 +133,8 @@ bool qualify_wayland_output(int scope, unsigned uid = 65534, bool crash = false)
                 close(crash_ready[0]);
                 char fd[16];
                 snprintf(fd, sizeof(fd), "%d", crash_ready[1]);
-                execl("/usr/bin/wayland-scene-test", "wayland-scene-test", "--egl-crash", fd, nullptr);
+                execl("/usr/bin/wayland-scene-test", "wayland-scene-test", "--egl-crash", fd,
+                      nullptr);
                 _exit(127);
             }
             if (TUNIX_WAYLAND_OUTPUT_TEST == 4) {
@@ -132,16 +144,18 @@ bool qualify_wayland_output(int scope, unsigned uid = 65534, bool crash = false)
                 _exit(127);
             }
             execl("/usr/bin/wayland-scene-test", "wayland-scene-test",
-                  TUNIX_WAYLAND_OUTPUT_TEST == 2 ? "--egl" : TUNIX_WAYLAND_OUTPUT_TEST == 3
-                  ? "--native-seat" : capture, nullptr);
+                  TUNIX_WAYLAND_OUTPUT_TEST == 2   ? "--egl"
+                  : TUNIX_WAYLAND_OUTPUT_TEST == 3 ? "--native-seat"
+                                                   : capture,
+                  nullptr);
             _exit(127);
         }
         if (crash_ready[0] >= 0) {
             close(crash_ready[1]);
             pollfd notify{crash_ready[0], POLLIN, 0};
             char signal;
-            if (client > 0 && poll(&notify, 1, 5000) == 1 && read(crash_ready[0], &signal, 1) == 1 &&
-                signal == 'r')
+            if (client > 0 && poll(&notify, 1, 5000) == 1 &&
+                read(crash_ready[0], &signal, 1) == 1 && signal == 'r')
                 killed = !kill(server, SIGKILL);
             close(crash_ready[0]);
             if (!killed && client > 0)
@@ -161,8 +175,8 @@ bool qualify_wayland_output(int scope, unsigned uid = 65534, bool crash = false)
             }
 #endif
         };
-        pass = client > 0 && collect(client, status, handle_switch) &&
-               WIFEXITED(status) && !WEXITSTATUS(status);
+        pass = client > 0 && collect(client, status, handle_switch) && WIFEXITED(status) &&
+               !WEXITSTATUS(status);
     }
     handoff.stop_delivery();
     if (server > 0) {
@@ -171,8 +185,8 @@ bool qualify_wayland_output(int scope, unsigned uid = 65534, bool crash = false)
             kill(server, ready ? SIGTERM : SIGKILL);
         int status{};
         const bool retired = collect(server, status, [] {}) &&
-            (killed ? WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL
-                    : WIFEXITED(status) && !WEXITSTATUS(status));
+                             (killed ? WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL
+                                     : WIFEXITED(status) && !WEXITSTATUS(status));
         if (!retired)
             dprintf(2, "init: Wayland compositor status=%x\n", status);
         pass = pass && retired;
@@ -204,7 +218,8 @@ bool qualify_wayland_output(int scope, unsigned uid = 65534, bool crash = false)
     if (killed && pass)
         dprintf(1, "Wayland compositor crash disconnected its client and restored the text VT\n");
     else
-        dprintf(pass ? 1 : 2, "Wayland output lease %s\n", pass ? "released" : "qualification failed");
+        dprintf(pass ? 1 : 2, "Wayland output lease %s\n",
+                pass ? "released" : "qualification failed");
     return pass;
 }
 }

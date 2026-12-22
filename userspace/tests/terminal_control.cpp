@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <stdio.h>
 #include <tunix.h>
 #include <termios.h>
@@ -31,7 +34,8 @@ void reap(pid_t child) {
     int status;
     const auto result = waitpid(child, &status, 0);
     if (result != child || !WIFEXITED(status) || WEXITSTATUS(status))
-        dprintf(2, "terminal-control: child=%d result=%d status=%x errno=%d\n", child, result, unsigned(status), errno);
+        dprintf(2, "terminal-control: child=%d result=%d status=%x errno=%d\n", child, result,
+                unsigned(status), errno);
     check(result == child && WIFEXITED(status) && !WEXITSTATUS(status), "reap");
 }
 

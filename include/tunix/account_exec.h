@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 /** @file
  * Local account switching, version 1. These operations extend TU_LOGIN_CONTROL.
  * A client prepares one immutable request for the signed account provider

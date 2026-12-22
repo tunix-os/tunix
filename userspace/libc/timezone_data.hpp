@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 
 #include <stddef.h>
@@ -19,12 +22,22 @@ struct LocalType {
 class File {
 public:
     int parse(const void* data, size_t bytes);
-    unsigned type_count() const { return types_; }
+
+    unsigned type_count() const {
+        return types_;
+    }
+
     LocalType type(unsigned index) const;
     unsigned type_at(int64_t seconds) const;
     bool uses_footer(int64_t seconds) const;
-    const char* footer() const { return footer_; }
-    size_t footer_bytes() const { return footer_bytes_; }
+
+    const char* footer() const {
+        return footer_;
+    }
+
+    size_t footer_bytes() const {
+        return footer_bytes_;
+    }
 
 private:
     int64_t transition(unsigned index) const;

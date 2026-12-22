@@ -1,6 +1,12 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <string.h>
+
 /* Loaded/unloaded by Vim's actual libcallnr() through the native ELF loader. */
-long vim_test_length(char* value) { return (long)strlen(value) + 7; }
+long vim_test_length(char* value) {
+    return (long)strlen(value) + 7;
+}
 
 #include <stdio.h>
 #include <tunix/terminal_direct.h>

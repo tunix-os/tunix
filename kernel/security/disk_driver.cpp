@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/disk_driver.hpp>
 #include <kernel/device_tree.hpp>
 #include <kernel/driver_contract.hpp>
@@ -169,8 +172,10 @@ long Candidate::select(const vfs::Path& root, vfs::MountNamespace* space,
     for (const auto& contract : contracts) {
         if (service_image::contract_named(contract.name, policy.sdk) ||
             service_image::contract_named(contract.name, policy.legacy_sdk)) {
-            compatible = service_image::matches_contract(elf.data(), elf.size(), contract.bytes, contract.size);
-            if (compatible) break;
+            compatible = service_image::matches_contract(elf.data(), elf.size(), contract.bytes,
+                                                         contract.size);
+            if (compatible)
+                break;
         }
     }
     if (!compatible)

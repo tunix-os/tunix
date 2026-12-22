@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "../userspace/services/nic/rtl8169/queue.hpp"
 #include "../userspace/services/nic/rtl8169/firmware.hpp"
 #include "../userspace/services/nic/rtl8169/device.hpp"
@@ -13,7 +16,9 @@ struct Patch {
     unsigned calls = 0, fail = 0;
     unsigned checks = 0, deadline = UINT32_MAX;
 
-    bool patch_live() { return checks++ < deadline; }
+    bool patch_live() {
+        return checks++ < deadline;
+    }
 
     bool patch_read(bool, unsigned, uint16_t& value) {
         value = 0;
@@ -82,8 +87,8 @@ int main() {
         assert(!q.pending());
         for (unsigned i = 0; i < rx_descriptors; ++i) {
             memcpy(memory.data() + rx_buffers + i * buffer_bytes, packet, max_frame);
-            rx[i].command = (i == rx_descriptors - 1 ? ring_end : 0) | first_fragment | last_fragment |
-                            (max_frame + 4);
+            rx[i].command = (i == rx_descriptors - 1 ? ring_end : 0) | first_fragment |
+                            last_fragment | (max_frame + 4);
             assert(q.rx_ready() && !q.rx_ready(true));
             memset(received, 0xcc, sizeof(received));
             unsigned length = 0;
@@ -146,7 +151,7 @@ int main() {
     word(36, start);
     word(40, count);
     for (unsigned i = 0; i < count; ++i)
-        word(start + i * 4, 0x10000000); // DATA_OR 0.
+        word(start + i * 4, 0x10000000);       // DATA_OR 0.
     word(start + (count - 1) * 4, 0xe0001000); // Delay encoded by the firmware.
     checksum();
     assert(program.open(large.data(), large.size()));

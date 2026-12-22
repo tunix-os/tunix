@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "internal.hpp"
 #include <kernel/usb/xhci_completion.hpp>
 #include <kernel/clock.hpp>
@@ -10,10 +13,13 @@ bool wait_interrupt(Controller& c, uint64_t observed, uint64_t deadline) {
         Controller& controller;
         uint64_t observed;
     } watch{c, observed};
-    return c.wake.wait([](void* p) {
-        const auto& w = *static_cast<Watch*>(p);
-        return __atomic_load_n(&w.controller.interrupts, __ATOMIC_ACQUIRE) != w.observed;
-    }, &watch, deadline) == thread::WaitResult::ready;
+
+    return c.wake.wait(
+               [](void* p) {
+                   const auto& w = *static_cast<Watch*>(p);
+                   return __atomic_load_n(&w.controller.interrupts, __ATOMIC_ACQUIRE) != w.observed;
+               },
+               &watch, deadline) == thread::WaitResult::ready;
 }
 
 bool set_configuration(Controller& c, Controller::Device& d, uint8_t value) {
@@ -58,7 +64,8 @@ bool command(Controller& c, Trb request, Trb& completion) {
                 const unsigned endpoint = (event.control >> 16) & 31;
                 if (disabled_doorbell(event, d.retiring, slot, d.interrupt_index) ||
                     disabled_doorbell(event, d.retiring, slot, 1)) {
-                    KLOG(info, "xhci", "closing endpoint rejected an in-flight doorbell slot=%u endpoint=%u",
+                    KLOG(info, "xhci",
+                         "closing endpoint rejected an in-flight doorbell slot=%u endpoint=%u",
                          uint64_t(slot), uint64_t(endpoint));
                     continue;
                 }
@@ -97,14 +104,16 @@ bool command(Controller& c, Trb request, Trb& completion) {
     return false;
 }
 
-bool control(Controller& c, Controller::Device& device, Setup setup, size_t& actual, bool* stalled) {
+bool control(Controller& c, Controller::Device& device, Setup setup, size_t& actual,
+             bool* stalled) {
     if (stalled)
         *stalled = false;
     actual = 0;
     const bool large_payload = setup.length > 4096;
-    const bool supports_large = (setup.type == 128 && setup.request == 6 && (setup.value >> 8) == 2) ||
-                                (setup.type == 0x21 && setup.request == 9 &&
-                                 (setup.value >> 8) == 2 && setup.length <= tunix::hid::report_bytes);
+    const bool supports_large =
+        (setup.type == 128 && setup.request == 6 && (setup.value >> 8) == 2) ||
+        (setup.type == 0x21 && setup.request == 9 && (setup.value >> 8) == 2 &&
+         setup.length <= tunix::hid::report_bytes);
     if ((large_payload && !supports_large) || !device.slot)
         return false;
     const bool in = setup.type & 128;

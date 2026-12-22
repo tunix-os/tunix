@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
@@ -10,9 +13,9 @@ struct alignas(16) Trb {
 
 static_assert(sizeof(Trb) == 16);
 
-// Single segment command ring. Caller owns a coherent, zeroed DMA allocation
-// and serializes submit/complete. No dynamic allocation and no implicit reuse
-// on timeout. This type must not be used to assemble multi-TRB transfer TDs.
+/// Single segment command ring. Caller owns a coherent, zeroed DMA allocation
+/// and serializes submit/complete. No dynamic allocation and no implicit reuse
+/// on timeout. This type must not be used to assemble multi-TRB transfer TDs.
 class CommandRing {
 public:
     CommandRing() = default;
@@ -20,8 +23,8 @@ public:
     CommandRing& operator=(const CommandRing&) = delete;
     bool initialize(Trb*, uint64_t iova, unsigned entries);
     bool submit(Trb, uint64_t& pointer);
-    // Command completions are ordered. Unknown/out-of-order pointers refuse
-    // retirement; the adapter must contain the controller on that condition.
+    /// Command completions are ordered. Unknown/out-of-order pointers refuse
+    /// retirement; the adapter must contain the controller on that condition.
     bool complete(uint64_t pointer);
 
     unsigned pending() const {
@@ -50,6 +53,7 @@ public:
     bool owns(uint64_t pointer) const;
     uint64_t pointer(unsigned index) const;
     bool complete(uint64_t terminal);
+
     // Valid after a halt: the owner must issue Set TR Dequeue Pointer before
     // reusing the ring. The low bit is the dequeue cycle state.
     uint64_t next_dequeue() const {

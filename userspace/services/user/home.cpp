@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "home.hpp"
 #include <dirent.h>
 #include <errno.h>
@@ -36,8 +39,7 @@ class Walk {
     bool trusted(const struct stat& info) const {
         return (info.st_uid == owner_ ||
                 (operation_ == Operation::transfer && info.st_uid == uid_)) &&
-               (operation_ != Operation::copy || S_ISLNK(info.st_mode) ||
-                !(info.st_mode & 0022));
+               (operation_ != Operation::copy || S_ISLNK(info.st_mode) || !(info.st_mode & 0022));
     }
 
     // Takes ownership of source and target on either return path.
@@ -123,8 +125,10 @@ class Walk {
         else if (!S_ISREG(info.st_mode) || !trusted(info))
             error = EPERM;
 
-        const int output = error ? -1 : openat(destination, name,
-            O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+        const int output = error
+                               ? -1
+                               : openat(destination, name,
+                                        O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
         if (!error && output < 0)
             error = errno;
         char buffer[8192];

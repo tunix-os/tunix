@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/pci_allocation_io.hpp>
 
 namespace kernel::pci {
@@ -16,8 +19,8 @@ bool program_allocation(ConfigWriter io, const AllocationNode* nodes, const Allo
             p.address.function > 7 || p.address.device != n.device ||
             p.address.function != n.function ||
             (n.parent != SIZE_MAX && (n.parent >= i || !nodes[n.parent].bridge ||
-                                        p.address.bus != plan.nodes[n.parent].secondary ||
-                                        p.address.segment != plan.nodes[n.parent].address.segment)))
+                                      p.address.bus != plan.nodes[n.parent].secondary ||
+                                      p.address.segment != plan.nodes[n.parent].address.segment)))
             return false;
         unsigned occupied = 0;
         for (size_t b = 0; b < n.count; ++b) {

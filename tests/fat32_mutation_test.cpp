@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/fat32_mutation.hpp>
 #include <tunix/abi.h>
 #include <cassert>
@@ -204,8 +207,8 @@ int main(int argc, char** argv) {
                                  uint32_t(buffered.bytes[38]) << 16 |
                                  uint32_t(buffered.bytes[39]) << 24;
         buffered.watched_start = uint64_t(reserved) * sector;
-        buffered.watched_end = buffered.watched_start +
-                               uint64_t(buffered.bytes[16]) * fat_sectors * sector;
+        buffered.watched_end =
+            buffered.watched_start + uint64_t(buffered.bytes[16]) * fat_sectors * sector;
         buffered.data_fenced = false;
         for (unsigned i = 0; i < 4; ++i)
             assert(m.write(batched, uint64_t(i) * data.size(), data.data(), data.size(), now) ==

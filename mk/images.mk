@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 .PHONY: disk image images FORCE
 disk image images: $(DISK_IMAGE)
 KERNEL_LOG_BUF_LEN ?=

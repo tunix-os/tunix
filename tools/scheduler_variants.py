@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Compare scheduler images sequentially with rotated variant and LLC layout order."""
 from qemu_platform import GUEST_MEMORY_MIB
 import argparse

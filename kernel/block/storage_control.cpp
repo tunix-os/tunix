@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/storage_control.hpp>
 #include <kernel/block_device.hpp>
 #include <kernel/wait.hpp>
@@ -9,6 +12,7 @@ struct State {
     thread::Mutex gate;
     uint64_t generation = 1;
 };
+
 constinit StableIndex<State> states;
 }
 

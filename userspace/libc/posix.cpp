@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <unistd.h>
 #include <stdlib.h>
 #include <dirent.h>
@@ -94,7 +97,7 @@ int ttyname_r(int fd, char* output, size_t bytes) {
     int error = 0;
     DIR* directory = nullptr;
 
-    struct stat descriptor {};
+    struct stat descriptor{};
 
     if (fstat(fd, &descriptor) || !isatty(fd)) {
         error = errno;
@@ -137,7 +140,7 @@ int ttyname_r(int fd, char* output, size_t bytes) {
             const size_t length = strlen(entry->d_name) + 1;
             memcpy(path + 5, entry->d_name, length);
 
-            struct stat node {};
+            struct stat node{};
 
             if (!stat(path, &node) && node.st_dev == descriptor.st_dev &&
                 node.st_ino == descriptor.st_ino && node.st_rdev == descriptor.st_rdev) {

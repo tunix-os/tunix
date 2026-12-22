@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <kernel/user_memory.hpp>
 #include <kernel/poll.hpp>
@@ -15,6 +18,7 @@ struct FutexWaiter {
     thread::WaitQueue queue;
     ipc::PollWait* poll = nullptr;
 };
+
 void futex_subscribe(FutexWaiter&);
 void futex_unsubscribe(FutexWaiter&);
 /// Wake invalidated subscriptions after object keys have been marked. No VM locks held.

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <tunix/hardware_info.h>
 #include <tunix/abi.h>
@@ -12,6 +15,7 @@ public:
         tunix_usb_record record{};
         ObjectNode index;
     };
+
     struct Controller {
         Entry* entries = nullptr;
         unsigned slots = 0;
@@ -28,8 +32,7 @@ public:
     }
 
     bool provision(unsigned id, Entry* entries, unsigned slots) {
-        if (id >= count_ || !slots || !entries || controllers_[id].entries ||
-            !advance())
+        if (id >= count_ || !slots || !entries || controllers_[id].entries || !advance())
             return false;
         controllers_[id].entries = entries;
         controllers_[id].slots = slots;
@@ -106,7 +109,8 @@ public:
         // Resume after a device identity. Sparse slots and empty controllers
         // never extend the IRQ-masked section used to copy one query page.
         while (out.count < TU_HARDWARE_BATCH) {
-            auto* node = active_devices_.lower_bound(static_cast<unsigned __int128>(out.cursor) + 1);
+            auto* node =
+                active_devices_.lower_bound(static_cast<unsigned __int128>(out.cursor) + 1);
             if (!node)
                 break;
             const auto& record = static_cast<Entry*>(node->object)->record;

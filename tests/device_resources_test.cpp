@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/device_resources.hpp>
 #include <kernel/device_ownership.hpp>
 #include <kernel/acpi_event_budget.hpp>
@@ -14,11 +17,13 @@ int main() {
     assert(!budget.accept(109, 10, 2));
     assert(!budget.accept(111, 0, 2));
     assert(!budget.accept(111, 10, 0));
+
     struct Fixture : OwnershipLedger {
         bool reserve(Space space, Range range, uint64_t owner) {
             return prepare(count()) && OwnershipLedger::reserve(space, range, owner);
         }
     };
+
     Fixture bus_ownership;
     assert(bus_ownership.reserve({SpaceKind::bus, 1}, {1, 16}, 10));
     assert(!bus_ownership.reserve({SpaceKind::bus, 1}, {15, 20}, 11));

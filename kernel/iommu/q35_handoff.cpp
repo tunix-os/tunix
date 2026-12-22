@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/q35_handoff.hpp>
 #include <kernel/ahci.hpp>
 #include <kernel/ahci_protocol.hpp>
@@ -15,15 +18,13 @@
 namespace kernel::iommu {
 namespace {
 bool nvme_controller(const pci::Function& f) {
-    return TUNIX_NVME_BOOT &&
-           (f.class_revision >> 8) == 0x010802 && (f.header & 0x7f) == 0 &&
+    return TUNIX_NVME_BOOT && (f.class_revision >> 8) == 0x010802 && (f.header & 0x7f) == 0 &&
            f.capabilities[pci::msix] && !f.ambiguous_capabilities;
 }
 
 bool usb_controller(const pci::Function& f) {
-    return (TUNIX_USB_START_TEST || TUNIX_USB_BOOT) &&
-           (f.class_revision >> 8) == 0x0c0330 && (f.header & 0x7f) == 0 &&
-           f.capabilities[pci::msi] && !f.ambiguous_capabilities;
+    return (TUNIX_USB_START_TEST || TUNIX_USB_BOOT) && (f.class_revision >> 8) == 0x0c0330 &&
+           (f.header & 0x7f) == 0 && f.capabilities[pci::msi] && !f.ambiguous_capabilities;
 }
 
 bool claim_controller(const pci::Inventory& inventory, size_t i, uint64_t base, uint64_t bytes) {
@@ -67,8 +68,9 @@ bool q35_supported(const pci::Inventory& inventory, bool laboratory) {
             f.vendor == 0x8086 && (f.device_id == 0x29c0 || f.device_id == 0x2918 ||
                                    f.device_id == 0x2930 || f.device_id == 0x2922);
         if (!chipset && (f.header & 0x7f) != 1 && !(f.vendor == 0x1234 && f.device_id == 0x1111) &&
-            !(f.vendor == 0x1022 && f.device_id == 0x1419) &&
-            !device::requested_boot_provider(f) && !nvme_controller(f) && !usb_controller(f) && !((laboratory && q35_target(f)) || device::emulated_endpoint(f))) {
+            !(f.vendor == 0x1022 && f.device_id == 0x1419) && !device::requested_boot_provider(f) &&
+            !nvme_controller(f) && !usb_controller(f) &&
+            !((laboratory && q35_target(f)) || device::emulated_endpoint(f))) {
             return false;
         }
     }
@@ -144,7 +146,8 @@ bool q35_handoff_function(void* context, size_t i, const pci::Function& f, const
             return false;
     } else if (nvme_controller(f)) {
         uint64_t base, prefix;
-        const auto rid = (uint64_t(f.address.bus) << 8) | (f.address.device << 3) | f.address.function;
+        const auto rid =
+            (uint64_t(f.address.bus) << 8) | (f.address.device << 3) | f.address.function;
         if (!pci::assigned_memory_bar(f, 0, base) ||
             !pci::bootstrap_bar_span(work.config, f, 0, 4096, prefix) || prefix > UINT32_MAX ||
             !pci::exclusive_bar_start(inventory, i, 0, base, prefix) ||
@@ -152,15 +155,16 @@ bool q35_handoff_function(void* context, size_t i, const pci::Function& f, const
                                        {rid, rid + 1}, i + 2) ||
             !claim_controller(inventory, i, base, prefix))
             return false;
-        const auto* ecam = pci::ecam_for_bus(work.io->ecam, work.io->ecam_count,
-                                             f.address.segment, f.address.bus);
+        const auto* ecam =
+            pci::ecam_for_bus(work.io->ecam, work.io->ecam_count, f.address.segment, f.address.bus);
         uint64_t physical;
         if (!ecam || !pci::ecam_address(*ecam, f.address, 0, 4, physical))
             return false;
         auto cfg = memory::map_device({physical}, 1);
         if (!cfg.base)
             return false;
-        auto* msix = reinterpret_cast<volatile uint16_t*>(uintptr_t(cfg.base) + f.capabilities[pci::msix] + 2);
+        auto* msix = reinterpret_cast<volatile uint16_t*>(uintptr_t(cfg.base) +
+                                                          f.capabilities[pci::msix] + 2);
         *msix = (*msix | 0x4000) & ~0x8000;
         const bool masked = (*msix & 0xc000) == 0x4000;
         if (!memory::unmap_device(cfg) || !masked)
@@ -179,25 +183,27 @@ bool q35_handoff_function(void* context, size_t i, const pci::Function& f, const
         // Claim the initial registers for firmware retirement. PCI supplies
         // the complete runtime aperture once the controller has stopped DMA.
         uint64_t base, bootstrap;
-        const uint64_t rid = (uint64_t(f.address.bus) << 8) |
-                             (uint64_t(f.address.device) << 3) | f.address.function;
+        const uint64_t rid =
+            (uint64_t(f.address.bus) << 8) | (uint64_t(f.address.device) << 3) | f.address.function;
         device::ResourceToken prefix;
         if (!pci::assigned_memory_bar(f, 0, base) ||
-            !pci::bootstrap_bar_span(work.config, f, 0, 4096, bootstrap) || bootstrap > UINT32_MAX ||
+            !pci::bootstrap_bar_span(work.config, f, 0, 4096, bootstrap) ||
+            bootstrap > UINT32_MAX ||
             !device::reserve_ownership({device::SpaceKind::configuration, f.address.segment},
-                                      {rid, rid + 1}, i + 2) ||
+                                       {rid, rid + 1}, i + 2) ||
             !pci::reserve_platform_resource(i, device::SpaceKind::memory, {base, base + bootstrap},
                                             i + 2, prefix))
             return false;
-        const auto* ecam = pci::ecam_for_bus(work.io->ecam, work.io->ecam_count,
-                                             f.address.segment, f.address.bus);
+        const auto* ecam =
+            pci::ecam_for_bus(work.io->ecam, work.io->ecam_count, f.address.segment, f.address.bus);
         uint64_t physical;
         if (!ecam || !pci::ecam_address(*ecam, f.address, 0, 4, physical))
             return false;
         size_t bytes;
         if (!usb::xhci::claim_firmware_registers(i, base, bootstrap) ||
-            usb::xhci::retire_firmware_xhci(physical, base, bootstrap, rid, f.capabilities[pci::msi],
-                                           f.capabilities[pci::msix], f.capabilities[pci::pcie]) ||
+            usb::xhci::retire_firmware_xhci(physical, base, bootstrap, rid,
+                                            f.capabilities[pci::msi], f.capabilities[pci::msix],
+                                            f.capabilities[pci::pcie]) ||
             !pci::measure_stopped_bar(i, work.config, 0, bootstrap, bytes) ||
             !usb::xhci::retain(i, base, bytes))
             return false;

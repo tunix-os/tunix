@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <tunix/kernel_log.h>
 #include <stddef.h>
@@ -18,6 +21,7 @@ enum class Read { record, empty, busy };
 class Ring {
 public:
     constexpr Ring() = default;
+
     constexpr Ring(tunix_log_record* records, size_t count) : records_(records), count_(count) {}
 
     /// Bind permanent storage before publishing the ring to writers/readers.
@@ -130,6 +134,7 @@ private:
     uint64_t first_deferred_ = 0, last_deferred_ = 0;
     bool locked_ = false;
 };
+
 /** Linux-style byte requests with K/M/G units. The maximum request follows
  * printk's 2 GiB log-buffer limit; overflow and malformed units refuse. */
 inline bool parse_buffer_size(const uint8_t* text, size_t length, uint64_t& bytes) {
@@ -148,10 +153,17 @@ inline bool parse_buffer_size(const uint8_t* text, size_t length, uint64_t& byte
     unsigned shift = 0;
     if (at < length) {
         switch (text[at] | 32) {
-        case 'k': shift = 10; break;
-        case 'm': shift = 20; break;
-        case 'g': shift = 30; break;
-        default: return false;
+        case 'k':
+            shift = 10;
+            break;
+        case 'm':
+            shift = 20;
+            break;
+        case 'g':
+            shift = 30;
+            break;
+        default:
+            return false;
         }
     }
     constexpr uint64_t maximum = uint64_t(1) << 31;

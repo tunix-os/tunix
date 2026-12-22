@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include "growing_owner_queue.hpp"
 #include <new>
@@ -11,16 +14,25 @@ namespace network::runtime {
 template <class T, size_t Capacity> class OwnerMatrix {
     using Queue = GrowingOwnerQueue<T, Capacity>;
     static constexpr unsigned radix = 64;
-    struct Leaf { Queue* peers[radix]; };
-    struct Branch { Leaf* leaves[radix]; };
+
+    struct Leaf {
+        Queue* peers[radix];
+    };
+
+    struct Branch {
+        Leaf* leaves[radix];
+    };
+
     // A 16-bit owner number uses 4 top bits and two 6-bit indexes.
-    struct Row { Branch* branches[16]; };
+    struct Row {
+        Branch* branches[16];
+    };
 
     Row* rows_ = nullptr;
     ByteBudget* budget_ = nullptr;
 
-    template<class Node, class... Args> static Node* find(Node*& address, bool create,
-                                                         Args&&... args) {
+    template <class Node, class... Args>
+    static Node* find(Node*& address, bool create, Args&&... args) {
         auto* node = __atomic_load_n(&address, __ATOMIC_ACQUIRE);
         if (node || !create)
             return node;
@@ -59,7 +71,9 @@ public:
         return rows_;
     }
 
-    Queue* producer(unsigned from, unsigned to) { return lookup(from, to, true); }
+    Queue* producer(unsigned from, unsigned to) {
+        return lookup(from, to, true);
+    }
 
     struct Position {
         OwnerMatrix& matrix;
@@ -69,22 +83,27 @@ public:
             auto* queue = matrix.producer(from, to);
             return queue && queue->push(item);
         }
+
         bool pop(T& item) {
             auto* queue = matrix.lookup(from, to, false);
             return queue && queue->pop(item);
         }
+
         bool available() {
             auto* queue = matrix.lookup(from, to, false);
             return !queue || queue->available();
         }
+
         bool empty() {
             auto* queue = matrix.lookup(from, to, false);
             return !queue || queue->empty();
         }
+
         void close() {
             if (auto* queue = matrix.lookup(from, to, false))
                 queue->close();
         }
+
         bool drained() {
             auto* queue = matrix.lookup(from, to, false);
             return !queue || queue->drained();
@@ -100,10 +119,15 @@ public:
     struct Source {
         OwnerMatrix& matrix;
         unsigned from;
-        Position operator[](unsigned to) { return {matrix, from, to}; }
+
+        Position operator[](unsigned to) {
+            return {matrix, from, to};
+        }
     };
 
-    Source operator[](unsigned from) { return {*this, from}; }
+    Source operator[](unsigned from) {
+        return {*this, from};
+    }
 
     ~OwnerMatrix() {
         for (unsigned i = 0; i < count_; ++i)

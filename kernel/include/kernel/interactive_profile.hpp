@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <stdint.h>
 #include <stddef.h>
@@ -8,15 +11,32 @@
 #if TUNIX_SCHED_WAKE_PROFILE
 namespace kernel::thread::interactive {
 enum Phase : uint32_t {
-    report, input_fetch, publication, consumption, output, ps2_byte,
-    input_selected, input_deferred, seat_send, seat_recv, ps2_report,
-    input_placement, input_idle, input_protected, input_ineligible, input_deadline,
-    input_realtime, input_unsafe_return
+    report,
+    input_fetch,
+    publication,
+    consumption,
+    output,
+    ps2_byte,
+    input_selected,
+    input_deferred,
+    seat_send,
+    seat_recv,
+    ps2_report,
+    input_placement,
+    input_idle,
+    input_protected,
+    input_ineligible,
+    input_deadline,
+    input_realtime,
+    input_unsafe_return
 };
 
 enum Delay : unsigned { expiry_irq, deferred_delivery, wake_dispatch };
 
-struct WakeSample { uint64_t total, movable, busy_owner, idle_core; };
+struct WakeSample {
+    uint64_t total, movable, busy_owner, idle_core;
+};
+
 bool prepare(size_t aps);
 WakeSample& wake_sample(bool timed);
 #if TUNIX_KEY_LATENCY_PROFILE

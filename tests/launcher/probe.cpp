@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 // Runs as an ordinary user in the disposable desktop fixture.
 #include "calculate.hpp"
 #include "results.hpp"

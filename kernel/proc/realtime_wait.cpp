@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/clock.hpp>
 #include <kernel/preempt.hpp>
 #include <kernel/smp.hpp>
@@ -7,6 +10,7 @@
 namespace kernel::thread {
 namespace {
 struct WallWait;
+
 struct alignas(64) Shard {
     SpinLock lock;
     WallWait* head = nullptr;
@@ -100,6 +104,7 @@ WaitResult WaitQueue::wait_realtime(Predicate predicate, void* context, uint64_t
     if (!predicate || !preempt::can_block())
         return WaitResult::invalid;
     WallWait registration(*this, deadline);
+
     struct Probe {
         Predicate predicate;
         void* context;
@@ -114,8 +119,8 @@ WaitResult WaitQueue::wait_realtime(Predicate predicate, void* context, uint64_t
         if (!clock::realtime_sample(sample))
             return WaitResult::clock_unavailable;
         probe.expired = registration.elapsed();
-        const uint64_t remaining = sample.wall < deadline && !probe.expired ?
-                                      deadline - sample.wall : 0;
+        const uint64_t remaining =
+            sample.wall < deadline && !probe.expired ? deadline - sample.wall : 0;
         const bool past = remaining == 0;
         const auto room = UINT64_MAX - 1 - sample.monotonic;
         const auto monotonic = past ? 0 : sample.monotonic + (remaining < room ? remaining : room);

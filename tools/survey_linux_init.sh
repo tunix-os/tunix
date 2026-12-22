@@ -1,4 +1,7 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 # PID 1 for the survey initramfs. Report writes are confined to one GPT partition.
 set -eu
 export PATH=/bin:/sbin:/usr/bin:/usr/sbin

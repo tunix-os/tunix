@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <kernel/pci.hpp>
 
@@ -18,6 +21,7 @@ struct Scope {
 struct ReservedMemory {
     uint64_t begin, end; // Half-open, page-aligned, nonempty physical extent.
 };
+
 // Observational routing for physical handoff planning. Unlike resolve(), this
 // returns explicit reserved-memory obligations. It NEVER makes a TakeoverPlan
 // ready or authorizes DMA. Caller must retain/validate every returned extent;
@@ -41,8 +45,8 @@ enum class AmdSpecial : uint8_t { ioapic = 1, hpet = 2 };
 ScopeError inspect_amd_special(const acpi::IoFirmware&, const Scope&, AmdSpecial, uint8_t handle,
                                uint16_t& requester, uint8_t& settings);
 /// Decode source identity and firmware special-transaction settings without granting them.
-ScopeError inspect_ioapic(const acpi::IoFirmware&, const Scope&, uint8_t id,
-                          uint16_t& requester, uint8_t& settings, const pci::Inventory* inventory = nullptr);
+ScopeError inspect_ioapic(const acpi::IoFirmware&, const Scope&, uint8_t id, uint16_t& requester,
+                          uint8_t& settings, const pci::Inventory* inventory = nullptr);
 ScopeError resolve_ioapic(const acpi::IoFirmware&, const Scope& unit, uint8_t id,
                           uint16_t& requester);
 ScopeError resolve(const acpi::IoFirmware&, const pci::Inventory&, pci::Config, size_t function,

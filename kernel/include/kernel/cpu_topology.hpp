@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <stdint.h>
 #include <stddef.h>
@@ -21,8 +24,8 @@ constexpr unsigned width(uint32_t count) {
     return result;
 }
 
-// Bounded CPUID decoder shared with host tests. APIC bit widths describe ID
-// space, not dense CPU indexes or the number of online processors.
+/// Bounded CPUID decoder shared with host tests. APIC bit widths describe ID
+/// space, not dense CPU indexes or the number of online processors.
 template <typename Read> Description describe(Read read, uint32_t apic) {
     Description result;
     result.apic = apic;
@@ -114,8 +117,8 @@ struct Group {
     bool core_known = false, cache_known = false;
 };
 
-// Fail closed independently for core and cache topology. Overlapping but
-// inconsistent descriptions must never publish asymmetric membership masks.
+/// Fail closed independently for core and cache topology. Overlapping but
+/// inconsistent descriptions must never publish asymmetric membership masks.
 inline bool groups(const Description* rows, Group* out, size_t count, size_t entries) {
     const size_t words = count / 64 + bool(count % 64);
     if (!count || entries / words < count)
@@ -155,6 +158,6 @@ inline bool groups(const Description* rows, Group* out, size_t count, size_t ent
     return true;
 }
 
-void initialize();       // BSP after AP admission; immutable after release publication.
+void initialize(); // BSP after AP admission; immutable after release publication.
 Group get(unsigned cpu, size_t word = 0); // Singleton/unknown before publication.
 }

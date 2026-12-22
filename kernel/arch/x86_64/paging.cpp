@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/storage_profile.hpp>
 #include <kernel/virtual_memory.hpp>
 #include <kernel/interrupts.hpp>
@@ -228,6 +231,7 @@ struct DeviceExtent : kernel::user::Region {
     uint64_t metadata_frame = 0;
     bool published = false;
 };
+
 kernel::user::RegionIndex device_extents;
 #if TUNIX_SELF_TESTS
 size_t frame_budget = SIZE_MAX; // Boot self-test injects deterministic OOM.
@@ -691,9 +695,9 @@ bool paging_self_test() {
     if (fb.bytes && fb.type == 1) {
         const auto first = fb.address & ~(page_size - 1);
         for (auto pa = first; pa < fb.address + fb.bytes; pa += page_size) {
-            if (!query({framebuffer_base + pa - first}, mapping) ||
-                mapping.physical.value != pa || mapping.executable ||
-                mapping.access != Access::read_write || mapping.cache != Cache::uncached ||
+            if (!query({framebuffer_base + pa - first}, mapping) || mapping.physical.value != pa ||
+                mapping.executable || mapping.access != Access::read_write ||
+                mapping.cache != Cache::uncached ||
                 (pa < direct_capacity && query({direct_base + pa}, mapping)))
                 return false;
         }
@@ -929,7 +933,8 @@ static DeviceMapping map_borrowed(PhysicalAddress pa, size_t count, bool firmwar
                 flags &= ~writable;
             }
         } else {
-            const auto device_access = access == FirmwareAccess::read_only ? Access::read_only : Access::read_write;
+            const auto device_access =
+                access == FirmwareAccess::read_only ? Access::read_only : Access::read_write;
             allowed = borrowed_allowed(physical, device_access, Cache::uncached);
             if (device_access == Access::read_only)
                 flags &= ~writable;
@@ -953,8 +958,9 @@ static DeviceMapping map_borrowed(PhysicalAddress pa, size_t count, bool firmwar
 }
 
 DeviceMapping map_device(PhysicalAddress pa, size_t count, Access access) {
-    return map_borrowed(pa, count, false, access == Access::read_only ?
-                        FirmwareAccess::read_only : FirmwareAccess::read_write);
+    return map_borrowed(pa, count, false,
+                        access == Access::read_only ? FirmwareAccess::read_only
+                                                    : FirmwareAccess::read_write);
 }
 
 DeviceMapping map_firmware(PhysicalAddress pa, size_t count, FirmwareAccess access) {
@@ -1180,7 +1186,8 @@ ManagedUsage managed_usage() {
 // Try a CPU-preferred arena first. Once VA was reserved, failure is physical
 // OOM and retrying other arenas would not recover memory.
 PageAllocation allocate_pages(size_t count, bool guard) {
-    kernel::storage_profile::Scope profile(kernel::storage_profile::Phase::page_alloc, count * 4096);
+    kernel::storage_profile::Scope profile(kernel::storage_profile::Phase::page_alloc,
+                                           count * 4096);
     if (!allocation_context() || !count || count > allocation_pages - size_t(guard))
         return {};
     MemoryPin pin;
@@ -1248,7 +1255,8 @@ bool free_shadow_pages(PageAllocation allocation) {
 // Validate the entire owned extent before removing any mapping. Do not
 // release its VA reservation until table/frame retirement is acknowledged.
 bool free_pages(PageAllocation allocation) {
-    kernel::storage_profile::Scope profile(kernel::storage_profile::Phase::page_free, allocation.count * 4096);
+    kernel::storage_profile::Scope profile(kernel::storage_profile::Phase::page_free,
+                                           allocation.count * 4096);
     if (!allocation_context())
         return false;
     const auto base = reinterpret_cast<uintptr_t>(allocation.base);
@@ -1357,9 +1365,10 @@ namespace kernel::x86 {
 // The temporary root shares runtime tables but adds the trampoline identity leaf.
 uint64_t prepare_ap_trampoline() {
     using namespace memory;
-    ap_address = boot_information().ap_page(
-        {reinterpret_cast<uintptr_t>(kernel_text_start) - kernel_base,
-         reinterpret_cast<uintptr_t>(kernel_end) - kernel_base}, retained_info);
+    ap_address =
+        boot_information().ap_page({reinterpret_cast<uintptr_t>(kernel_text_start) - kernel_base,
+                                    reinterpret_cast<uintptr_t>(kernel_end) - kernel_base},
+                                   retained_info);
     if (!ap_address)
         return 0;
     VmGuard transaction(domain_mask(ap_address));

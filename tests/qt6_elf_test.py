@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Check the actual staged Qt payload, including runtime-loaded plugins."""
 import argparse
 from pathlib import Path

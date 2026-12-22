@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #define TUNIX_NET_FAMILY_IPV4 1u
 #define TUNIX_NET_FAMILY_IPV6 2u

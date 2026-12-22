@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 /* Independent exec image used by the parent's repeated-startup measurement. */
 #include <dlfcn.h>
 #include <stdlib.h>

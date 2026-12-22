@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include "seat_offer.hpp"
 #include <tunix/scheduling.h>
@@ -28,12 +31,15 @@ struct Device;
 namespace kernel::vfs {
 struct BootTable;
 }
+
 namespace kernel::storage {
 struct Volume;
 }
+
 namespace kernel::userfs {
 struct Volume;
 }
+
 namespace kernel::ipc {
 struct PosixQueueNotification;
 struct RenderLease;
@@ -46,7 +52,10 @@ struct Domain;
 }
 struct Process;
 struct Task;
-namespace inheritance { struct Waiter; }
+
+namespace inheritance {
+struct Waiter;
+}
 struct Group;
 struct Session;
 
@@ -68,11 +77,18 @@ struct alignas(64) SignalSave {
     uintptr_t shadow_ssp = 0;
     x86::InterruptFrame frame{};
     uint64_t mask = 0;
-    void* image() { return this + 1; }
-    const void* image() const { return this + 1; }
+
+    void* image() {
+        return this + 1;
+    }
+
+    const void* image() const {
+        return this + 1;
+    }
 };
 
 struct QueuedSignal;
+
 struct SignalQueue {
     QueuedSignal* first = nullptr;
     QueuedSignal* last = nullptr;
@@ -93,7 +109,7 @@ struct Task {
     unsigned reaper_queue = 0; ///< Retirement shard; consumer CPU may change.
     bool visible = false, retiring = false;
     thread::WaitQueue* interrupt_wait = nullptr; // Pinned by InterruptWait registration.
-    uint64_t signal_wait_set = 0; // Protected by Process::tasks_lock.
+    uint64_t signal_wait_set = 0;                // Protected by Process::tasks_lock.
     bool signal_wait_notified = false; // Predicate for the accepting task's interrupt_wait.
     int32_t tid = 0;
     x86::InterruptFrame initial{};
@@ -106,7 +122,7 @@ struct Task {
     uintptr_t clear_tid = 0;
     uintptr_t robust_head = 0;
     uint64_t robust_owner = 0;
-    ObjectIndex priority_locks; ///< Owning task, then off-stack retirement.
+    ObjectIndex priority_locks;                     ///< Owning task, then off-stack retirement.
     inheritance::Waiter* priority_waiter = nullptr; ///< Published for scheduler changes.
     bool robust_skip_pending = false; ///< A committed unlock could not clear the head.
     uintptr_t shadow_base = 0;
@@ -116,18 +132,18 @@ struct Task {
     size_t alternate_stack_size = 0;
     uint64_t syscall_number = UINT64_MAX;
     static constexpr unsigned cancel_pending = 1, cancel_active = 2, cancel_async = 4;
-    unsigned cancellation = 0; ///< Atomic request, cancellation point and asynchronous mode.
+    unsigned cancellation = 0;  ///< Atomic request, cancellation point and asynchronous mode.
     uintptr_t cancel_entry = 0; ///< Owning task only, cleared at committed exec.
     bool syscall_cancel_point = false; ///< Preserve the marker across SA_RESTART.
-    bool job_parked = false; // Counted only while stopped at a return-to-userspace gate.
-    bool terminal_retry = false; // Restart terminal control after a default job stop.
+    bool job_parked = false;           // Counted only while stopped at a return-to-userspace gate.
+    bool terminal_retry = false;       // Restart terminal control after a default job stop.
     SignalSave* signal_frame = nullptr;
     SignalSave* signal_spare = nullptr; ///< Lazily funded, reused by the next handler.
 };
 
 struct Actions {
     unsigned references = 1;
-    thread::Mutex lock; // Process context only; may cover checked copyout.
+    thread::Mutex lock;   // Process context only; may cover checked copyout.
     SpinLock publication; ///< Brief disposition writes / nonblocking timer observation.
     tunix_sigaction entries[65]{};
 };
@@ -174,13 +190,14 @@ struct FsContext {
  * until tree, deferred and executing ownership have all been cancelled. */
 struct RealTimer {
     explicit RealTimer(Process* process) : event(expire, process) {}
+
     static void expire(void*);
     thread::Mutex control; ///< Syscall replacement/query and final retirement gate.
     SpinLock state;        ///< Short active/deadline/reload exclusion with expiry.
     timer::Timer event;    ///< Intrusive, allocation-free owner-CPU backend.
     uint64_t deadline = 0, interval = 0;
-    uint32_t owner = UINT32_MAX; ///< Control-only backend CPU; never task affinity.
-    bool active = false;       ///< State lock; an expired callback may still be owned.
+    uint32_t owner = UINT32_MAX;            ///< Control-only backend CPU; never task affinity.
+    bool active = false;                    ///< State lock; an expired callback may still be owned.
     bool retained = false, retired = false; ///< Control lock; exit makes retirement permanent.
 };
 
@@ -212,27 +229,28 @@ void release_fs_context(FsContext*);
 
 struct Process {
     Process() : real_timer(this) {}
+
     task_resource::Ticket charge;
     UserAccount* resource_owner = nullptr;
     ResourceLimits resource_limits;
     ResourceCounters resource_usage;
-    thread::Mutex fair_controls; ///< Serializes priority updates and task-list lifetime.
-    int fair_nice = 0; ///< Writes hold fair_controls and authority_lock.
+    thread::Mutex fair_controls;  ///< Serializes priority updates and task-list lifetime.
+    int fair_nice = 0;            ///< Writes hold fair_controls and authority_lock.
     unsigned default_latency = 0; ///< Protected by authority_lock.
-    thread::Mutex workload_gate; ///< Serializes CPU baselines, group changes and exit.
+    thread::Mutex workload_gate;  ///< Serializes CPU baselines, group changes and exit.
     workload::Controller* controller = nullptr; ///< Stable until reap, shared by jobs and workers.
-    Workload* workload_group = nullptr; ///< Owning reference through zombie collection.
-    ObjectNode workload_node; ///< Direct membership under the workload's lock.
+    Workload* workload_group = nullptr;         ///< Owning reference through zombie collection.
+    ObjectNode workload_node;                   ///< Direct membership under the workload's lock.
     account::Usage workload_start; ///< Lifetime CPU baseline at entry, under workload lock.
     bool workload_attached = false, workload_app_entered = false;
     thread::Mutex cpu_limit_gate;
     CpuTimerClock* cpu_limit_clock = nullptr; ///< Owning reference under cpu_limit_gate.
-    unsigned references = 1; // Registry plus tasks and temporary lookup pins.
+    unsigned references = 1;                  // Registry plus tasks and temporary lookup pins.
     int32_t pid = 0, parent = 0, group = 0, session = 0;
     UserIdentity identity;
     uint64_t incarnation = 0;
     uint64_t image_epoch = 1;
-    userfs::Volume* providers = nullptr; ///< Weak, protected by the provider registry lock.
+    userfs::Volume* providers = nullptr;     ///< Weak, protected by the provider registry lock.
     AccountLaunch* account_launch = nullptr; ///< image_lock, never inherited or carried over exec.
     SeatOffer* seat_offer = nullptr; ///< Allocated on first foreground offer, never inherited.
     uint64_t started_ns = 0, started_realtime_ns = 0;
@@ -291,15 +309,15 @@ struct Process {
     ipc::RenderLease* render_leases = nullptr;
     ipc::PosixQueueNotification* queue_notifications = nullptr;
     ipc::SemaphoreUndo* semaphore_undo = nullptr; ///< Process-owned SEM_UNDO memberships.
-    thread::Mutex timer_gate; ///< Process-local timer ID publication.
+    thread::Mutex timer_gate;                     ///< Process-local timer ID publication.
     ObjectIndex timers;
-    uint64_t next_timer = 1; ///< Never recycled within this process lifetime.
-    thread::Mutex aio_submit; ///< Serializes admission of a process's request lists.
-    ObjectIndex aio_requests; ///< Control-block identity, retained through aio_return.
+    uint64_t next_timer = 1;      ///< Never recycled within this process lifetime.
+    thread::Mutex aio_submit;     ///< Serializes admission of a process's request lists.
+    ObjectIndex aio_requests;     ///< Control-block identity, retained through aio_return.
     ObjectIndex aio_active_files; ///< Open-description/request identity, until I/O retires.
-    thread::WaitQueue aio_drain; ///< Only the exec owner or last-task reaper may park here.
-    size_t aio_active = 0; ///< Includes completion publication and backing release.
-    bool aio_drained = true; ///< Wait predicate takes no AIO metadata lock.
+    thread::WaitQueue aio_drain;  ///< Only the exec owner or last-task reaper may park here.
+    size_t aio_active = 0;        ///< Includes completion publication and backing release.
+    bool aio_drained = true;      ///< Wait predicate takes no AIO metadata lock.
     uint64_t network_context = 0; // Exact provider incarnation; image_lock changes, no process pin.
     FsContext* filesystem = nullptr; // One owning reference; shared by all threads.
     SpinLock authority_lock;
@@ -381,7 +399,8 @@ Process* lookup(int32_t pid);
 // concurrent removals/group changes may be skipped. Every result owns a pin.
 class ProcessCursor {
 public:
-    explicit ProcessCursor(int32_t group = 0, Process* parent = nullptr, bool include_building = false);
+    explicit ProcessCursor(int32_t group = 0, Process* parent = nullptr,
+                           bool include_building = false);
     ~ProcessCursor();
     Process* next();
     ProcessCursor(const ProcessCursor&) = delete;
@@ -406,6 +425,7 @@ Process* lookup_parent(Process&);
 Process* lookup_signal_child(Process& caller, int32_t pid);
 void reparent_children(Process&);
 void refresh_waitable(Process&);
+
 struct ChildSelector {
     int type;
     int32_t id;
@@ -434,7 +454,8 @@ void put_task(Task&);
 void retain(Process& process); // Caller already owns a pin; never revive a raw pointer.
 void put(Process& process);
 long create_child(x86::InterruptFrame& frame, uint64_t flags, uintptr_t stack, uintptr_t parent_tid,
-                  uintptr_t child_tid, uintptr_t tls, uintptr_t scheduling = 0, unsigned handoff = 0);
+                  uintptr_t child_tid, uintptr_t tls, uintptr_t scheduling = 0,
+                  unsigned handoff = 0);
 long wait_child(int32_t pid, uintptr_t status, unsigned options);
 long wait_child_info(int type, uint32_t id, uintptr_t info, unsigned options);
 [[noreturn]] void exit_task(int status, bool group);
@@ -519,7 +540,11 @@ bool try_publish_callback(Process&, QueuedSignal*, bool deliver);
 void publish_callback(Process&, QueuedSignal*, bool deliver = true);
 void retire_callbacks(Process&);
 long callback_event(uint64_t operation);
-inline bool callback_token(uint64_t value) { return value && value < TU_CALLBACK_WITHDRAWN; }
+
+inline bool callback_token(uint64_t value) {
+    return value && value < TU_CALLBACK_WITHDRAWN;
+}
+
 void drop_prepared_signal(QueuedSignal*);
 void post_signal(Process& process, int signo, const tunix_siginfo& info, Task* target = nullptr);
 void wake_interruptible(Process& process);

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/iommu_scope.hpp>
 
 namespace kernel::iommu {
@@ -25,7 +28,8 @@ bool ancestor(const pci::Inventory& inv, size_t child, size_t parent) {
 }
 
 // Walk each hop rather than treating the last path component as an absolute BDF.
-bool path(const pci::Inventory& inv, uint16_t segment, const uint8_t* s, size_t& index, bool omit_leaf = false) {
+bool path(const pci::Inventory& inv, uint16_t segment, const uint8_t* s, size_t& index,
+          bool omit_leaf = false) {
     uint8_t bus = s[5];
     size_t parent = SIZE_MAX;
     const unsigned end = s[1] - (omit_leaf ? 2 : 0);
@@ -202,7 +206,8 @@ ScopeError amd(const acpi::IoTable& table, const pci::Inventory& inv, size_t tar
                    address.segment,
                    alias,
                    static_cast<uint16_t>(get(p + 4, 2)),
-                   4, p[1]};
+                   4,
+                   p[1]};
             matched = true;
         }
     }
@@ -210,8 +215,9 @@ ScopeError amd(const acpi::IoTable& table, const pci::Inventory& inv, size_t tar
 }
 }
 
-static ScopeError resolve_impl(const acpi::IoFirmware& fw, const pci::Inventory& inv, pci::Config config,
-                               size_t index, Scope& output, bool inspect_reserved) {
+static ScopeError resolve_impl(const acpi::IoFirmware& fw, const pci::Inventory& inv,
+                               pci::Config config, size_t index, Scope& output,
+                               bool inspect_reserved) {
     output = {};
     if (index >= inv.count || !config.read) {
         return ScopeError::topology;
@@ -253,7 +259,8 @@ static ScopeError resolve_impl(const acpi::IoFirmware& fw, const pci::Inventory&
     Scope result{};
     ScopeError error = ScopeError::absent;
     if (fw.dmar.length) {
-        error = fw.dmar.understood ? intel(fw.dmar, inv, index, result, inspect_reserved) : ScopeError::unsupported;
+        error = fw.dmar.understood ? intel(fw.dmar, inv, index, result, inspect_reserved)
+                                   : ScopeError::unsupported;
         result.requester = source;
     } else if (fw.ivrs.length) {
         error =
@@ -374,8 +381,8 @@ bool identify_amd_unit(const acpi::IoTable& table, size_t index, pci::Config con
         return false;
     const auto& record = table.records[index];
     if ((record.type != 0x10 && record.type != 0x11) ||
-        record.length < (record.type == 0x10 ? 24 : 40) ||
-        record.offset > table.length || record.length > table.length - record.offset)
+        record.length < (record.type == 0x10 ? 24 : 40) || record.offset > table.length ||
+        record.length > table.length - record.offset)
         return false;
     const auto* p = table.bytes + record.offset;
     const uint16_t id = get(p + 4, 2), cap = get(p + 6, 2), segment = get(p + 16, 2);
@@ -387,16 +394,17 @@ bool identify_amd_unit(const acpi::IoTable& table, size_t index, pci::Config con
         return config.read(config.context, unit, offset, 4, value);
     };
     uint32_t cls, header, low, high;
-    if (!read(8, cls) || (cls >> 8) != 0x080600 || !read(cap, header) ||
-        (header & 255) != 0x0f || !read(cap + 4, low) || low != (uint32_t(base) | 1) ||
-        !read(cap + 8, high) || high != uint32_t(base >> 32))
+    if (!read(8, cls) || (cls >> 8) != 0x080600 || !read(cap, header) || (header & 255) != 0x0f ||
+        !read(cap + 4, low) || low != (uint32_t(base) | 1) || !read(cap + 8, high) ||
+        high != uint32_t(base >> 32))
         return false;
     out = {Vendor::amd, base, segment, 0, id, 4, p[1]};
     return true;
 }
 
 ScopeError inspect_amd_special(const acpi::IoFirmware& firmware, const Scope& unit,
-                               AmdSpecial device, uint8_t id, uint16_t& requester, uint8_t& settings) {
+                               AmdSpecial device, uint8_t id, uint16_t& requester,
+                               uint8_t& settings) {
     if (unit.vendor != Vendor::amd)
         return ScopeError::unsupported;
     const auto& ivrs = firmware.ivrs;
@@ -424,9 +432,9 @@ ScopeError inspect_amd_special(const acpi::IoFirmware& firmware, const Scope& un
                 continue;
             }
             const uint8_t kind = record.type == 0x10 ? 1 : 2;
-            if (found &&
-                ((seen & kind) || flags != e[3] || source != get(e + 5, 2) || registers != get(p + 8, 8) ||
-                 owner_id != get(p + 4, 2) || segment != get(p + 16, 2))) {
+            if (found && ((seen & kind) || flags != e[3] || source != get(e + 5, 2) ||
+                          registers != get(p + 8, 8) || owner_id != get(p + 4, 2) ||
+                          segment != get(p + 16, 2))) {
                 return ScopeError::ambiguous;
             }
             found = true;
@@ -436,8 +444,8 @@ ScopeError inspect_amd_special(const acpi::IoFirmware& firmware, const Scope& un
             registers = get(p + 8, 8);
             owner_id = get(p + 4, 2);
             segment = get(p + 16, 2);
-            owned = registers == unit.registers && owner_id == unit.unit_id &&
-                    segment == unit.segment;
+            owned =
+                registers == unit.registers && owner_id == unit.unit_id && segment == unit.segment;
         }
     }
     if (!found || !owned) {

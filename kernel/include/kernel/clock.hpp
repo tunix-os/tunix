@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <stdint.h>
 #include <tunix/clock_page.hpp>
@@ -25,23 +28,26 @@ bool initialize(); // BSP, IF clear; establishes a continuously running referenc
 // Boot-only UTC RTC capture.
 void initialize_realtime();
 void initialize_wall_time(uint64_t epoch, uint64_t origin); ///< RTC publication during BSP startup.
-void set_realtime(uint64_t epoch); ///< Replace the UTC anchor without changing monotonic time.
+void set_realtime(uint64_t epoch);    ///< Replace the UTC anchor without changing monotonic time.
 bool realtime(uint64_t& nanoseconds); // False when no valid wall-clock origin exists.
+
 struct RealtimeSample {
     uint64_t wall, monotonic, generation;
 };
+
 bool realtime_sample(RealtimeSample&);
 uint64_t realtime_generation();
 // During serial AP startup the BSP needs only a same-CPU elapsed interval.
 uint64_t startup_watchdog_ns();
 using CalibrationProgress = void (*)(const char*);
-bool initialize_local(CalibrationProgress progress = nullptr);              // Calibrate a CPU's LAPIC and qualify its TSC epoch.
-void finalize();                      // BSP after AP admission: validate a common TSC epoch.
+bool initialize_local(
+    CalibrationProgress progress = nullptr); // Calibrate a CPU's LAPIC and qualify its TSC epoch.
+void finalize();                             // BSP after AP admission: validate a common TSC epoch.
 bool common_tsc();
 void configure_userspace(bool enabled); ///< Select fast reads; never override qualification.
 const tunix::clock::Page& user_page();  ///< Permanent kernel-owned publication.
 bool prepare_cpu_floors(unsigned cpus); ///< BSP before AP startup, permanent zeroed publication.
-uint64_t extra_floors_physical(); ///< Dedicated boot-long pages, readonly in every user root.
+uint64_t extra_floors_physical();       ///< Dedicated boot-long pages, readonly in every user root.
 uint64_t clamp_cpu_floor(unsigned cpu, uint64_t candidate); ///< Owner CPU, IF clear.
 uint64_t common_tsc_frequency();
 
@@ -61,11 +67,17 @@ struct TscQualification {
     unsigned attempts = 0, accepted = 0, late = 0;
     bool rejected = false;
 
-    bool pending() const { return !rejected && accepted < required && attempts < maximum_attempts; }
-    bool qualified() const { return !rejected && accepted == required; }
+    bool pending() const {
+        return !rejected && accepted < required && attempts < maximum_attempts;
+    }
+
+    bool qualified() const {
+        return !rejected && accepted == required;
+    }
 
     void sample(bool completed, uint64_t before, uint64_t remote, uint64_t after, uint64_t limit) {
-        if (!pending()) return;
+        if (!pending())
+            return;
         ++attempts;
         if (!completed || after < before || remote < before || remote > after)
             rejected = true;

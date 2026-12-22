@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <stdint.h>
 
@@ -20,10 +23,17 @@ struct DescriptorLeaf {
     uint32_t live = 0; ///< Published descriptions only.
     Descriptor slots[span]{};
 
-    Descriptor* slot(unsigned index) { return &slots[index]; }
+    Descriptor* slot(unsigned index) {
+        return &slots[index];
+    }
 
-    bool full() const { return used == UINT32_MAX; }
-    bool empty() const { return !live; }
+    bool full() const {
+        return used == UINT32_MAX;
+    }
+
+    bool empty() const {
+        return !live;
+    }
 
     unsigned find(unsigned first, bool occupied) const {
         const auto bits = (occupied ? live : ~used) & (UINT32_MAX << first);
@@ -38,15 +48,20 @@ struct DescriptorLeaf {
     }
 };
 
-template<class Child> struct DescriptorBranch {
+template <class Child> struct DescriptorBranch {
     static constexpr unsigned fanout = 32;
     static constexpr unsigned span = fanout * Child::span;
-    uint32_t used = 0; ///< Live descriptions in the child subtree.
+    uint32_t used = 0;   ///< Live descriptions in the child subtree.
     uint32_t filled = 0; ///< Every slot in the child subtree unavailable.
     Child* children[fanout]{};
 
-    bool full() const { return filled == UINT32_MAX; }
-    bool empty() const { return !used; }
+    bool full() const {
+        return filled == UINT32_MAX;
+    }
+
+    bool empty() const {
+        return !used;
+    }
 
     Descriptor* slot(unsigned index) const {
         auto* child = children[index / Child::span];

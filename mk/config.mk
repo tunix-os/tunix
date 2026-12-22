@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 FS_SYNC ?= 0
 CPPFLAGS += -DTUNIX_FS_SYNC=$(FS_SYNC)
 COMPAT_TEST ?= 0

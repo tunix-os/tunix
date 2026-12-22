@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <errno.h>
 #include <poll.h>
@@ -30,8 +33,8 @@ struct PollArray {
             return true;
         // Active records follow the architectural descriptor ceiling.
         const auto next = capacity * 2 < count ? count : capacity * 2;
-        auto* storage = static_cast<pollfd*>(
-            realloc(data == initial ? nullptr : data, next * sizeof(pollfd)));
+        auto* storage =
+            static_cast<pollfd*>(realloc(data == initial ? nullptr : data, next * sizeof(pollfd)));
         if (!storage)
             return false;
         if (data == initial)
@@ -43,13 +46,15 @@ struct PollArray {
 };
 
 /// Intrusive FIFO. The caller holds its queue lock for every operation.
-template<class Job> class Jobs {
+template <class Job> class Jobs {
 public:
     Jobs() = default;
     Jobs(const Jobs&) = delete;
     Jobs& operator=(const Jobs&) = delete;
 
-    bool empty() const { return !first_; }
+    bool empty() const {
+        return !first_;
+    }
 
     void push(Job& job) {
         *tail_ = &job;
@@ -122,6 +127,7 @@ private:
         pthread_t thread;
         Worker* next;
     };
+
     Worker* threads_ = nullptr;
 };
 }

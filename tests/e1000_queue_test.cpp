@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "userspace/services/nic/e1000_queue.hpp"
 #include <assert.h>
 #include <stdio.h>
@@ -11,7 +14,8 @@ int main() {
     queue.initialize(registers, arena);
     auto* tx = reinterpret_cast<Engine::Tx*>(arena + tunix::e1000::tx_table);
     auto* rx = reinterpret_cast<Engine::Rx*>(arena);
-    assert(registers[0x818 / 4] == Engine::descriptors - 1 && registers[0x1808 / 4] == Engine::descriptors * sizeof(Engine::Tx));
+    assert(registers[0x818 / 4] == Engine::descriptors - 1 &&
+           registers[0x1808 / 4] == Engine::descriptors * sizeof(Engine::Tx));
     for (unsigned i = 0; i < Engine::descriptors; ++i) {
         assert(tx[i].address == tunix::e1000::iova + tunix::e1000::tx_buffers + i * 2048);
         assert(rx[i].address == tunix::e1000::iova + tunix::e1000::rx_buffers + i * 2048);
@@ -34,7 +38,8 @@ int main() {
         for (unsigned i = 0; i < Engine::tx_capacity; ++i) {
             const auto slot = (head + i) % Engine::descriptors;
             for (unsigned j = 0; j < sizeof(frame); ++j)
-                assert(arena[tx[slot].address - 0x1000 + j] == uint8_t(round * Engine::tx_capacity + i));
+                assert(arena[tx[slot].address - 0x1000 + j] ==
+                       uint8_t(round * Engine::tx_capacity + i));
         }
         for (unsigned i = 0; i < Engine::tx_capacity; ++i) {
             tx[head].status = i == 3 ? 3 : 1; // DD plus an injected terminal TX error.
@@ -62,8 +67,7 @@ int main() {
     memcpy(context, &tx[head], sizeof(context));
     assert(context[2] == (0x27000000u | (sizeof(train) - 54)) &&
            context[3] == ((1400u << 16) | (54u << 8)));
-    assert(tx[last].command == 0x2f && tx[last].length == sizeof(train) &&
-           !queue.reap(result));
+    assert(tx[last].command == 0x2f && tx[last].length == sizeof(train) && !queue.reap(result));
     tx[last].status = 1;
     assert(queue.reap(result) && result.request == 501 && result.length == sizeof(train) &&
            !result.error && !queue.pending());

@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Create/check a regular-file ext2 or ext4 data image without mounts or loop devices."""
 import argparse
 import errno

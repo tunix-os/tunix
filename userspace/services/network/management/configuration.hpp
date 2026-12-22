@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include "../internet/owner.hpp"
 #include <tunix/network_management.h>
@@ -45,8 +48,8 @@ struct Configuration {
         return prepare(request.records, request.count, admitted, devices, output, effective_mtu);
     }
 
-    static int prepare(const tunix_net_record* records, size_t count,
-                       const Configuration& admitted, unsigned devices, Configuration& output,
+    static int prepare(const tunix_net_record* records, size_t count, const Configuration& admitted,
+                       unsigned devices, Configuration& output,
                        const uint16_t* effective_mtu = nullptr) {
         const uint64_t links_expected = uint64_t(devices) + 1;
         if (count <= links_expected)
@@ -83,7 +86,8 @@ struct Configuration {
                 valid = *original;
                 valid.received = record.received;
                 valid.transmitted = record.transmitted;
-                const unsigned allowed = TUNIX_NET_UP | (record.interface_id > 1 ? TUNIX_NET_DHCP : 0);
+                const unsigned allowed =
+                    TUNIX_NET_UP | (record.interface_id > 1 ? TUNIX_NET_DHCP : 0);
                 valid.flags = (original->flags & TUNIX_NET_LOOPBACK) | (record.flags & allowed);
                 if (memcmp(&valid, &record, sizeof(record)))
                     return EINVAL;
@@ -100,12 +104,13 @@ struct Configuration {
                     if (record.address != 0x7f000001 || record.prefix != 8 || loopback_address)
                         return EINVAL;
                     loopback_address = true;
-                } else if (!all.add_interface({{1, record.interface_id, record.attachment},
-                                               record.address,
-                                               uint8_t(record.prefix),
-                                               effective_mtu && effective_mtu[record.interface_id - 2]
-                                                   ? effective_mtu[record.interface_id - 2]
-                                                   : uint16_t(original->mtu)}))
+                } else if (!all.add_interface(
+                               {{1, record.interface_id, record.attachment},
+                                record.address,
+                                uint8_t(record.prefix),
+                                effective_mtu && effective_mtu[record.interface_id - 2]
+                                    ? effective_mtu[record.interface_id - 2]
+                                    : uint16_t(original->mtu)}))
                     return EINVAL;
             } else if (record.kind == TU_NET_ROUTE) {
                 valid.address = record.address;
@@ -140,7 +145,8 @@ struct Configuration {
             const internet::InterfaceAddress address{{1, record.interface_id, record.attachment},
                                                      record.address,
                                                      uint8_t(record.prefix),
-                                                     effective_mtu && effective_mtu[record.interface_id - 2]
+                                                     effective_mtu &&
+                                                             effective_mtu[record.interface_id - 2]
                                                          ? effective_mtu[record.interface_id - 2]
                                                          : uint16_t(link->mtu)};
             if (!candidate.routes.add_interface(address))

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <initializer_list>
 #include <kernel/ps2_keys.hpp>
 #include <cassert>
@@ -21,9 +24,20 @@ int main() {
 
     // Navigation reaches the same userspace layout as a USB HID keyboard.
     // Prefixes/release can arrive in separate IRQ batches without a false key.
-    struct Navigation { uint8_t scan, usage; };
-    for (auto key : {Navigation{0x75, 82}, {0x72, 81}, {0x6b, 80}, {0x74, 79},
-                    {0x6c, 74}, {0x69, 77}, {0x7d, 75}, {0x7a, 78}, {0x70, 73}, {0x71, 76}}) {
+    struct Navigation {
+        uint8_t scan, usage;
+    };
+
+    for (auto key : {Navigation{0x75, 82},
+                     {0x72, 81},
+                     {0x6b, 80},
+                     {0x74, 79},
+                     {0x6c, 74},
+                     {0x69, 77},
+                     {0x7d, 75},
+                     {0x7a, 78},
+                     {0x70, 73},
+                     {0x71, 76}}) {
         state.reset();
         assert(!state.feed(0xe0) && state.feed(key.scan));
         state.report(bytes);
@@ -48,7 +62,8 @@ int main() {
 
     // All function keys preserve their USB HID identities, including the
     // trusted Alt-F1..F4 switch chords interpreted only by input-srv.
-    constexpr uint8_t functions[]{0x05,0x06,0x04,0x0c,0x03,0x0b,0x83,0x0a,0x01,0x09,0x78,0x07};
+    constexpr uint8_t functions[]{0x05, 0x06, 0x04, 0x0c, 0x03, 0x0b,
+                                  0x83, 0x0a, 0x01, 0x09, 0x78, 0x07};
     for (unsigned i = 0; i < sizeof(functions); ++i) {
         state.reset();
         assert(state.feed(functions[i]));

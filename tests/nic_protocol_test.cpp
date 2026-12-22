@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <initializer_list>
 #include "../userspace/services/nic/protocol.hpp"
 #include <cassert>
@@ -36,7 +39,8 @@ int main() {
     for (const auto op : {counters, rx_pressure, rx_latency}) {
         for (unsigned bytes = 0; bytes <= 73; ++bytes) {
             encode(message, {uint16_t(op | reply), 1, 1, bytes, 0});
-            assert(decode(message, header_size + bytes, output) == (bytes == (op == rx_latency ? 72u : 24u)));
+            assert(decode(message, header_size + bytes, output) ==
+                   (bytes == (op == rx_latency ? 72u : 24u)));
         }
     }
     const Header good{info, 1, 1, 0, 0};

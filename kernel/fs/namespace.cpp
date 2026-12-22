@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/fsnotify.hpp>
 #include <kernel/block_observation.hpp>
 #include <kernel/mount_namespace.hpp>
@@ -89,8 +92,7 @@ Dentry* find(Directory& directory, const char* name) {
     const auto key = name_key(name);
     // Cookies are unique within a directory. Full names disambiguate equal
     // hashes without a separate node allocation or a fixed bucket array.
-    for (auto* node = directory.names.lower_bound(key);
-         node && (node->key >> 64) == (key >> 64);
+    for (auto* node = directory.names.lower_bound(key); node && (node->key >> 64) == (key >> 64);
          node = directory.names.lower_bound(node->key + 1)) {
         auto* entry = static_cast<Dentry*>(node->object);
         if (equal(entry->name, name))
@@ -442,8 +444,7 @@ long namespace_unlink(const Path& parent, const char* name, bool remove_director
         removed = Path::adopt(entry); // Release membership only after every lock unwinds.
         if (!remove_directory)
             fsnotify::inode(*entry->node, TU_IN_ATTRIB);
-        fsnotify::child(*parent->node, name,
-                        TU_IN_DELETE | (remove_directory ? TU_IN_ISDIR : 0));
+        fsnotify::child(*parent->node, name, TU_IN_DELETE | (remove_directory ? TU_IN_ISDIR : 0));
     }
     return 0;
 }

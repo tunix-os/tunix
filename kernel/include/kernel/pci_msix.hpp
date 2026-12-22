@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
@@ -39,7 +42,8 @@ inline bool decode(const uint8_t (&config)[256], unsigned offset, const Bar (&ba
     const Region regions[]{table, pending};
     for (auto region : regions) {
         if (region.bar >= 6 || !bars[region.bar].memory ||
-            region.offset >= bars[region.bar].bytes || region.bytes > bars[region.bar].bytes - region.offset)
+            region.offset >= bars[region.bar].bytes ||
+            region.bytes > bars[region.bar].bytes - region.offset)
             return false;
     }
     return !overlap(table, pending);

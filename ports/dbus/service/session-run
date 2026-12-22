@@ -1,4 +1,7 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 # One public Wayland socket per login. Activated programs must never
 # inherit a compositor-private connection or supervisor control files.
 # The broker marks inherited descriptors close-on-exec. Do not leave

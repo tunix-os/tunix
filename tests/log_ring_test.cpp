@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/log_ring.hpp>
 #include <kernel/format.hpp>
 #include <cassert>
@@ -72,12 +75,13 @@ int main() {
     auto console_end = mixed.deferred_end(console_cursor);
     assert(console_cursor.sequence == 41 && console_end.sequence == 64);
     for (unsigned i = 0; i < 24; ++i) {
-        assert(mixed.read(console_cursor, console_end, out, next) == Read::record &&
-               out.cpu == i && out.sequence == 41 + i);
+        assert(mixed.read(console_cursor, console_end, out, next) == Read::record && out.cpu == i &&
+               out.sequence == 41 + i);
         console_cursor = next;
     }
     assert(!mixed.ready(console_cursor, console_end));
-    assert(mixed.read(console_cursor, mixed.end(), out, next) == Read::record && out.sequence == 65);
+    assert(mixed.read(console_cursor, mixed.end(), out, next) == Read::record &&
+           out.sequence == 65);
 
     static tunix_log_record concurrent_storage[31];
     static Ring concurrent{concurrent_storage, 31};

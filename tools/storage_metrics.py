@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Read-only debug-fixture cache counters; not a production userspace ABI.
 
 The supported x86 kernel links at physical address + 0xffffffff80000000.

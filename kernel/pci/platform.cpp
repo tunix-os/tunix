@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/pci_transport.hpp>
 #include <kernel/pci_allocation.hpp>
 #include <kernel/pci_catalog.hpp>
@@ -161,7 +164,8 @@ bool discover_platform() {
         {io.ecam, io.ecam_count}, want_legacy && legacy_available(), TUNIX_PCI_DISCOVERY == 2};
     const Config config{&transport, PlatformTransport::read, 4096, PlatformTransport::size,
                         [](void*, unsigned milliseconds) {
-                            return thread::sleep_until(clock::now() + uint64_t(milliseconds) * 1000000);
+                            return thread::sleep_until(clock::now() +
+                                                       uint64_t(milliseconds) * 1000000);
                         }};
     discover_roots(config, roots.data, namespace_roots.count, discovery, scratch);
     if (!build_catalog(discovery, config, 1, catalog)) {

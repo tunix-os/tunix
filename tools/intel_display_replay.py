@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Offline ADL-N reference calculations. These observations confer no device authority."""
 import argparse
 import base64

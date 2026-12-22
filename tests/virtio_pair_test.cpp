@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "userspace/services/nic/virtio/pair.hpp"
 #include <assert.h>
 #include <stdio.h>
@@ -18,7 +21,8 @@ int main() {
     const Pair::Queue::Ring tx(bytes + layout.tx_ring, layout.transmit);
     uint16_t rx_notify = 99, tx_notify = 99;
     Pair pair;
-    assert(pair.initialize(bytes, layout.bytes, 0x1000, 3, rx_depth, tx_depth, &rx_notify, &tx_notify));
+    assert(pair.initialize(bytes, layout.bytes, 0x1000, 3, rx_depth, tx_depth, &rx_notify,
+                           &tx_notify));
     assert(rx.available[1] == rx_depth && rx_notify == 6 && tx_notify == 99);
     uint8_t frame[Pair::max_frame];
     for (unsigned i = 0; i < sizeof(frame); ++i)

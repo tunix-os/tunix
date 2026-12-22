@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/task_index.hpp>
 #include <kernel/task_resources.hpp>
 #include <kernel/heap.hpp>

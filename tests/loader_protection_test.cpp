@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <sys/mman.h>
 #include <cassert>
 #include <cstdio>
@@ -5,7 +8,12 @@
 #include <tunix/loader_object.hpp>
 
 namespace {
-struct Change { void* address; size_t bytes; int permissions; };
+struct Change {
+    void* address;
+    size_t bytes;
+    int permissions;
+};
+
 std::vector<Change> changes;
 int fail_at = -1;
 }
@@ -20,12 +28,14 @@ extern "C" int mprotect(void* address, size_t bytes, int permissions) noexcept {
 
 static void dynamic_extent() {
     using namespace tunix::loader;
+
     struct Fixture {
         Dynamic entries[5000];
         uint32_t hash[3];
         Symbol symbols[1];
         char strings[1];
     } image{};
+
     Phdr headers[]{
         {1, 4, 0, 0, 0, sizeof(image), sizeof(image), 4096},
         {2, 4, 0, 0, 0, sizeof(image.entries), sizeof(image.entries), alignof(Dynamic)},
@@ -56,11 +66,9 @@ static void dynamic_extent() {
 int main() {
     using namespace tunix::loader;
     dynamic_extent();
-    Phdr headers[]{
-        {1, 5, 0, 0, 0, 4096, 4096, 4096},
-        {1, 6, 0, 8192, 0, 8192, 8192, 4096},
-        {0x6474e552, 4, 0, 8192, 0, 4096, 4096, 1}
-    };
+    Phdr headers[]{{1, 5, 0, 0, 0, 4096, 4096, 4096},
+                   {1, 6, 0, 8192, 0, 8192, 8192, 4096},
+                   {0x6474e552, 4, 0, 8192, 0, 4096, 4096, 1}};
     Object object{};
     object.base = 0x100000;
     object.mapped_bytes = 16384;

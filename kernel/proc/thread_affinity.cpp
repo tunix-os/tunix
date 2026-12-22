@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "user_internal.hpp"
 #include <tunix/affinity.h>
 
@@ -19,10 +22,9 @@ long thread_affinity(uint64_t operation, uintptr_t address) {
         return -TU_EFAULT;
 
     const auto& id = request.target;
-    const bool current = !id.pid && !id.tid && !id.process_generation &&
-                         !id.thread_incarnation;
-    if (!current && (id.pid <= 0 || id.tid <= 0 || !id.process_generation ||
-                     !id.thread_incarnation))
+    const bool current = !id.pid && !id.tid && !id.process_generation && !id.thread_incarnation;
+    if (!current &&
+        (id.pid <= 0 || id.tid <= 0 || !id.process_generation || !id.thread_incarnation))
         return -TU_EINVAL;
     // Check authority independently of observational clock-reference policy.
     // Even root cannot address another process through this initial operation.

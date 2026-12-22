@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 // Keep the private QV4 check in the fixture. Applications only use QJSEngine.
 #include <QtCore/QCoreApplication>
 #include <QtCore/QElapsedTimer>

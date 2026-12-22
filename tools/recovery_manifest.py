@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Read the inventory also compiled into the immutable kernel VFS."""
 from pathlib import Path
 import re

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/device_resources.hpp>
 #include <kernel/device_ownership.hpp>
 
@@ -158,6 +161,7 @@ bool OwnershipLedger::reserve(Space space, Range range, uint64_t owner) {
     *entries_.find(count_++) = {space, range, owner};
     return true;
 }
+
 bool OwnershipLedger::owns(Space space, Range range, uint64_t owner) const {
     for (size_t i = 0; i < count_; ++i) {
         const auto& entry = *entries_.find(i);

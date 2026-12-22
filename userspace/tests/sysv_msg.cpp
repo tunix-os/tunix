@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <sys/msg.h>
 #include <pthread.h>
 #include <tunix/sysctl.h>
@@ -72,6 +75,7 @@ void payload_capacity(int queue) {
         long type;
         char data[8193];
     } large{}, result{};
+
     large.type = LONG_MAX;
     memset(large.data, 0x71, sizeof(large.data));
     check(!msgsnd(queue, &large, 8192, IPC_NOWAIT), "full Linux-default payload");
@@ -129,8 +133,7 @@ extern "C" void sysv_message_tests() {
     check(msgsnd(queue, &message, 0, 0) == -1 && errno == EINVAL, "positive type required");
     payload_capacity(queue);
     msqid_ds status{};
-    check(!msgctl(queue, IPC_STAT, &status) && status.msg_qbytes == 16384,
-          "default byte capacity");
+    check(!msgctl(queue, IPC_STAT, &status) && status.msg_qbytes == 16384, "default byte capacity");
     constexpr unsigned empty_capacity = 128;
     status.msg_qbytes = empty_capacity;
     check(!msgctl(queue, IPC_SET, &status), "set empty-record policy");

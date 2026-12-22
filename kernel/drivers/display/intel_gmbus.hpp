@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 
 #include <stdint.h>
@@ -18,9 +20,9 @@ enum class Transfer { done, nak, timeout };
 /** Issue an E-DDC transaction on an idle bus. Read and write are indexed
  * DWORD MMIO accessors, and wait supplies the controller's timed status
  * read. Keeping timing outside this sequence allows deterministic replay. */
-template<class Read, class Write, class Wait>
-Transfer read_block(Read read, Write write, Wait wait, unsigned pin,
-                    unsigned number, uint8_t* result) {
+template <class Read, class Write, class Wait>
+Transfer read_block(Read read, Write write, Wait wait, unsigned pin, unsigned number,
+                    uint8_t* result) {
     const auto saved_bus = read(bus_select);
     if (saved_bus == UINT32_MAX || (read(status) & active))
         return Transfer::timeout;
@@ -35,8 +37,8 @@ Transfer read_block(Read read, Write write, Wait wait, unsigned pin,
         state = wait(wait_phase, wait_phase, true);
     }
     if (state == Transfer::done) {
-        write(command, ready | wait_cycle | index_cycle | (128u << 16) |
-                       ((number & 1u) << 15) | (0x50u << 1) | 1);
+        write(command, ready | wait_cycle | index_cycle | (128u << 16) | ((number & 1u) << 15) |
+                           (0x50u << 1) | 1);
         for (unsigned i = 0; i < 128; i += 4) {
             state = wait(data_ready, data_ready, true);
             if (state != Transfer::done)

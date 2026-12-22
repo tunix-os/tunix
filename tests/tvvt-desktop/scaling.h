@@ -1,16 +1,19 @@
-static void preferred(void *data, struct wp_fractional_scale_v1 *scale, uint32_t value) {
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
+static void preferred(void* data, struct wp_fractional_scale_v1* scale, uint32_t value) {
     (void)scale;
-    ((struct Probe *)data)->scale = value;
+    ((struct Probe*)data)->scale = value;
 }
 
-static void sync_output(void *data, struct wp_presentation_feedback *feedback,
-                        struct wl_output *output) {
+static void sync_output(void* data, struct wp_presentation_feedback* feedback,
+                        struct wl_output* output) {
     (void)data;
     (void)feedback;
     (void)output;
 }
 
-static void presented(void *data, struct wp_presentation_feedback *feedback, uint32_t hi,
+static void presented(void* data, struct wp_presentation_feedback* feedback, uint32_t hi,
                       uint32_t lo, uint32_t ns, uint32_t refresh, uint32_t seq_hi, uint32_t seq_lo,
                       uint32_t flags) {
     (void)feedback;
@@ -18,16 +21,16 @@ static void presented(void *data, struct wp_presentation_feedback *feedback, uin
     (void)seq_hi;
     (void)seq_lo;
     CHECK((hi || lo || ns) && ns < 1000000000 && !flags);
-    ((struct Probe *)data)->presented = true;
+    ((struct Probe*)data)->presented = true;
 }
 
-static void verify_scale(struct Probe *shell, struct Snapshot *state, struct Probe *window) {
+static void verify_scale(struct Probe* shell, struct Snapshot* state, struct Probe* window) {
     CHECK(window->viewporter && window->fractional && window->feedback);
-    struct wp_fractional_scale_v1 *scale =
+    struct wp_fractional_scale_v1* scale =
         wp_fractional_scale_manager_v1_get_fractional_scale(window->fractional, window->surface);
     static const struct wp_fractional_scale_v1_listener listener = {preferred};
     CHECK(!wp_fractional_scale_v1_add_listener(scale, &listener, window));
-    struct wp_viewport *viewport = wp_viewporter_get_viewport(window->viewporter, window->surface);
+    struct wp_viewport* viewport = wp_viewporter_get_viewport(window->viewporter, window->surface);
     command(shell, state, "rotate", "300", EINVAL);
     command(shell, state, "scale", "0", EINVAL);
     command(shell, state, "scale", "125", 0);
@@ -47,7 +50,7 @@ static void verify_scale(struct Probe *shell, struct Snapshot *state, struct Pro
         .sync_output = sync_output,
         .presented = presented,
     };
-    struct wp_presentation_feedback *feedback =
+    struct wp_presentation_feedback* feedback =
         wp_presentation_feedback(window->feedback, window->surface);
     CHECK(!wp_presentation_feedback_add_listener(feedback, &report, window));
     wp_viewport_set_destination(viewport, 410, 528);

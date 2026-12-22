@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "../proc/user_internal.hpp"
 #include <kernel/record_locks.hpp>
 #include <kernel/heap.hpp>
@@ -8,6 +11,7 @@
 namespace kernel::vfs {
 namespace {
 constexpr uint64_t unlimited = UINT64_MAX;
+
 struct Range {
     uint64_t first, end; // Half-open. unlimited extends through future writes.
     int16_t type;
@@ -50,8 +54,7 @@ namespace {
 SpinLock gate;
 RecordChannel* pending_notifications;
 
-template <class T>
-void prepend(T* item, T*& list, T* T::*next, T** T::*link) {
+template <class T> void prepend(T* item, T*& list, T* T::* next, T** T::* link) {
     item->*next = list;
     if (list)
         list->*link = &(item->*next);
@@ -59,8 +62,7 @@ void prepend(T* item, T*& list, T* T::*next, T** T::*link) {
     list = item;
 }
 
-template <class T>
-void detach(T* item, T* T::*next, T** T::*link) {
+template <class T> void detach(T* item, T* T::* next, T** T::* link) {
     auto* following = item->*next;
     auto** previous = item->*link;
     *previous = following;
@@ -118,7 +120,9 @@ void free_channel(RecordChannel* channel) {
 struct ChannelReserve {
     RecordChannel* value = nullptr;
 
-    ~ChannelReserve() { free_channel(value); }
+    ~ChannelReserve() {
+        free_channel(value);
+    }
 
     bool grow() {
         auto* storage = memory::allocate(sizeof(RecordChannel), alignof(RecordChannel));
@@ -146,8 +150,8 @@ void subscribe(RecordWaiter& request, ChannelReserve& spare) {
     request.channel = current;
     ++current->users;
     charge(*request.files);
-    prepend(&request, request.files->record_waiters,
-            &RecordWaiter::files_next, &RecordWaiter::files_link);
+    prepend(&request, request.files->record_waiters, &RecordWaiter::files_next,
+            &RecordWaiter::files_link);
     prepend(&request, current->waiters, &RecordWaiter::channel_next, &RecordWaiter::channel_link);
 }
 
@@ -190,15 +194,15 @@ void defer_free(RecordRange& record) {
 void insert(RecordRange& record, const RecordRange& value) {
     record = value;
     prepend(&record, record.node->record_head, &RecordRange::node_next, &RecordRange::node_link);
-    prepend(&record, record.files->record_ranges,
-            &RecordRange::files_next, &RecordRange::files_link);
+    prepend(&record, record.files->record_ranges, &RecordRange::files_next,
+            &RecordRange::files_link);
     charge(*record.files);
 }
 
 const RecordRange* blocker(Node* node, RecordOwner owner, const Range& range) {
     for (auto* record = node->record_head; record; record = record->node_next)
-        if (record->owner.identity != owner.identity &&
-            record->range.first < range.end && range.first < record->range.end &&
+        if (record->owner.identity != owner.identity && record->range.first < range.end &&
+            range.first < record->range.end &&
             (record->range.type == TU_F_WRLCK || range.type == TU_F_WRLCK))
             return record;
     return nullptr;
@@ -361,9 +365,13 @@ long record_lock(Files& files, int fd, File& file, RecordOwner owner, int comman
             if (query) {
                 if (other) {
                     const auto& r = other->range;
-                    request = {r.type, TU_SEEK_SET, 0, int64_t(r.first),
+                    request = {r.type,
+                               TU_SEEK_SET,
+                               0,
+                               int64_t(r.first),
                                r.end == unlimited ? 0 : int64_t(r.end - r.first),
-                               other->owner.pid, 0};
+                               other->owner.pid,
+                               0};
                 } else {
                     request.type = TU_F_UNLCK;
                 }
@@ -394,14 +402,21 @@ long record_lock(Files& files, int fd, File& file, RecordOwner owner, int comman
                 record_notify();
             return 0;
         }
-        struct Sample { RecordChannel& channel; uint64_t observed; } sample{*caller.channel, observed};
+
+        struct Sample {
+            RecordChannel& channel;
+            uint64_t observed;
+        } sample{*caller.channel, observed};
+
         thread::WaitResult result;
         {
             user::InterruptWait interrupt(sample.channel.queue);
-            result = sample.channel.queue.wait([](void* context) {
-                auto& s = *static_cast<Sample*>(context);
-                return __atomic_load_n(&s.channel.sequence, __ATOMIC_ACQUIRE) != s.observed;
-            }, &sample, UINT64_MAX, true);
+            result = sample.channel.queue.wait(
+                [](void* context) {
+                    auto& s = *static_cast<Sample*>(context);
+                    return __atomic_load_n(&s.channel.sequence, __ATOMIC_ACQUIRE) != s.observed;
+                },
+                &sample, UINT64_MAX, true);
         }
         RecordChannel* retired;
         {
@@ -534,8 +549,8 @@ void record_exec(Files& old, Files& replacement, RecordOwner owner, bool closed_
                 detach(&record, &RecordRange::files_next, &RecordRange::files_link);
                 uncharge(*record.files);
                 record.files = &replacement;
-                prepend(&record, replacement.record_ranges,
-                        &RecordRange::files_next, &RecordRange::files_link);
+                prepend(&record, replacement.record_ranges, &RecordRange::files_next,
+                        &RecordRange::files_link);
                 charge(replacement);
             }
         }

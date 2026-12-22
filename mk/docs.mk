@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 # Documentation is independent of kernel images, signing keys and VM startup.
 DOXYGEN ?= doxygen
 DOCS_OUTPUT ?= $(BUILD_DIR)/docs

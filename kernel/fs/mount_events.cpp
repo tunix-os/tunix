@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "mount_namespace_internal.hpp"
 #include <kernel/debug.hpp>
 #include <kernel/vfs_namespace.hpp>
@@ -56,8 +59,8 @@ bool PreparedGroup::prepare() {
 #endif
     task_resource::Ticket reservation;
     if (task_resource::reserve(reservation, task_resource::Kind::metadata,
-                               task_resource::Origin::user, sizeof(OwnedGroup)) !=
-        task_resource::Error::none)
+                               task_resource::Origin::user,
+                               sizeof(OwnedGroup)) != task_resource::Error::none)
         return false;
     auto* storage = memory::allocate(sizeof(OwnedGroup), alignof(OwnedGroup));
     if (!storage)
@@ -222,7 +225,6 @@ struct Plan {
         auto* node = group_index.find(id);
         return node ? static_cast<GroupPlan*>(node->object) : nullptr;
     }
-
 };
 
 struct Locks {
@@ -240,8 +242,7 @@ struct Locks {
     }
 };
 
-template <class Visit>
-long visit_receivers(MountNamespace& source, const Path& path, Visit visit) {
+template <class Visit> long visit_receivers(MountNamespace& source, const Path& path, Visit visit) {
     const auto origin_group = path.view()->propagation;
     if (!origin_group)
         return visit(source, *path.view());
@@ -280,7 +281,8 @@ long capture(Plan& plan, MountNamespace& source, const Path& path, bool attachin
     if (auto error = visit_receivers(source, path, [&](MountNamespace& space, MountView& view) {
             if (&space == &source && &view == path.view())
                 plan.origin = plan.count;
-            return plan.add(space, Path(view, attaching ? path.get() : view.root), view.propagation);
+            return plan.add(space, Path(view, attaching ? path.get() : view.root),
+                            view.propagation);
         }))
         return error;
     if (plan.origin == UINT32_MAX)

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 /** @file
  * Physical login screen-sharing grants. Only the compositor admitted on
  * the active seat can hold these descriptors. The compositor owns the

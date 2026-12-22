@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "../services/user/client.hpp"
 #include "../services/user/prompt.hpp"
 #include <tunix.h>

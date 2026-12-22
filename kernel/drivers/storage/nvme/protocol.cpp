@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/nvme_protocol.hpp>
 
 namespace kernel::nvme {
@@ -69,8 +72,8 @@ bool identify_controller(const uint8_t* p, size_t size, ControllerIdentity& out)
 bool identify_namespace(const uint8_t* p, size_t size, const ControllerIdentity& controller,
                         NamespaceIdentity& out) {
     if (!p || size != page_bytes || controller.transfer_bytes < page_bytes ||
-        controller.transfer_bytes > max_transfer || (p[26] & 0x90) || p[25] >= 64 ||
-        (p[29] & 7) || (p[30] & 1))
+        controller.transfer_bytes > max_transfer || (p[26] & 0x90) || p[25] >= 64 || (p[29] & 7) ||
+        (p[30] & 1))
         return false; // No extended metadata, protection or shared namespaces.
     // FLBAS bit 4 selects metadata placement. Bits 6:5 extend the LBA format index.
     const unsigned index = (p[26] & 15) | ((p[26] & 0x60) >> 1);
@@ -104,7 +107,8 @@ bool identify_namespace(const uint8_t* p, size_t size, const ControllerIdentity&
 
 bool namespace_list(const uint8_t* p, size_t size, uint32_t after, uint32_t* ids, size_t capacity,
                     size_t& count) {
-    if (!p || size != page_bytes || !ids || capacity > namespace_ids_per_page || after == UINT32_MAX)
+    if (!p || size != page_bytes || !ids || capacity > namespace_ids_per_page ||
+        after == UINT32_MAX)
         return false;
     size_t n = 0;
     bool ended = false;
@@ -217,7 +221,8 @@ bool QueueState::initialize(unsigned depth, uint16_t qid) {
 }
 
 bool QueueState::reserve(uint16_t cid, uint16_t& at) {
-    if (!depth_ || failed_ || cid >= depth_ || entries_[cid].live || (tail_ + 1) % depth_ == sq_head_)
+    if (!depth_ || failed_ || cid >= depth_ || entries_[cid].live ||
+        (tail_ + 1) % depth_ == sq_head_)
         return false;
     at = tail_;
     entries_[tail_].slot_cid = cid;

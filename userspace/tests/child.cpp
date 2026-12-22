@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <tunix/workload.h>
 #include <tunix/login.h>
 #include <tunix/mount_namespace.h>
@@ -99,15 +102,23 @@ extern "C" int main(int argc, char** argv, char** envp) {
     }
     if (argc == 2 && equal(argv[1], "--vm-layout")) {
         auto* heap = malloc(8192);
-        auto* area = mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_ANONYMOUS | MAP_PRIVATE, -1, 0);
+        auto* area =
+            mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_ANONYMOUS | MAP_PRIVATE, -1, 0);
         auto* code = tunix_jit_allocate(4096);
         uintptr_t shadow = 0;
         asm volatile("rdsspq %0" : "+r"(shadow));
         if (area == MAP_FAILED || !heap || code == MAP_FAILED || prctl(PR_GET_THP_DISABLE) != 3)
             return 93;
-        ExecLayout layout{getauxval(AT_ENTRY), getauxval(AT_BASE), uintptr_t(linked_function),
-                          uintptr_t(&argc), uintptr_t(&executable_tls), shadow, uintptr_t(heap),
-                          uintptr_t(area), getauxval(TU_AT_CHECKED_COPY_V1), uintptr_t(code)};
+        ExecLayout layout{getauxval(AT_ENTRY),
+                          getauxval(AT_BASE),
+                          uintptr_t(linked_function),
+                          uintptr_t(&argc),
+                          uintptr_t(&executable_tls),
+                          shadow,
+                          uintptr_t(heap),
+                          uintptr_t(area),
+                          getauxval(TU_AT_CHECKED_COPY_V1),
+                          uintptr_t(code)};
         return write(3, &layout, sizeof(layout)) == sizeof(layout) ? 0 : 92;
     }
 #endif
@@ -131,8 +142,10 @@ extern "C" int main(int argc, char** argv, char** envp) {
         struct tunix_workload_sample row{};
         row.version = TUNIX_WORKLOAD_VERSION;
         row.size = sizeof(row);
-        return tunix_workload_sample(&row) ||
-               row.kind != TU_WORKLOAD_APP || row.identity != strtoull(argv[2], nullptr, 10) ? 98 : 0;
+        return tunix_workload_sample(&row) || row.kind != TU_WORKLOAD_APP ||
+                       row.identity != strtoull(argv[2], nullptr, 10)
+                   ? 98
+                   : 0;
     }
     if (argc == 2 && !strcmp(argv[1], "login-identity")) {
         tunix_login_identity identity{};
@@ -140,12 +153,13 @@ extern "C" int main(int argc, char** argv, char** envp) {
         identity.size = sizeof(identity);
         char name[33];
         return getuid() != 1000 || tunix_login_control(TU_LOGIN_GET, &identity) ||
-               identity.uid != 1000 || !identity.identity ||
-               getlogin_r(name, sizeof(name)) || strcmp(name, "alice") ? 96 : 0;
+                       identity.uid != 1000 || !identity.identity ||
+                       getlogin_r(name, sizeof(name)) || strcmp(name, "alice")
+                   ? 96
+                   : 0;
     }
 
-    if (argc == 2 && (!strcmp(argv[1], "--stack-limit") ||
-                      !strcmp(argv[1], "--stack-unlimited"))) {
+    if (argc == 2 && (!strcmp(argv[1], "--stack-limit") || !strcmp(argv[1], "--stack-unlimited"))) {
         const bool unlimited = !strcmp(argv[1], "--stack-unlimited");
         rlimit limit{};
         pthread_attr_t attr;
@@ -164,12 +178,14 @@ extern "C" int main(int argc, char** argv, char** envp) {
         return getitimer(ITIMER_REAL, &value) ||
                        (!value.it_value.tv_sec && !value.it_value.tv_usec) ||
                        sigaction(SIGALRM, nullptr, &action) || action.sa_handler != SIG_DFL ||
-                       !alarm(0) ? 98 : 0;
+                       !alarm(0)
+                   ? 98
+                   : 0;
     }
     if (argc == 2 && equal(argv[1], "cpu-limit")) {
         rlimit limit{};
-        if (getrlimit(RLIMIT_CPU, &limit) || limit.rlim_cur != 1 || limit.rlim_max != RLIM_INFINITY ||
-            clock() < CLOCKS_PER_SEC / 8)
+        if (getrlimit(RLIMIT_CPU, &limit) || limit.rlim_cur != 1 ||
+            limit.rlim_max != RLIM_INFINITY || clock() < CLOCKS_PER_SEC / 8)
             return 98;
         alarm(8);
         for (;;)
@@ -188,31 +204,37 @@ extern "C" int main(int argc, char** argv, char** envp) {
     }
     if (argc == 4 && equal(argv[1], "thread-affinity")) {
         tunix_thread_affinity request{};
-        return tunix_syscall6(TU_THREAD_AFFINITY, TU_AFFINITY_GET, uintptr_t(&request),
-                              0, 0, 0, 0) ||
+        return tunix_syscall6(TU_THREAD_AFFINITY, TU_AFFINITY_GET, uintptr_t(&request), 0, 0, 0,
+                              0) ||
                        request.mask != strtoull(argv[2], nullptr, 10) ||
-                       request.allowed != strtoull(argv[3], nullptr, 10) ? 110 : 0;
+                       request.allowed != strtoull(argv[3], nullptr, 10)
+                   ? 110
+                   : 0;
     }
     if (argc == 2 && equal(argv[1], "fair-controls-test"))
         return getpriority(PRIO_PROCESS, 0) != 5 ||
-               tunix_sched_get_latency(0) != TU_LATENCY_INTERACTIVE ||
-               tunix_sched_get_latency(1) != TU_LATENCY_BATCH ? 113 : 0;
+                       tunix_sched_get_latency(0) != TU_LATENCY_INTERACTIVE ||
+                       tunix_sched_get_latency(1) != TU_LATENCY_BATCH
+                   ? 113
+                   : 0;
     if (argc == 4 && equal(argv[1], "schedule-test")) {
         int policy = -1;
         sched_param parameter{};
         return pthread_getschedparam(pthread_self(), &policy, &parameter) ||
                        policy != atoi(argv[2]) || parameter.sched_priority != atoi(argv[3])
-                   ? 112 : 0;
+                   ? 112
+                   : 0;
     }
     if (argc == 2 && equal(argv[1], "spawn-test")) {
         sigset_t mask;
         unsigned char byte = 1;
         const char* value = getenv("TUNIX_SPAWN");
         return value && !strcmp(value, "ok") && getpgrp() == getpid() &&
-               !sigprocmask(SIG_SETMASK, nullptr, &mask) &&
-               (mask & (1ull << (SIGUSR1 - 1))) &&
-               fcntl(9, F_GETFD) == -1 && errno == EBADF &&
-               read(10, &byte, 1) == 1 && byte == 0 ? 0 : 109;
+                       !sigprocmask(SIG_SETMASK, nullptr, &mask) &&
+                       (mask & (1ull << (SIGUSR1 - 1))) && fcntl(9, F_GETFD) == -1 &&
+                       errno == EBADF && read(10, &byte, 1) == 1 && byte == 0
+                   ? 0
+                   : 109;
     }
 
     if (argc == 3 && equal(argv[1], "service-adapter")) {
@@ -223,17 +245,20 @@ extern "C" int main(int argc, char** argv, char** envp) {
         const int fd = atoi(argv[2]);
         char data[4];
         return write(fd, "exec", 4) == 4 && read(fd, data, sizeof(data)) == 4 &&
-                       !memcmp(data, "exec", 4) ? 0 : 83;
+                       !memcmp(data, "exec", 4)
+                   ? 0
+                   : 83;
     }
     if (argc == 3 && equal(argv[1], "mount-namespace")) {
         tunix_namespace_info info{};
         return tunix_namespace_query(TU_NS_CURRENT, &info) ||
-            info.identity != strtoull(argv[2], nullptr, 10) ? 81 : 0;
+                       info.identity != strtoull(argv[2], nullptr, 10)
+                   ? 81
+                   : 0;
     }
     if (argc == 2 && equal(argv[1], "filesystem-context")) {
         char cwd[64];
-        return getcwd(cwd, sizeof(cwd)) == cwd && equal(cwd, "/") && umask(0037) == 0037
-                   ? 0 : 97;
+        return getcwd(cwd, sizeof(cwd)) == cwd && equal(cwd, "/") && umask(0037) == 0037 ? 0 : 97;
     }
     if (argc == 2 && equal(argv[1], "loader-test")) {
         loader_tests();
@@ -334,18 +359,18 @@ extern "C" int main(int argc, char** argv, char** envp) {
         char byte;
         if (tunix_fd_rights_get(200, &rights) || rights != (TU_RIGHT_READ | TU_RIGHT_STAT) ||
             read(200, &byte, 1) != 1 || lseek(200, 0, SEEK_SET) != -1 || errno != EPERM ||
-            fcntl(201, F_GETFD) != -1 || errno != EBADF ||
-            fcntl(TU_OPEN_MAX - 1, F_GETFD) != -1 || errno != EBADF)
+            fcntl(201, F_GETFD) != -1 || errno != EBADF || fcntl(TU_OPEN_MAX - 1, F_GETFD) != -1 ||
+            errno != EBADF)
             return 91;
         return 43;
     }
     if (argc == 2 && equal(argv[1], "sparse-descriptors")) {
         char byte = 1;
-        return fcntl(1024, F_GETFD) == -1 && errno == EBADF &&
-                       fcntl(5119, F_GETFD) == -1 && errno == EBADF &&
-                       fcntl((1 << 20) - 1, F_GETFD) == 0 &&
+        return fcntl(1024, F_GETFD) == -1 && errno == EBADF && fcntl(5119, F_GETFD) == -1 &&
+                       errno == EBADF && fcntl((1 << 20) - 1, F_GETFD) == 0 &&
                        read(8192, &byte, 1) == 1 && !byte
-                   ? 0 : 92;
+                   ? 0
+                   : 92;
     }
 #endif
     if (argc != 2 || !equal(argv[1], "test") || !envp[0] || !equal(envp[0], "TUNIX_TEST=1") ||

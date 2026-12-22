@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
@@ -9,13 +12,15 @@ namespace terminal_service {
  * occupies exactly one terminal cell and is shared by all VTs and colors. */
 class FontStrike {
     const uint8_t* masks_{};
+
 public:
     unsigned width{}, height{};
 
     bool load(const uint8_t* data, size_t bytes) {
         constexpr unsigned glyphs = 95 + 96 + 160;
         if (!data || bytes < 2 || !data[0] || !data[1] ||
-            bytes - 2 != size_t(data[0]) * data[1] * glyphs) return false;
+            bytes - 2 != size_t(data[0]) * data[1] * glyphs)
+            return false;
         width = data[0];
         height = data[1];
         masks_ = data + 2;
@@ -24,16 +29,20 @@ public:
 
     const uint8_t* mask(uint32_t cp) const {
         unsigned index = '?' - 32;
-        if (cp >= 32 && cp < 127) index = cp - 32;
-        else if (cp >= 160 && cp < 256) index = 95 + cp - 160;
-        else if (cp >= 0x2500 && cp < 0x25a0) index = 191 + cp - 0x2500;
+        if (cp >= 32 && cp < 127)
+            index = cp - 32;
+        else if (cp >= 160 && cp < 256)
+            index = 95 + cp - 160;
+        else if (cp >= 0x2500 && cp < 0x25a0)
+            index = 191 + cp - 0x2500;
         return masks_ + size_t(index) * width * height;
     }
 };
 
 /** Palette indices are the same VGA attributes retained in the VT grid. */
 constexpr unsigned color_component(unsigned color, unsigned bit) {
-    if (color == 6 && bit == 2) return 85;
+    if (color == 6 && bit == 2)
+        return 85;
     return (color & bit ? 170 : 0) + (color & 8 ? 85 : 0);
 }
 
@@ -46,6 +55,7 @@ inline unsigned mixed(unsigned fg, unsigned bg, unsigned coverage) {
 class ColorRamps {
     uint32_t pixels_[256][256];
     bool valid_[256]{};
+
 public:
     const uint32_t* colors(unsigned fg, unsigned bg) {
         const unsigned index = (bg << 4) | fg;
@@ -68,7 +78,8 @@ inline void paint_cell(const FontStrike& strike, ColorRamps& ramps, uint32_t* ds
                        tunix_terminal_cell cell, unsigned cursor = TU_CURSOR_NONE) {
     const unsigned attr = tunix_terminal_cell_attribute(cell);
     unsigned fg = attr & 15, bg = attr >> 4;
-    if (cursor != TU_CURSOR_NONE && fg == bg) fg ^= 7;
+    if (cursor != TU_CURSOR_NONE && fg == bg)
+        fg ^= 7;
     if (cursor == TU_CURSOR_BLOCK) {
         const unsigned swap = fg;
         fg = bg;
@@ -80,7 +91,8 @@ inline void paint_cell(const FontStrike& strike, ColorRamps& ramps, uint32_t* ds
         for (unsigned x = 0; x < strike.width; ++x) {
             unsigned alpha = *mask++;
             if ((cursor == TU_CURSOR_BAR && x == 0) ||
-                (cursor == TU_CURSOR_UNDERLINE && y + 2 >= strike.height)) alpha = 255;
+                (cursor == TU_CURSOR_UNDERLINE && y + 2 >= strike.height))
+                alpha = 255;
             dst[x] = colors[alpha];
         }
     }

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/block_device.hpp>
 #include <kernel/workload_resources.hpp>
 #include <kernel/block_observation.hpp>
@@ -78,8 +81,9 @@ const Device* select(const Selector& selection) {
             continue;
         const auto& m = candidate.metadata;
         if (m.transport != selection.transport || m.unit != selection.unit ||
-            (selection.pci && (!m.pci_valid || m.segment != selection.segment ||
-                m.bus != selection.bus || m.slot != selection.slot || m.function != selection.function)))
+            (selection.pci &&
+             (!m.pci_valid || m.segment != selection.segment || m.bus != selection.bus ||
+              m.slot != selection.slot || m.function != selection.function)))
             continue;
         if (found)
             return nullptr;
@@ -198,13 +202,13 @@ bool release_write(WriteOwner& owner) {
 }
 
 namespace kernel::block {
-BatchResult submit_batch(const Device& disk, const Submission* entries, Io* output,
-                         size_t count, const WriteOwner* owner) {
+BatchResult submit_batch(const Device& disk, const Submission* entries, Io* output, size_t count,
+                         const WriteOwner* owner) {
     if (!registered(&disk) || count > max_batch || (count && (!entries || !output)))
         return {0, Error::invalid};
     for (size_t i = 0; i < count; ++i) {
-        const auto error = submit(disk, entries[i].request, entries[i].write_data,
-                                  output[i], owner);
+        const auto error =
+            submit(disk, entries[i].request, entries[i].write_data, output[i], owner);
         if (error != Error::none)
             return {i, error};
     }
@@ -218,8 +222,8 @@ Error poll(Io io, Lifecycle::State& state, Error& result) {
         return Error::unsupported;
     Lifecycle::State next_state;
     Error next_result;
-    const auto error = io.device->operations.poll(io.device->context, io.ticket,
-                                                  next_state, next_result);
+    const auto error =
+        io.device->operations.poll(io.device->context, io.ticket, next_state, next_result);
     if (error == Error::none) {
         state = next_state;
         result = next_result;

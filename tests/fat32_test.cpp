@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/fat32.hpp>
 #include <tunix/abi.h>
 #include <cassert>
@@ -39,8 +42,8 @@ void test_large_chain() {
     constexpr uint32_t fat_sectors = (end + 127) / 128;
     constexpr uint32_t first_data = 1 + fat_sectors, sectors = first_data + count + 1;
     bool loop = false;
-    kernel::partition::Reader reader{&loop, sectors, 512,
-        [](void* p, uint64_t offset, void* output, size_t bytes) {
+    kernel::partition::Reader reader{
+        &loop, sectors, 512, [](void* p, uint64_t offset, void* output, size_t bytes) {
             auto* out = static_cast<uint8_t*>(output);
             std::memset(out, 0, bytes);
             if (!offset) {
@@ -59,9 +62,10 @@ void test_large_chain() {
                 auto index = (offset - 512) / 4;
                 const auto tail = *static_cast<bool*>(p) ? first : 0x0fffffff;
                 for (size_t at = 0; at < bytes; at += 4, ++index) {
-                    const auto next = index == 0 ? 0x0ffffff8 :
-                                      index < first ? 0x0fffffff :
-                                      index + 1 < end ? index + 1 : tail;
+                    const auto next = index == 0        ? 0x0ffffff8
+                                      : index < first   ? 0x0fffffff
+                                      : index + 1 < end ? index + 1
+                                                        : tail;
                     put(out + at, next);
                 }
             } else {

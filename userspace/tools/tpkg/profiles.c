@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 /* Runtime publication shared by explicit administration and package recovery. */
 #include "transaction.h"
 #include <tunix.h>
@@ -10,8 +13,7 @@
 #include <string.h>
 #include <unistd.h>
 
-long cap_control(unsigned op, const void *data)
-{
+long cap_control(unsigned op, const void* data) {
     long result = tunix_syscall6(TU_CAP_PROFILE, op, (uintptr_t)data, 0, 0, 0, 0);
     if (result < 0) {
         errno = (int)-result;
@@ -20,8 +22,7 @@ long cap_control(unsigned op, const void *data)
     return result;
 }
 
-static unsigned nibble(char c)
-{
+static unsigned nibble(char c) {
     if (c >= '0' && c <= '9')
         return (unsigned)(c - '0');
     if (c >= 'a' && c <= 'f')
@@ -30,14 +31,12 @@ static unsigned nibble(char c)
     return 0;
 }
 
-static int compare_digest(const void *left, const void *right)
-{
+static int compare_digest(const void* left, const void* right) {
     return memcmp(left, right, 32);
 }
 
-void cap_publish(sqlite3 *db, const char *name)
-{
-    sqlite3_stmt *spec = statement(
+void cap_publish(sqlite3* db, const char* name) {
+    sqlite3_stmt* spec = statement(
         db, "SELECT g.id,g.entry,g.launcher_uid,g.run_uid,g.run_gid,"
             "(SELECT count(*) FROM cap_member WHERE generation=g.id)"
             " FROM cap_profile p JOIN cap_generation g ON g.id=p.active AND g.profile=p.name"
@@ -49,7 +48,7 @@ void cap_publish(sqlite3 *db, const char *name)
         return;
     }
     struct tunix_cap_generation request = {.version = 1, .size = sizeof(request)};
-    const char *entry = column(spec, 1);
+    const char* entry = column(spec, 1);
     if (strlen(entry) >= sizeof(request.entry) || strlen(name) >= sizeof(request.name))
         fail("invalid profile name or entry");
     strcpy(request.entry, entry);
@@ -60,7 +59,7 @@ void cap_publish(sqlite3 *db, const char *name)
     request.run_gid = sqlite3_column_int64(spec, 4);
     request.member_count = sqlite3_column_int64(spec, 5);
     finish(spec);
-    sqlite3_stmt *grants = statement(db, "SELECT family,port FROM cap_bind WHERE generation=?");
+    sqlite3_stmt* grants = statement(db, "SELECT family,port FROM cap_bind WHERE generation=?");
     sqlite3_bind_int64(grants, 1, request.generation);
     while (row(grants)) {
         unsigned family = sqlite3_column_int(grants, 0), port = sqlite3_column_int(grants, 1);
@@ -71,16 +70,16 @@ void cap_publish(sqlite3 *db, const char *name)
     finish(grants);
     if (!request.member_count || request.member_count > SIZE_MAX / 32)
         fail("invalid member count");
-    unsigned char *hashes = calloc(request.member_count, 32);
+    unsigned char* hashes = calloc(request.member_count, 32);
     if (!hashes)
         fail("allocate kernel manifest");
-    sqlite3_stmt *members = statement(db, "SELECT path,digest FROM cap_member WHERE generation=?"
+    sqlite3_stmt* members = statement(db, "SELECT path,digest FROM cap_member WHERE generation=?"
                                           " ORDER BY (path=?2) DESC,path");
     sqlite3_bind_int64(members, 1, request.generation);
     bind_text(members, 2, request.entry);
     size_t count = 0;
     while (row(members)) {
-        const char *digest = column(members, 1);
+        const char* digest = column(members, 1);
         if (strlen(digest) != 64 || count >= request.member_count ||
             (!count && strcmp(column(members, 0), request.entry)))
             fail("invalid membership");
@@ -91,7 +90,7 @@ void cap_publish(sqlite3 *db, const char *name)
     finish(members);
     if (count != request.member_count)
         fail("incomplete membership");
-    sqlite3_stmt *manifest = statement(
+    sqlite3_stmt* manifest = statement(
         db,
         "SELECT coalesce((SELECT sum(CASE operation WHEN 'compat-view' THEN 1 WHEN 'remote-auth' THEN 2 END) FROM cap_service WHERE generation=?1),0)"
         "+coalesce((SELECT sum(CASE operation WHEN 'session-listener' THEN 4 WHEN 'session-monitor' THEN 8 END) FROM cap_session_grant WHERE generation=?1),0)"
@@ -105,14 +104,14 @@ void cap_publish(sqlite3 *db, const char *name)
     finish(manifest);
     if (request.argument_bytes > TU_ARG_MAX)
         fail("profile arguments exceed exec limit");
-    char *arguments = request.argument_bytes ? malloc(request.argument_bytes) : NULL;
+    char* arguments = request.argument_bytes ? malloc(request.argument_bytes) : NULL;
     if (request.argument_bytes && !arguments)
         fail("allocate argument manifest");
     manifest = statement(db, "SELECT value FROM cap_argument WHERE generation=? ORDER BY position");
     sqlite3_bind_int64(manifest, 1, request.generation);
     size_t used = 0;
     while (row(manifest)) {
-        const char *word = column(manifest, 0);
+        const char* word = column(manifest, 0);
         size_t bytes = strlen(word) + 1;
         if (bytes > request.argument_bytes - used)
             fail("invalid stored argument");
@@ -135,8 +134,7 @@ void cap_publish(sqlite3 *db, const char *name)
 /* File replacement and signer changes both invalidate trust. Remember the
  * last approved generation before touching any pathname. Subsequent crash
  * replay can repeat the withdrawal and finish without trusting partial files. */
-void cap_prepare_updates(sqlite3 *db)
-{
+void cap_prepare_updates(sqlite3* db) {
     query(db,
           "UPDATE cap_profile SET candidate=NULL WHERE candidate IN ("
           "SELECT m.generation FROM cap_member m WHERE m.path IN (SELECT '/'||path FROM actions)"
@@ -146,20 +144,19 @@ void cap_prepare_updates(sqlite3 *db)
           " JOIN cap_member m ON m.generation=p.active WHERE"
           " m.path IN (SELECT '/'||path FROM actions) OR"
           " m.package IN (SELECT name FROM outgoing UNION SELECT name FROM incoming)");
-    sqlite3_stmt *pending = statement(db, "SELECT name FROM cap_refresh ORDER BY name");
+    sqlite3_stmt* pending = statement(db, "SELECT name FROM cap_refresh ORDER BY name");
     while (row(pending))
         cap_control(TU_CAP_DISABLE, column(pending, 0));
     finish(pending);
 }
 
 struct closure {
-    sqlite3_stmt *member;
+    sqlite3_stmt* member;
     int valid;
 };
 
-static void check_edge(void *context, const char *name)
-{
-    struct closure *closure = context;
+static void check_edge(void* context, const char* name) {
+    struct closure* closure = context;
     char path[sizeof("/usr/lib/") + 255];
     if (*name != '/') {
         if (strlen(name) > 255 || strchr(name, '/')) {
@@ -183,9 +180,8 @@ static void check_edge(void *context, const char *name)
 
 /* Signed updates may replace a previously reviewed member in place. New
  * dependency paths and new publishers require fresh administrator review. */
-int cap_valid_closure(sqlite3 *db, sqlite3_int64 id)
-{
-    sqlite3_stmt *files = statement(db, "SELECT path,digest FROM cap_member WHERE generation=?");
+int cap_valid_closure(sqlite3* db, sqlite3_int64 id) {
+    sqlite3_stmt* files = statement(db, "SELECT path,digest FROM cap_member WHERE generation=?");
     sqlite3_bind_int64(files, 1, id);
     struct closure closure = {
         .member = statement(db, "SELECT 1 FROM cap_member WHERE generation=?1 AND path=?2"),
@@ -195,7 +191,7 @@ int cap_valid_closure(sqlite3 *db, sqlite3_int64 id)
     int any = 0;
     while (closure.valid && row(files)) {
         any = 1;
-        const char *path = column(files, 0);
+        const char* path = column(files, 0);
         int fd = open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_TUNIX_IMAGE_SOURCE);
         struct stat status;
         closure.valid = fd >= 0 && fstat(fd, &status) == 0 && S_ISREG(status.st_mode);
@@ -215,9 +211,8 @@ int cap_valid_closure(sqlite3 *db, sqlite3_int64 id)
     return any && closure.valid;
 }
 
-void cap_copy_rows(sqlite3 *db, const char *sql, sqlite3_int64 prior, sqlite3_int64 next)
-{
-    sqlite3_stmt *s = statement(db, sql);
+void cap_copy_rows(sqlite3* db, const char* sql, sqlite3_int64 prior, sqlite3_int64 next) {
+    sqlite3_stmt* s = statement(db, sql);
     sqlite3_bind_int64(s, 1, prior);
     if (sqlite3_bind_parameter_count(s) == 2)
         sqlite3_bind_int64(s, 2, next);
@@ -225,8 +220,7 @@ void cap_copy_rows(sqlite3 *db, const char *sql, sqlite3_int64 prior, sqlite3_in
     finish(s);
 }
 
-void cap_copy_policy(sqlite3 *db, sqlite3_int64 prior, sqlite3_int64 next)
-{
+void cap_copy_policy(sqlite3* db, sqlite3_int64 prior, sqlite3_int64 next) {
     cap_copy_rows(db,
                   "INSERT INTO cap_bind SELECT ?2,family,port FROM cap_bind WHERE generation=?1",
                   prior, next);
@@ -244,15 +238,17 @@ void cap_copy_policy(sqlite3 *db, sqlite3_int64 prior, sqlite3_int64 next)
         prior, next);
     cap_copy_rows(db, "INSERT INTO cap_jit_grant SELECT ?2 FROM cap_jit_grant WHERE generation=?1",
                   prior, next);
-    cap_copy_rows(db, "INSERT INTO cap_session_grant SELECT ?2,operation FROM cap_session_grant WHERE generation=?1", prior, next);
+    cap_copy_rows(
+        db,
+        "INSERT INTO cap_session_grant SELECT ?2,operation FROM cap_session_grant WHERE generation=?1",
+        prior, next);
     cap_copy_rows(
         db, "INSERT INTO cap_service SELECT ?2,operation FROM cap_service WHERE generation=?1",
         prior, next);
 }
 
-static void refresh(sqlite3 *db, sqlite3_int64 prior)
-{
-    sqlite3_stmt *trust = statement(
+static void refresh(sqlite3* db, sqlite3_int64 prior) {
+    sqlite3_stmt* trust = statement(
         db,
         "SELECT 1 FROM cap_member m LEFT JOIN owned o"
         " ON o.path=substr(m.path,2) LEFT JOIN package_origin p ON p.name=o.name"
@@ -299,9 +295,8 @@ static void refresh(sqlite3 *db, sqlite3_int64 prior)
                 (long long)prior);
 }
 
-void cap_finish_updates(sqlite3 *db)
-{
-    sqlite3_stmt *work = statement(db, "SELECT EXISTS(SELECT 1 FROM cap_refresh)");
+void cap_finish_updates(sqlite3* db) {
+    sqlite3_stmt* work = statement(db, "SELECT EXISTS(SELECT 1 FROM cap_refresh)");
     int pending = row(work) && sqlite3_column_int(work, 0);
     finish(work);
     if (pending) {

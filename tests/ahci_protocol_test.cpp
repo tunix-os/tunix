@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/ahci_protocol.hpp>
 #include <assert.h>
 #include <stdio.h>
@@ -79,18 +82,20 @@ int main() {
                         output, entries, ahci::max_segments));
     assert(!output.fis[12] && !output.fis[13]);
     assert(output.prdt[7].count == (1u << 22) - 1);
-    assert(ahci::encode(disk, {block::Operation::flush, 0, 0, 0}, nullptr, 0, true, output, entries, ahci::max_segments));
+    assert(ahci::encode(disk, {block::Operation::flush, 0, 0, 0}, nullptr, 0, true, output, entries,
+                        ahci::max_segments));
     assert(output.fis[2] == 0xea && !output.entries && output.flags == 5);
-    assert(!ahci::encode(disk, {block::Operation::flush, 0, 0, 0}, segments, 1, true, output, entries, ahci::max_segments));
+    assert(!ahci::encode(disk, {block::Operation::flush, 0, 0, 0}, segments, 1, true, output,
+                         entries, ahci::max_segments));
     ahci::Segment scatter[ahci::max_segments];
     for (unsigned i = 0; i < ahci::max_segments; ++i)
         scatter[i] = {0x100000000ull + 4096 * i, 512};
     const block::Request scattered{block::Operation::read, 0, ahci::max_segments,
                                    ahci::max_segments * 512};
-    assert(ahci::encode(disk, scattered, scatter, ahci::max_segments, true, output,
-                        entries, ahci::max_segments));
+    assert(ahci::encode(disk, scattered, scatter, ahci::max_segments, true, output, entries,
+                        ahci::max_segments));
     assert(output.entries == 168 && entries[167].low == 4096 * 167);
-    assert(!ahci::encode(disk, scattered, scatter, ahci::max_segments, true, output,
-                         entries, ahci::max_segments - 1));
+    assert(!ahci::encode(disk, scattered, scatter, ahci::max_segments, true, output, entries,
+                         ahci::max_segments - 1));
     puts("PASS: AHCI identify, exact FIS bytes, DMA extent bounds and flush encoding");
 }

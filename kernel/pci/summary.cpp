@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/pci_catalog.hpp>
 #include <kernel/pci.hpp>
 #include <kernel/acpi.hpp>
@@ -88,8 +91,8 @@ void print_platform_summary() {
             reservations += io.dmar.records[i].type == 1;
         }
         KLOG(info, "iommu", "DMAR revision=%u decoded=%s units=%u reserved-DMA-regions=%u flags=%x",
-             uint64_t(io.dmar.bytes[8]), io.dmar.understood ? "yes" : "no", units,
-             reservations, uint64_t(io.dmar.bytes[37]));
+             uint64_t(io.dmar.bytes[8]), io.dmar.understood ? "yes" : "no", units, reservations,
+             uint64_t(io.dmar.bytes[37]));
     }
     const auto& catalog = platform_catalog();
     KLOG(info, "pci", "catalog epoch=%u functions=%u isolation-groups=%u grants=0", catalog.epoch,

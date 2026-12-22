@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include "owner.hpp"
 #include "../nic_client.hpp"
@@ -63,7 +66,15 @@ class Transport {
             return false;
         const auto request = submitted_[lane] + 1;
         map.submissions()[submitted_[lane] & (map.value.entries - 1)] = {
-            request, request, request, slot + 1, 0, length, nic::Operation(lane + 1), uint16_t(mss ? nic::tcp4_segmentation : 0), {mss}};
+            request,
+            request,
+            request,
+            slot + 1,
+            0,
+            length,
+            nic::Operation(lane + 1),
+            uint16_t(mss ? nic::tcp4_segmentation : 0),
+            {mss}};
         auto& l = lanes_[lane];
         auto& lease = l.leases[slot];
         lease.request = request;
@@ -173,7 +184,8 @@ public:
     /** Immutable owner-thread ingress hook. Called only with a private snapshot;
      * it may copy/pin into bounded cross-owner lanes but cannot retain the view. */
     void receiver(void* context, void (*input)(void*, Bytes)) {
-        input_context_ = context; input_ = input;
+        input_context_ = context;
+        input_ = input;
     }
 
 private:
@@ -315,7 +327,8 @@ public:
 
     uint64_t deadline() const {
         auto next = rx_.deadline();
-        if (tx_.deadline() < next) next = tx_.deadline();
+        if (tx_.deadline() < next)
+            next = tx_.deadline();
         for (const auto& lane : lanes_)
             if (lane.retry_at && lane.retry_at < next)
                 next = lane.retry_at;
@@ -325,16 +338,20 @@ public:
     // A single owner fills this lease synchronously. It becomes visible to
     // the driver only after commit_train publishes its SQ entry.
     uint8_t* train_buffer(unsigned& slot) {
-        if (!client_.tso || stopping_) return nullptr;
+        if (!client_.tso || stopping_)
+            return nullptr;
         slot = lanes_[0].available(tx_.slots());
-        if (slot != UINT32_MAX) return lanes_[0].leases[slot].data;
+        if (slot != UINT32_MAX)
+            return lanes_[0].leases[slot].data;
         train_waiting_ = true;
         return nullptr;
     }
 
     bool commit_train(unsigned slot, unsigned length, unsigned mss) {
-        if (!submit(0, slot, length, mss)) return false;
-        if (!batching_) return client_.kick();
+        if (!submit(0, slot, length, mss))
+            return false;
+        if (!batching_)
+            return client_.kick();
         kick_pending_ = true;
         return true;
     }
@@ -343,8 +360,13 @@ public:
         return lanes_[1].funded;
     }
 
-    uint64_t received() const { return received_; }
-    uint64_t transmitted() const { return transmitted_; }
+    uint64_t received() const {
+        return received_;
+    }
+
+    uint64_t transmitted() const {
+        return transmitted_;
+    }
 
     bool idle_tx() const {
         return !lanes_[0].live;
@@ -352,7 +374,9 @@ public:
 
     // The owner calls pump() before it parks or enters a configuration barrier.
     // IPv6 output and link-control packets can therefore share its SQ doorbell.
-    void begin_batch() { batching_ = true; }
+    void begin_batch() {
+        batching_ = true;
+    }
 
     /** Submit a bounded owner-generated link control frame through the same
      * TX leases. A full queue leaves the caller's action pending. */
@@ -366,7 +390,8 @@ public:
             if (!submit(0, slot, unsigned(frame.size)))
                 return false;
             submitted = true;
-            if (!batching_) return client_.kick();
+            if (!batching_)
+                return client_.kick();
             kick_pending_ = true;
             return true;
         }
@@ -376,13 +401,15 @@ public:
     /** Configuration gate has stopped all producers. Consume real CQEs and
      * drop RX while paused; no SQ submission or invented completion is allowed. */
     bool quiesce() {
-        if (!collect(nullptr)) return false;
+        if (!collect(nullptr))
+            return false;
         return client_.kick();
     }
 
     bool pump(Owner& owner, uint64_t now, bool* progress = nullptr) {
         const uint64_t before = submitted_[0] + submitted_[1] + consumed_[0] + consumed_[1];
-        if (stopping_) return false;
+        if (stopping_)
+            return false;
         owner.tick(now); // Age caches before newly received packets refresh them.
         tx_.tick(now);
         if (train_waiting_) {

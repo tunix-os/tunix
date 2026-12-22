@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <tunix/workload.h>
 #include <errno.h>
 #include <stdio.h>
@@ -8,13 +11,20 @@
 namespace {
 const char* name(unsigned kind) {
     switch (kind) {
-    case TU_WORKLOAD_SYSTEM: return "system";
-    case TU_WORKLOAD_USER: return "user";
-    case TU_WORKLOAD_LOGIN: return "login";
-    case TU_WORKLOAD_SERVICE: return "service";
-    case TU_WORKLOAD_JOB: return "job";
-    case TU_WORKLOAD_APP: return "application";
-    default: return "unknown";
+    case TU_WORKLOAD_SYSTEM:
+        return "system";
+    case TU_WORKLOAD_USER:
+        return "user";
+    case TU_WORKLOAD_LOGIN:
+        return "login";
+    case TU_WORKLOAD_SERVICE:
+        return "service";
+    case TU_WORKLOAD_JOB:
+        return "job";
+    case TU_WORKLOAD_APP:
+        return "application";
+    default:
+        return "unknown";
     }
 }
 
@@ -119,10 +129,11 @@ int observe(int pid) {
             user += row.user_ns;
             kernel += row.kernel_ns;
             if (!row.more) {
-                printf("id=%llu parent=%llu kind=%s uid=%u role=%u members=%llu user_ns=%llu kernel_ns=%llu\n",
-                       (unsigned long long)row.identity, (unsigned long long)row.parent,
-                       name(row.kind), row.uid, row.service_role, (unsigned long long)row.members,
-                       (unsigned long long)user, (unsigned long long)kernel);
+                printf(
+                    "id=%llu parent=%llu kind=%s uid=%u role=%u members=%llu user_ns=%llu kernel_ns=%llu\n",
+                    (unsigned long long)row.identity, (unsigned long long)row.parent,
+                    name(row.kind), row.uid, row.service_role, (unsigned long long)row.members,
+                    (unsigned long long)user, (unsigned long long)kernel);
                 return resources(pid, row.process);
             }
         }

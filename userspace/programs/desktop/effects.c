@@ -1,18 +1,21 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "desktop.h"
 
 // Only the transient label moves when a workspace changes. A busy
 // application keeps its geometry, frame clock and input coordinates.
 struct Transition {
-    struct Output *output;
-    struct wlr_scene_tree *tree;
-    struct wl_event_source *timeout;
+    struct Output* output;
+    struct wlr_scene_tree* tree;
+    struct wl_event_source* timeout;
     uint64_t start;
     int x;
     bool leaving;
 };
 
-void stop_transition(struct Output *output) {
-    struct Transition *t = output->transition;
+void stop_transition(struct Output* output) {
+    struct Transition* t = output->transition;
     if (!t)
         return;
     output->transition = NULL;
@@ -23,16 +26,16 @@ void stop_transition(struct Output *output) {
     free(t);
 }
 
-static int dismiss(void *data) {
-    struct Transition *t = data;
+static int dismiss(void* data) {
+    struct Transition* t = data;
     t->leaving = true;
     t->start = probe_clock();
     wlr_output_schedule_frame(t->output->wlr);
     return 0;
 }
 
-void workspace_feedback(struct Output *output) {
-    struct Desktop *desktop = output->desktop;
+void workspace_feedback(struct Output* output) {
+    struct Desktop* desktop = output->desktop;
     stop_transition(output);
     if (!desktop->running || !output->wlr || desktop->appearance.reduced_motion ||
         desktop->overview || desktop->prompt || desktop->idle.parked || desktop->idle.locking ||
@@ -43,7 +46,7 @@ void workspace_feedback(struct Output *output) {
         width = 260;
     if (width < 100 || output->bounds.height < 110)
         return;
-    struct Transition *t = calloc(1, sizeof(*t));
+    struct Transition* t = calloc(1, sizeof(*t));
     if (!t)
         return;
     output->transition = t;
@@ -55,15 +58,15 @@ void workspace_feedback(struct Output *output) {
         !wlr_scene_rect_create(t->tree, width, 2, desktop->decor_theme.accent))
         goto fail;
     size_t ordinal = 1;
-    struct Workspace *space;
+    struct Workspace* space;
     wl_list_for_each(space, &output->spaces, link) {
         if (space == output->active)
             break;
         ordinal++;
     }
-    struct wlr_scene_buffer *title = wlr_scene_buffer_create(t->tree, NULL);
-    char *text = NULL;
-    const char *name = output->active->name;
+    struct wlr_scene_buffer* title = wlr_scene_buffer_create(t->tree, NULL);
+    char* text = NULL;
+    const char* name = output->active->name;
     if (!title || asprintf(&text, "Workspace %zu%s%s", ordinal, name ? "  " : "", name ?: "") < 0 ||
         !label_buffer(desktop, title, text, 0xe9f5ff, width - 28, 36, CLIP_LABEL)) {
         free(text);
@@ -80,12 +83,12 @@ fail:
     stop_transition(output);
 }
 
-bool animate(struct Output *output) {
+bool animate(struct Output* output) {
     if (!output->transition && !output->deck)
         return false;
     uint64_t now = probe_clock();
     bool redraw = animate_cards(output, now);
-    struct Transition *t = output->transition;
+    struct Transition* t = output->transition;
     if (t) {
         const uint64_t slide = 115000000;
         uint64_t age = now - t->start;

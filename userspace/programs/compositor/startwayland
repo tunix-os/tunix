@@ -1,4 +1,7 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 # Launch in the shell's foreground job so the kernel can check the physical VT.
 set -eu
 umask 077

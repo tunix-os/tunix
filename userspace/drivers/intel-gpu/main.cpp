@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "../../services/build_version.hpp"
 #include <tunix/intel_display.h>
 #include <tunix/service.h>
@@ -23,7 +26,8 @@ tunix_intel_display request(unsigned op) {
 #if TUNIX_INTEL_DISPLAY_TEST
 bool qualify_surface(const tunix_intel_display& info) {
     const auto page_size = sysconf(_SC_PAGESIZE);
-    if (page_size <= 0) return false;
+    if (page_size <= 0)
+        return false;
     const auto page = uint64_t(page_size);
     auto surface = request(TU_INTEL_DISPLAY_BIND);
     surface.bytes = (info.bytes + page - 1) & ~(page - 1);
@@ -38,7 +42,8 @@ bool qualify_surface(const tunix_intel_display& info) {
 
     if (info.width) {
         for (uint32_t y = 0; y < info.height; ++y) {
-            auto* row = reinterpret_cast<volatile uint32_t*>(surface.address + uint64_t(y) * info.pitch);
+            auto* row =
+                reinterpret_cast<volatile uint32_t*>(surface.address + uint64_t(y) * info.pitch);
             for (uint32_t x = 0; x < info.width; ++x)
                 row[x] = y < info.height / 2 ? 0x005030c0 : 0x0014a050;
         }
@@ -62,9 +67,11 @@ bool qualify_surface(const tunix_intel_display& info) {
     invalid.bytes = 1;
     if (ioctl(0, TUNIX_INTEL_DISPLAY_IOCTL, &invalid) != -1 || errno != EINVAL)
         return false;
-    dprintf(1, "intel-gpu-drv: protected surface bound and retired bytes=%llu GGTT-offset=%llx refresh=%u mHz\n",
-            static_cast<unsigned long long>(surface.bytes),
-            static_cast<unsigned long long>(surface.offset), info.refresh_mhz);
+    dprintf(
+        1,
+        "intel-gpu-drv: protected surface bound and retired bytes=%llu GGTT-offset=%llx refresh=%u mHz\n",
+        static_cast<unsigned long long>(surface.bytes),
+        static_cast<unsigned long long>(surface.offset), info.refresh_mhz);
     return true;
 }
 #endif
@@ -111,7 +118,9 @@ extern "C" int main(int argc, char** argv) {
         dprintf(2, "intel-gpu-drv: EDID unavailable errno=%d\n", errno);
 #endif
     const auto provider = strtoull(argv[2], nullptr, 10);
-    const int listener = info.width ? tunix_service_listen(3, "display", SOCK_SEQPACKET | SOCK_NONBLOCK, UINT32_MAX) : -1;
+    const int listener =
+        info.width ? tunix_service_listen(3, "display", SOCK_SEQPACKET | SOCK_NONBLOCK, UINT32_MAX)
+                   : -1;
     if (!provider || (info.width && listener < 0) || close(3) || tunix_cap_enter())
         return 1;
     const char ready = 1;

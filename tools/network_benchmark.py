@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Pinned two-vCPU N7 application/stack/NIC measurements on private Linux TAPs.
 
 Invoke explicitly under unshare -Urn. No scripted queue mapping, host interface,

@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Reject partial or inconsistent evidence in the live queue-pressure runner."""
 import sys
 import tempfile

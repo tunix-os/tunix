@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/ipc.hpp>
 #include <kernel/debug.hpp>
 #include <kernel/heap.hpp>
@@ -121,7 +124,8 @@ long publish(Bundle& b, user::Process& process, bool driver, uintptr_t output, i
         const unsigned permissions =
             user::read | ((network_writes != driver) ? unsigned(user::write) : 0u);
         const auto address = user::map_shared(*process.space, 0, extent(b, i), permissions,
-                                              *b.objects[nic_layout::object(i)], nic_layout::offset(b.entries, i), permissions);
+                                              *b.objects[nic_layout::object(i)],
+                                              nic_layout::offset(b.entries, i), permissions);
         if (address < 0) {
             error = address;
             break;
@@ -187,7 +191,8 @@ long nic_queue_control(unsigned operation, uintptr_t output) {
     }
     if (operation == TU_NIC_QUEUE_CREATE) {
         if (role != service_image::Role::network || request.identity || request.driver ||
-            (request.direction != 1 && request.direction != 2) || request.entries < TU_NIC_QUEUE_MIN_ENTRIES ||
+            (request.direction != 1 && request.direction != 2) ||
+            request.entries < TU_NIC_QUEUE_MIN_ENTRIES ||
             request.entries > TU_NIC_QUEUE_MAX_ENTRIES || (request.entries & (request.entries - 1)))
             return -TU_EINVAL;
         for (auto address : request.mapping)
@@ -267,8 +272,7 @@ long nic_queue_control(unsigned operation, uintptr_t output) {
             if (!driver || peer.role != TU_ROLE_NETWORK ||
                 peer.flags != TUNIX_SERVICE_PEER_DELEGATED ||
                 peer.incarnation != b.network.incarnation || peer.image != b.network.image ||
-                peer.provider != b.driver.incarnation ||
-                user::active_service_role(process) != role)
+                peer.provider != b.driver.incarnation || user::active_service_role(process) != role)
                 return -TU_EPERM;
             if (b.attached || b.network_closed || b.driver_closed)
                 return -TU_EBUSY;

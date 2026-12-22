@@ -1,8 +1,13 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <kernel/pci.hpp>
 #include <kernel/iommu_takeover.hpp>
 
-namespace kernel::device::intel_gop { struct Resources; }
+namespace kernel::device::intel_gop {
+struct Resources;
+}
 
 namespace kernel::iommu {
 class Engine;

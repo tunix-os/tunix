@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/ahci.hpp>
 #include <kernel/block_device.hpp>
 #include <kernel/block_cache.hpp>
@@ -249,8 +252,7 @@ void test() {
     // depending on which CPU wins a race to submit the next lookup.
     block::Io emergency[block::Queue::reserve];
     const auto& disk = *block::device(0);
-    const block::Request prepaid{block::Operation::read, 0, 1, 512,
-                                 block::Service::writeback};
+    const block::Request prepaid{block::Operation::read, 0, 1, 512, block::Service::writeback};
     for (auto& io : emergency) {
         require(block::submit(disk, prepaid, nullptr, io) == block::Error::none);
         require(block::wait(io, buffer, 512) == block::Error::none);
@@ -282,11 +284,13 @@ void test() {
     // Under allocation pressure, more readers than prepaid tickets must
     // share the progress path. Each misses on an independent physical page.
     constexpr unsigned contenders = block::Queue::reserve + 1;
+
     struct Miss {
         cache::Object* backing;
         unsigned index;
         bool okay;
     } misses[contenders]{};
+
     thread::Thread* readers[contenders]{};
     for (unsigned n = 0; n < contenders; ++n) {
         misses[n] = {cached, n, false};

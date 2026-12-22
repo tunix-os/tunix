@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/pci_intx.hpp>
 #include <kernel/acpi_pci_intx.hpp>
 #include <kernel/irq_shared.hpp>

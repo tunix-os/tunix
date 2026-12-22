@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include "answer.hpp"
 
@@ -47,8 +50,8 @@ public:
         const auto& path = selection.path;
         const auto points = path.visited.size();
         if (!visited_.size() || done_ || received < received_ || received == UINT64_MAX ||
-            local.type != type_ || local.queried != next_name() ||
-            !points || points != local.aliases + 1 || points > Answer::maximum_aliases + 1 ||
+            local.type != type_ || local.queried != next_name() || !points ||
+            points != local.aliases + 1 || points > Answer::maximum_aliases + 1 ||
             path.visited[0] != local.queried || path.visited[points - 1] != local.canonical)
             return ContinuationStatus::invalid;
         if (local.aliases > maximum_ - (visited_.size() - 1))

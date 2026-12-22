@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <tunix.h>
 #include <unistd.h>
 #include <tunix/mount.h>
@@ -65,6 +68,7 @@ void command(const char* path, const char* option, bool success = true) {
               ((!WEXITSTATUS(status)) == success),
           path);
 }
+
 void wide_storage_test() {
     constexpr unsigned device = 3, partition = 130;
     auto request = [](unsigned operation, int fd = -1) {
@@ -83,10 +87,12 @@ void wide_storage_test() {
     check(whole >= 0, "wide GPT whole handle");
     control = request(TU_STORAGE_INSPECT, whole);
     int snapshot = tunix_storage_control(&control);
+
     struct {
         tunix_storage_info info;
         tunix_storage_partition first;
     } header;
+
     check(snapshot >= 0 && read(snapshot, &header, sizeof(header)) == sizeof(header) &&
               header.info.count == partition && header.first.number == 1,
           "wide GPT snapshot across record boundary");

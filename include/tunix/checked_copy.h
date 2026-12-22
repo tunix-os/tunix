@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 /** @file
  * Recoverable application-buffer copying, not an IPC transaction primitive.
  * The caller still owns synchronization, range lifetime and protocol validation.

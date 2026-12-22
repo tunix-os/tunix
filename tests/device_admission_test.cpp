@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/device_admission.hpp>
 #include <kernel/edu_policy.hpp>
 #include <kernel/rtl8169_policy.hpp>

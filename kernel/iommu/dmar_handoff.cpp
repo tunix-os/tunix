@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/dmar_handoff.hpp>
 #include <kernel/iommu_platform.hpp>
 #include <kernel/drivers/intel_stolen.hpp>
@@ -27,6 +30,7 @@ struct Work {
     uint64_t epoch = 0;
     bool claimed = false, stopped = false, attempted = false, published = false;
     bool verified = false;
+
     struct Controller {
         OwnedArray<ReservedMemory> preserved;
         device::ControllerStop stop{};
@@ -35,12 +39,14 @@ struct Work {
         uint64_t base = 0;
         size_t bytes = 0;
     };
+
     Controller* controllers = nullptr;
 
     struct Extent {
         device::SpaceKind kind;
         uint64_t begin, end;
     };
+
     Extent* extents = nullptr;
 
     size_t extent_count = 0;
@@ -73,7 +79,8 @@ bool write16(const pci::Function& f, unsigned offset, uint16_t value) {
 }
 
 bool claim(device::SpaceKind kind, uint64_t begin, uint64_t bytes) {
-    if (!bytes || !begin || begin > UINT64_MAX - bytes || work.extent_count == 6 * work.inventory->count)
+    if (!bytes || !begin || begin > UINT64_MAX - bytes ||
+        work.extent_count == 6 * work.inventory->count)
         return false;
     const auto end = begin + bytes;
     for (size_t i = 0; i < work.extent_count; ++i) {
@@ -148,7 +155,7 @@ bool claim_function(size_t index, const pci::Function& f, const Device& d) {
         if (!acpi::handoff_pci_configuration(f.address, index + 2, from_firmware))
             return false;
     } else if (!device::reserve_ownership({device::SpaceKind::configuration, f.address.segment},
-                                   {requester(f), uint64_t(requester(f)) + 1}, 0))
+                                          {requester(f), uint64_t(requester(f)) + 1}, 0))
         return false;
     if (d.kind == Kind::graphics) {
         using namespace device::intel_gop;
@@ -228,9 +235,11 @@ bool review(void*, const pci::Function& f, const Scope& scope, const ReservedMem
     if (d->kind == Kind::graphics) {
         if (!device::intel_gop::supports_preservation(f, count, command))
             return false;
-        const auto* prior = work.claimed ?
-            &work.controllers[&f - work.inventory->functions.data].preserved : nullptr;
-        if (prior && prior->size != count) return false;
+        const auto* prior = work.claimed
+                                ? &work.controllers[&f - work.inventory->functions.data].preserved
+                                : nullptr;
+        if (prior && prior->size != count)
+            return false;
         for (size_t n = 0; n < count; ++n) {
             const auto& range = ranges[n];
             if (!memory::boot_information().reserved_dma_memory({range.begin, range.end}) ||
@@ -300,8 +309,9 @@ bool stop_function(size_t index, const pci::Function& f, const Device& d) {
         if (!map.base)
             return false;
         auto io = device::mapped_controller(map.base, c.bytes);
-        const bool okay = d.kind == Kind::xhci ? device::stop_xhci(io, work.controllers[index].stop)
-                                               : device::stop_nvme(io, work.controllers[index].stop);
+        const bool okay = d.kind == Kind::xhci
+                              ? device::stop_xhci(io, work.controllers[index].stop)
+                              : device::stop_nvme(io, work.controllers[index].stop);
         if (!memory::unmap_device(map) || !okay) {
             KLOG(error, "dmar-handoff", "controller stop failed RID=%x error=%u status=%x",
                  uint64_t(requester(f)), uint64_t(work.controllers[index].stop.error),
@@ -397,7 +407,8 @@ bool stop_function(size_t index, const pci::Function& f, const Device& d) {
             return false;
         }
     }
-    KLOG(info, "dmar-handoff", "contained RID=%x kind=%u", uint64_t(requester(f)), uint64_t(d.kind));
+    KLOG(info, "dmar-handoff", "contained RID=%x kind=%u", uint64_t(requester(f)),
+         uint64_t(d.kind));
     return true;
 }
 
@@ -454,8 +465,9 @@ bool plan_handoff(iommu::TakeoverPlan& plan, pci::Config config) {
     work.epoch = pci::platform_catalog().epoch;
     const auto& fw = acpi::platform().io;
     if (fw.ivrs.length || !fw.dmar.understood || !pci::platform_resources().ready() ||
-        !plan.prepare_physical(fw, pci::platform_discovery(), pci::platform_catalog(),
-                               config, {nullptr, review, fixed_master}) || !plan.count())
+        !plan.prepare_physical(fw, pci::platform_discovery(), pci::platform_catalog(), config,
+                               {nullptr, review, fixed_master}) ||
+        !plan.count())
         return false;
     // Match every DRHD, including a unit with no enumerated endpoint. Never
     // start stopping devices beneath a remapper we cannot account for.
@@ -470,7 +482,8 @@ bool plan_handoff(iommu::TakeoverPlan& plan, pci::Config config) {
         const uint16_t segment = data[6] | uint16_t(data[7]) << 8;
         bool found = false;
         for (size_t u = 0; u < plan.count(); ++u)
-            found |= plan.unit(u)->scope.registers == base && plan.unit(u)->scope.segment == segment;
+            found |=
+                plan.unit(u)->scope.registers == base && plan.unit(u)->scope.segment == segment;
         if (!found)
             return false;
     }
@@ -481,7 +494,8 @@ bool plan_handoff(iommu::TakeoverPlan& plan, pci::Config config) {
         auto map = memory::map_device({unit.scope.registers}, 1, memory::Access::read_only);
         if (!map.base)
             return false;
-        const uint32_t status = *reinterpret_cast<volatile const uint32_t*>(uintptr_t(map.base) + 0x1c);
+        const uint32_t status =
+            *reinterpret_cast<volatile const uint32_t*>(uintptr_t(map.base) + 0x1c);
         if (!memory::unmap_device(map))
             debug::panic("vtd", "preflight mapping retirement failed");
         if (status & 0xff800000u)
@@ -495,8 +509,8 @@ bool retire_handoff(iommu::TakeoverPlan& plan, pci::Config config) {
     // One stop record per function and at most six BARs per PCI header.
     auto* states = memory::allocate_zeroed(inventory.count, sizeof(Work::Controller),
                                            alignof(Work::Controller));
-    auto* extents = memory::allocate_zeroed(inventory.count * 6, sizeof(Work::Extent),
-                                            alignof(Work::Extent));
+    auto* extents =
+        memory::allocate_zeroed(inventory.count * 6, sizeof(Work::Extent), alignof(Work::Extent));
     if (!states || !extents || !acpi::pause_runtime_delivery()) {
         if (states)
             memory::deallocate(states);
@@ -509,8 +523,7 @@ bool retire_handoff(iommu::TakeoverPlan& plan, pci::Config config) {
     for (size_t i = 0; i < inventory.count; ++i) {
         const auto& f = inventory.functions[i];
         if (!claim_function(i, f, *profile(f))) {
-            KLOG(error, "dmar-handoff", "resource claim refused RID=%x",
-                 uint64_t(requester(f)));
+            KLOG(error, "dmar-handoff", "resource claim refused RID=%x", uint64_t(requester(f)));
             KLOG(error, "dmar-handoff", "BARs %x %x %x %x %x %x", uint64_t(f.bars[0]),
                  uint64_t(f.bars[1]), uint64_t(f.bars[2]), uint64_t(f.bars[3]), uint64_t(f.bars[4]),
                  uint64_t(f.bars[5]));
@@ -520,19 +533,23 @@ bool retire_handoff(iommu::TakeoverPlan& plan, pci::Config config) {
     for (size_t u = 0; u < plan.count(); ++u) {
         for (size_t n = 0; const auto* retained = plan.preserved(u, n); ++n) {
             size_t i = 0;
-            while (i < inventory.count && (inventory.functions[i].address.segment != plan.unit(u)->scope.segment ||
-                                           requester(inventory.functions[i]) != retained->requester))
+            while (i < inventory.count &&
+                   (inventory.functions[i].address.segment != plan.unit(u)->scope.segment ||
+                    requester(inventory.functions[i]) != retained->requester))
                 ++i;
             if (i == inventory.count || !device::intel_gop::qualify_graphics(
-                    config, inventory, i, work.controllers[i].graphics, retained->ranges.data, retained->count))
+                                            config, inventory, i, work.controllers[i].graphics,
+                                            retained->ranges.data, retained->count))
                 return false;
             auto& saved = work.controllers[i].preserved;
-            if (saved.size || !saved.allocate(retained->count)) return false;
+            if (saved.size || !saved.allocate(retained->count))
+                return false;
             for (size_t r = 0; r < retained->count; ++r) {
                 const auto range = retained->ranges[r];
                 for (size_t j = 0; j < work.extent_count; ++j) {
                     const auto& e = work.extents[j];
-                    if (e.kind == device::SpaceKind::memory && e.begin < range.end && range.begin < e.end)
+                    if (e.kind == device::SpaceKind::memory && e.begin < range.end &&
+                        range.begin < e.end)
                         return false;
                 }
                 saved[r] = range;
@@ -540,8 +557,7 @@ bool retire_handoff(iommu::TakeoverPlan& plan, pci::Config config) {
         }
     }
     work.claimed = true;
-    KLOG(warning, "dmar-handoff",
-         "PCI and reservation review complete; stopping firmware DMA");
+    KLOG(warning, "dmar-handoff", "PCI and reservation review complete; stopping firmware DMA");
     // Stop leaf controllers before closing their upstream bridges. No provider
     // releases old firmware backing or offers these devices to userspace.
     for (unsigned pass = 0; pass < 2; ++pass) {
@@ -679,8 +695,8 @@ bool retained_nvme(size_t index, uint64_t bar, size_t bytes) {
     const auto& f = work.inventory->functions[index];
     const auto& controller = work.controllers[index];
     return (f.class_revision >> 8) == 0x010802 && f.capabilities[pci::msix] &&
-           controller.stop.state == device::StopState::stopped &&
-           controller.base == bar && controller.bytes == bytes;
+           controller.stop.state == device::StopState::stopped && controller.base == bar &&
+           controller.bytes == bytes;
 }
 
 namespace {
@@ -691,7 +707,8 @@ bool enable_upstream(size_t index, iommu::Engine& engine, const iommu::Domain& d
     if (!work.verified || !work.inventory || !domain.attached || !domain.tables ||
         engine.vendor() != iommu::Vendor::intel ||
         !device_upstream(*work.inventory, index, kind, parent) ||
-        !engine.covers(work.epoch, work.inventory->functions[index].address.segment, domain.requester) ||
+        !engine.covers(work.epoch, work.inventory->functions[index].address.segment,
+                       domain.requester) ||
         domain.requester != requester(work.inventory->functions[index]) ||
         !pci::verify_catalog_path(pci::platform_catalog(), *work.inventory, work.config, work.epoch,
                                   index + 1))
@@ -719,8 +736,7 @@ bool enable_upstream(size_t index, iommu::Engine& engine, const iommu::Domain& d
     }
     for (auto i = parent; i != SIZE_MAX; i = work.inventory->functions[i].parent) {
         const auto& bridge = work.inventory->functions[i];
-        if (!read(bridge, 4, 2, command) ||
-            (!(command & 4) && !write16(bridge, 4, command | 4u)))
+        if (!read(bridge, 4, 2, command) || (!(command & 4) && !write16(bridge, 4, command | 4u)))
             return false;
     }
     return true;

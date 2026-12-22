@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 // Run the real folder model and jobs in a logged-in Qt Wayland process.
 #include <cerrno>
 #include <dirent.h>

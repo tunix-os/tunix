@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <kernel/usb/xhci.hpp>
 #include <kernel/owned_array.hpp>
@@ -16,12 +19,14 @@
 
 namespace kernel::usb::xhci::detail {
 struct Disk;
+
 // Apply the HID report-descriptor ABI at driver binding. Other interfaces on
 // the same configuration can still supply boot storage or keyboard input.
 inline bool supported_hid(const AlternateDescription& alt) {
     return alt.initial && alt.device_class == 3 && alt.report_bytes &&
            alt.report_bytes <= runtime::descriptor_capacity;
 }
+
 // EP1..15 IN are the possible HID inputs per USB device. Reserve IOVA
 // using wire geometry; only mapped pages consume RAM.
 constexpr unsigned input_endpoints = 15, base_pages = 6;
@@ -30,9 +35,12 @@ constexpr unsigned hid_ring_pages = 2 * input_endpoints;
 constexpr unsigned hid_buffer_base =
     (base_pages + hid_ring_pages + hid_report_pages - 1) / hid_report_pages * hid_report_pages;
 constexpr unsigned slot_stride = hid_buffer_base + 2 * input_endpoints * hid_report_pages;
+
 // Each HID or BOT interface consumes a distinct IN endpoint. Bulk ring pairs
 // can occupy the unused HID slots at the top of this address range.
-constexpr unsigned bulk_offset(unsigned pages) { return slot_stride - pages; }
+constexpr unsigned bulk_offset(unsigned pages) {
+    return slot_stride - pages;
+}
 
 struct Controller {
     Controller* next = nullptr; // Boot-owned list, frozen before enrollment.
@@ -79,25 +87,32 @@ struct Controller {
             bool active = false;
             uint64_t reports = 0;
         };
+
         OwnedArray<Hid> hid;
         memory::PageAllocation base_dma{}, hid_dma{}, extra_bulk_dma{};
 
         struct Bulk {
             TransferRing ring;
             uint8_t address = 0; // USB endpoint address, not the xHCI context index.
-            unsigned index() const { return (address & 15) * 2 + (address >> 7); }
+
+            unsigned index() const {
+                return (address & 15) * 2 + (address >> 7);
+            }
         };
+
         struct StorageInterface {
             Bulk bulk[2]; // OUT then IN.
             OwnedArray<Disk*> luns;
             unsigned next_lun = 0;
             storage::BulkOnly bot;
         };
+
         OwnedArray<StorageInterface> storage_interfaces;
         unsigned next_interface = 0;
         unsigned page = 0;
         uint16_t packet = 0;
     };
+
     OwnedArray<Device> devices;
 };
 
@@ -114,8 +129,8 @@ void close_storage(Controller::Device&);
 bool prepare_hid(Controller&, Controller::Device&, const Configuration&);
 bool runtime_event(Controller&, const Trb&);
 // Mark disconnected root-port backing closed; never wait/submit another command here.
-bool retire_disconnected_transfer(Controller&, Controller::Device&, const Trb&,
-                                  const TransferRing&, unsigned endpoint);
+bool retire_disconnected_transfer(Controller&, Controller::Device&, const Trb&, const TransferRing&,
+                                  unsigned endpoint);
 bool retire(Controller&, Controller::Device&);
 bool scan_hub(Controller&, Controller::Device&, unsigned& count);
 bool retire_subtree(Controller&, unsigned port, uint32_t route, unsigned depth);

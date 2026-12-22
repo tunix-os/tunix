@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/nvme.hpp>
 #include <kernel/partition_view.hpp>
 #include <kernel/fat32.hpp>

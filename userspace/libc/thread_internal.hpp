@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <pthread.h>
 #include <tunix/tls.h>
@@ -16,7 +19,7 @@ struct Control {
     uint32_t bytes = sizeof(Control);
     pthread_t identity = 0;
     uint32_t clock_ready = 0;
-    uint32_t kernel_tid = 0; // Kernel clears only after retirement and shadow cleanup.
+    uint32_t kernel_tid = 0;   // Kernel clears only after retirement and shadow cleanup.
     uintptr_t stack_guard = 0; // GCC x86-64 TLS guard, inherited across fork.
     tunix_clock_target clock_target{};
     Life life = Life::preparing;
@@ -29,7 +32,7 @@ struct Control {
     void* stack_mapping = nullptr;
     size_t stack_bytes = 0;
     void* stack_base = nullptr; ///< Usable interval, including caller-owned pthread stacks.
-    size_t usable_bytes = 0; ///< Zero identifies the kernel-managed main stack.
+    size_t usable_bytes = 0;    ///< Zero identifies the kernel-managed main stack.
     void* tls_mapping = nullptr;
     size_t tls_bytes = 0;
     const tls::LayoutHeader* tls_layout = nullptr;
@@ -38,7 +41,7 @@ struct Control {
     sigset_t signal_mask = 0;
     void* loader_tls = nullptr;
     const char* loader_error = nullptr;
-    uint32_t cancel_pending = 0; ///< Written by the requesting thread.
+    uint32_t cancel_pending = 0;  ///< Written by the requesting thread.
     bool cancel_disabled = false; ///< Accessed only by this thread.
     bool cancel_async = false;
     unsigned cancel_deferred = 0; ///< Nested libc transactions with no safe unwind point.
@@ -80,6 +83,7 @@ public:
 private:
     Control* control;
 };
+
 // Lifecycle, reclaimer and reference fields are protected by the registry lock.
 // kernel_tid is atomic: neither an exited result nor a zero completion word alone
 // grants ownership. Join/detach claim exactly one owner.

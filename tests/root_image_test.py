@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Host root-image preservation, atomic reset and ext2 and ext4 completeness checks."""
 import fcntl
 import json

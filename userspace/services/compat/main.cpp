@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "../build_version.hpp"
 #include <tunix.h>
 #include <tunix/compatibility.h>
@@ -16,7 +19,9 @@ struct SnapshotText {
     size_t used = 0, capacity = 0;
     bool out_of_memory = false;
 
-    ~SnapshotText() { free(data); }
+    ~SnapshotText() {
+        free(data);
+    }
 
     bool append(const char* format, ...) {
         va_list args, copy;
@@ -84,10 +89,15 @@ int format(SnapshotText& text, unsigned key) {
         return EAGAIN;
     if (key == TU_COMPAT_CPU_ONLINE || key == TU_COMPAT_CPU_PRESENT)
         return (cpus == 1 ? text.append("0\n") : text.append("0-%u\n", cpus - 1)) ? 0 : EOVERFLOW;
+
     struct Samples {
         tunix_cpu_sample* rows;
-        ~Samples() { free(rows); }
+
+        ~Samples() {
+            free(rows);
+        }
     } sample{static_cast<tunix_cpu_sample*>(calloc(cpus, sizeof(tunix_cpu_sample)))};
+
     if (!sample.rows)
         return ENOMEM;
     info.capacity = cpus;
@@ -102,17 +112,18 @@ int format(SnapshotText& text, unsigned key) {
             return EAGAIN;
         // Refuse an unrepresentable aggregate rather than wrapping long uptimes.
         if (__builtin_add_overflow(total.user_ns, sample.rows[i].times.user_ns, &total.user_ns) ||
-            __builtin_add_overflow(total.kernel_ns, sample.rows[i].times.kernel_ns, &total.kernel_ns) ||
+            __builtin_add_overflow(total.kernel_ns, sample.rows[i].times.kernel_ns,
+                                   &total.kernel_ns) ||
             __builtin_add_overflow(total.irq_ns, sample.rows[i].times.irq_ns, &total.irq_ns) ||
             __builtin_add_overflow(total.idle_ns, sample.rows[i].times.idle_ns, &total.idle_ns))
             return EOVERFLOW;
     }
     if (key == TU_COMPAT_UPTIME)
         return text.append("%llu.%02llu %llu.%02llu\n",
-                      (unsigned long long)(info.sampled_ns / 1000000000),
-                      (unsigned long long)(info.sampled_ns / 10000000 % 100),
-                      (unsigned long long)(total.idle_ns / 1000000000),
-                      (unsigned long long)(total.idle_ns / 10000000 % 100))
+                           (unsigned long long)(info.sampled_ns / 1000000000),
+                           (unsigned long long)(info.sampled_ns / 10000000 % 100),
+                           (unsigned long long)(total.idle_ns / 1000000000),
+                           (unsigned long long)(total.idle_ns / 10000000 % 100))
                    ? 0
                    : EOVERFLOW;
     if (key != TU_COMPAT_STAT)
@@ -122,10 +133,10 @@ int format(SnapshotText& text, unsigned key) {
         // buckets are zero placeholders, not separately measured Linux counters.
         // Tunix attributes all IRQ work to irq and all user work to user.
         return text.append("%s %llu 0 %llu %llu 0 %llu 0 0 0 0\n", name,
-                      (unsigned long long)(time.user_ns / 10000000),
-                      (unsigned long long)(time.kernel_ns / 10000000),
-                      (unsigned long long)(time.idle_ns / 10000000),
-                      (unsigned long long)(time.irq_ns / 10000000));
+                           (unsigned long long)(time.user_ns / 10000000),
+                           (unsigned long long)(time.kernel_ns / 10000000),
+                           (unsigned long long)(time.idle_ns / 10000000),
+                           (unsigned long long)(time.irq_ns / 10000000));
     };
     if (!line("cpu", total))
         return EOVERFLOW;
@@ -167,8 +178,8 @@ int main(int argc, char** argv) {
         text.out_of_memory = false;
         const int formatted = format(text, request.key);
         const int error = text.out_of_memory ? ENOMEM : formatted;
-        tunix_compat_reply reply{request.instance, request.request, uintptr_t(text.data),
-                                 error ? 0 : text.used, -error, 0};
+        tunix_compat_reply reply{request.instance,      request.request, uintptr_t(text.data),
+                                 error ? 0 : text.used, -error,          0};
         int result = tunix_compat_control(TU_COMPAT_REPLY, &reply);
         if (result && errno == ENOMEM) {
             // Complete this open with a resource error and keep the provider online.

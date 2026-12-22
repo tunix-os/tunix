@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <tunix/storage_service.h>
 #include <tunix/network_service.h>
 #include <tunix/login.h>

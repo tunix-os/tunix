@@ -1,6 +1,9 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "desktop.h"
 
-enum MonitorOrder monitor_order(const char *name) {
+enum MonitorOrder monitor_order(const char* name) {
     if (!strcmp(name, "row"))
         return ROW;
     if (!strcmp(name, "row-reverse"))
@@ -15,13 +18,13 @@ enum MonitorOrder monitor_order(const char *name) {
 // XDG output positions and scene coordinates are signed logical pixels. Check
 // the complete axis before publishing any changed origin. A pending mode or
 // scale replaces the corresponding monitor's previous contribution.
-static bool fits(struct Desktop *desktop, enum MonitorOrder order, struct wlr_output *replace,
+static bool fits(struct Desktop* desktop, enum MonitorOrder order, struct wlr_output* replace,
                  int width, int height) {
     if (width < 0 || height < 0)
         return false;
     bool vertical = order == COLUMN || order == COLUMN_REVERSE;
     int extent = vertical ? height : width;
-    struct wlr_output_layout_output *position;
+    struct wlr_output_layout_output* position;
     wl_list_for_each(position, &desktop->layout->outputs, link) {
         if (position->output == replace)
             continue;
@@ -38,18 +41,18 @@ static bool fits(struct Desktop *desktop, enum MonitorOrder order, struct wlr_ou
 // Keep the logical slot order through a temporary disconnect. Repositioning
 // an existing layout member is allocation-free, but emits change synchronously.
 // Do not recursively restart the walk from that notification.
-static void update_layout(struct Desktop *desktop) {
+static void update_layout(struct Desktop* desktop) {
     desktop->positioning = true;
     const bool vertical = desktop->order == COLUMN || desktop->order == COLUMN_REVERSE;
     const bool reverse = desktop->order == ROW_REVERSE || desktop->order == COLUMN_REVERSE;
     int offset = 0;
-    struct wl_list *list = &desktop->outputs;
-    for (struct wl_list *at = reverse ? list->prev : list->next; at != list;
+    struct wl_list* list = &desktop->outputs;
+    for (struct wl_list* at = reverse ? list->prev : list->next; at != list;
          at = reverse ? at->prev : at->next) {
-        struct Output *output = wl_container_of(at, output, link);
+        struct Output* output = wl_container_of(at, output, link);
         if (!output->wlr || !output->scene)
             continue;
-        struct wlr_output_layout_output *position =
+        struct wlr_output_layout_output* position =
             wlr_output_layout_get(desktop->layout, output->wlr);
         if (!position)
             continue;
@@ -70,7 +73,7 @@ static void update_layout(struct Desktop *desktop) {
     desktop->positioning = false;
 }
 
-static int reorder(struct Desktop *desktop, enum MonitorOrder order) {
+static int reorder(struct Desktop* desktop, enum MonitorOrder order) {
     if (order == BAD_ORDER)
         return EINVAL;
     if (order == desktop->order)
@@ -88,9 +91,9 @@ static int reorder(struct Desktop *desktop, enum MonitorOrder order) {
     return 0;
 }
 
-void layout_changed(struct wl_listener *listener, void *data) {
+void layout_changed(struct wl_listener* listener, void* data) {
     (void)data;
-    struct Desktop *desktop = wl_container_of(listener, desktop, layout_changed);
+    struct Desktop* desktop = wl_container_of(listener, desktop, layout_changed);
     if (desktop->positioning)
         return;
     close_overview(desktop);
@@ -103,11 +106,11 @@ void layout_changed(struct wl_listener *listener, void *data) {
     update_layout(desktop);
 }
 
-void arrange(struct Output *output) {
+void arrange(struct Output* output) {
     if (!output || !output->wlr)
         return;
     repick_pointer(output->desktop);
-    struct Workspace *space = output->active;
+    struct Workspace* space = output->active;
     struct wlr_box bounds = {0};
     wlr_output_effective_resolution(output->wlr, &bounds.width, &bounds.height);
     output->bounds = bounds;
@@ -130,21 +133,21 @@ void arrange(struct Output *output) {
     }
     if (space->full)
         layout_view(space->full, true);
-    struct wlr_scene_node *node;
+    struct wlr_scene_node* node;
     wl_list_for_each(node, &space->windows->children, link) {
-        struct View *view = node->data;
+        struct View* view = node->data;
         if (view && view->toplevel->base->initialized)
             layout_view(view, true);
     }
 }
 
-static void finish_frame(void *opaque) {
-    struct Output *output = opaque;
-    struct Desktop *desktop = output->desktop;
+static void finish_frame(void* opaque) {
+    struct Output* output = opaque;
+    struct Desktop* desktop = output->desktop;
     refresh_idle(desktop);
     prompt_visible(output);
     deliver_captures(output);
-    struct FrameProbe *probe = &desktop->probe;
+    struct FrameProbe* probe = &desktop->probe;
     if (output->native) {
         const struct NativeFrameTiming timing = native_frame_timing(output->native);
         if (timing.retired)
@@ -161,12 +164,12 @@ static void finish_frame(void *opaque) {
         wlr_scene_output_send_frame_done(output->scene, &now);
 }
 
-static void render_frame(struct Output *output) {
-    struct Desktop *desktop = output->desktop;
+static void render_frame(struct Output* output) {
+    struct Desktop* desktop = output->desktop;
     if (output->native && native_frame_pending(output->native))
         return;
 
-    struct FrameProbe *probe = &desktop->probe;
+    struct FrameProbe* probe = &desktop->probe;
     // A frame retired while parking has no visible feedback after resume.
     if (probe->awaiting == output)
         probe->awaiting = NULL;
@@ -210,16 +213,16 @@ static void render_frame(struct Output *output) {
 
 // Nested backends inherit the host frame clock. A slower virtual monitor
 // can defer its own opportunity without stalling the other scene outputs.
-static int paced_frame(void *data) {
-    struct Output *output = data;
+static int paced_frame(void* data) {
+    struct Output* output = data;
     output->next_frame_ns = probe_clock() + 1000000000000ull / output->cadence;
     render_frame(output);
     return 0;
 }
 
-static void frame(struct wl_listener *listener, void *data) {
+static void frame(struct wl_listener* listener, void* data) {
     (void)data;
-    struct Output *output = wl_container_of(listener, output, frame);
+    struct Output* output = wl_container_of(listener, output, frame);
     if (!output->pacer) {
         render_frame(output);
         return;
@@ -232,16 +235,16 @@ static void frame(struct wl_listener *listener, void *data) {
     paced_frame(output);
 }
 
-static void output_mode(struct wl_listener *listener, void *data) {
-    struct Output *output = wl_container_of(listener, output, mode);
-    struct wlr_output_event_request_state *request = data;
+static void output_mode(struct wl_listener* listener, void* data) {
+    struct Output* output = wl_container_of(listener, output, mode);
+    struct wlr_output_event_request_state* request = data;
     if (!wlr_output_commit_state(output->wlr, request->state))
         wlr_log(WLR_ERROR, "Could not apply output change on %s", output->wlr->name);
 }
 
-static void output_committed(struct wl_listener *listener, void *data) {
-    struct Output *output = wl_container_of(listener, output, committed);
-    const struct wlr_output_event_commit *event = data;
+static void output_committed(struct wl_listener* listener, void* data) {
+    struct Output* output = wl_container_of(listener, output, committed);
+    const struct wlr_output_event_commit* event = data;
     if (event->state->committed &
         (WLR_OUTPUT_STATE_MODE | WLR_OUTPUT_STATE_SCALE | WLR_OUTPUT_STATE_TRANSFORM)) {
         end_grab(output->desktop);
@@ -263,7 +266,7 @@ static void output_committed(struct wl_listener *listener, void *data) {
     }
 }
 
-void collect_output(struct Output *output) {
+void collect_output(struct Output* output) {
     if (output->wlr || output->active || output->terminal_child.pid > 0 ||
         output->terminal_child.connection || output->terminal)
         return;
@@ -277,16 +280,16 @@ void collect_output(struct Output *output) {
 // Scene outputs and their backend listeners die with the connector. A PTY
 // can outlive that connector. Keep its logical slot until reattachment or
 // retirement. With no surviving display, park all workspaces in the last slot.
-static void disconnect_output(struct wl_listener *listener, void *data) {
+static void disconnect_output(struct wl_listener* listener, void* data) {
     (void)data;
-    struct Output *output = wl_container_of(listener, output, destroy);
+    struct Output* output = wl_container_of(listener, output, destroy);
     launcher_output_lost(output);
     close_overview(output->desktop);
     stop_transition(output);
     cancel_prompt(output->desktop);
     cancel_region(output->desktop);
     revoke_output(output);
-    struct Desktop *desktop = output->desktop;
+    struct Desktop* desktop = output->desktop;
     wl_list_remove(&output->frame.link);
     wl_list_remove(&output->mode.link);
     wl_list_remove(&output->committed.link);
@@ -312,7 +315,7 @@ static void disconnect_output(struct wl_listener *listener, void *data) {
     struct Panel *panel, *next;
     wl_list_for_each_safe(panel, next, &output->panels, link)
         wlr_layer_surface_v1_destroy(panel->surface);
-    struct Output *target;
+    struct Output* target;
     wl_list_for_each(target, &desktop->outputs, link) {
         if (!target->wlr)
             continue;
@@ -329,8 +332,8 @@ static void disconnect_output(struct wl_listener *listener, void *data) {
     announce_outputs(desktop);
 }
 
-bool add_output(struct Desktop *desktop, struct wlr_output *wlr, struct NativeDesktop *native,
-                int width, int height, uint32_t cadence, struct Output *reuse) {
+bool add_output(struct Desktop* desktop, struct wlr_output* wlr, struct NativeDesktop* native,
+                int width, int height, uint32_t cadence, struct Output* reuse) {
     // wlroots 0.20 indexes scene outputs in a uint64_t visibility mask and
     // asserts on overflow. Refuse unsupported scenes before changing hardware.
     if (wl_list_length(&desktop->scene->outputs) >= (int)(sizeof(uint64_t) * CHAR_BIT) ||
@@ -340,7 +343,7 @@ bool add_output(struct Desktop *desktop, struct wlr_output *wlr, struct NativeDe
                                         desktop->renderer))
         return false;
     close_overview(desktop);
-    struct Output *output = reuse ? reuse : calloc(1, sizeof(*output));
+    struct Output* output = reuse ? reuse : calloc(1, sizeof(*output));
     if (!output)
         return false;
     output->desktop = desktop;
@@ -428,7 +431,7 @@ bool add_output(struct Desktop *desktop, struct wlr_output *wlr, struct NativeDe
         wl_list_insert(desktop->outputs.prev, &output->link);
     wlr_scene_node_set_enabled(&output->root->node, true);
     if (!desktop->current || !desktop->current->wlr) {
-        struct Output *parked = desktop->current;
+        struct Output* parked = desktop->current;
         if (parked && parked != output) {
             migrate_spaces(parked, output);
             collect_output(parked);
@@ -437,10 +440,9 @@ bool add_output(struct Desktop *desktop, struct wlr_output *wlr, struct NativeDe
     }
     if (reuse && desktop->current == output && !desktop->input.focus)
         restore_focus(output, NULL);
-    struct View *view;
-    wl_list_for_each(view, &desktop->views, link)
-        if (view->task && view_output(view) == output)
-            wlr_foreign_toplevel_handle_v1_output_enter(view->task, wlr);
+    struct View* view;
+    wl_list_for_each(view, &desktop->views, link) if (view->task && view_output(view) == output)
+        wlr_foreign_toplevel_handle_v1_output_enter(view->task, wlr);
     subscribe(&wlr->events.destroy, &output->destroy, disconnect_output);
     subscribe(&wlr->events.frame, &output->frame, frame);
     subscribe(&wlr->events.request_state, &output->mode, output_mode);
@@ -477,7 +479,7 @@ fail:
     return false;
 }
 
-int attach_virtual(struct Desktop *desktop, struct Output *reuse, int width, int height,
+int attach_virtual(struct Desktop* desktop, struct Output* reuse, int width, int height,
                    uint32_t cadence) {
     if (desktop->native)
         return EACCES;
@@ -490,7 +492,7 @@ int attach_virtual(struct Desktop *desktop, struct Output *reuse, int width, int
         return EOVERFLOW;
     if (!reuse && desktop->current && !desktop->current->wlr)
         reuse = desktop->current;
-    struct wlr_output *wlr = wlr_wl_output_create(desktop->backend);
+    struct wlr_output* wlr = wlr_wl_output_create(desktop->backend);
     if (!wlr)
         return ENOMEM;
     if (!add_output(desktop, wlr, NULL, width, height, cadence, reuse)) {
@@ -500,7 +502,7 @@ int attach_virtual(struct Desktop *desktop, struct Output *reuse, int width, int
     return 0;
 }
 
-void finish_outputs(struct Desktop *desktop) {
+void finish_outputs(struct Desktop* desktop) {
     struct Output *output, *next;
     wl_list_for_each_safe(output, next, &desktop->outputs, link) {
         struct Workspace *space, *other;
@@ -516,12 +518,12 @@ void finish_outputs(struct Desktop *desktop) {
 
 // wlroots composes the transform into rendering and damage. The provider
 // continues to own a buffer in its original scanout dimensions and stride.
-int configure_output(struct Output *output, uint32_t scale120, uint32_t transform) {
+int configure_output(struct Output* output, uint32_t scale120, uint32_t transform) {
     if (!output || !output->wlr)
         return ENODEV;
     if (!scale120 || transform > WL_OUTPUT_TRANSFORM_FLIPPED_270)
         return EINVAL;
-    struct wlr_output *wlr = output->wlr;
+    struct wlr_output* wlr = output->wlr;
     uint32_t width = (transform & 1) ? wlr->height : wlr->width;
     uint32_t height = (transform & 1) ? wlr->width : wlr->height;
     uint64_t logical_w = (uint64_t)width * 120 / scale120;
@@ -540,10 +542,10 @@ int configure_output(struct Output *output, uint32_t scale120, uint32_t transfor
     return ok ? 0 : EIO;
 }
 
-int output_action(struct Desktop *desktop, const char *name, const char *arg) {
+int output_action(struct Desktop* desktop, const char* name, const char* arg) {
     if (!strcmp(name, "monitor-layout"))
         return reorder(desktop, monitor_order(arg));
-    struct Output *output = desktop->current;
+    struct Output* output = desktop->current;
     if (!output || !output->wlr)
         return ENODEV;
     if (!*arg || strspn(arg, "0123456789") != strlen(arg))

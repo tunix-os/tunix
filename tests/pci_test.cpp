@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/acpi.hpp>
 #include <kernel/pci.hpp>
 #include <array>
@@ -339,21 +342,25 @@ static void pci_tests() {
         unsigned retries = 3;
         unsigned waits = 0;
     } retry;
+
     retry.add(0, 0, 0);
-    pci::Config retry_config{&retry, [](void* ctx, pci::Address a, uint16_t off, unsigned width,
-                                      uint32_t& id) {
-        auto& fabric = *static_cast<RetryingFabric*>(ctx);
-        if (!a.device && !off && fabric.retries) {
-            --fabric.retries;
-            id = 0xffff0001;
+    pci::Config retry_config{
+        &retry,
+        [](void* ctx, pci::Address a, uint16_t off, unsigned width, uint32_t& id) {
+            auto& fabric = *static_cast<RetryingFabric*>(ctx);
+            if (!a.device && !off && fabric.retries) {
+                --fabric.retries;
+                id = 0xffff0001;
+                return true;
+            }
+            return Fabric::read(&fabric, a, off, width, id);
+        },
+        4096, nullptr,
+        [](void* ctx, unsigned delay) {
+            auto& fabric = *static_cast<RetryingFabric*>(ctx);
+            assert(delay == (1u << fabric.waits++));
             return true;
-        }
-        return Fabric::read(&fabric, a, off, width, id);
-    }, 4096, nullptr, [](void* ctx, unsigned delay) {
-        auto& fabric = *static_cast<RetryingFabric*>(ctx);
-        assert(delay == (1u << fabric.waits++));
-        return true;
-    }};
+        }};
     const pci::Root retry_root{0, 0, 0};
     assert(pci::discover(retry_config, &retry_root, 1, inventory) == Error::none);
     assert(retry.waits == 3 && inventory.count == 1 && inventory.functions[0].vendor == 0x8086);
@@ -561,7 +568,6 @@ static void publication_limit_tests() {
     const Root shuffled[]{{2, 32, 32}, {1, 128, 255}, {1, 0, 127}};
     assert(discover({&f, Fabric::read, 4096}, shuffled, 3, inventory) == Error::none);
     assert(inventory.count == 256 && inventory.functions[0].address.segment == 2);
-
 }
 
 static void bootstrap_bar_tests() {
@@ -591,12 +597,14 @@ static void bootstrap_bar_tests() {
     bridge.bars[1] = 0;
     assert(!firmware_display_aperture(peers, 0, 0xfe000000, 8294400));
     uint32_t regs[]{0x70011, 0xfe000, 0xff000};
-    Config config{regs, [](void* ctx, Address, uint16_t at, unsigned width, uint32_t& value) {
+    Config config{regs,
+                  [](void* ctx, Address, uint16_t at, unsigned width, uint32_t& value) {
                       if (width != 4 || at < 0xc0 || at > 0xc8 || (at & 3))
                           return false;
                       value = static_cast<uint32_t*>(ctx)[(at - 0xc0) / 4];
                       return true;
-                  }, 256};
+                  },
+                  256};
     uint64_t bytes;
     assert(bootstrap_bar_span(config, f, 0, 4096, bytes) && bytes == 1u << 20);
     regs[1] = 0x2000;

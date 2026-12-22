@@ -1,10 +1,15 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <stdint.h>
 #include <stddef.h>
 
 struct tunix_login_peer;
 
-namespace kernel::vfs { struct File; }
+namespace kernel::vfs {
+struct File;
+}
 
 /** Pathname AF_UNIX sockets. VFS owns naming and permission checks. Endpoint
  * state owns connections, queues and waiters independently of the namespace.
@@ -24,7 +29,7 @@ vfs::File* pin_login_connection(int fd, tunix_login_peer&);
 /// Return the connecting process and image on an accepted AF_UNIX stream.
 long stream_peer(int fd, tunix_login_peer&, uint64_t& image);
 long shutdown(int fd, int how);
-long buffer(int fd, uintptr_t address, size_t size, unsigned flags, bool send,
-            uintptr_t peer, uintptr_t peer_length);
+long buffer(int fd, uintptr_t address, size_t size, unsigned flags, bool send, uintptr_t peer,
+            uintptr_t peer_length);
 long message(int fd, uintptr_t address, unsigned flags, bool send);
 }

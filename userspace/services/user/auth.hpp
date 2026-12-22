@@ -1,8 +1,18 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include "database.hpp"
 
 namespace service::users {
-enum class Purpose : uint32_t { login = 1, switch_user, elevate, change_password, remote_login, unlock };
+enum class Purpose : uint32_t {
+    login = 1,
+    switch_user,
+    elevate,
+    change_password,
+    remote_login,
+    unlock
+};
 
 /** Kernel-attested connection context, assembled by the dispatcher. Never
  * populate this from request payloads. Terminal/session values come from pinned
@@ -63,6 +73,7 @@ private:
     Password password_;
     char dummy_[Password::maximum_hash]{};
 };
+
 /** Check the current account-owned OpenSSH key file outside publication locks. */
 bool authorized_ssh_key_at(int trusted_root, const Account&, const char* digest);
 bool authorized_ssh_key(const Account&, const char* digest);

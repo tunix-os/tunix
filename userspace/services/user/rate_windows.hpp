@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <tunix/internal/object_index.hpp>
 #include <stdlib.h>
@@ -11,6 +14,7 @@ public:
     RateWindows() = default;
     RateWindows(const RateWindows&) = delete;
     RateWindows& operator=(const RateWindows&) = delete;
+
     ~RateWindows() {
         while (first_)
             remove_first();
@@ -44,7 +48,9 @@ public:
             remove_first();
     }
 
-    uint64_t deadline() const { return first_ ? first_->expires : UINT64_MAX; }
+    uint64_t deadline() const {
+        return first_ ? first_->expires : UINT64_MAX;
+    }
 
 private:
     struct Rate {
@@ -53,6 +59,7 @@ private:
         uint64_t expires = 0;
         unsigned attempts = 0;
     };
+
     tunix::internal::ObjectIndex index_;
     Rate* first_ = nullptr;
     Rate** tail_ = &first_;

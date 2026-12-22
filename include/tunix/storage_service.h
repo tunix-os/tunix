@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 /** @file
  * Storage broker control plane. Data IO never passes through this RPC.
  * Bootstrap is init-attested; authorization binds a kernel-stamped requester

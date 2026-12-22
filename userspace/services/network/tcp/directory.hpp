@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include "listener.hpp"
 #include <tunix/internal/object_index.hpp>
@@ -296,7 +299,9 @@ public:
         return unsigned(flow_hash(tuple) % owners);
     }
 
-    uint64_t hash_seed() const { return hash_seed_; }
+    uint64_t hash_seed() const {
+        return hash_seed_;
+    }
 
     void close_listeners() {
         for (auto& shard : ports_) {

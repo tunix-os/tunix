@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 /** @file
  * BSD diagnostic helpers. Preserve the failing errno across formatting;
  * err/errx terminate through normal exit handling, including stdio flushing. */

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "userspace/services/network/owner_lane.hpp"
 #include "userspace/services/network/owner_timers.hpp"
 #include "userspace/services/network/packet_pool.hpp"
@@ -16,9 +19,12 @@ void adaptive_packets() {
     using Storage = network::runtime::PacketStorage;
     network::ByteBudget budget(1024 * 1024);
     unsigned wakes = 0;
-    Storage storage(budget, [](void* context) {
-        __atomic_add_fetch(static_cast<unsigned*>(context), 1, __ATOMIC_RELAXED);
-    }, &wakes);
+    Storage storage(
+        budget,
+        [](void* context) {
+            __atomic_add_fetch(static_cast<unsigned*>(context), 1, __ATOMIC_RELAXED);
+        },
+        &wakes);
     assert(!budget.used());
     Storage::Pin small[320];
     for (unsigned i = 0; i < sizeof(small) / sizeof(*small); ++i) {
@@ -58,6 +64,7 @@ void adaptive_packets() {
         Storage::Pin* pins;
         unsigned complete{};
     } drain{small};
+
     budget.limit(1024 * 1024);
     for (auto& pin : small) {
         pin = storage.create("x", 1);
@@ -162,14 +169,21 @@ void packets() {
 }
 
 void returned_credit_notification() {
-    struct State { Pool* pool; unsigned calls; } state{};
-    Pool pool(9, [](void* p) {
-        auto& state = *static_cast<State*>(p);
-        // Reentering metadata inspection would deadlock if release notified
-        // while holding the pool mutex. Recycling still belongs to the owner.
-        assert(!state.pool->live() && state.pool->available() == 7);
-        ++state.calls;
-    }, &state);
+    struct State {
+        Pool* pool;
+        unsigned calls;
+    } state{};
+
+    Pool pool(
+        9,
+        [](void* p) {
+            auto& state = *static_cast<State*>(p);
+            // Reentering metadata inspection would deadlock if release notified
+            // while holding the pool mutex. Recycling still belongs to the owner.
+            assert(!state.pool->live() && state.pool->available() == 7);
+            ++state.calls;
+        },
+        &state);
     state.pool = &pool;
     auto pin = pool.create(nullptr, 0);
     assert(pin && pool.publish(pin));
@@ -178,10 +192,13 @@ void returned_credit_notification() {
     pin.reset();
     assert(!state.calls);
     pthread_t thread;
-    assert(!pthread_create(&thread, nullptr, [](void* p) -> void* {
-        static_cast<Pool::Pin*>(p)->reset();
-        return nullptr;
-    }, &other));
+    assert(!pthread_create(
+        &thread, nullptr,
+        [](void* p) -> void* {
+            static_cast<Pool::Pin*>(p)->reset();
+            return nullptr;
+        },
+        &other));
     assert(!pthread_join(thread, nullptr) && state.calls == 1);
     pool.collect();
     assert(pool.available() == 8);
@@ -190,8 +207,10 @@ void returned_credit_notification() {
         const auto key = published.key();
         assert(pool.publish(published));
         published.reset(); // Publication is now the final owning reference.
-        if (by_close) pool.close();
-        else assert(pool.withdraw(key));
+        if (by_close)
+            pool.close();
+        else
+            assert(pool.withdraw(key));
         assert(state.calls == 2 + by_close);
         pool.collect();
     }
@@ -206,7 +225,8 @@ void batched_credit_return() {
             pin = pool.create(nullptr, 0);
             assert(pin);
         }
-        for (auto& pin : pins) pin.reset();
+        for (auto& pin : pins)
+            pin.reset();
         assert(wakes == pass && !pool.available());
         pool.collect();
         assert(pool.available() == 8);

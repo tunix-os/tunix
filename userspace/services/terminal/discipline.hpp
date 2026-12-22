@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 
 #include <stddef.h>
@@ -80,7 +83,11 @@ private:
     // A full-line erase can expand well beyond the ordinary output queue.
     // Keep its ordered echo as a run instead of materializing every byte.
     size_t kill_erase_ = 0, kill_newline_ = 0, kill_sent_ = 0;
-    size_t kill_remaining() const { return kill_erase_ + kill_newline_ - kill_sent_; }
+
+    size_t kill_remaining() const {
+        return kill_erase_ + kill_newline_ - kill_sent_;
+    }
+
     bool literal_ = false; ///< IEXTEN/VLNEXT quotes exactly one input byte.
     void append(uint16_t value);
     void commit(bool eof);

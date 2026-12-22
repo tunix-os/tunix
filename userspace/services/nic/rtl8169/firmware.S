@@ -1,3 +1,6 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* Copyright (c) 2026 Tunix contributors */
+
 .section .rodata
 .balign 4
 .global tunix_rtl8168h_firmware_start

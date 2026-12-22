@@ -1,3 +1,6 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* Copyright (c) 2026 Tunix contributors */
+
 /* Non-yielding live-register test. No C++ calls in the rendezvous loop:
  * two threads on each CPU can finish only if hardware interrupts preempt them. */
 #if TUNIX_SELF_TESTS
@@ -69,6 +72,9 @@ x86_simd_probe:
 .Lcapture:
     mov 8(%r12), %rdi
     call x86_xstate_save_full
+    /* Hash while the full register pattern is live, including upper lanes.
+     * The GPR-only caller and the SHA leaf must preserve the whole image. */
+    call x86_sha256_probe
     mov $0x12345678, %r8
     mov $0x23456789, %r9
     mov $0x3456789a, %r10

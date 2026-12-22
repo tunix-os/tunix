@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/usb/xhci_retirement.hpp>
 #include <kernel/clock.hpp>
 #include <kernel/pci_resource_plan.hpp>
@@ -40,6 +43,7 @@ bool claim_firmware_registers(size_t index, uint64_t base, size_t& bytes) {
     if (!bytes || (bytes & 4095) || !pci::exclusive_bar_start(inventory, index, 0, base, bytes) ||
         !pci::platform_resources().owns_memory(index + 2, {base, base + bytes}))
         return false;
+
     // Follow only the register offsets consumed by inspect_xhci. A controller
     // advertises its first extended capability in HCCPARAMS1 and subsequent
     // capabilities by forward DWORD offsets. Reserve each extension against
@@ -49,30 +53,34 @@ bool claim_firmware_registers(size_t index, uint64_t base, size_t& bytes) {
         uint64_t base, page;
         memory::DeviceMapping map;
     } cursor{index, bytes, base, UINT64_MAX, {}};
-    device::ControllerReader reader{&cursor, UINT32_MAX, [](void* p, uint32_t offset, uint32_t& v) {
-        auto& c = *static_cast<Cursor*>(p);
-        const uint64_t page = offset & ~uint64_t(4095);
-        const uint64_t end = page + 4096;
-        if (end > c.span) {
-            device::ResourceToken token;
-            if (end > UINT32_MAX ||
-                !pci::exclusive_bar_start(pci::platform_inventory(), c.index, 0, c.base, end) ||
-                !pci::reserve_platform_resource(c.index, device::SpaceKind::memory,
-                                                 {c.base + c.span, c.base + end}, c.index + 2, token))
-                return false;
-            c.span = end;
-        }
-        if (page != c.page) {
-            if (c.map.base && !memory::unmap_device(c.map))
-                debug::panic("xhci", "capability mapping retirement failed");
-            c.map = memory::map_device({c.base + page}, 1, memory::Access::read_only);
-            if (!c.map.base)
-                return false;
-            c.page = page;
-        }
-        v = *reinterpret_cast<const volatile uint32_t*>(uintptr_t(c.map.base) + (offset & 4095));
-        return true;
-    }};
+
+    device::ControllerReader reader{
+        &cursor, UINT32_MAX, [](void* p, uint32_t offset, uint32_t& v) {
+            auto& c = *static_cast<Cursor*>(p);
+            const uint64_t page = offset & ~uint64_t(4095);
+            const uint64_t end = page + 4096;
+            if (end > c.span) {
+                device::ResourceToken token;
+                if (end > UINT32_MAX ||
+                    !pci::exclusive_bar_start(pci::platform_inventory(), c.index, 0, c.base, end) ||
+                    !pci::reserve_platform_resource(c.index, device::SpaceKind::memory,
+                                                    {c.base + c.span, c.base + end}, c.index + 2,
+                                                    token))
+                    return false;
+                c.span = end;
+            }
+            if (page != c.page) {
+                if (c.map.base && !memory::unmap_device(c.map))
+                    debug::panic("xhci", "capability mapping retirement failed");
+                c.map = memory::map_device({c.base + page}, 1, memory::Access::read_only);
+                if (!c.map.base)
+                    return false;
+                c.page = page;
+            }
+            v = *reinterpret_cast<const volatile uint32_t*>(uintptr_t(c.map.base) +
+                                                            (offset & 4095));
+            return true;
+        }};
     device::XhciState snapshot;
     const bool okay = device::inspect_xhci(reader, snapshot);
     if (cursor.map.base && !memory::unmap_device(cursor.map))
@@ -82,8 +90,8 @@ bool claim_firmware_registers(size_t index, uint64_t base, size_t& bytes) {
     return okay;
 }
 
-const char* retire_firmware_xhci(uint64_t address, uint64_t base, unsigned bytes, uint16_t requester,
-                               uint16_t msi, uint16_t msix, uint16_t pcie) {
+const char* retire_firmware_xhci(uint64_t address, uint64_t base, unsigned bytes,
+                                 uint16_t requester, uint16_t msi, uint16_t msix, uint16_t pcie) {
     auto mmio = memory::map_device({base}, bytes / 4096);
     auto cfg = memory::map_device({address}, 1);
     if (!mmio.base || !cfg.base) {
@@ -117,9 +125,8 @@ const char* retire_firmware_xhci(uint64_t address, uint64_t base, unsigned bytes
         *reg = desired;
         return *reg == desired;
     };
-    if (okay &&
-        ((msix && !update(msix + 2, 0x8000, 0x4000)) || (msi && !update(msi + 2, 1, 0)) ||
-         !update(4, 4, 1u << 10)))
+    if (okay && ((msix && !update(msix + 2, 0x8000, 0x4000)) || (msi && !update(msi + 2, 1, 0)) ||
+                 !update(4, 4, 1u << 10)))
         debug::panic("handoff", "USB PCI retirement incomplete");
     if (okay && pcie) {
         const uint64_t deadline = clock::now() + 1000000000ull;

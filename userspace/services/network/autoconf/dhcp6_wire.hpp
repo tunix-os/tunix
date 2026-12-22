@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include "../ipv6/wire.hpp"
 #include "../resolver/name_list.hpp"
@@ -198,7 +201,8 @@ inline Decode association(Bytes value, uint32_t iaid, Reply& out) {
     if (!options.valid())
         return Decode::malformed;
     return reply.addresses.replace(static_cast<configuration::Buffer<Binding>&&>(addresses))
-               ? Decode::okay : Decode::capacity;
+               ? Decode::okay
+               : Decode::capacity;
 }
 
 inline Decode search(Bytes value, Reply& out) {
@@ -360,8 +364,7 @@ inline size_t encode(const Request& request, uint8_t* output, size_t capacity) {
     const bool retiring = message == Message::release || message == Message::decline;
     const size_t count = request.addresses.size();
     if (!output || !request.identity.client.valid() || request.identity.transaction > 0xffffff ||
-        (server ? !request.server.valid() : request.server.size != 0) ||
-        (information && count) ||
+        (server ? !request.server.valid() : request.server.size != 0) || (information && count) ||
         (message != Message::solicit && message != Message::request && message != Message::renew &&
          message != Message::rebind && !retiring && !information) ||
         (request.rapid_commit && message != Message::solicit))
@@ -370,10 +373,10 @@ inline size_t encode(const Request& request, uint8_t* output, size_t capacity) {
         if (!binding.address.unicast() || binding.address.link_local() ||
             binding.address.loopback() || binding.preferred > binding.valid)
             return 0;
-    const size_t fixed =
-        4 + 4 + request.identity.client.size + 6 + (server ? 4 + request.server.size : 0) +
-        (information ? 0 : 16) + (retiring ? 0 : 4 + (information ? 8 : 6)) +
-        (request.rapid_commit ? 4 : 0);
+    const size_t fixed = 4 + 4 + request.identity.client.size + 6 +
+                         (server ? 4 + request.server.size : 0) + (information ? 0 : 16) +
+                         (retiring ? 0 : 4 + (information ? 8 : 6)) +
+                         (request.rapid_commit ? 4 : 0);
     if (count > (maximum_message - fixed) / binding_option_bytes ||
         fixed + count * binding_option_bytes > capacity)
         return 0;

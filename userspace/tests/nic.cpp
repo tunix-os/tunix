@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <tunix/network_receive.hpp>
 #include "../services/nic/protocol.hpp"
 #include "../services/network/control.hpp"
@@ -216,7 +219,11 @@ void delegation_tests(service::Supervisor& first_driver, service::Supervisor& se
         int result = -1;
         for (unsigned i = 0; i < 5000; ++i) {
             const tunix_network_launch_vector vector{TUNIX_NETWORK_LAUNCH_VECTOR_VERSION,
-                sizeof(vector), count, 0, uintptr_t(input.scopes), 0};
+                                                     sizeof(vector),
+                                                     count,
+                                                     0,
+                                                     uintptr_t(input.scopes),
+                                                     0};
             result = count == 2 ? tunix_service_start_network_vector(&vector, &service)
                                 : tunix_service_start_network(&input, &service);
             if (!result || errno != EAGAIN)
@@ -238,17 +245,25 @@ void delegation_tests(service::Supervisor& first_driver, service::Supervisor& se
         network_management_live(service.scope);
         const int old_resolver = network_resolver_live();
         if (count == 2) {
-            const int tune_fd = tunix_network_management_open(TUNIX_NET_INSPECT | TUNIX_NET_CONFIGURE);
+            const int tune_fd =
+                tunix_network_management_open(TUNIX_NET_INSPECT | TUNIX_NET_CONFIGURE);
             check(tune_fd >= 0, "fairness tuning capability");
-            const char* work_names[]{"net.work.cross_items", "net.work.timer_items", "net.work.direct_batch"};
+            const char* work_names[]{"net.work.cross_items", "net.work.timer_items",
+                                     "net.work.direct_batch"};
             for (const auto* name : work_names) {
                 tunix_net_message m{};
-                m.version = TUNIX_NET_VERSION; m.size = sizeof(m); m.operation = TU_NET_TUNING;
-                m.tuning.version = TUNIX_SYSCTL_VERSION; m.tuning.bytes = sizeof(m.tuning);
-                m.tuning.operation = TU_SYSCTL_READ; strcpy(m.tuning.name, name);
+                m.version = TUNIX_NET_VERSION;
+                m.size = sizeof(m);
+                m.operation = TU_NET_TUNING;
+                m.tuning.version = TUNIX_SYSCTL_VERSION;
+                m.tuning.bytes = sizeof(m.tuning);
+                m.tuning.operation = TU_SYSCTL_READ;
+                strcpy(m.tuning.name, name);
                 check(!tunix_network_management(tune_fd, &m), "fairness tuning generation");
-                m.tuning.operation = TU_SYSCTL_WRITE; m.tuning.value = 1;
-                m.tuning.flags = 0; m.tuning.minimum = m.tuning.maximum = m.tuning.initial = 0;
+                m.tuning.operation = TU_SYSCTL_WRITE;
+                m.tuning.value = 1;
+                m.tuning.flags = 0;
+                m.tuning.minimum = m.tuning.maximum = m.tuning.initial = 0;
                 m.tuning.unit[0] = 0;
                 check(!tunix_network_management(tune_fd, &m), "single-item live fairness profile");
             }
@@ -274,7 +289,8 @@ void delegation_tests(service::Supervisor& first_driver, service::Supervisor& se
             };
             constexpr auto quote = "net.icmp.quote_history_bytes";
             const auto quote_bytes = tuning(quote, TU_SYSCTL_READ);
-            check(quote_bytes && tuning(quote, TU_SYSCTL_WRITE, quote_bytes / 2) == quote_bytes / 2 &&
+            check(quote_bytes &&
+                      tuning(quote, TU_SYSCTL_WRITE, quote_bytes / 2) == quote_bytes / 2 &&
                       tuning(quote, TU_SYSCTL_READ) == quote_bytes / 2 &&
                       tuning(quote, TU_SYSCTL_WRITE, quote_bytes) == quote_bytes,
                   "ICMP history budget changes and restores");
@@ -386,8 +402,9 @@ void delegation_tests(service::Supervisor& first_driver, service::Supervisor& se
     check(!tunix_service_start_network(&local, &service), "start loopback RPC loss fixture");
     pollfd ready{service.ready, POLLIN, 0};
     char byte;
-    check(poll(&ready, 1, 10000) == 1 && read(service.ready, &byte, 1) == 1 &&
-              byte == 1 && !tunix_network_context(service.scope), "loopback RPC loss fixture ready");
+    check(poll(&ready, 1, 10000) == 1 && read(service.ready, &byte, 1) == 1 && byte == 1 &&
+              !tunix_network_context(service.scope),
+          "loopback RPC loss fixture ready");
     tcp_backlog_live();
     const int datagram = socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK, 0);
     sockaddr_in address{};
@@ -406,7 +423,8 @@ void delegation_tests(service::Supervisor& first_driver, service::Supervisor& se
     puts("nic-test: IPv4 TCP and UDP loopback passed with no NICs");
     copied_broker_burst(service.pid, true);
     check(waitpid(service.pid, &status, 0) == service.pid && WIFSIGNALED(status) &&
-              WTERMSIG(status) == SIGKILL, "collect loopback provider after loss");
+              WTERMSIG(status) == SIGKILL,
+          "collect loopback provider after loss");
     close(service.stop);
     close(service.ready);
     close(service.scope);
@@ -425,8 +443,8 @@ void multi_nic_tests() {
             const auto c = device_mac(third);
             check(c != a && c != b, "third distinct NIC");
             int32_t scopes[]{first.scope(), second.scope(), third.scope()};
-            tunix_network_launch_vector vector{TUNIX_NETWORK_LAUNCH_VECTOR_VERSION,
-                sizeof(vector), 3, 0, uintptr_t(scopes), 0};
+            tunix_network_launch_vector vector{
+                TUNIX_NETWORK_LAUNCH_VECTOR_VERSION, sizeof(vector), 3, 0, uintptr_t(scopes), 0};
             tunix_service_launch pending{};
             scopes[2] = scopes[0];
             check(tunix_service_start_network_vector(&vector, &pending) == -1 && errno == EINVAL,
@@ -435,7 +453,8 @@ void multi_nic_tests() {
             auto* readonly = mmap(nullptr, 4096, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
             check(readonly != MAP_FAILED, "read-only vector launch result");
             check(tunix_service_start_network_vector(
-                      &vector, static_cast<tunix_service_launch*>(readonly)) == -1 && errno == EFAULT,
+                      &vector, static_cast<tunix_service_launch*>(readonly)) == -1 &&
+                      errno == EFAULT,
                   "three admitted scopes reach copyout and roll back");
             check(!munmap(readonly, 4096), "release vector launch result");
             int launched = -1;
@@ -449,8 +468,8 @@ void multi_nic_tests() {
             check(!launched, "three-scope live launch");
             pollfd ready{pending.ready, POLLIN, 0};
             char marker;
-            check(poll(&ready, 1, 10000) == 1 && read(ready.fd, &marker, 1) == 1 &&
-                      marker == 1 && !tunix_network_context(pending.scope),
+            check(poll(&ready, 1, 10000) == 1 && read(ready.fd, &marker, 1) == 1 && marker == 1 &&
+                      !tunix_network_context(pending.scope),
                   "three-scope network ready");
             const int socket_fd = socket(AF_INET, SOCK_DGRAM, 0);
             sockaddr_in peer{};
@@ -468,8 +487,9 @@ void multi_nic_tests() {
             close(socket_fd);
             puts("nic-test: third NIC UDP round trip passed");
             int status;
-            check(write(pending.stop, "x", 1) == 1 && waitpid(pending.pid, &status, 0) == pending.pid &&
-                      WIFEXITED(status) && WEXITSTATUS(status) == 0,
+            check(write(pending.stop, "x", 1) == 1 &&
+                      waitpid(pending.pid, &status, 0) == pending.pid && WIFEXITED(status) &&
+                      WEXITSTATUS(status) == 0,
                   "retire three-interface network");
             close(pending.scope);
             close(pending.stop);

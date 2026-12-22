@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <tunix/login.h>
 #include <tunix/display_console.h>
 #include <tunix/display_metadata.h>
@@ -20,6 +23,7 @@ auto& console_instance = consoles[0];
 // Serializes mapping enrollment/lifecycle, never ordinary endpoint data calls.
 thread::RwLock binding_gate;
 auto& authority = console_instance.authority;
+
 /** Per-open physical terminal identity. Dup/fork retain this epoch; only
  * kernel-created boot sinks use zero, never ordinary user opens. */
 struct Description {
@@ -95,7 +99,9 @@ uint64_t wire(const Instance& target) {
 
 Instance& instance(const vfs::File& file) {
     auto* endpoint = pty::endpoint(file);
-    return endpoint ? *endpoint : file.context ? *static_cast<Description*>(file.context)->target : console_instance;
+    return endpoint       ? *endpoint
+           : file.context ? *static_cast<Description*>(file.context)->target
+                          : console_instance;
 }
 
 Instance& instance(user::TerminalAuthority& target) {
@@ -138,9 +144,10 @@ long open_description(vfs::File& file, Instance& target, unsigned flags,
         if (!error) {
             LockedIrq guard(target.metadata_lock);
             const auto access = flags & TU_O_ACCMODE;
-            const unsigned wanted = (access != TU_O_WRONLY ? 4u : 0u) | (access != TU_O_RDONLY ? 2u : 0u);
-            if (!alias && !credentials.allows(TU_S_IFCHR | target.inode_mode,
-                                              target.inode_uid, target.inode_gid, wanted))
+            const unsigned wanted =
+                (access != TU_O_WRONLY ? 4u : 0u) | (access != TU_O_RDONLY ? 2u : 0u);
+            if (!alias && !credentials.allows(TU_S_IFCHR | target.inode_mode, target.inode_uid,
+                                              target.inode_gid, wanted))
                 error = -TU_EACCES;
             epoch = target.open_epoch;
             if (epoch == UINT64_MAX)
@@ -256,10 +263,13 @@ ipc::PollSource* poll_source(Instance& target) {
 unsigned readiness(Instance& target) {
     if (user::terminal_hung_up(target.authority))
         return TU_POLLHUP;
-    return service::online() ? TU_POLLOUT | (service::readable(console_index(target)) ? TU_POLLIN : 0) : TU_POLLHUP;
+    return service::online()
+               ? TU_POLLOUT | (service::readable(console_index(target)) ? TU_POLLIN : 0)
+               : TU_POLLHUP;
 }
 
-long read(Instance& target, vfs::Transfer& transfer, size_t bytes, bool nonblocking, uint64_t epoch) {
+long read(Instance& target, vfs::Transfer& transfer, size_t bytes, bool nonblocking,
+          uint64_t epoch) {
     if (!bytes)
         return 0;
     for (;;) {
@@ -310,8 +320,8 @@ long write(Instance& target, vfs::Transfer& transfer, size_t bytes, uint64_t epo
         Admission admission(target);
         if (epoch && epoch != __atomic_load_n(&target.open_epoch, __ATOMIC_ACQUIRE))
             return done ? long(done) : -TU_EIO;
-        const auto access =
-            user::terminal_access(target.authority, user::TerminalAccess::write, service::stop_output(console_index(target)));
+        const auto access = user::terminal_access(target.authority, user::TerminalAccess::write,
+                                                  service::stop_output(console_index(target)));
         if (access)
             return done ? long(done) : access;
         tunix_terminal_message message{};
@@ -359,7 +369,9 @@ long ioctl(uint64_t command, vfs::Transfer& transfer, uint64_t argument, uint64_
 
 long ioctl(Instance& target, uint64_t command, vfs::Transfer& transfer, uint64_t argument,
            bool master, uint64_t epoch) {
-    auto live = [&] { return !epoch || epoch == __atomic_load_n(&target.open_epoch, __ATOMIC_ACQUIRE); };
+    auto live = [&] {
+        return !epoch || epoch == __atomic_load_n(&target.open_epoch, __ATOMIC_ACQUIRE);
+    };
     if (!live())
         return -TU_EIO;
     auto& authority = target.authority;
@@ -392,15 +404,18 @@ long ioctl(Instance& target, uint64_t command, vfs::Transfer& transfer, uint64_t
         if (setting && !user::may_administer_machine(*user::current_task()->process))
             return -TU_EPERM;
         Admission admission(target);
-        if (!live()) return -TU_EIO;
+        if (!live())
+            return -TU_EIO;
         tunix_terminal_message message{};
         static_assert(sizeof(timing) <= sizeof(message.data));
         message.operation = TU_TERMINAL_MODE;
         message.size = sizeof(timing);
         __builtin_memcpy(message.data, &timing, sizeof(timing));
         const auto result = call(message);
-        if (result < 0 || setting) return result;
-        if (message.size != sizeof(timing)) return -TU_EIO;
+        if (result < 0 || setting)
+            return result;
+        if (message.size != sizeof(timing))
+            return -TU_EIO;
         return transfer.out(transfer.context, 0, message.data, sizeof(timing)) ? 0 : -TU_EFAULT;
     }
     if (command == TU_DISPLAY_CONSOLE_IOCTL) {
@@ -410,7 +425,8 @@ long ioctl(Instance& target, uint64_t command, vfs::Transfer& transfer, uint64_t
         if (!transfer.in(transfer.context, 0, &mode, sizeof(mode)))
             return -TU_EFAULT;
         if (mode.version != 1 || mode.connector || mode.column || mode.row || mode.flexible ||
-            (mode.operation != TU_DISPLAY_CONSOLE_QUERY && mode.operation != TU_DISPLAY_CONSOLE_SET))
+            (mode.operation != TU_DISPLAY_CONSOLE_QUERY &&
+             mode.operation != TU_DISPLAY_CONSOLE_SET))
             return -TU_EINVAL;
         const bool setting = mode.operation == TU_DISPLAY_CONSOLE_SET;
         if (setting && !user::may_administer_machine(*user::current_task()->process))

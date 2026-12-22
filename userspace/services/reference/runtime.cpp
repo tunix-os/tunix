@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "../completion_notification.hpp"
 #include "runtime.hpp"
 #include "client.hpp"
@@ -330,7 +333,8 @@ void* worker(void* pointer) {
             const auto accepted = selected->accepted_ns[slot];
             const auto claimed_at = monotonic_ns();
             tunix_wake_interval last{};
-            require(!tunix_syscall6(TU_ARCH_PRCTL, TU_ARCH_LAST_WAKE, uintptr_t(&last), 0, 0, 0, 0));
+            require(
+                !tunix_syscall6(TU_ARCH_PRCTL, TU_ARCH_LAST_WAKE, uintptr_t(&last), 0, 0, 0, 0));
             const auto begin = accepted > last.notification_ns ? accepted : last.notification_ns;
             const auto end = claimed_at < last.dispatch_ns ? claimed_at : last.dispatch_ns;
             ++server.statistics.worker_claims;
@@ -673,7 +677,8 @@ void finish_dependency(Server& s, Continuation& item) {
     }
 #endif
     s.lock();
-    require(item.connection->ledger->finish(item.request.key, item.outcome, item.size) == Result::ok);
+    require(item.connection->ledger->finish(item.request.key, item.outcome, item.size) ==
+            Result::ok);
     ++s.statistics.completed;
     s.unlock();
     item = {};
@@ -779,14 +784,14 @@ void pump_dependencies(Server& s, bool writable) {
         s.next_dependency = (index + 1) % (connection_limit * max_slots);
         if (claimed == Result::ignored)
             continue;
-        const auto* input = c.transport == Transport::shared
-                                ? c.snapshot + size_t(slot) * c.bytes : c.payload[slot].input;
+        const auto* input = c.transport == Transport::shared ? c.snapshot + size_t(slot) * c.bytes
+                                                             : c.payload[slot].input;
         RequestToken token{};
 #if TUNIX_PERF_TESTS
         const auto submission_begin = monotonic_ns();
 #endif
-        if (dependency->submit(Operation::transform, input, request.input_size,
-                               request.output_size, token, request.start_deadline)) {
+        if (dependency->submit(Operation::transform, input, request.input_size, request.output_size,
+                               token, request.start_deadline)) {
             const int error = errno;
             s.lock();
             if (error == EAGAIN) {
@@ -894,7 +899,7 @@ int dispatch(Server& s, int listener, int stop_fd) {
         }
         auto* dependency = s.config.transform_dependency;
         events[dependency_index] = {dependency ? dependency->descriptor() : -1,
-                                   short(POLLIN | (s.dependency_blocked ? POLLOUT : 0)), 0};
+                                    short(POLLIN | (s.dependency_blocked ? POLLOUT : 0)), 0};
         if (s.dependency_rescan)
             deadline = 0;
         fire(s.config, Gate::before_poll);
@@ -904,8 +909,8 @@ int dispatch(Server& s, int listener, int stop_fd) {
         bool completion_ready;
         if (s.config.shared_completion_event)
             ++s.statistics.completion_waits;
-        const int result = s.notification.wait(events, dependency_index + 1, deadline,
-                                                completion_ready);
+        const int result =
+            s.notification.wait(events, dependency_index + 1, deadline, completion_ready);
         if (result < 0) {
             if (errno == EINTR) {
                 continue;

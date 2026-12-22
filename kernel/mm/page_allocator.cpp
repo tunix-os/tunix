@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/memory.hpp>
 #if !__STDC_HOSTED__
 #include <kernel/memory_lock.hpp>
@@ -399,7 +402,8 @@ bool PageAllocator::expand(const BootInfo& boot, Range kernel, Range info, void*
         return false;
     const Range target{start, start + required};
     const auto current = reinterpret_cast<uintptr_t>(extents_);
-    if (overlaps(target, {current, current + (words_ + shard_words - 1) / shard_words * sizeof(Extent)}) ||
+    if (overlaps(target,
+                 {current, current + (words_ + shard_words - 1) / shard_words * sizeof(Extent)}) ||
         overlaps(target, {reinterpret_cast<uintptr_t>(eligible_),
                           reinterpret_cast<uintptr_t>(eligible_) + words_ * sizeof(uint64_t)}) ||
         overlaps(target, {reinterpret_cast<uintptr_t>(used_),

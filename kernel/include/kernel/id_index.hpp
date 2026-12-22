@@ -1,13 +1,16 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
 #include <new>
 
 namespace kernel {
-// Sparse positive 31-bit identities: 11 root bits, 12 directory bits, 8 slot
-// bits. Directories remain installed until quiescent teardown, so lookup needs
-// only its leaf lock. Policy supplies Lock, Guard, allocate and deallocate.
-// Callbacks run under that leaf lock: pin objects there, never allocate/block.
+/// Sparse positive 31-bit identities: 11 root bits, 12 directory bits, 8 slot
+/// bits. Directories remain installed until quiescent teardown, so lookup needs
+/// only its leaf lock. Policy supplies Lock, Guard, allocate and deallocate.
+/// Callbacks run under that leaf lock: pin objects there, never allocate/block.
 template <class Value, class Policy, class Generation = uint64_t> class IdIndex {
     static_assert(__is_trivially_copyable(Value), "index values must be plain lifetime records");
     static_assert(Generation(-1) > 0 && sizeof(Generation) <= sizeof(uint64_t));
@@ -36,6 +39,7 @@ public:
     IdIndex(const IdIndex&) = delete;
     IdIndex& operator=(const IdIndex&) = delete;
 
+    /// Claim an unpublished identity. Release it even if object construction fails.
     Result reserve() {
         Prepared<Directory> directory;
         Prepared<Leaf> leaf;
@@ -119,6 +123,7 @@ public:
         }
     }
 
+    /// Publish once. A stale generation cannot overwrite a reused slot.
     bool publish(Identity identity, const Value& value) {
         auto* leaf = find(identity.number);
         if (!leaf)
@@ -133,10 +138,13 @@ public:
         return true;
     }
 
+    /// Look up the current occupant by number, without checking its generation.
     template <class Callback> bool visit(uint32_t number, Callback callback) {
         return visit(Identity{number, 0}, callback);
     }
 
+    /// Run callback under the leaf lock. Pin any object needed after return
+    /// inside the callback. Generation zero accepts any published occupant.
     template <class Callback> bool visit(Identity identity, Callback callback) {
         auto* leaf = find(identity.number);
         if (!leaf)
@@ -149,8 +157,8 @@ public:
         return true;
     }
 
-    // Caller removes all external authority/memberships before releasing a
-    // reservation. Previously pinned objects can outlive numeric-ID reuse.
+    /// Caller removes all external authority/memberships before releasing a
+    /// reservation. Previously pinned objects can outlive numeric-ID reuse.
     bool release(Identity identity) {
         return release_if(identity, [](Value&) { return true; });
     }
@@ -192,8 +200,8 @@ public:
         return {reserved_, __atomic_load_n(&published_, __ATOMIC_RELAXED), bytes_};
     }
 
-    // Explicit quiescent teardown only: no concurrent lookup or reservation.
-    // Runtime registries retain empty pages until a separate trim protocol exists.
+    /// Explicit quiescent teardown only: no concurrent lookup or reservation.
+    /// Runtime registries retain empty pages until a separate trim protocol exists.
     bool clear() {
         if (reserved_)
             return false;

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <tunix/hardware_info.h>
 #include <errno.h>
 #include <stdio.h>
@@ -25,8 +28,9 @@ bool hex_field(const char* start, const char* end, unsigned digits, int& result)
     int value = 0;
     for (; start != end; ++start) {
         const unsigned c = *start;
-        const unsigned n = c >= '0' && c <= '9' ? c - '0'
-                           : (c | 32) >= 'a' && (c | 32) <= 'f' ? (c | 32) - 'a' + 10 : 16;
+        const unsigned n = c >= '0' && c <= '9'                 ? c - '0'
+                           : (c | 32) >= 'a' && (c | 32) <= 'f' ? (c | 32) - 'a' + 10
+                                                                : 16;
         if (n >= 16)
             return false;
         value = value * 16 + n;
@@ -78,7 +82,11 @@ bool pci_ids(const char* value, PciOptions& options) {
 /** Index the local text database once. Keys keep vendor, device and class
  * namespaces distinct, including IDs whose numeric values happen to match. */
 class PciNames {
-    struct Name { uint64_t key; char* text; };
+    struct Name {
+        uint64_t key;
+        char* text;
+    };
+
     Name* names_{};
     size_t size_{}, capacity_{};
 
@@ -113,8 +121,9 @@ class PciNames {
 
     const char* find(uint64_t key) const {
         const Name lookup{key, nullptr};
-        const auto* name = size_ ? static_cast<const Name*>(
-            bsearch(&lookup, names_, size_, sizeof(Name), compare)) : nullptr;
+        const auto* name =
+            size_ ? static_cast<const Name*>(bsearch(&lookup, names_, size_, sizeof(Name), compare))
+                  : nullptr;
         return name ? name->text : nullptr;
     }
 
@@ -124,6 +133,7 @@ public:
             free(names_[i].text);
         free(names_);
     }
+
     bool load(const char* path) {
         FILE* input = fopen(path, "r");
         if (!input)
@@ -178,10 +188,15 @@ public:
             qsort(names_, size_, sizeof(Name), compare);
         return okay;
     }
-    const char* vendor(unsigned id) const { return find(id); }
+
+    const char* vendor(unsigned id) const {
+        return find(id);
+    }
+
     const char* device(unsigned vendor, unsigned id) const {
         return find((1ull << 32) | (uint64_t(vendor) << 16) | id);
     }
+
     const char* classification(unsigned id) const {
         const auto* name = find((3ull << 32) | id);
         return name ? name : find((2ull << 32) | (id >> 8));
@@ -198,8 +213,8 @@ bool match_pci(const tunix_pci_record& r, const PciOptions& options) {
     return true;
 }
 
-void pci_record(const tunix_pci_record& r, const tunix_pci_detail& d,
-                const PciOptions& options, const PciNames& names, bool show_domain) {
+void pci_record(const tunix_pci_record& r, const tunix_pci_detail& d, const PciOptions& options,
+                const PciNames& names, bool show_domain) {
     if (options.json) {
         printf("{\"identity\":%llu,\"segment\":%u,\"bus\":%u,\"slot\":%u,\"function\":%u,"
                "\"vendor\":%u,\"device\":%u,\"class_revision\":%u,\"flags\":%u,"
@@ -270,9 +285,15 @@ int pci_main(int argc, char** argv) {
         };
         for (int option; (option = getopt(argc, argv, "Dnvi:s:d:")) != -1;) {
             switch (option) {
-            case 'D': options.domain = true; break;
-            case 'n': ++options.numeric; break;
-            case 'v': ++options.verbose; break;
+            case 'D':
+                options.domain = true;
+                break;
+            case 'n':
+                ++options.numeric;
+                break;
+            case 'v':
+                ++options.verbose;
+                break;
             case 'i':
                 options.path = optarg;
                 options.explicit_path = true;
@@ -333,15 +354,17 @@ int pci_main(int argc, char** argv) {
             perror("PCI inventory");
             return 1;
         }
-        if (details && (detail.count != q.count || detail.cursor != q.cursor ||
-                        detail.total != q.total)) {
+        if (details &&
+            (detail.count != q.count || detail.cursor != q.cursor || detail.total != q.total)) {
             fputs("lspci: detail query disagreed with inventory\n", stderr);
             return 1;
         }
         if (first && options.json)
             printf("{\"version\":1,\"status\":\"%s\",\"total\":%u,\"records\":[",
-                   q.status == TU_HARDWARE_COMPLETE ? "complete" :
-                   q.status == TU_HARDWARE_PARTIAL ? "partial" : "unavailable", q.total);
+                   q.status == TU_HARDWARE_COMPLETE  ? "complete"
+                   : q.status == TU_HARDWARE_PARTIAL ? "partial"
+                                                     : "unavailable",
+                   q.total);
         status = q.status;
         for (unsigned i = 0; i < q.count; ++i) {
             if (!match_pci(q.records.pci[i], options))
@@ -349,8 +372,8 @@ int pci_main(int argc, char** argv) {
             if (!first && options.json)
                 putchar(',');
             const tunix_pci_detail empty{};
-            pci_record(q.records.pci[i], details ? detail.records.pci_details[i] : empty,
-                       options, names, domain);
+            pci_record(q.records.pci[i], details ? detail.records.pci_details[i] : empty, options,
+                       names, domain);
             first = false;
         }
     } while (q.count);

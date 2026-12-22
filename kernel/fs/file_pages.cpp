@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/storage_profile.hpp>
 #include <kernel/tuning.hpp>
 #include <kernel/clock.hpp>
@@ -45,6 +48,7 @@ struct Resident {
     uint64_t index_key() const {
         return page;
     }
+
     Resident* domain_next = nullptr;
     Resident* domain_previous = nullptr;
     // The common contiguous page needs just one physical ownership record.
@@ -54,6 +58,7 @@ struct Resident {
     Domain::Alias& alias_at(unsigned index) {
         return index ? extra_aliases[index - 1] : first_alias;
     }
+
     unsigned aliases_used = 0;
     unsigned valid = 4096; ///< Published EOF prefix, independent of delayed inode metadata copy.
     bool active = true;    ///< Release-published only after canonical replacement is dirty.
@@ -332,8 +337,7 @@ void detach_locked(Resident&, PhysicalIndex::Changes&);
 
 // New private residents only. Install all claims under one physical-writeback
 // and alias admission; an overlap rolls back the installed prefix before return.
-long attach_many(Resident* const* residents, unsigned count,
-                 Resident* const* replacing = nullptr) {
+long attach_many(Resident* const* residents, unsigned count, Resident* const* replacing = nullptr) {
     if (!count)
         return 0;
     auto& d = *residents[0]->source->domain;
@@ -542,10 +546,9 @@ long fill_pages_impl(void* context, uint64_t first, void* const* output, unsigne
     if (!error && d.writer && __atomic_load_n(&d.backing()->dirty_pages, __ATOMIC_ACQUIRE))
         error = cache::writeback(*d.backing(), cache::maximum_capacity, d.epoch()).error;
     if (!error && spans)
-        error = cache::device_read_ranges(*d.backing(), d.reads, spans,
-                                          demand ? 1 : unsigned(tuning::get(tuning::read_inflight)),
-                                          d.epoch(), demand ? cache::ReadAdmission::progress
-                                                            : cache::ReadAdmission::bulk);
+        error = cache::device_read_ranges(
+            *d.backing(), d.reads, spans, demand ? 1 : unsigned(tuning::get(tuning::read_inflight)),
+            d.epoch(), demand ? cache::ReadAdmission::progress : cache::ReadAdmission::bulk);
     if (!error) {
         for (unsigned i = 0; i < count; ++i) {
             const auto tail = s.size - (first + i) * 4096;
@@ -801,8 +804,8 @@ long retire_physical_shadows(Domain& d, Resident* const* residents, unsigned cou
                 cache::invalidate(*d.backing(), r.first, pages, d.epoch(), false, false, true);
             if (error == -TU_EBUSY) {
                 cache::drain_readahead(*d.backing());
-                error = cache::invalidate(*d.backing(), r.first, pages, d.epoch(), false, false,
-                                          true);
+                error =
+                    cache::invalidate(*d.backing(), r.first, pages, d.epoch(), false, false, true);
             }
             if (error)
                 return error;
@@ -2427,8 +2430,7 @@ long Source::read(uint64_t offset, void* output, size_t bytes, unsigned advice) 
         bytes -= amount;
     }
     if (advice != TU_FADV_RANDOM)
-        cache::observe_read(cache, start, end, size / 4096 * 4096, 0,
-                           advice == TU_FADV_SEQUENTIAL);
+        cache::observe_read(cache, start, end, size / 4096 * 4096, 0, advice == TU_FADV_SEQUENTIAL);
     return 0;
 }
 

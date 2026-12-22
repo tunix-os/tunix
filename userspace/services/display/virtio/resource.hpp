@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include "control.hpp"
 
@@ -23,9 +26,11 @@ public:
     Resource2D(const Resource2D&) = delete;
     Resource2D& operator=(const Resource2D&) = delete;
 
-    bool indeterminate() const { return state_ == State::uncertain; }
+    bool indeterminate() const {
+        return state_ == State::uncertain;
+    }
 
-    template<class Owner>
+    template <class Owner>
     bool prepare(Owner& owner, Mode mode, uint32_t resource, uint64_t iova, uint64_t bytes) {
         if (state_ != State::empty)
             return false;
@@ -43,9 +48,11 @@ public:
         if (!owner.execute(attach)) {
             // CREATE succeeded, but a fenced ATTACH refusal left no DMA alias.
             // Retire the private ID before returning its extent to the arena.
-            if (!owner.definite_refusal()) return uncertain();
+            if (!owner.definite_refusal())
+                return uncertain();
             const auto destroy = owner.fence();
-            if (!destroy || !owner.execute(unref(resource, destroy))) return uncertain();
+            if (!destroy || !owner.execute(unref(resource, destroy)))
+                return uncertain();
             state_ = State::retired;
             return false;
         }
@@ -62,8 +69,7 @@ public:
     /** The previous resource stays attached until this switch is confirmed.
      * A fenced refusal before selection leaves it visible. After selection,
      * a failed flush cannot establish the state of the new output. */
-    template<class Owner>
-    Switch switch_to(Owner& owner, unsigned output) {
+    template <class Owner> Switch switch_to(Owner& owner, unsigned output) {
         const Damage whole{0, 0, mode_.width, mode_.height};
         Transfer upload;
         const auto token = owner.fence();
@@ -76,12 +82,13 @@ public:
         if (!select || !owner.execute(set_scanout(output, mode_, id_, select)))
             return select && owner.definite_refusal() ? Switch::refused : Switch::unknown;
         const auto refresh = owner.fence();
-        return refresh && owner.execute(flush(id_, whole, refresh)) ? Switch::committed : Switch::unknown;
+        return refresh && owner.execute(flush(id_, whole, refresh)) ? Switch::committed
+                                                                    : Switch::unknown;
     }
 
     /** Upload initial pixels before switching the output. Following a
      * successful switch, refreshes transfer only the requested rectangle. */
-    template<class Owner>
+    template <class Owner>
     bool present(Owner& owner, unsigned output, Damage damage, bool switch_scanout) {
         if (state_ != State::attached || !inside(mode_, damage) ||
             (switch_scanout && (damage.width != mode_.width || damage.height != mode_.height)))
@@ -106,8 +113,9 @@ public:
     /** Update a private snapshot of dirty rectangles on the current front.
      * Validate the entire list before publication. Only dirty pixels cross
      * the DMA boundary. Keep widely separated damage rectangles separate. */
-    template<class Owner>
-    bool refresh(Owner& owner, const Damage* damage, size_t count, const unsigned* select = nullptr) {
+    template <class Owner>
+    bool refresh(Owner& owner, const Damage* damage, size_t count,
+                 const unsigned* select = nullptr) {
         if (state_ != State::attached || !damage || !count)
             return false;
         uint32_t left = mode_.width, top = mode_.height, right = 0, bottom = 0;
@@ -118,14 +126,19 @@ public:
                 return false;
             const uint64_t area = uint64_t(r.width) * r.height;
             dirty_pixels += area < UINT64_MAX - dirty_pixels ? area : UINT64_MAX - dirty_pixels;
-            if (r.x < left) left = r.x;
-            if (r.y < top) top = r.y;
-            if (r.x + r.width > right) right = r.x + r.width;
-            if (r.y + r.height > bottom) bottom = r.y + r.height;
+            if (r.x < left)
+                left = r.x;
+            if (r.y < top)
+                top = r.y;
+            if (r.x + r.width > right)
+                right = r.x + r.width;
+            if (r.y + r.height > bottom)
+                bottom = r.y + r.height;
         }
         size_t index = 0;
         if (!owner.template batch<Transfer>(count, [&](Transfer& upload, uint64_t token) {
-                return token && transfer(mode_, stride_, bytes_, id_, damage[index++], token, upload);
+                return token &&
+                       transfer(mode_, stride_, bytes_, id_, damage[index++], token, upload);
             }))
             return uncertain();
         if (select) {
@@ -136,7 +149,8 @@ public:
                 return uncertain();
             const auto token = owner.fence();
             return token && owner.execute(flush(id_, {0, 0, mode_.width, mode_.height}, token))
-                ? true : uncertain();
+                       ? true
+                       : uncertain();
         }
         const Damage bounds{left, top, right - left, bottom - top};
         if (uint64_t(bounds.width) * bounds.height > dirty_pixels) {
@@ -157,8 +171,7 @@ public:
     /** G1's output owner must first disable or replace every scanout using
      * this resource. Never unbind by output number here: on resize the output
      * already shows the replacement surface. */
-    template<class Owner>
-    bool retire(Owner& owner) {
+    template <class Owner> bool retire(Owner& owner) {
         if (state_ != State::attached)
             return false;
         const auto release = owner.fence();

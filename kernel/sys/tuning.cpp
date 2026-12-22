@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/tuning.hpp>
 #include <kernel/block_device.hpp>
 #include <kernel/pty.hpp>
@@ -449,8 +452,8 @@ long control(tunix_sysctl_request& request) {
     request.value = get(Key(index));
     request.minimum = setting.minimum;
     request.maximum = setting.maximum;
-    request.initial = index == mount_namespace_uid_max ? vfs::mount_namespace_uid_default()
-                                                      : setting.initial;
+    request.initial =
+        index == mount_namespace_uid_max ? vfs::mount_namespace_uid_default() : setting.initial;
     text(request.name, setting.name);
     text(request.unit, setting.unit);
     if (operation == TU_SYSCTL_WRITE &&

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "runtime.hpp"
 #include <tunix/group_edit.h>
 #include "../control_packet.hpp"
@@ -39,7 +42,7 @@ enum class Phase : uint32_t { reading, queued, executing, complete, replying };
 
 struct Conversation {
     int fd = -1;
-    int reply_groups = -1; ///< Sealed group backing for the current response.
+    int reply_groups = -1;  ///< Sealed group backing for the current response.
     int attachment_fd = -1; ///< Storage requester proof or supplementary group list.
     Phase phase = Phase::reading;
     Conversation* next_client = nullptr;
@@ -91,7 +94,10 @@ struct Version {
         return version;
     }
 
-    void retain() { __atomic_add_fetch(&references, 1u, __ATOMIC_RELAXED); }
+    void retain() {
+        __atomic_add_fetch(&references, 1u, __ATOMIC_RELAXED);
+    }
+
     void release() {
         if (__atomic_sub_fetch(&references, 1u, __ATOMIC_ACQ_REL))
             return;
@@ -102,13 +108,23 @@ struct Version {
 
 struct VersionPin {
     Version* version;
-    ~VersionPin() { if (version) version->release(); }
+
+    ~VersionPin() {
+        if (version)
+            version->release();
+    }
 };
 
 struct Lock {
     pthread_mutex_t& mutex;
-    explicit Lock(pthread_mutex_t& m) : mutex(m) { pthread_mutex_lock(&mutex); }
-    ~Lock() { pthread_mutex_unlock(&mutex); }
+
+    explicit Lock(pthread_mutex_t& m) : mutex(m) {
+        pthread_mutex_lock(&mutex);
+    }
+
+    ~Lock() {
+        pthread_mutex_unlock(&mutex);
+    }
 };
 
 struct Runtime {
@@ -235,14 +251,16 @@ int edit_groups(Database& db, unsigned slot, const tunix_user_request& request, 
     if (length > size_t(TU_NGROUPS_MAX) * sizeof(Group::name))
         return E2BIG;
     using Edit = Database::GroupEdit;
-    const auto change = !mode ? Edit::replace : mode == TU_GROUPS_APPEND ? Edit::append : Edit::remove;
+    const auto change = !mode                      ? Edit::replace
+                        : mode == TU_GROUPS_APPEND ? Edit::append
+                                                   : Edit::remove;
     if (!length)
         return db.supplementary(slot, nullptr, 0, change);
 
     const size_t bytes = (length + 4095) & ~size_t(4095);
     struct stat st{};
-    if (tunix_shm_get_seals(fd) != (TU_SHM_SEAL_WRITE | TU_SHM_SEAL_SEAL) ||
-        fstat(fd, &st) || st.st_size != off_t(bytes))
+    if (tunix_shm_get_seals(fd) != (TU_SHM_SEAL_WRITE | TU_SHM_SEAL_SEAL) || fstat(fd, &st) ||
+        st.st_size != off_t(bytes))
         return EINVAL;
     void* mapping = mmap(nullptr, bytes, PROT_READ, MAP_SHARED, fd, 0);
     if (mapping == MAP_FAILED)
@@ -342,7 +360,8 @@ bool administrator_ready(const Database& db) {
     return false;
 }
 
-bool storage_requester(const Runtime& runtime, const Conversation& client, tunix_login_peer& requester) {
+bool storage_requester(const Runtime& runtime, const Conversation& client,
+                       tunix_login_peer& requester) {
     const auto& service = client.service_peer;
     if (service.role != TU_ROLE_STORAGE || service.flags != TUNIX_SERVICE_PEER_DELEGATED ||
         !service.incarnation || !service.image || service.provider != runtime.incarnation ||
@@ -354,7 +373,8 @@ bool storage_requester(const Runtime& runtime, const Conversation& client, tunix
         proof.provider != service.incarnation || proof.image != service.image)
         return false;
     requester = proof.requester;
-    return requester.version == TUNIX_LOGIN_VERSION && requester.size == sizeof(requester) && requester.process;
+    return requester.version == TUNIX_LOGIN_VERSION && requester.size == sizeof(requester) &&
+           requester.process;
 }
 
 int authorize(Runtime& runtime, Conversation& client, const Database& db, Authenticator& auth,
@@ -456,10 +476,10 @@ int review_desktop(Conversation& client, uint64_t provider) {
         service.incarnation != login.process || !login.login.identity ||
         login.uid != login.real_uid || login.uid != login.login.uid)
         return EPERM;
-    tunix_desktop_review peer{login.process, service.image, login.login.identity,
-                             client.settings->seat, login.pid, login.uid};
-    const auto rc = tunix_syscall6(TU_LOGIN_CONTROL, TU_LOGIN_DESKTOP_REVIEW, uintptr_t(&peer),
-                                   0, 0, 0, 0);
+    tunix_desktop_review peer{login.process,         service.image, login.login.identity,
+                              client.settings->seat, login.pid,     login.uid};
+    const auto rc =
+        tunix_syscall6(TU_LOGIN_CONTROL, TU_LOGIN_DESKTOP_REVIEW, uintptr_t(&peer), 0, 0, 0, 0);
     if (rc < 0)
         return int(-rc);
     client.settings->seat = peer.seat;
@@ -603,7 +623,8 @@ int desktop_account(Runtime& runtime, Conversation& client, VersionPin& pin, con
     return result.error;
 }
 
-int settings_request(Runtime& runtime, Conversation& client, Authenticator& auth, Password& password) {
+int settings_request(Runtime& runtime, Conversation& client, Authenticator& auth,
+                     Password& password) {
     auto& settings = *client.settings;
     runtime.lock();
     VersionPin pin{runtime.current};
@@ -616,8 +637,8 @@ int settings_request(Runtime& runtime, Conversation& client, Authenticator& auth
         return error;
     // GUI applications need not retain a controlling tty. Bind their own
     // isolated conversation to the original physical login and seat activation.
-    const Context context{client.peer.uid, client.context.connection, client.peer.login.terminal,
-                          settings.seat, client.peer.login.identity, false};
+    const Context context{client.peer.uid, client.context.connection,  client.peer.login.terminal,
+                          settings.seat,   client.peer.login.identity, false};
     if (int error = settings.authenticate(pin.version->data, auth, context, now(), utc_day()))
         return error;
 
@@ -628,10 +649,15 @@ int settings_request(Runtime& runtime, Conversation& client, Authenticator& auth
     // this settings writer owns the filesystem names and supervisor commands.
     if (pthread_mutex_trylock(&runtime.time_settings))
         return EBUSY;
+
     struct Release {
         pthread_mutex_t& mutex;
-        ~Release() { pthread_mutex_unlock(&mutex); }
+
+        ~Release() {
+            pthread_mutex_unlock(&mutex);
+        }
     } release{runtime.time_settings};
+
     {
         Lock gate(runtime.publication);
         if (runtime.current != pin.version || runtime.degraded)
@@ -654,8 +680,7 @@ int settings_request(Runtime& runtime, Conversation& client, Authenticator& auth
     return 0;
 }
 
-void execute(Runtime& runtime, Conversation& client, Authenticator& auth,
-             Password& password) {
+void execute(Runtime& runtime, Conversation& client, Authenticator& auth, Password& password) {
     auto& request = client.request;
     auto& reply = client.reply;
     reply = {};
@@ -672,8 +697,8 @@ void execute(Runtime& runtime, Conversation& client, Authenticator& auth,
     }
     const bool remote = client.service_peer.flags & TUNIX_SERVICE_PEER_REMOTE_AUTH;
     const bool monitor = remote && (client.service_peer.flags & TUNIX_SERVICE_PEER_SESSION_MONITOR);
-    const bool key = request.operation == TU_USER_SSH_KEY_CHECK ||
-                     request.operation == TU_USER_SSH_KEY_VERIFIED;
+    const bool key =
+        request.operation == TU_USER_SSH_KEY_CHECK || request.operation == TU_USER_SSH_KEY_VERIFIED;
     const bool session_login = request.operation == TU_USER_REMOTE_SESSION ||
                                request.operation == TU_USER_SSH_KEY_VERIFIED;
     if ((session_login || key) && !monitor) {
@@ -681,8 +706,9 @@ void execute(Runtime& runtime, Conversation& client, Authenticator& auth,
         return;
     }
     if (remote && (client.service_peer.provider != runtime.incarnation ||
-        client.service_peer.incarnation != client.peer.process ||
-        (!session_login && !key && request.operation != TU_USER_AUTHENTICATE) || request.purpose != TU_USER_LOGIN)) {
+                   client.service_peer.incarnation != client.peer.process ||
+                   (!session_login && !key && request.operation != TU_USER_AUTHENTICATE) ||
+                   request.purpose != TU_USER_LOGIN)) {
         reply.error = EPERM;
         return;
     }
@@ -735,15 +761,17 @@ void execute(Runtime& runtime, Conversation& client, Authenticator& auth,
         // The supplied password is the only client-selected input. Resolve
         // the login itself from the kernel, check both account name and uid,
         // and never mint a login session or a cached privilege elevation.
-        const auto check = auth.authenticate(published, client.context, Purpose::unlock,
-                                             seat.login.name, request.password, now(), utc_day(), nullptr);
+        const auto check =
+            auth.authenticate(published, client.context, Purpose::unlock, seat.login.name,
+                              request.password, now(), utc_day(), nullptr);
         if (check.error || check.subject != seat.login.uid) {
             reply.error = EACCES;
             return;
         }
         Lock commit(runtime.publication);
         runtime.lock();
-        const bool valid = !runtime.degraded && runtime.current->data.revision == published.revision;
+        const bool valid =
+            !runtime.degraded && runtime.current->data.revision == published.revision;
         runtime.unlock();
         if (!valid || tunix_seat_guard_control(TU_GUARD_APPROVE, &seat))
             reply.error = ESTALE;
@@ -758,8 +786,8 @@ void execute(Runtime& runtime, Conversation& client, Authenticator& auth,
             reply.error = degraded ? EIO : EPERM;
             return;
         }
-        const Context context{principal.uid, client.context.connection, principal.terminal,
-                              principal.generation, principal.login.identity, false};
+        const Context context{principal.uid,        client.context.connection, principal.terminal,
+                              principal.generation, principal.login.identity,  false};
         RecentAuthentication recent{};
         if (principal.uid) {
             const auto decision = auth.authenticate(published, context, Purpose::elevate, "root",
@@ -773,7 +801,8 @@ void execute(Runtime& runtime, Conversation& client, Authenticator& auth,
         runtime.lock();
         if (runtime.current->data.revision != published.revision || runtime.degraded)
             reply.error = ESTALE;
-        else if (!Authenticator::administration_allowed(runtime.current->data, context, recent, now(), utc_day()))
+        else if (!Authenticator::administration_allowed(runtime.current->data, context, recent,
+                                                        now(), utc_day()))
             reply.error = EPERM;
         else {
             reply = {};
@@ -895,9 +924,10 @@ void execute(Runtime& runtime, Conversation& client, Authenticator& auth,
         return;
     }
     if (request.operation == TU_USER_AUTHENTICATE || session_login || key) {
-        const uint32_t allowed = !remote && request.operation == TU_USER_AUTHENTICATE
-                                     ? TU_USER_EXTENDED_GROUPS : 0;
-        if ((request.flags & ~allowed) || request.purpose < TU_USER_LOGIN || request.purpose > TU_USER_PASSWD) {
+        const uint32_t allowed =
+            !remote && request.operation == TU_USER_AUTHENTICATE ? TU_USER_EXTENDED_GROUPS : 0;
+        if ((request.flags & ~allowed) || request.purpose < TU_USER_LOGIN ||
+            request.purpose > TU_USER_PASSWD) {
             reply.error = EINVAL;
             return;
         }
@@ -906,11 +936,13 @@ void execute(Runtime& runtime, Conversation& client, Authenticator& auth,
             return;
         }
         auto decision = key ? Authenticator::ssh_account(published, request.name, utc_day())
-                            : auth.authenticate(published, client.context,
-                                      remote ? Purpose::remote_login : Purpose(request.purpose),
-                                      request.name, request.password, now(), utc_day(), &client.recent);
+                            : auth.authenticate(
+                                  published, client.context,
+                                  remote ? Purpose::remote_login : Purpose(request.purpose),
+                                  request.name, request.password, now(), utc_day(), &client.recent);
         if (key && !decision.error &&
-            !authorized_ssh_key(published.accounts[published.user(request.name)], request.ssh_key_digest))
+            !authorized_ssh_key(published.accounts[published.user(request.name)],
+                                request.ssh_key_digest))
             decision.error = EACCES;
         describe(client, decision, remote || request.purpose != TU_USER_LOGIN);
         if (!reply.error) {
@@ -1095,9 +1127,8 @@ void execute(Runtime& runtime, Conversation& client, Authenticator& auth,
     // state can only be changed here. Readers pin current under account_lock.
     if (runtime.current != pin.version || runtime.degraded) {
         reply.error = ESTALE;
-    } else if (delegated_edit &&
-               !Authenticator::administration_allowed(published, client.context,
-                                                      client.recent, now(), utc_day())) {
+    } else if (delegated_edit && !Authenticator::administration_allowed(
+                                     published, client.context, client.recent, now(), utc_day())) {
         reply.error = EPERM;
     } else {
         publish_accounts(runtime, pin, candidate, setup, create_home, created, reply);
@@ -1130,16 +1161,16 @@ int admit(Runtime& runtime, int listener, control::PollArray& events) {
     auto& peer = client->peer;
     socklen_t bytes = sizeof(peer);
     socklen_t service_bytes = sizeof(client->service_peer);
-    if (getsockopt(fd, SOL_SOCKET, TUNIX_SO_LOGIN_PEER, &peer, &bytes) ||
-        bytes != sizeof(peer) || peer.version != TUNIX_LOGIN_VERSION ||
-        peer.size != sizeof(peer) || !peer.process ||
+    if (getsockopt(fd, SOL_SOCKET, TUNIX_SO_LOGIN_PEER, &peer, &bytes) || bytes != sizeof(peer) ||
+        peer.version != TUNIX_LOGIN_VERSION || peer.size != sizeof(peer) || !peer.process ||
         getsockopt(fd, SOL_SOCKET, TUNIX_SO_SERVICE_PEER, &client->service_peer, &service_bytes) ||
         service_bytes != sizeof(client->service_peer)) {
         retire(runtime, runtime.clients);
         return 0;
     }
-    client->context = {peer.uid, runtime.next_connection++, peer.terminal, peer.generation,
-                       peer.login.identity, peer.uid == 0 && !peer.login.identity};
+    client->context = {
+        peer.uid,        runtime.next_connection++, peer.terminal,
+        peer.generation, peer.login.identity,       peer.uid == 0 && !peer.login.identity};
     client->deadline = now() + runtime.config.conversation_timeout;
     return 0;
 }
@@ -1187,18 +1218,20 @@ bool dispatch(Runtime& runtime, Conversation& client, short event) {
                 return false;
         } else if (client.settings || bytes != sizeof(client.request) ||
                    !valid(client.request, client.next) ||
-                   received.count != unsigned(client.request.operation == TU_USER_STORAGE_AUTHORIZE ||
-                       ((client.request.operation == TU_USER_ADD ||
-                         client.request.operation == TU_USER_MODIFY) &&
-                        (client.request.flags & TU_GROUPS_SET) && client.request.purpose))) {
+                   received.count !=
+                       unsigned(client.request.operation == TU_USER_STORAGE_AUTHORIZE ||
+                                ((client.request.operation == TU_USER_ADD ||
+                                  client.request.operation == TU_USER_MODIFY) &&
+                                 (client.request.flags & TU_GROUPS_SET) &&
+                                 client.request.purpose))) {
             return false;
         }
         const auto operation = client.request.operation;
         client.attachment_fd = received.take();
         ++client.next; // Exhaustion closes the next request.
         tunix_login_peer requester{};
-        const bool broker = operation == TU_USER_STORAGE_AUTHORIZE &&
-                            storage_requester(runtime, client, requester);
+        const bool broker =
+            operation == TU_USER_STORAGE_AUTHORIZE && storage_requester(runtime, client, requester);
         const auto rate_uid = broker ? requester.uid : client.peer.uid;
         const bool costly =
             (client.settings && client.settings->request.operation == TU_SETTINGS_UNLOCK &&
@@ -1210,8 +1243,8 @@ bool dispatch(Runtime& runtime, Conversation& client, short event) {
             operation == TU_USER_SSH_KEY_VERIFIED || operation == TU_USER_PASSWORD ||
             (operation == TU_USER_STORAGE_AUTHORIZE && rate_uid);
         const auto time = now();
-        if (costly &&
-            !runtime.rates.admit(rate_uid, time, runtime.config.rate_window, runtime.config.attempts)) {
+        if (costly && !runtime.rates.admit(rate_uid, time, runtime.config.rate_window,
+                                           runtime.config.attempts)) {
             client.reply = {};
             client.reply.version = TUNIX_USER_VERSION;
             client.reply.size = sizeof(client.reply);
@@ -1291,7 +1324,8 @@ void* worker(void* context) {
         pthread_mutex_unlock(&runtime.queue_lock);
         if (job->settings) {
             auto& settings = *job->settings;
-            job->reply.error = settings.reply.error = settings_request(runtime, *job, auth, password);
+            job->reply.error = settings.reply.error =
+                settings_request(runtime, *job, auth, password);
             if (settings.reply.error) {
                 settings.recent = {};
                 settings.reply.until = 0;
@@ -1300,7 +1334,8 @@ void* worker(void* context) {
         } else {
             execute(runtime, *job, auth, password);
         }
-        if (job->attachment_fd >= 0) close(job->attachment_fd);
+        if (job->attachment_fd >= 0)
+            close(job->attachment_fd);
         job->attachment_fd = -1;
         explicit_bzero(&job->request.password, sizeof(job->request.password));
         explicit_bzero(&job->request.new_password, sizeof(job->request.new_password));
@@ -1328,7 +1363,8 @@ int run(uint64_t incarnation) {
         ~Cleanup() {
             while (state.clients)
                 retire(state, state.clients);
-            if (state.current) state.current->release();
+            if (state.current)
+                state.current->release();
             state.~Runtime();
             free(&state);
         }
@@ -1339,7 +1375,8 @@ int run(uint64_t incarnation) {
     (void)mkdir("/var/log", 0755);
     runtime.incarnation = incarnation;
     runtime.current = Version::create();
-    if (!runtime.current) return ENOMEM;
+    if (!runtime.current)
+        return ENOMEM;
     int error = runtime.config.load();
     if (!error)
         error = runtime.store.open("/etc");
@@ -1358,7 +1395,8 @@ int run(uint64_t incarnation) {
             error = -runtime.needs_setup;
         else if (runtime.needs_setup && administrator_ready(runtime.current->data)) {
             error = runtime.store.finish_setup();
-            if (!error) runtime.needs_setup = 0;
+            if (!error)
+                runtime.needs_setup = 0;
         }
     }
     if (error)
@@ -1373,7 +1411,8 @@ int run(uint64_t incarnation) {
     if (runtime.completion == MAP_FAILED)
         return map_error;
     new (runtime.completion) tunix::service::EventState{};
-    const int listener = tunix_service_listen(3, "users", SOCK_SEQPACKET | SOCK_NONBLOCK, UINT32_MAX);
+    const int listener =
+        tunix_service_listen(3, "users", SOCK_SEQPACKET | SOCK_NONBLOCK, UINT32_MAX);
     if (listener < 0) {
         const int listen_error = errno;
         munmap(runtime.completion, 4096);
@@ -1420,8 +1459,7 @@ int run(uint64_t incarnation) {
                 phase = Phase::replying;
                 __atomic_store_n(&client->phase, phase, __ATOMIC_RELEASE);
             }
-            if (client->fd >= 0 && time >= client->deadline &&
-                !disconnect(runtime, *client)) {
+            if (client->fd >= 0 && time >= client->deadline && !disconnect(runtime, *client)) {
                 retire(runtime, *link);
                 continue;
             }

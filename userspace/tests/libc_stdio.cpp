@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <stdio.h>
 #include <stdio_ext.h>
 #include <stdlib.h>
@@ -33,21 +36,22 @@ void wide_streams() {
     char formatted[32];
     int count = -1;
     check(snprintf(formatted, sizeof(formatted), "[%5.3ls]%lc%n", L"\u00e9\U0001f642",
-                   wint_t(0x1f642), &count) == 11 && count == 11 &&
-              !strcmp(formatted, "[   \xc3\xa9]\xf0\x9f\x99\x82"),
+                   wint_t(0x1f642), &count) == 11 &&
+              count == 11 && !strcmp(formatted, "[   \xc3\xa9]\xf0\x9f\x99\x82"),
           "printf wide arguments count bytes and preserve UTF-8 scalar boundaries");
     check(snprintf(formatted, sizeof(formatted), "%.1ls", L"\u00e9") == 0 && !formatted[0],
           "printf precision excludes an incomplete encoded character");
     wchar_t wide_output[32];
     count = -1;
     check(swprintf(wide_output, 32, L"[%5.2s]%lc:%+d%n", "\xc3\xa9\xf0\x9f\x99\x82X",
-                   wint_t(L'\u03bb'), 7, &count) == 11 && count == 11 &&
-              !wcscmp(wide_output, L"[   \u00e9\U0001f642]\u03bb:+7"),
+                   wint_t(L'\u03bb'), 7, &count) == 11 &&
+              count == 11 && !wcscmp(wide_output, L"[   \u00e9\U0001f642]\u03bb:+7"),
           "swprintf counts wide elements for precision, width and %n");
     errno = 0;
     wide_output[3] = L'!';
     check(swprintf(wide_output, 3, L"%ls", L"long") == -1 && errno == EOVERFLOW &&
-              wide_output[3] == L'!', "swprintf overflow respects buffer boundaries");
+              wide_output[3] == L'!',
+          "swprintf overflow respects buffer boundaries");
     errno = 0;
     check(swprintf(wide_output, 3, L"%1000000000d", 1) == -1 && errno == EOVERFLOW,
           "wide formatting stops when the sink rejects padding");
@@ -77,37 +81,37 @@ void wide_streams() {
           "fwprintf batches output in the stream encoding and returns wide counts");
     printed = fmemopen(printed_bytes, sizeof(printed_bytes), "w+");
     check(printed && fwide(printed, -1) < 0 && fwprintf(printed, L"wrong orientation") < 0 &&
-              ferror(printed) && !fclose(printed), "fwprintf preserves byte orientation");
-    check(fputwc(L'\0', file) == 0 && !fputws(L"A\u20ac\U0001f642\n", file) &&
-              !fflush(file) && ftello(file) == 10 && !fseeko(file, 0, SEEK_SET),
+              ferror(printed) && !fclose(printed),
+          "fwprintf preserves byte orientation");
+    check(fputwc(L'\0', file) == 0 && !fputws(L"A\u20ac\U0001f642\n", file) && !fflush(file) &&
+              ftello(file) == 10 && !fseeko(file, 0, SEEK_SET),
           "wide output uses the original stream encoding after locale changes");
     check(fgetwc(file) == 0 && getwc(file) == L'A' &&
-              ungetwc(L'\U0001f642', file) == L'\U0001f642' &&
-              fgetwc(file) == L'\U0001f642',
+              ungetwc(L'\U0001f642', file) == L'\U0001f642' && fgetwc(file) == L'\U0001f642',
           "wide stream NUL and full-scalar pushback");
     wchar_t line[8];
     check(fgetws(line, 8, file) == line && !wcscmp(line, L"\u20ac\U0001f642\n") &&
               fgetwc(file) == WEOF && feof(file),
           "UTF-8 line and EOF");
-    check(freopen("/bin/init", "r", file) == file && !fwide(file, 0) &&
-              fgetc(file) != EOF && fwide(file, 0) < 0 && !fclose(file),
+    check(freopen("/bin/init", "r", file) == file && !fwide(file, 0) && fgetc(file) != EOF &&
+              fwide(file, 0) < 0 && !fclose(file),
           "freopen resets orientation");
 
     file = fmemopen(backing, sizeof(backing), "w+");
-    check(file && fputwc(L'\u20ac', file) == WEOF && errno == EILSEQ &&
-              ferror(file) && !fclose(file), "C-locale encoding rejects non-ASCII");
+    check(file && fputwc(L'\u20ac', file) == WEOF && errno == EILSEQ && ferror(file) &&
+              !fclose(file),
+          "C-locale encoding rejects non-ASCII");
 
     uselocale(utf8);
     int pipefd[2];
     check(!pipe2(pipefd, O_NONBLOCK), "nonblocking wide stream");
     file = fdopen(pipefd[0], "r");
-    check(file && write(pipefd[1], "\xe2\x82", 2) == 2 &&
-              fgetwc(file) == WEOF && errno == EAGAIN && ferror(file),
+    check(file && write(pipefd[1], "\xe2\x82", 2) == 2 && fgetwc(file) == WEOF && errno == EAGAIN &&
+              ferror(file),
           "wide read observes partial scalar and would block");
     clearerr(file);
-    check(write(pipefd[1], "\xac\xef", 2) == 2 && !close(pipefd[1]) &&
-              fgetwc(file) == L'\u20ac' && fgetwc(file) == WEOF &&
-              errno == EILSEQ && ferror(file) && !fclose(file),
+    check(write(pipefd[1], "\xac\xef", 2) == 2 && !close(pipefd[1]) && fgetwc(file) == L'\u20ac' &&
+              fgetwc(file) == WEOF && errno == EILSEQ && ferror(file) && !fclose(file),
           "wide read resends prefix on retry and rejects a truncated scalar");
     uselocale(previous);
     freelocale(utf8);
@@ -132,7 +136,8 @@ void wide_scanning() {
           "swscanf encodes narrow destinations in LC_CTYPE");
     wchar_t* allocated = nullptr;
     check(swscanf(L"\u03bb\u03bc Z", L"%mls", &allocated) == 1 &&
-              !wcscmp(allocated, L"\u03bb\u03bc"), "wide scanf allocates matching text");
+              !wcscmp(allocated, L"\u03bb\u03bc"),
+          "wide scanf allocates matching text");
     free(allocated);
 
     char input[] = "1.25\xf0\x9f\x99\x82 Q";
@@ -141,7 +146,8 @@ void wide_scanning() {
     uselocale(plain);
     double fraction = 0;
     check(fwscanf(file, L"%lf%n", &fraction, &count) == 1 && fraction == 1.25 && count == 4 &&
-              fgetwc(file) == L'\U0001f642', "numeric lookahead restores a complete UTF-8 scalar");
+              fgetwc(file) == L'\U0001f642',
+          "numeric lookahead restores a complete UTF-8 scalar");
     check(fwscanf(file, L" %lc", word) == 1 && word[0] == L'Q' && !fclose(file),
           "wide scanning reads buffered text under one stream orientation");
     errno = 0;
@@ -152,10 +158,12 @@ void wide_scanning() {
     file = fmemopen(broken, sizeof(broken) - 1, "r");
     errno = 0;
     check(file && fwscanf(file, L"%ls", word) == EOF && errno == EILSEQ && ferror(file) &&
-              !fclose(file), "wide scanning reports a malformed byte stream");
+              !fclose(file),
+          "wide scanning reports a malformed byte stream");
     file = fmemopen(input, sizeof(input) - 1, "r");
-    check(file && fwide(file, -1) < 0 && fwscanf(file, L"%ls", word) == EOF &&
-              ferror(file) && !fclose(file), "wide scanning preserves byte orientation");
+    check(file && fwide(file, -1) < 0 && fwscanf(file, L"%ls", word) == EOF && ferror(file) &&
+              !fclose(file),
+          "wide scanning preserves byte orientation");
     uselocale(previous);
     freelocale(utf8);
     freelocale(plain);
@@ -177,22 +185,22 @@ void wide_memory_streams() {
               data[1] == 0 && data[2] == L'\U0001f642' && !wcscmp(data + 3, L":07\u00e9"),
           "wide memory output keeps wchar values independent of LC_CTYPE");
     fpos_t checkpoint{};
-    check(!fgetpos(file, &checkpoint) && !fseeko(file, 3, SEEK_SET) &&
-              fputwc(L'/', file) == L'/' && !fflush(file) && size == 4 &&
-              !wcscmp(data + 3, L"/07\u00e9") && !fsetpos(file, &checkpoint) && ftello(file) == 7,
+    check(!fgetpos(file, &checkpoint) && !fseeko(file, 3, SEEK_SET) && fputwc(L'/', file) == L'/' &&
+              !fflush(file) && size == 4 && !wcscmp(data + 3, L"/07\u00e9") &&
+              !fsetpos(file, &checkpoint) && ftello(file) == 7,
           "wide stream overwrite publishes position and preserves the suffix");
     constexpr off_t gap = 70000;
     check(!fseeko(file, gap, SEEK_END) && ftello(file) == 7 + gap && !fputws(L"", file) &&
               !fflush(file) && size == 7 && data[7] == 0,
           "wide seek and empty write leave the extent unchanged");
-    check(fputwc(L'Z', file) == L'Z' && !fflush(nullptr) && size == 8 + gap &&
-              data[7] == 0 && data[6 + gap] == 0 && data[7 + gap] == L'Z' && data[size] == 0,
+    check(fputwc(L'Z', file) == L'Z' && !fflush(nullptr) && size == 8 + gap && data[7] == 0 &&
+              data[6 + gap] == 0 && data[7 + gap] == L'Z' && data[size] == 0,
           "wide stream grows on demand with zero-filled gaps and a terminator");
     check(fgetwc(file) == WEOF && ferror(file) && errno == EBADF,
           "wide memory output is write-only");
     clearerr(file);
-    check(!fseeko(file, INT64_MAX, SEEK_SET) && fputwc(L'X', file) == WEOF &&
-              errno == EOVERFLOW && ftello(file) == INT64_MAX,
+    check(!fseeko(file, INT64_MAX, SEEK_SET) && fputwc(L'X', file) == WEOF && errno == EOVERFLOW &&
+              ftello(file) == INT64_MAX,
           "wide stream rejects allocation-size overflow before touching the buffer");
     clearerr(file);
     check(!fseeko(file, 0, SEEK_END) && ftello(file) == 8 + gap && !fclose(file) &&
@@ -250,26 +258,27 @@ extern "C" void libc_stdio_tests() {
     FILE* growing = open_memstream(&memory, &memory_size);
     check(growing && fileno(growing) == -1 && errno == EBADF, "memory stream has no fd");
     check(fputs("abcdef", growing) >= 0 && !fflush(growing) && memory_size == 6 &&
-              !strcmp(memory, "abcdef"), "publish memory output");
+              !strcmp(memory, "abcdef"),
+          "publish memory output");
     check(!fseek(growing, 2, SEEK_SET) && fputc('X', growing) == 'X' &&
               !fseek(growing, 0, SEEK_END) && ftell(growing) == 6,
           "memory overwrite retains suffix and length");
-    check(!fseek(growing, 8192, SEEK_SET) && fputc('Z', growing) == 'Z' &&
-              !fflush(nullptr) && memory_size == 8193 && memory[2] == 'X' &&
-              memory[3] == 'd' && memory[8191] == 0 && memory[8192] == 'Z' &&
-              memory[8193] == 0, "grow memory with zero-filled hole and terminator");
+    check(!fseek(growing, 8192, SEEK_SET) && fputc('Z', growing) == 'Z' && !fflush(nullptr) &&
+              memory_size == 8193 && memory[2] == 'X' && memory[3] == 'd' && memory[8191] == 0 &&
+              memory[8192] == 'Z' && memory[8193] == 0,
+          "grow memory with zero-filled hole and terminator");
     check(fread(&memory_size, 1, 1, growing) == 0 && ferror(growing) && errno == EBADF,
           "memory output stream rejects reads");
     clearerr(growing);
-    check(fseek(growing, -1, SEEK_SET) == -1 && errno == EINVAL &&
-              ftell(growing) == 8193 && !fclose(growing), "invalid memory seek is unchanged");
+    check(fseek(growing, -1, SEEK_SET) == -1 && errno == EINVAL && ftell(growing) == 8193 &&
+              !fclose(growing),
+          "invalid memory seek is unchanged");
     check(memory_size == 8193 && memory[8192] == 'Z', "caller owns closed memory stream");
     free(memory);
     char fixed[] = {'A', 0, 'B', 'C'};
     FILE* bounded = fmemopen(fixed, sizeof(fixed), "r+");
-    check(bounded && fgetc(bounded) == 'A' && fgetc(bounded) == 0 &&
-              ungetc('X', bounded) == 'X' && ftell(bounded) == 1 &&
-              !fseek(bounded, 0, SEEK_CUR) && fgetc(bounded) == 0,
+    check(bounded && fgetc(bounded) == 'A' && fgetc(bounded) == 0 && ungetc('X', bounded) == 'X' &&
+              ftell(bounded) == 1 && !fseek(bounded, 0, SEEK_CUR) && fgetc(bounded) == 0,
           "fixed memory reads embedded NUL and reconciles pushback");
     check(!fseek(bounded, 1, SEEK_SET) && fputs("xy", bounded) >= 0 && !fflush(bounded) &&
               fixed[0] == 'A' && fixed[1] == 'x' && fixed[2] == 'y' && !fixed[3] &&
@@ -278,10 +287,12 @@ extern "C" void libc_stdio_tests() {
     char small[4]{};
     bounded = fmemopen(small, sizeof(small), "w");
     check(bounded && fwrite("longer", 1, 6, bounded) == 4 && ferror(bounded) && errno == ENOSPC &&
-              !fclose(bounded) && !strcmp(small, "lon"), "fixed memory overflow and final NUL");
+              !fclose(bounded) && !strcmp(small, "lon"),
+          "fixed memory overflow and final NUL");
     bounded = fmemopen(nullptr, 16, "w+");
     check(bounded && fputs("owned", bounded) >= 0 && !fseek(bounded, 0, SEEK_SET) &&
-              fgetc(bounded) == 'o' && !fclose(bounded), "internally allocated memory stream");
+              fgetc(bounded) == 'o' && !fclose(bounded),
+          "internally allocated memory stream");
     int scan_pipe[2];
     check(!pipe(scan_pipe), "scan pipe");
     check(write(scan_pipe[1], "17 fe 1.25!", 11) == 11 && !close(scan_pipe[1]), "scan input");
@@ -289,12 +300,13 @@ extern "C" void libc_stdio_tests() {
     int decimal = 0, count = 0;
     unsigned hexadecimal = 0;
     double fraction = 0;
-    check(scanner && fscanf(scanner, "%d %x %lf%n", &decimal, &hexadecimal, &fraction, &count) == 3 &&
+    check(scanner &&
+              fscanf(scanner, "%d %x %lf%n", &decimal, &hexadecimal, &fraction, &count) == 3 &&
               decimal == 17 && hexadecimal == 254 && fraction == 1.25 && count == 10 &&
               fgetc(scanner) == '!' && fscanf(scanner, "%d", &decimal) == EOF && feof(scanner) &&
-              !fclose(scanner), "shared parser scans a pipe without losing lookahead");
-    check(!popen("true", "r+") && errno == EINVAL &&
-              !popen("true", "xe") && errno == EINVAL,
+              !fclose(scanner),
+          "shared parser scans a pipe without losing lookahead");
+    check(!popen("true", "r+") && errno == EINVAL && !popen("true", "xe") && errno == EINVAL,
           "popen rejects unsupported modes before creating a child");
     FILE* ordinary = fopen("/dev/null", "r");
     check(ordinary && pclose(ordinary) == -1 && errno == EINVAL && !fclose(ordinary),
@@ -409,8 +421,7 @@ extern "C" void libc_stdio_tests() {
     input = fmemopen(binary, sizeof(binary), "r");
     dynamic = nullptr;
     capacity = 0;
-    check(input && ungetc('z', input) == 'z' &&
-              getdelim(&dynamic, &capacity, 255, input) == 5 &&
+    check(input && ungetc('z', input) == 'z' && getdelim(&dynamic, &capacity, 255, input) == 5 &&
               !memcmp(dynamic, "za\0b\xff", 5) && dynamic[5] == 0,
           "span read preserves pushback, NUL and high-byte delimiter");
     check(getline(&dynamic, &capacity, input) == 1 && !strcmp(dynamic, "c"),
@@ -504,23 +515,24 @@ extern "C" void libc_stdio_tests() {
 
     // A large fully buffered call writes from caller storage, including its
     // unaligned tail. On EAGAIN retain only the failed buffer for retry.
-    check(!pipe(descriptors) && !fcntl(descriptors[1], F_SETFL, O_NONBLOCK),
-          "bulk stream pipe");
+    check(!pipe(descriptors) && !fcntl(descriptors[1], F_SETFL, O_NONBLOCK), "bulk stream pipe");
     output = fdopen(descriptors[1], "w");
     char tiny[7];
     check(output && !setvbuf(output, tiny, _IOFBF, sizeof(tiny)) &&
-              fwrite("bulk-tail", 1, 9, output) == 9 &&
-              read(descriptors[0], line, 9) == 9 && !memcmp(line, "bulk-tail", 9),
+              fwrite("bulk-tail", 1, 9, output) == 9 && read(descriptors[0], line, 9) == 9 &&
+              !memcmp(line, "bulk-tail", 9),
           "bulk output writes the trailing bytes once");
     queued = 0;
     for (;;) {
         const auto n = write(descriptors[1], bytes, sizeof(bytes));
-        if (n < 0) break;
+        if (n < 0)
+            break;
         check(n > 0, "bulk pipe fill progress");
         queued += size_t(n);
     }
-    check(errno == EAGAIN && fwrite("retry-bulk", 1, 10, output) == 0 &&
-              ferror(output) && errno == EAGAIN, "bulk output handles failed flush");
+    check(errno == EAGAIN && fwrite("retry-bulk", 1, 10, output) == 0 && ferror(output) &&
+              errno == EAGAIN,
+          "bulk output handles failed flush");
     while (queued) {
         const auto n = read(descriptors[0], bytes, queued < sizeof(bytes) ? queued : sizeof(bytes));
         check(n > 0, "bulk pipe drain progress");

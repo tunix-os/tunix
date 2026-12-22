@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/file_cache.hpp>
 #include <kernel/storage_profile.hpp>
 #include <kernel/clock.hpp>
@@ -938,7 +941,9 @@ void self_test() {
         token = UINT64_C(0x123456789abcdef0);
         return 0;
     };
-    object.leave_read_ahead = [](void*, uint64_t token) { require(token == UINT64_C(0x123456789abcdef0)); };
+    object.leave_read_ahead = [](void*, uint64_t token) {
+        require(token == UINT64_C(0x123456789abcdef0));
+    };
     require(prefetch(object, 30, 2));
     auto* selected_reader = thread::create([](void*) { require(readahead_step()); }, nullptr);
     require(selected_reader && backing.entered.wait() == thread::WaitResult::ready);

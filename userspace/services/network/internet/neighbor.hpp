@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include "wire.hpp"
 #include "../neighbor_index.hpp"
@@ -7,6 +10,7 @@ struct NeighborSettings {
     static constexpr size_t default_soft = 512, default_hard = 1024, default_bytes = 212992;
     size_t soft = default_soft, hard = default_hard, queue_bytes = default_bytes;
 };
+
 inline constexpr NeighborSettings default_neighbors{};
 
 /** ARP state belongs to one attachment owner. Queued packets keep their
@@ -33,6 +37,7 @@ private:
             return neighbor_hash_mix(seed ^ address);
         }
     };
+
     using Index = NeighborIndex<uint32_t, Entry, Hash>;
     Index index_;
     const NeighborSettings& settings_;
@@ -52,9 +57,10 @@ private:
         for (auto& bucket : index_.buckets()) {
             auto** link = &bucket;
             while (auto* node = *link) {
-                const auto eligible = node->head || node->state == State::incomplete
-                    ? UINT64_MAX : node->state == State::failed
-                    ? node->deadline : after(node->last_used, collection_interval);
+                const auto eligible = node->head || node->state == State::incomplete ? UINT64_MAX
+                                      : node->state == State::failed
+                                          ? node->deadline
+                                          : after(node->last_used, collection_interval);
                 if (eligible != UINT64_MAX && now >= eligible) {
                     index_.discard(link);
                     if (index_.size() == target) {
@@ -73,8 +79,13 @@ private:
 public:
     explicit Neighbors(const NeighborSettings& settings) : settings_(settings) {}
 
-    void seed(uint64_t value) { index_.seed(value); }
-    const Entry* find(uint32_t address) const { return index_.lookup(address); }
+    void seed(uint64_t value) {
+        index_.seed(value);
+    }
+
+    const Entry* find(uint32_t address) const {
+        return index_.lookup(address);
+    }
 
     Entry* touch(uint32_t address, uint64_t now) {
         auto* node = index_.lookup(address);
@@ -85,9 +96,9 @@ public:
 
     // Cold admission. The owner looked up the address before building a packet.
     Entry* insert(uint32_t address, uint64_t now) {
-        if (index_.size() &&
-            ((index_.size() >= settings_.hard && now >= next_collection_) ||
-             (index_.size() >= settings_.soft && now >= after(last_collection_, collection_interval))))
+        if (index_.size() && ((index_.size() >= settings_.hard && now >= next_collection_) ||
+                              (index_.size() >= settings_.soft &&
+                               now >= after(last_collection_, collection_interval))))
             collect(now);
         if (index_.size() >= settings_.hard)
             return nullptr;
@@ -122,7 +133,8 @@ public:
             return;
         const auto& node = static_cast<const typename Index::Node&>(entry);
         const auto eligible = entry.state == State::failed
-            ? node.deadline : after(node.last_used, collection_interval);
+                                  ? node.deadline
+                                  : after(node.last_used, collection_interval);
         if (eligible < next_collection_)
             next_collection_ = eligible;
     }
@@ -160,9 +172,13 @@ public:
             index_.clear();
     }
 
-    uint64_t next_deadline() const { return index_.deadline(); }
+    uint64_t next_deadline() const {
+        return index_.deadline();
+    }
 
-    template <class Visit> void visit(Visit visitor) const { index_.visit(visitor); }
+    template <class Visit> void visit(Visit visitor) const {
+        index_.visit(visitor);
+    }
 
     // A flush is allowed to retain existing packet ownership and restart its ARP.
     template <class Restart> void flush(uint64_t now, Restart restart) {

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <kernel/heap.hpp>
 #include <kernel/object_index.hpp>
@@ -26,9 +29,13 @@ public:
     ClockReferences(const ClockReferences&) = delete;
     ClockReferences& operator=(const ClockReferences&) = delete;
 
-    ~ClockReferences() { clear(); }
+    ~ClockReferences() {
+        clear();
+    }
 
-    size_t count() const { return tokens_.count(); }
+    size_t count() const {
+        return tokens_.count();
+    }
 
     Entry* get(int32_t id) const {
         return id < int32_t(first_token) ? nullptr : entry(tokens_.find(uint32_t(id)));
@@ -71,8 +78,7 @@ public:
     /** Reclaim expired weak targets as the live set grows. The threshold
      * controls how often to scan and never rejects a new reference.
      */
-    template<class Expired>
-    void sweep(Expired expired, bool force = false) {
+    template <class Expired> void sweep(Expired expired, bool force = false) {
         if (!force && count() < sweep_at_)
             return;
         for (auto* item = tokens_.lower_bound(0); item;) {

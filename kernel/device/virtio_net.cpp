@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/device_provider.hpp>
 #include <kernel/nic_info.hpp>
 #include <new>
@@ -17,9 +20,11 @@ namespace {
 volatile uint8_t& byte(volatile uint32_t* r, unsigned offset) {
     return reinterpret_cast<volatile uint8_t*>(r)[offset];
 }
+
 volatile uint16_t& half(volatile uint32_t* r, unsigned offset) {
     return reinterpret_cast<volatile uint16_t*>(r)[offset / 2];
 }
+
 void address(volatile uint32_t* r, unsigned offset, uint64_t value) {
     r[offset / 4] = uint32_t(value);
     r[offset / 4 + 1] = uint32_t(value >> 32);
@@ -41,7 +46,8 @@ bool drain(volatile uint32_t* r) {
     byte(r, 20) = 0;
     const auto deadline = clock::now() + 2000000000;
     do {
-        if (!byte(r, 20)) return true; // Device reset acknowledgement retires DMA.
+        if (!byte(r, 20))
+            return true; // Device reset acknowledgement retires DMA.
         thread::sleep_until(clock::now() + 1000000);
     } while (clock::now() < deadline);
     return false;
@@ -103,8 +109,8 @@ bool discover_queues(volatile uint32_t* r, QueueGeometry& geometry) {
         const auto enabled = half(r, 28);
         const auto notify = half(r, 30);
         if (!wire::valid_depth(depth) || enabled || notify != q) {
-            KLOG(error, "virtio-net", "bad queue=%u depth=%u enabled=%u notify=%u",
-                 uint64_t(q), uint64_t(depth), uint64_t(enabled), uint64_t(notify));
+            KLOG(error, "virtio-net", "bad queue=%u depth=%u enabled=%u notify=%u", uint64_t(q),
+                 uint64_t(depth), uint64_t(enabled), uint64_t(notify));
             return false;
         }
         if (depth < depths[q % 2])
@@ -113,8 +119,8 @@ bool discover_queues(volatile uint32_t* r, QueueGeometry& geometry) {
     // This provider gives all pairs one stride. Use the smallest advertised
     // limit in each direction so heterogeneous queue maxima remain valid.
     const auto layout = wire::PairLayout::for_depths(depths[0], depths[1]);
-    if (!layout.bytes || __builtin_mul_overflow(size_t(features.pairs), size_t(layout.bytes),
-                                                &geometry.queue_bytes))
+    if (!layout.bytes ||
+        __builtin_mul_overflow(size_t(features.pairs), size_t(layout.bytes), &geometry.queue_bytes))
         return false;
     new (geometry.transport) QueuePairs{features.pairs, depths[0], depths[1], layout.bytes};
     return drain(r);
@@ -129,10 +135,12 @@ bool configure_queue(volatile uint32_t* r, unsigned q, unsigned depth, uint64_t 
                      unsigned available, unsigned used, bool interrupt) {
     half(r, 22) = q;
     if (half(r, 24) < depth || half(r, 28) || half(r, 30) != q ||
-        q >= tunix::virtio_net::notify_slots) return false;
+        q >= tunix::virtio_net::notify_slots)
+        return false;
     half(r, 24) = depth;
     half(r, 26) = interrupt ? 0 : 0xffff;
-    if (half(r, 26) != (interrupt ? 0 : 0xffff)) return false;
+    if (half(r, 26) != (interrupt ? 0 : 0xffff))
+        return false;
     address(r, 32, base);
     address(r, 40, base + available);
     address(r, 48, base + used);
@@ -141,8 +149,10 @@ bool configure_queue(volatile uint32_t* r, unsigned q, unsigned depth, uint64_t 
 }
 
 bool sanitize(volatile uint32_t* r, uint64_t control_frame, const QueueGeometry& geometry) {
-    if (!drain(r)) return false;
-    if (!control_frame) return true; // Firmware handoff: reset only, no grant yet.
+    if (!drain(r))
+        return false;
+    if (!control_frame)
+        return true; // Firmware handoff: reset only, no grant yet.
     const auto& queues = *static_cast<const QueuePairs*>(geometry.transport);
     const unsigned count = queues.pairs;
     const auto layout = wire::PairLayout::for_depths(queues.rx_depth, queues.tx_depth);
@@ -157,8 +167,8 @@ bool sanitize(volatile uint32_t* r, uint64_t control_frame, const QueueGeometry&
     half(r, 16) = 0xffff; // No configuration-change vector in this bounded profile.
     for (unsigned pair = 0; pair < count; ++pair) {
         const auto base = 0x1000 + pair * layout.bytes;
-        if (!configure_queue(r, 2 * pair, queues.rx_depth, base,
-                             layout.receive.available, layout.receive.used, true) ||
+        if (!configure_queue(r, 2 * pair, queues.rx_depth, base, layout.receive.available,
+                             layout.receive.used, true) ||
             !configure_queue(r, 2 * pair + 1, queues.tx_depth, base + layout.tx_ring,
                              layout.transmit.available, layout.transmit.used, true))
             return false;
@@ -166,24 +176,35 @@ bool sanitize(volatile uint32_t* r, uint64_t control_frame, const QueueGeometry&
     if (features.accepted & virtio::multiqueue) {
         // The control queue follows all advertised data pairs.
         const unsigned control = 2 * half(r, 0x2008);
-        if (control >= half(r, 18) || !configure_queue(r, control, control_depth,
-            0x1000 + count * layout.bytes, control_ring.available, control_ring.used, false))
+        if (control >= half(r, 18) ||
+            !configure_queue(r, control, control_depth, 0x1000 + count * layout.bytes,
+                             control_ring.available, control_ring.used, false))
             return false;
     }
     return quiescent(r);
 }
 
 void noop(volatile uint32_t*) {}
-void ack(volatile uint32_t* r) { const uint8_t value = byte(r, 0x1000); (void)value; }
-bool pending(volatile uint32_t* r) { return (byte(r, 0x1000) & 3) != 0; }
+
+void ack(volatile uint32_t* r) {
+    const uint8_t value = byte(r, 0x1000);
+    (void)value;
+}
+
+bool pending(volatile uint32_t* r) {
+    return (byte(r, 0x1000) & 3) != 0;
+}
 
 bool start(volatile uint32_t* r, uint64_t control_frame, const QueueGeometry& geometry) {
     const auto& queues = *static_cast<const QueuePairs*>(geometry.transport);
     const unsigned count = queues.pairs;
-    if (byte(r, 20) == 15) return true;
-    if (byte(r, 20) != 11 || !count || count > tunix::virtio_net::maximum_pairs) return false;
+    if (byte(r, 20) == 15)
+        return true;
+    if (byte(r, 20) != 11 || !count || count > tunix::virtio_net::maximum_pairs)
+        return false;
     r[2] = 0;
-    if ((count > 1) != bool(r[3] & virtio::multiqueue)) return false;
+    if ((count > 1) != bool(r[3] & virtio::multiqueue))
+        return false;
     const unsigned control = count > 1 ? 2 * half(r, 0x2008) : 0;
     if (count > 1 && (control < count * 2 || control >= tunix::virtio_net::notify_slots))
         return false;
@@ -191,23 +212,34 @@ bool start(volatile uint32_t* r, uint64_t control_frame, const QueueGeometry& ge
     // consume rings before DRIVER_OK; a notify sent earlier need not be retained.
     asm volatile("mfence" ::: "memory");
     byte(r, 20) = 15;
-    if (byte(r, 20) != 15) return false;
+    if (byte(r, 20) != 15)
+        return false;
     if (count > 1) {
         const auto offset = count * queues.pair_bytes;
         auto* page = static_cast<volatile uint8_t*>(memory::physical_pointer({control_frame}));
         auto* words = reinterpret_cast<volatile uint16_t*>(page);
-        struct Descriptor { uint64_t address; uint32_t length; uint16_t flags, next; };
+
+        struct Descriptor {
+            uint64_t address;
+            uint32_t length;
+            uint16_t flags, next;
+        };
+
         auto* descriptors = reinterpret_cast<volatile Descriptor*>(page);
         const auto base = 0x1000 + offset;
         descriptors[0].address = base + command_offset;
         descriptors[0].length = 4;
-        descriptors[0].flags = 1; descriptors[0].next = 1;
+        descriptors[0].flags = 1;
+        descriptors[0].next = 1;
         descriptors[1].address = base + response_offset;
         descriptors[1].length = 1;
-        descriptors[1].flags = 2; descriptors[1].next = 0;
+        descriptors[1].flags = 2;
+        descriptors[1].next = 0;
         auto* command = page + command_offset;
-        command[0] = 4; command[1] = 0; // MQ / VQ_PAIRS_SET.
-        command[2] = uint8_t(count); command[3] = uint8_t(count >> 8);
+        command[0] = 4;
+        command[1] = 0; // MQ / VQ_PAIRS_SET.
+        command[2] = uint8_t(count);
+        command[3] = uint8_t(count >> 8);
         page[response_offset] = 255;
         auto* available = words + control_ring.available / 2;
         const auto* completed = words + control_ring.used / 2;
@@ -219,20 +251,24 @@ bool start(volatile uint32_t* r, uint64_t control_frame, const QueueGeometry& ge
         half(r, 0x3000 + control * 4) = control;
         const auto deadline = clock::now() + 1000000000;
         while (!completed[1]) {
-            if (clock::now() >= deadline) return false; // Caller must revoke, never reuse.
+            if (clock::now() >= deadline)
+                return false; // Caller must revoke, never reuse.
             thread::sleep_until(clock::now() + 1000000);
         }
         asm volatile("lfence" ::: "memory");
         auto* used = reinterpret_cast<volatile uint32_t*>(page + control_ring.used + 4);
-        if (completed[1] != 1 || used[0] || used[1] != 1 || page[response_offset]) return false;
+        if (completed[1] != 1 || used[0] || used[1] != 1 || page[response_offset])
+            return false;
     }
-    for (unsigned q = 0; q < 2 * count; ++q) half(r, 0x3000 + q * 4) = q;
+    for (unsigned q = 0; q < 2 * count; ++q)
+        half(r, 0x3000 + q * 4) = q;
     return true;
 }
 
 uint64_t identity(volatile uint32_t* r) {
     uint64_t mac = 0;
-    for (unsigned i = 0; i < 6; ++i) mac |= uint64_t(byte(r, 0x2000 + i)) << (8 * i);
+    for (unsigned i = 0; i < 6; ++i)
+        mac |= uint64_t(byte(r, 0x2000 + i)) << (8 * i);
     return mac;
 }
 
@@ -240,9 +276,12 @@ bool validate_transport(const uint8_t (&config)[256], const virtio::Bar (&bars)[
                         unsigned msix_cap, const DevicePolicy& policy, void*) {
     virtio::Layout layout{};
     return virtio::parse(config, bars, layout, virtio::Function::network) &&
-           virtio::reviewed_net_layout(layout) && virtio::delegated_notify(layout, msix_cap, policy);
+           virtio::reviewed_net_layout(layout) &&
+           virtio::delegated_notify(layout, msix_cap, policy);
 }
-bool describe_nic(volatile uint32_t* registers, const QueueGeometry& geometry, tunix_device_request& info) {
+
+bool describe_nic(volatile uint32_t* registers, const QueueGeometry& geometry,
+                  tunix_device_request& info) {
     const auto& queues = *static_cast<const QueuePairs*>(geometry.transport);
     return nic::describe(identity(registers), queues.pairs, queues.rx_depth, queues.tx_depth, info);
 }
@@ -250,29 +289,47 @@ bool describe_nic(volatile uint32_t* registers, const QueueGeometry& geometry, t
 bool emulator_bars(void*, const pci::Function& f, pci::Bar* bars, size_t& count) {
     // Modern-only QEMU layout: MSI-X BAR1 and 64-bit prefetchable BAR4/5.
     // Size probing below must agree with these complete acquired extents.
-    if (f.bars[0] || f.bars[2] || f.bars[3] || !f.bars[1] ||
-        (f.bars[1] & 15) || (f.bars[4] & 15) != 12)
+    if (f.bars[0] || f.bars[2] || f.bars[3] || !f.bars[1] || (f.bars[1] & 15) ||
+        (f.bars[4] & 15) != 12)
         return false;
     const auto base = (uint64_t(f.bars[5]) << 32) | (f.bars[4] & ~15ull);
-    if (!base || base > UINT64_MAX - 16384) return false;
+    if (!base || base > UINT64_MAX - 16384)
+        return false;
     bars[0] = {{f.bars[1], uint64_t(f.bars[1]) + 4096}, 1, false, false, false};
     bars[1] = {{base, base + 16384}, 4, false, true, true};
     count = 2;
     return true;
 }
 
-const Provider provider{
-    .driver_class = DriverClass::ethernet, .driver_path = "/usr/libexec/drivers/virtio-net-drv",
-    .policy = &nic::virtio_policy, .register_bytes = 16384, .kernel_pages = 4,
-    .quiescent = quiescent, .readback = readback, .drain = drain, .sanitize = sanitize,
-    .mask = noop, .arm = noop, .ack = ack, .pending = pending, .clear = ack,
-    .start_io = start, .nic_info = describe_nic, .register_bar = 4, .register_wide = true,
-    .register_prefetch = true, .message_msix = true, .private_dma_pages = 1,
-    .discover_queues = discover_queues, .validate_transport = validate_transport,
-    .transport_bytes = sizeof(QueuePairs), .transport_align = alignof(QueuePairs),
-    .emulator_bars = emulator_bars
-};
+const Provider provider{.driver_class = DriverClass::ethernet,
+                        .driver_path = "/usr/libexec/drivers/virtio-net-drv",
+                        .policy = &nic::virtio_policy,
+                        .register_bytes = 16384,
+                        .kernel_pages = 4,
+                        .quiescent = quiescent,
+                        .readback = readback,
+                        .drain = drain,
+                        .sanitize = sanitize,
+                        .mask = noop,
+                        .arm = noop,
+                        .ack = ack,
+                        .pending = pending,
+                        .clear = ack,
+                        .start_io = start,
+                        .nic_info = describe_nic,
+                        .register_bar = 4,
+                        .register_wide = true,
+                        .register_prefetch = true,
+                        .message_msix = true,
+                        .private_dma_pages = 1,
+                        .discover_queues = discover_queues,
+                        .validate_transport = validate_transport,
+                        .transport_bytes = sizeof(QueuePairs),
+                        .transport_align = alignof(QueuePairs),
+                        .emulator_bars = emulator_bars};
 }
 
-const Provider& virtio_net_provider() { return provider; }
+const Provider& virtio_net_provider() {
+    return provider;
+}
 }

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <tunix.h>
 #include <tunix/process_info.h>
 #include <tunix/hardware_info.h>
@@ -803,7 +806,10 @@ struct tunix_workload_sample sample_workload(pid_t pid) {
 struct FairRun {
     uint64_t start_ns, stop_ns;
     uint32_t go;
-    struct Sample { uint64_t cpu_ns, iterations; } samples[33];
+
+    struct Sample {
+        uint64_t cpu_ns, iterations;
+    } samples[33];
 };
 
 struct FairWorker {
@@ -841,8 +847,8 @@ void* fair_worker(void* context) {
 void fairness_run(unsigned build_workers, bool distinct_users = false) {
     const int object = tunix_shm_create(4096, O_CLOEXEC);
     check(object >= 0, "fair fixture backing");
-    auto* run = static_cast<FairRun*>(mmap(nullptr, 4096, PROT_READ | PROT_WRITE,
-                                          MAP_SHARED, object, 0));
+    auto* run =
+        static_cast<FairRun*>(mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, object, 0));
     check(run != MAP_FAILED && !close(object), "fair fixture mapping");
     int ready[2];
     check(!pipe(ready), "fair fixture readiness");
@@ -855,8 +861,9 @@ void fairness_run(unsigned build_workers, bool distinct_users = false) {
             int master = -1, slave = -1;
             if (distinct_users) {
                 check(setsid() == getpid() &&
-                      !openpty(&master, &slave, nullptr, nullptr, nullptr) &&
-                      !ioctl(slave, TU_TIOCSCTTY, 0), "fair fixture login PTY");
+                          !openpty(&master, &slave, nullptr, nullptr, nullptr) &&
+                          !ioctl(slave, TU_TIOCSCTTY, 0),
+                      "fair fixture login PTY");
                 struct tunix_login_identity identity{};
                 identity.version = TUNIX_LOGIN_VERSION;
                 identity.size = sizeof(identity);
@@ -896,8 +903,9 @@ void fairness_run(unsigned build_workers, bool distinct_users = false) {
     check(futex(&run->go, TU_FUTEX_WAKE, 33, nullptr) >= 0, "fair fixture release");
     for (unsigned group = 0; group < groups; ++group) {
         int status;
-        check(waitpid(children[group], &status, 0) == children[group] &&
-              WIFEXITED(status) && !WEXITSTATUS(status), "fair fixture collect");
+        check(waitpid(children[group], &status, 0) == children[group] && WIFEXITED(status) &&
+                  !WEXITSTATUS(status),
+              "fair fixture collect");
     }
     uint64_t build = 0, least = UINT64_MAX;
     for (unsigned i = 1; i <= build_workers; ++i) {
@@ -909,15 +917,17 @@ void fairness_run(unsigned build_workers, bool distinct_users = false) {
     char report[160];
     snprintf(report, sizeof(report),
              "P7LIVE %sworkers=%u editor_ns=%llu build_ns=%llu least_ns=%llu editor_iter=%llu\n",
-             distinct_users ? "cross-uid " : "", build_workers, (unsigned long long)editor.cpu_ns, (unsigned long long)build,
-             (unsigned long long)(build_workers ? least : 0), (unsigned long long)editor.iterations);
+             distinct_users ? "cross-uid " : "", build_workers, (unsigned long long)editor.cpu_ns,
+             (unsigned long long)build, (unsigned long long)(build_workers ? least : 0),
+             (unsigned long long)editor.iterations);
     print(report);
     check(editor.cpu_ns && (!build_workers || least), "fair fixture forward progress");
 #if TUNIX_WORKLOAD_RUNTIME_TEST == 2
     if (build_workers) {
         const auto total = editor.cpu_ns + build;
         check(editor.cpu_ns * 100 > total * 42 && editor.cpu_ns * 100 < total * 58 &&
-              least * build_workers * 4 > build * 3, "live application shares");
+                  least * build_workers * 4 > build * 3,
+              "live application shares");
     }
 #endif
     check(!close(ready[0]) && !close(ready[1]) && !munmap(run, 4096), "fair fixture cleanup");
@@ -1061,12 +1071,13 @@ void workload_tests() {
     for (auto child : children) {
         const auto row = sample_workload(child);
         check(row.kind == TU_WORKLOAD_JOB && row.identity && row.parent == base.identity &&
-              row.members == workers && row.more, "one accounted workload across pipeline members");
+                  row.members == workers && row.more,
+              "one accounted workload across pipeline members");
     }
     auto first = sample_workload(children[1]);
     auto tail = first;
     check(!tunix_workload_sample(&tail) && !tail.more && tail.after > first.after &&
-          first.user_ns + first.kernel_ns + tail.user_ns + tail.kernel_ns > 0,
+              first.user_ns + first.kernel_ns + tail.user_ns + tail.kernel_ns > 0,
           "live CPU time across observation pages");
     const auto leader = children[0];
     check(!kill(leader, SIGKILL), "retire the workload's job leader");
@@ -1080,14 +1091,15 @@ void workload_tests() {
     const auto running = first.user_ns + first.kernel_ns + tail.user_ns + tail.kernel_ns;
     auto cumulative = reduced.user_ns + reduced.kernel_ns;
     check(!tunix_workload_sample(&reduced) && !reduced.more &&
-          cumulative + reduced.user_ns + reduced.kernel_ns >= running, "departed CPU time retained");
-    check(write(gate[1], signals, workers - 1) == workers - 1,
-          "release entire workload");
+              cumulative + reduced.user_ns + reduced.kernel_ns >= running,
+          "departed CPU time retained");
+    check(write(gate[1], signals, workers - 1) == workers - 1, "release entire workload");
     close(gate[1]);
     close(ready[0]);
     for (unsigned i = 1; i < workers; ++i)
         check(waitpid(children[i], &status, 0) == children[i] && WIFEXITED(status) &&
-              !WEXITSTATUS(status), "release job member");
+                  !WEXITSTATUS(status),
+              "release job member");
 
     const auto application = fork();
     check(application >= 0, "launch application fork");
@@ -1096,7 +1108,8 @@ void workload_tests() {
         check(tunix_workload_enter_app() == -1 && errno == EALREADY, "one launch per process");
         const auto app = sample_workload(0);
         check(app.kind == TU_WORKLOAD_APP && app.identity != tail.identity &&
-              app.parent == base.identity, "distinct application identity");
+                  app.parent == base.identity,
+              "distinct application identity");
         const auto child = fork();
         check(child >= 0, "application worker fork");
         if (!child) {
@@ -1107,12 +1120,13 @@ void workload_tests() {
             execve(path, arguments, nullptr);
             _exit(97);
         }
-        check(waitpid(child, &status, 0) == child && WIFEXITED(status) &&
-              !WEXITSTATUS(status), "exec retains workload identity");
+        check(waitpid(child, &status, 0) == child && WIFEXITED(status) && !WEXITSTATUS(status),
+              "exec retains workload identity");
         _exit(0);
     }
     check(waitpid(application, &status, 0) == application && WIFEXITED(status) &&
-          !WEXITSTATUS(status), "collect application workload");
+              !WEXITSTATUS(status),
+          "collect application workload");
     const auto confined = fork();
     check(confined >= 0, "workload confinement fork");
     if (!confined) {
@@ -1125,8 +1139,8 @@ void workload_tests() {
         check(tunix_workload_enter_app() == -1 && errno == EPERM, "confined workload launch");
         _exit(0);
     }
-    check(waitpid(confined, &status, 0) == confined && WIFEXITED(status) &&
-          !WEXITSTATUS(status), "collect confined workload fixture");
+    check(waitpid(confined, &status, 0) == confined && WIFEXITED(status) && !WEXITSTATUS(status),
+          "collect confined workload fixture");
     print("userspace: scoped workload groups, CPU samples and fork/exec passed\n");
 }
 
@@ -1219,8 +1233,9 @@ extern "C" void process_accounting_tests() {
     tunix_system_info_v4 scalable{};
     scalable.version = 4;
     scalable.bytes = sizeof(scalable);
-    check(!tunix_system_query_v4(&scalable) && !scalable.count &&
-          scalable.online_cpus && scalable.page_bytes == 4096, "system v4 sizing");
+    check(!tunix_system_query_v4(&scalable) && !scalable.count && scalable.online_cpus &&
+              scalable.page_bytes == 4096,
+          "system v4 sizing");
     system.base.version = 2;
     system.base.bytes = sizeof(system);
     if (scalable.online_cpus <= TU_SYSTEM_INFO_CPUS)
@@ -1429,8 +1444,8 @@ extern "C" void process_accounting_tests() {
                                                   : "/bin/lsusb";
                 char* inventory[] = {const_cast<char*>(name),
                                      command % 2 == 0 ? const_cast<char*>("--json")
-                                     : command == 9    ? const_cast<char*>("-nn")
-                                                       : nullptr,
+                                     : command == 9   ? const_cast<char*>("-nn")
+                                                      : nullptr,
                                      nullptr};
                 execve(path, inventory, env);
             } else

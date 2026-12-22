@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/acpi.hpp>
 #include <kernel/virtual_memory.hpp>
 #include <new>
@@ -8,11 +11,13 @@
 namespace kernel::acpi {
 namespace {
 alignas(Platform) unsigned char storage[sizeof(Platform)];
+
 // This boot-lifetime object also provides the empty view before ACPI discovery.
 Platform& boot_platform() {
     static Platform* value = new (storage) Platform{};
     return *value;
 }
+
 bool ready;
 
 bool copy(void*, uint64_t address, void* output, size_t bytes) {

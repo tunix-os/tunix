@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/pty.hpp>
 #include <kernel/terminal_direct.hpp>
 #include <kernel/terminal_service.hpp>
@@ -49,11 +52,11 @@ struct Provider {
  * metadata protects VFS attributes; registry membership/quarantine use index.
  * Never hold either leaf lock across RPC, mapping retirement or allocation. */
 struct Pair {
-    Instance tty{};         ///< Session association pins are independent of file slots.
+    Instance tty{}; ///< Session association pins are independent of file slots.
     Provider* provider = nullptr;
     Slab* slab = nullptr;
     ObjectNode identity;
-    unsigned slot = 0;      ///< Stable status-record index for this retained pair.
+    unsigned slot = 0; ///< Stable status-record index for this retained pair.
     unsigned references = 1;
     uint32_t number = 0, uid = 0, gid = 0;
     uint64_t incarnation = 0;
@@ -111,9 +114,10 @@ template <class T> void destroy(T* value) {
 void release_slab(Provider& provider, Slab& slab) {
     for (unsigned i = 0; i < 2; ++i) {
         if (slab.addresses[i]) {
-            const bool closed = slab.exposed
-                ? user::close_service_mapping(*provider.space, slab.addresses[i], &slab)
-                : user::revoke_service_mapping(*provider.space, slab.addresses[i], &slab);
+            const bool closed =
+                slab.exposed
+                    ? user::close_service_mapping(*provider.space, slab.addresses[i], &slab)
+                    : user::revoke_service_mapping(*provider.space, slab.addresses[i], &slab);
             if (!closed)
                 debug::panic("pty", "lost provider status slab");
         }
@@ -133,8 +137,8 @@ Slab* prepare_slab(Provider& provider) {
             slab->physical[i] = physical;
             __builtin_memset(reinterpret_cast<void*>(memory::direct_base + physical), 0,
                              status_page_bytes);
-            const auto address = user::reserve_service_mapping(*provider.space, physical,
-                                                               status_page_bytes, slab);
+            const auto address =
+                user::reserve_service_mapping(*provider.space, physical, status_page_bytes, slab);
             slab->addresses[i] = address;
             const unsigned permissions = i ? user::read | user::write : user::read;
             if (address && user::prepare_service_mapping_close(*provider.space, address, slab) &&
@@ -535,7 +539,7 @@ long prepare_master(vfs::File& file, unsigned flags, const security::Credentials
     message.operation = TU_TERMINAL_CREATE;
     const auto offset = owner->slot * sizeof(tunix_pty_watch);
     const tunix_pty_records records{owner->slab->addresses[0] + offset,
-                                   owner->slab->addresses[1] + offset};
+                                    owner->slab->addresses[1] + offset};
     message.size = sizeof(records);
     __builtin_memcpy(message.data, &records, sizeof(records));
     return call(owner->tty, message);

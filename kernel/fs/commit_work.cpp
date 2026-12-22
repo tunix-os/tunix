@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 // Like Linux v6.12 fs/jbd2/journal.c, run each writable journal's timed
 // commits in sleepable context independent of the page writeback worker.
 #include <kernel/file_cache.hpp>

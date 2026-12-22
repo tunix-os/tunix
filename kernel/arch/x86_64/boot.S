@@ -1,3 +1,6 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* Copyright (c) 2026 Tunix contributors */
+
 /* GRUB Multiboot2 enters in protected mode even for our ELF64 image. */
 
 /* The header is kept near the start of the ELF by linker.ld. GRUB requests

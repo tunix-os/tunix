@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Exercise the Tunix GPU command encoder on a Q35 device using QTest and QMP.
 
 The stopped-at-HLT guest supplies RAM. QTest stands in for the PCI provider

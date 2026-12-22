@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <stdint.h>
 
@@ -13,11 +16,17 @@ public:
     static constexpr uint64_t interval_ns = 2000000;
     static constexpr uint64_t lifetime_ns = 1000000;
 
-    void bind(uint64_t owner) { __atomic_store_n(&owner_, owner, __ATOMIC_RELEASE); }
+    void bind(uint64_t owner) {
+        __atomic_store_n(&owner_, owner, __ATOMIC_RELEASE);
+    }
 
-    uint64_t owner() const { return __atomic_load_n(&owner_, __ATOMIC_ACQUIRE); }
+    uint64_t owner() const {
+        return __atomic_load_n(&owner_, __ATOMIC_ACQUIRE);
+    }
 
-    bool owns(uint64_t identity) const { return identity && identity == owner(); }
+    bool owns(uint64_t identity) const {
+        return identity && identity == owner();
+    }
 
     uint64_t admit(uint64_t owner, uint64_t now) {
         if (!owns(owner) || now < next_ || now > UINT64_MAX - interval_ns)

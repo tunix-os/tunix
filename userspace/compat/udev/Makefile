@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 # No C++ runtime dependency in a discovery library used by C applications.
 libudev.so.1: udev.cpp libudev.h symbols.map
 	$(CXX) $(CPPFLAGS) $(CFLAGS) -std=c++20 -fno-exceptions -fno-rtti -fPIC \

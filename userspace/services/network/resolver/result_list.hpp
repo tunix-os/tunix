@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <stdint.h>
 #include <stdlib.h>
@@ -6,16 +9,22 @@
 namespace network::resolver {
 /** Small replies stay inline. Larger RRsets share immutable backing across
  * cache, continuation and waiter snapshots. A builder detaches before editing. */
-template<class T, unsigned Inline> class ResultList {
+template <class T, unsigned Inline> class ResultList {
     struct alignas(alignof(T) > alignof(unsigned) ? alignof(T) : alignof(unsigned)) Block {
         unsigned refs, capacity;
-        T* values() { return reinterpret_cast<T*>(this + 1); }
+
+        T* values() {
+            return reinterpret_cast<T*>(this + 1);
+        }
     };
+
     T small_[Inline]{};
     Block* block_{};
     unsigned count_{};
 
-    T* values() { return block_ ? block_->values() : small_; }
+    T* values() {
+        return block_ ? block_->values() : small_;
+    }
 
     void release() {
         if (block_ && !__atomic_sub_fetch(&block_->refs, 1, __ATOMIC_ACQ_REL))
@@ -24,7 +33,11 @@ template<class T, unsigned Inline> class ResultList {
 
 public:
     ResultList() = default;
-    ResultList(const ResultList& source) { *this = source; }
+
+    ResultList(const ResultList& source) {
+        *this = source;
+    }
+
     ResultList& operator=(const ResultList& source) {
         if (this != &source) {
             release();
@@ -37,12 +50,19 @@ public:
         }
         return *this;
     }
-    ~ResultList() { release(); }
 
-    unsigned size() const { return count_; }
+    ~ResultList() {
+        release();
+    }
+
+    unsigned size() const {
+        return count_;
+    }
+
     size_t backing_bytes() const {
         return block_ ? sizeof(Block) + block_->capacity * sizeof(T) : 0;
     }
+
     const T& operator[](unsigned index) const {
         return (block_ ? block_->values() : small_)[index];
     }
@@ -73,7 +93,9 @@ public:
     }
 };
 
-struct ResultAddress { uint8_t bytes[16]; };
+struct ResultAddress {
+    uint8_t bytes[16];
+};
 
 class AddressList : public ResultList<ResultAddress, 4> {
 public:

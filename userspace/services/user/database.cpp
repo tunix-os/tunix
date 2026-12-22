@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "database.hpp"
 #include <errno.h>
 #include <limits.h>
@@ -18,7 +21,7 @@ bool text(const char* value, size_t capacity, bool path = false) {
     return true;
 }
 
-template<class T> int available(Records<T>& records, bool reuse) {
+template <class T> int available(Records<T>& records, bool reuse) {
     if (reuse)
         for (size_t i = 0; i < records.size(); ++i)
             if (!records[i].used)
@@ -125,8 +128,13 @@ bool Group::set(unsigned slot, bool member) {
     return true;
 }
 
-int Database::account_slot(bool reuse) { return available(accounts, reuse); }
-int Database::group_slot(bool reuse) { return available(groups, reuse); }
+int Database::account_slot(bool reuse) {
+    return available(accounts, reuse);
+}
+
+int Database::group_slot(bool reuse) {
+    return available(groups, reuse);
+}
 
 bool Database::clone_from(const Database& source) {
     Database copy;
@@ -217,12 +225,13 @@ bool Database::administrator(unsigned slot) const {
     if (slot >= accounts.size() || !accounts[slot].used)
         return false;
     const int admin = group("admin");
-    return accounts[slot].uid == 0 ||
-           (admin >= 0 && (groups[admin].contains(slot) || accounts[slot].gid == groups[admin].gid));
+    return accounts[slot].uid == 0 || (admin >= 0 && (groups[admin].contains(slot) ||
+                                                      accounts[slot].gid == groups[admin].gid));
 }
 
 namespace {
-template<class T, class Compare> bool unique_sorted(Records<const T*>& entries, size_t count, Compare compare) {
+template <class T, class Compare>
+bool unique_sorted(Records<const T*>& entries, size_t count, Compare compare) {
     if (count < 2)
         return true;
     auto order = +[](const void* left, const void* right) {
@@ -236,6 +245,7 @@ template<class T, class Compare> bool unique_sorted(Records<const T*>& entries, 
     return true;
 }
 }
+
 int Database::validate() const {
     const int root = user(uint32_t(0));
     if (!revision || next_uid < login_min || next_gid < login_min || next_uid == UINT32_MAX ||
@@ -287,15 +297,14 @@ int Database::validate() const {
                 return E2BIG;
         }
     }
-    if (!unique_sorted(users, user_count, [](const Account& a, const Account& b) {
-            return strcmp(a.name, b.name);
-        }) ||
-        !unique_sorted(users, user_count, [](const Account& a, const Account& b) {
-            return a.uid == b.uid ? 0 : a.uid < b.uid ? -1 : 1;
-        }) ||
-        !unique_sorted(teams, team_count, [](const Group& a, const Group& b) {
-            return strcmp(a.name, b.name);
-        }) ||
+    if (!unique_sorted(users, user_count,
+                       [](const Account& a, const Account& b) { return strcmp(a.name, b.name); }) ||
+        !unique_sorted(users, user_count,
+                       [](const Account& a, const Account& b) {
+                           return a.uid == b.uid ? 0 : a.uid < b.uid ? -1 : 1;
+                       }) ||
+        !unique_sorted(teams, team_count,
+                       [](const Group& a, const Group& b) { return strcmp(a.name, b.name); }) ||
         !unique_sorted(teams, team_count, [](const Group& a, const Group& b) {
             return a.gid == b.gid ? 0 : a.gid < b.gid ? -1 : 1;
         }))

@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 // Linux v6.12 fs/notify/inotify/inotify_user.c is the policy reference.
 // A Tunix instance belongs to an open description. Each mark participates
 // in the inode's fan-out list and in instance-local indices for lookup by

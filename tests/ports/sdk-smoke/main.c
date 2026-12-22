@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <dlfcn.h>
 #include <netinet/in.h>
 #include <poll.h>
@@ -54,16 +57,18 @@ static unsigned long long now(void) {
 /* Exercise Bash's synthetic /dev/tcp and /dev/udp names against real guest
  * loopback sockets. Binding port zero keeps concurrent listeners independent. */
 static int bash_socket(int tcp) {
-    struct sockaddr_in v4 = { .sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
-    struct sockaddr_in6 v6 = { .sin6_family = AF_INET6, .sin6_addr = IN6ADDR_LOOPBACK_INIT };
+    struct sockaddr_in v4 = {.sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
+    struct sockaddr_in6 v6 = {.sin6_family = AF_INET6, .sin6_addr = IN6ADDR_LOOPBACK_INIT};
     struct sockaddr* address = tcp ? (struct sockaddr*)&v6 : (struct sockaddr*)&v4;
     socklen_t length = tcp ? sizeof(v6) : sizeof(v4);
-    int listener = socket(tcp ? AF_INET6 : AF_INET, (tcp ? SOCK_STREAM : SOCK_DGRAM) | SOCK_CLOEXEC, 0);
-    CHECK(listener >= 0 && !bind(listener, address, length) && !getsockname(listener, address, &length));
+    int listener =
+        socket(tcp ? AF_INET6 : AF_INET, (tcp ? SOCK_STREAM : SOCK_DGRAM) | SOCK_CLOEXEC, 0);
+    CHECK(listener >= 0 && !bind(listener, address, length) &&
+          !getsockname(listener, address, &length));
     CHECK(!tcp || !listen(listener, 1));
     char command[96];
-    snprintf(command, sizeof(command), "printf ping >/dev/%s/%s/%u",
-             tcp ? "tcp" : "udp", tcp ? "::1" : "127.0.0.1", ntohs(tcp ? v6.sin6_port : v4.sin_port));
+    snprintf(command, sizeof(command), "printf ping >/dev/%s/%s/%u", tcp ? "tcp" : "udp",
+             tcp ? "::1" : "127.0.0.1", ntohs(tcp ? v6.sin6_port : v4.sin_port));
     pid_t child = fork();
     CHECK(child >= 0);
     if (!child) {
@@ -81,11 +86,13 @@ static int bash_socket(int tcp) {
     do {
         ssize_t count = read(fd, bytes + used, sizeof(bytes) - used);
         CHECK(count >= 0);
-        if (!count) break;
+        if (!count)
+            break;
         used += count;
     } while (tcp && used < sizeof(bytes));
     CHECK(used == 4 && !memcmp(bytes, "ping", 4));
-    if (tcp) close(fd);
+    if (tcp)
+        close(fd);
     close(listener);
     return 0;
 }
@@ -117,7 +124,9 @@ static int alias_authority(void) {
     return 0;
 }
 
-static void alarm_handler(int sig) { (void)sig; }
+static void alarm_handler(int sig) {
+    (void)sig;
+}
 
 static int named_fifo(void) {
     const char* name = "/tmp/sdk-fifo";

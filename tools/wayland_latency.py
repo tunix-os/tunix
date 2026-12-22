@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Measure individual keyboard and panel actions on a private QEMU RFB frontend."""
 import argparse
 from contextlib import contextmanager

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <tunix/cap_profile.h>
 #include <kernel/credentials.hpp>
@@ -43,6 +46,7 @@ struct RemoteSession {
     security::Credentials approved;
     char login_name[33]{};
 };
+
 void release_remote(RemoteSession*);
 long prepare_remote_fork(user::Process&, user::Process&, unsigned);
 long consume_remote_session(user::Space&);

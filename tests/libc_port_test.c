@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <unistd.h>
 #include <libgen.h>
 #include <stdio.h>
@@ -5,7 +8,12 @@
 #include <string.h>
 #include <sys/sysmacros.h>
 
-#define CHECK(x) do { if (!(x)) return __LINE__; } while (0)
+#define CHECK(x)                                                                                   \
+    do {                                                                                           \
+        if (!(x))                                                                                  \
+            return __LINE__;                                                                       \
+    } while (0)
+
 int main(void) {
     char a[] = "///one//two///";
     char b[] = "///one//two///";
@@ -22,7 +30,8 @@ int main(void) {
     CHECK(minor(makedev(0xfedcba98, 0x87654321)) == 0x87654321);
 
     char* argv[] = {"test", "-abvalue", "-c", "next", "--", "-a", NULL};
-    optind = 0; opterr = 0;
+    optind = 0;
+    opterr = 0;
     CHECK(getopt(6, argv, "ab:c:") == 'a');
     CHECK(getopt(6, argv, "ab:c:") == 'b' && !strcmp(optarg, "value"));
     CHECK(getopt(6, argv, "ab:c:") == 'c' && !strcmp(optarg, "next"));

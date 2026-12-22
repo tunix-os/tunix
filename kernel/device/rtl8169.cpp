@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/device_provider.hpp>
 #include <kernel/nic_info.hpp>
 #include <kernel/dmar_handoff.hpp>
@@ -36,7 +39,8 @@ bool pending(volatile uint32_t* r) {
     // The recheck itself substitutes for a hardware IRQ. Consume its latched
     // W1C causes before publishing the scan hint, including while IMR is zero.
     const auto cause = word(r, 0x3e) & interrupts;
-    if (cause) word(r, 0x3e) = uint16_t(cause);
+    if (cause)
+        word(r, 0x3e) = uint16_t(cause);
     return cause != 0;
 }
 
@@ -78,19 +82,28 @@ uint64_t identity(volatile uint32_t* r) {
     return !mac || mac == 0xffffffffffffull || (mac & 1) ? 0 : mac;
 }
 
-const Provider provider{
-    .driver_class = DriverClass::ethernet,
-    .driver_path = "/usr/libexec/drivers/rtl8169-drv",
-    .policy = &nic::rtl8169_policy,
-    .register_bytes = 4096, .kernel_pages = 1,
-    .quiescent = quiescent, .readback = readback, .drain = drain, .sanitize = sanitize,
-    .mask = mask, .arm = arm, .ack = ack, .pending = pending, .clear = ack,
-    .start_io = start, .nic_info = nic::single_queue<identity>,
-    .register_bar = 2, .register_wide = true,
-    .retained_firmware = iommu::dmar::retained_nic,
-    .latched_irq = true, .driver_controls_msix = true,
-    .enable_upstream = iommu::dmar::enable_nic_upstream
-};
+const Provider provider{.driver_class = DriverClass::ethernet,
+                        .driver_path = "/usr/libexec/drivers/rtl8169-drv",
+                        .policy = &nic::rtl8169_policy,
+                        .register_bytes = 4096,
+                        .kernel_pages = 1,
+                        .quiescent = quiescent,
+                        .readback = readback,
+                        .drain = drain,
+                        .sanitize = sanitize,
+                        .mask = mask,
+                        .arm = arm,
+                        .ack = ack,
+                        .pending = pending,
+                        .clear = ack,
+                        .start_io = start,
+                        .nic_info = nic::single_queue<identity>,
+                        .register_bar = 2,
+                        .register_wide = true,
+                        .retained_firmware = iommu::dmar::retained_nic,
+                        .latched_irq = true,
+                        .driver_controls_msix = true,
+                        .enable_upstream = iommu::dmar::enable_nic_upstream};
 }
 
 const Provider& rtl8169_provider() {

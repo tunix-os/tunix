@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 extern "C" void event_wait_tests(int);
 #include "../services/reference/runtime.hpp"
 #include "../services/reference/client.hpp"
@@ -129,8 +132,8 @@ void gate(void* context, Gate stage, Identity identity, Key key) {
         const uint8_t byte = 'D';
         check(write(gates.events, &byte, 1) == 1, "terminal queued without client consumption");
     }
-    if ((!gates.race || gates.race == 6 || gates.race == 7 || gates.race == 10) && stage == Gate::claimed &&
-        identity.connection == 1 && key.request <= 2) {
+    if ((!gates.race || gates.race == 6 || gates.race == 7 || gates.race == 10) &&
+        stage == Gate::claimed && identity.connection == 1 && key.request <= 2) {
         const uint8_t byte = uint8_t(key.request);
         check(write(gates.events, &byte, 1) == 1, "publish worker gate");
         check(read_byte(gates.unblock) == 1, "release worker gate");
@@ -191,10 +194,10 @@ Harness start(bool gates_enabled, unsigned request_limit = 32, unsigned race = 0
             close(downstream->unblock);
             close(downstream->resume);
             const int error = shared_dependency
-                ? dependency.connect_shared(downstream->scope, "reference", downstream->instance,
-                                             downstream->pid)
-                : dependency.connect(downstream->scope, "reference", downstream->instance,
-                                      downstream->pid);
+                                  ? dependency.connect_shared(downstream->scope, "reference",
+                                                              downstream->instance, downstream->pid)
+                                  : dependency.connect(downstream->scope, "reference",
+                                                       downstream->instance, downstream->pid);
             check(!error, "connect declared downstream service");
             close(downstream->scope);
         }
@@ -211,8 +214,8 @@ Harness start(bool gates_enabled, unsigned request_limit = 32, unsigned race = 0
         config.shared_completion_event = shared_completion && race != 8;
         if (downstream) {
             config.transform_dependency = &dependency;
-            config.dependency_path = {2, {{getpid(), instance},
-                                         {downstream->pid, downstream->instance}}};
+            config.dependency_path = {
+                2, {{getpid(), instance}, {downstream->pid, downstream->instance}}};
         }
         Gates gates{events[1], unblock[0], resume[0], race};
         if (gates_enabled) {
@@ -295,8 +298,8 @@ bool send_bytes(int fd, const uint8_t* bytes, size_t size, bool allow_pressure_c
         if (allow_pressure_close && count < 0 && errno == EPIPE)
             return false;
         if (count >= 0 || (errno != EINTR && errno != EAGAIN)) {
-            dprintf(2, "service-execution: send count=%lld bytes=%zu errno=%d\n",
-                    (long long)count, size, errno);
+            dprintf(2, "service-execution: send count=%lld bytes=%zu errno=%d\n", (long long)count,
+                    size, errno);
             check(false, "send complete record");
         }
         ready(fd, POLLOUT);
@@ -506,7 +509,8 @@ void cancellation_and_pressure() {
     int copied_queue_bytes = 0;
     socklen_t size = sizeof(copied_queue_bytes);
     check(!getsockopt(stalled.fd, SOL_SOCKET, SO_SNDBUF, &copied_queue_bytes, &size) &&
-              copied_queue_bytes >= int(sizeof(uint32_t) + wire_size), "get copy queue capacity");
+              copied_queue_bytes >= int(sizeof(uint32_t) + wire_size),
+          "get copy queue capacity");
     const unsigned records_per_queue = copied_queue_bytes / (sizeof(uint32_t) + wire_size);
     bool pressure_closed = false;
     for (unsigned i = 0; i < 2 * records_per_queue + 1; ++i) {
@@ -579,7 +583,8 @@ void cancellation_and_pressure() {
     close(client.fd);
     const auto statistics = finish(h);
     check(statistics.peak_requests == 8 && statistics.cancelled == 1 && statistics.expired == 1 &&
-              statistics.rejected > records_per_queue && statistics.send_blocked > 0 && statistics.counter == 2,
+              statistics.rejected > records_per_queue && statistics.send_blocked > 0 &&
+              statistics.counter == 2,
           "bounded rejection/backpressure and no-effect outcomes");
     const char done[] = "userspace: service cancellation/deadline/backpressure passed\n";
     write(1, done, sizeof(done) - 1);
@@ -1191,8 +1196,10 @@ void service_startup_limits() {
             config.shared_completion_event = shared;
             config.allowed_uid = geteuid();
             Statistics stats{};
-            check(run_service(listener, stop[0], config, stats) ==
-                          (admitted < 2 ? int(EAGAIN) : admitted == 2 ? int(EMFILE) : int(ENFILE)) &&
+            check(run_service(listener, stop[0], config, stats) == (admitted < 2 ? int(EAGAIN)
+                                                                    : admitted == 2
+                                                                        ? int(EMFILE)
+                                                                        : int(ENFILE)) &&
                       stats.workers_started == (admitted < 2 ? admitted : 0) && !stats.accepted &&
                       !stats.remaining.requests && !stats.remaining.bytes &&
                       !stats.remaining.responses,
@@ -1373,8 +1380,7 @@ void shared_snapshot_and_retention() {
     check(wired_objects() == baseline + 4, "both retained pool pairs remain charged");
     pool.reset();
     fresh.reset();
-    check(wired_objects() == baseline,
-          "last local references restore exact object quota");
+    check(wired_objects() == baseline, "last local references restore exact object quota");
 }
 
 void shared_client_death() {
@@ -1653,7 +1659,7 @@ void dependency_admission() {
         int stop[2];
         check(scope >= 0 && !pipe2(stop, O_CLOEXEC), "dependency admission resources");
         const int listener = tunix_service_listen(scope, "bad-path",
-            SOCK_SEQPACKET | SOCK_NONBLOCK | SOCK_CLOEXEC, 4);
+                                                  SOCK_SEQPACKET | SOCK_NONBLOCK | SOCK_CLOEXEC, 4);
         check(listener >= 0, "dependency admission listener");
         Config config{};
         config.transform_dependency = &dependency;
@@ -1670,7 +1676,8 @@ void dependency_admission() {
         check(!dependency.submit(Operation::transform, &input, 1, 1, token) &&
                   !dependency.wait(token, result, wait_deadline()) &&
                   result.state == RequestState::terminal && result.outcome == Outcome::done &&
-                  result.size == 1 && result.data[0] == (input ^ 0x5a) && !dependency.release(token),
+                  result.size == 1 && result.data[0] == (input ^ 0x5a) &&
+                  !dependency.release(token),
               "validation failure preserves unused dependency ownership");
         _exit(0);
     }
@@ -1695,7 +1702,8 @@ void dependency_execution() {
             for (unsigned i = 0; i < max_slots; ++i) {
                 memset(input, i, sizeof(input));
                 check(!client.submit(Operation::transform, input, sizeof(input), sizeof(input),
-                                     tokens[i]), "pipeline dependent transform");
+                                     tokens[i]),
+                      "pipeline dependent transform");
             }
             for (unsigned i = 0; i < max_slots; ++i)
                 check(read_byte(front.events) == 'D', "all continuations admitted without workers");
@@ -1708,7 +1716,8 @@ void dependency_execution() {
             check(observed == 7, "downstream accepted all requests with both workers held");
             RequestResult result{};
             check(client.wait(tokens[0], result, monotonic_ns() + 1000000) == -1 &&
-                      errno == ETIMEDOUT, "local timeout retains dependent request");
+                      errno == ETIMEDOUT,
+                  "local timeout retains dependent request");
             check(!client.cancel(tokens[0]), "cancel executing dependency is not a rollback");
 
             // All downstream credits are held, but local work/control retain
@@ -1725,7 +1734,8 @@ void dependency_execution() {
             check(!local.submit(Operation::transform, input, sizeof(input), sizeof(input), queued),
                   "accept queued dependency above downstream capacity");
             check(!local.cancel(queued) && !local.wait(queued, result, wait_deadline()) &&
-                      result.state == RequestState::terminal && result.outcome == Outcome::cancelled,
+                      result.state == RequestState::terminal &&
+                      result.outcome == Outcome::cancelled,
                   "unstarted dependency cancels without downstream publication");
             check(!local.release(queued), "release cancelled dependent request");
 
@@ -1737,13 +1747,15 @@ void dependency_execution() {
             else
                 release_workers(leaf);
             for (unsigned i = 0; i < max_slots; ++i) {
-                check(!client.wait(tokens[i], result, wait_deadline()), "dependent request resolves");
+                check(!client.wait(tokens[i], result, wait_deadline()),
+                      "dependent request resolves");
                 if (ending) {
                     check(result.state == RequestState::unknown,
                           "loss/stop preserves unknown accepted effects");
                 } else {
-                    check(result.state == RequestState::terminal && result.outcome == Outcome::done &&
-                              result.size == sizeof(input), "dependent continuation returns output");
+                    check(result.state == RequestState::terminal &&
+                              result.outcome == Outcome::done && result.size == sizeof(input),
+                          "dependent continuation returns output");
                     for (unsigned j = 0; j < sizeof(input); ++j)
                         check(result.data[j] == (i ^ 0x5a), "dependent output snapshot");
                 }
@@ -1751,10 +1763,11 @@ void dependency_execution() {
             }
             if (ending == 1) {
                 RequestToken unsent;
-                check(!local.submit(Operation::transform, input, sizeof(input), sizeof(input), unsent) &&
+                check(!local.submit(Operation::transform, input, sizeof(input), sizeof(input),
+                                    unsent) &&
                           !local.wait(unsent, result, wait_deadline()) &&
-                          result.state == RequestState::terminal && result.outcome == Outcome::failed &&
-                          !local.release(unsent),
+                          result.state == RequestState::terminal &&
+                          result.outcome == Outcome::failed && !local.release(unsent),
                       "lost dependency fails new unsubmitted work without reconnect or replay");
             }
             client.abandon();
@@ -1837,8 +1850,8 @@ extern "C" void service_execution_tests() {
            wait_names[wait_mode], (unsigned long long)worker_waits.hardware_attempts,
            (unsigned long long)dispatcher_waits.hardware_attempts, (unsigned long long)pauses,
            (unsigned long long)worker_waits.waits, (unsigned long long)dispatcher_waits.waits);
-    check(!required || (worker_waits.hardware_attempts && dispatcher_waits.hardware_attempts &&
-                          !pauses),
+    check(!required ||
+              (worker_waits.hardware_attempts && dispatcher_waits.hardware_attempts && !pauses),
           "required backend executed in workers and dispatcher without PAUSE fallback");
     check(wait_mode != TUNIX_SYNC_PARK || (!hardware && !pauses),
           "PARK profile avoids brief waits");

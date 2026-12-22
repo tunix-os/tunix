@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #if !__STDC_HOSTED__
 #include <kernel/storage_profile.hpp>
 #endif
@@ -70,6 +73,7 @@ long Volume::index_cursor(const Inode& directory, htree::Cursor& tree) const {
 
 long Volume::validate_index(const Inode&, htree::Cursor& tree) const {
     using namespace htree;
+
     // The bitmap is charged to the checked tree extent. Small directories use a
     // stack word, while a large tree allocates one bit per logical block.
     struct Seen {
@@ -81,6 +85,7 @@ long Volume::validate_index(const Inode&, htree::Cursor& tree) const {
                 detail::deallocate(bytes);
         }
     } seen;
+
     const size_t bytes = (size_t(tree.blocks) + 7) / 8;
     if (bytes > sizeof(seen.local)) {
         seen.bytes = static_cast<uint8_t*>(detail::allocate(bytes, alignof(uint8_t)));

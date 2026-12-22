@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <tunix/abi.h>
 #include <tunix/image_layout.hpp>
@@ -48,8 +51,8 @@ inline bool runpath(const Object& object, bool secure, const char*& path) {
  */
 template <class Open>
 bool load_with_source(const char* name, Object& output, size_t& extent, const char*& error,
-                      Open open_source, bool explicit_path = false, LoadPhase phase = LoadPhase::runtime,
-                      Search search = {}) {
+                      Open open_source, bool explicit_path = false,
+                      LoadPhase phase = LoadPhase::runtime, Search search = {}) {
     error = nullptr;
     const auto length = strlen(name);
     const bool absolute = explicit_path && name[0] == '/';
@@ -130,8 +133,7 @@ bool load_with_source(const char* name, Object& output, size_t& extent, const ch
     }
     VERIFY(fd >= 0, "dependency open");
     struct stat status;
-    VERIFY(!fstat(fd, &status) && status.st_size >= int64_t(sizeof(Elf)),
-           "dependency size");
+    VERIFY(!fstat(fd, &status) && status.st_size >= int64_t(sizeof(Elf)), "dependency size");
     const auto bytes = size_t(status.st_size);
     // The descriptor pins one immutable source through both the metadata view
     // and the final image. No full-file read/copy or anonymous text staging.
@@ -172,8 +174,8 @@ bool load_with_source(const char* name, Object& output, size_t& extent, const ch
     const size_t path_bytes = absolute ? 0 : strlen(path) + 1;
     object.extended_name_bytes = extra + path_bytes;
     staged.header_bytes = header_bytes(object.count, object.extended_name_bytes);
-    auto* headers = static_cast<Phdr*>(
-        mmap(nullptr, staged.header_bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+    auto* headers = static_cast<Phdr*>(mmap(nullptr, staged.header_bytes, PROT_READ | PROT_WRITE,
+                                            MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
     staged.headers = headers;
     VERIFY(headers != MAP_FAILED, "header allocation");
     memcpy(headers, phdr, elf.phnum * sizeof(Phdr));
@@ -204,16 +206,20 @@ bool load_with_source(const char* name, Object& output, size_t& extent, const ch
 }
 
 inline bool load(const char* name, Object& output, size_t& extent, const char*& error,
-                 bool explicit_path = false, LoadPhase phase = LoadPhase::runtime, Search search = {}) {
-    return load_with_source(name, output, extent, error, [](const char* path) {
+                 bool explicit_path = false, LoadPhase phase = LoadPhase::runtime,
+                 Search search = {}) {
+    return load_with_source(
+        name, output, extent, error,
+        [](const char* path) {
 #ifdef TUNIX_LDSO_TEST
-        constexpr unsigned image_flag = 0;
+            constexpr unsigned image_flag = 0;
 #else
-        // Explicit admission pins an immutable source lease through every mapping.
-        constexpr unsigned image_flag = O_TUNIX_IMAGE_SOURCE;
+            // Explicit admission pins an immutable source lease through every mapping.
+            constexpr unsigned image_flag = O_TUNIX_IMAGE_SOURCE;
 #endif
-        return open(path, O_RDONLY | O_CLOEXEC | image_flag);
-    }, explicit_path, phase, search);
+            return open(path, O_RDONLY | O_CLOEXEC | image_flag);
+        },
+        explicit_path, phase, search);
 }
 
 #undef VERIFY

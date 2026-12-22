@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <tunix/user_service.h>
 #include <tunix/internal/object_index.hpp>
@@ -23,6 +26,7 @@ private:
         tunix::internal::ObjectNode node;
         tunix_user_session record;
     };
+
     tunix::internal::ObjectIndex entries_;
 };
 }

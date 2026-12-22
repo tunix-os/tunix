@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/block_observation.hpp>
 #include <kernel/spinlock.hpp>
 #include <kernel/device_tree.hpp>
@@ -39,7 +42,8 @@ uint64_t select(uint64_t lease, const partition::Entry& entry) {
 }
 
 void unselect(uint64_t id) {
-    if (!id) return;
+    if (!id)
+        return;
     LockedIrq guard(lock);
     registry.unselect(id);
 }

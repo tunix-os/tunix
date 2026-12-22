@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 /** @file
  * Protected NIC queue enrollment. Only controlled network/NIC roles may use it.
  * Mapping identities are never authority without the matching scoped connection.

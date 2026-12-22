@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
@@ -8,22 +11,20 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-static void check(int result, int line)
-{
+static void check(int result, int line) {
     if (!result) {
         fprintf(stderr, "record lock fixture failed at line %d (errno %d)\n", line, errno);
         exit(1);
     }
 }
+
 #define CHECK(result) check((result), __LINE__)
 
-static void interrupted(int signal_number)
-{
+static void interrupted(int signal_number) {
     (void)signal_number;
 }
 
-static void test_interrupt(int fd)
-{
+static void test_interrupt(int fd) {
     pid_t child = fork();
     CHECK(child >= 0);
     if (!child) {
@@ -39,8 +40,7 @@ static void test_interrupt(int fd)
     CHECK(waitpid(child, &status, 0) == child && status == 0);
 }
 
-static void test_deadlock(int first, int second)
-{
+static void test_deadlock(int first, int second) {
     struct flock a = {.l_type = F_WRLCK, .l_whence = SEEK_SET, .l_start = 0, .l_len = 1};
     struct flock b = a;
     b.l_start = 1;
@@ -75,8 +75,7 @@ static void test_deadlock(int first, int second)
     CHECK(!close(ready[0]));
 }
 
-static void test_range_growth(int fd)
-{
+static void test_range_growth(int fd) {
     enum { ranges = 2304 };
     struct flock lock = {.l_type = F_WRLCK, .l_whence = SEEK_SET, .l_len = 1};
     for (unsigned i = 0; i < ranges; ++i) {
@@ -102,17 +101,15 @@ struct wait_case {
     int fd, ready;
 };
 
-static void *wait_on_inode(void *opaque)
-{
-    struct wait_case *item = opaque;
+static void* wait_on_inode(void* opaque) {
+    struct wait_case* item = opaque;
     struct flock lock = {.l_type = F_WRLCK, .l_whence = SEEK_SET};
     CHECK(write(item->ready, "r", 1) == 1);
     CHECK(!fcntl(item->fd, F_SETLKW, &lock));
     return NULL;
 }
 
-static void test_wait_growth(void)
-{
+static void test_wait_growth(void) {
     enum { channels = 144 };
     struct wait_case items[channels];
     int event[2];
@@ -153,8 +150,7 @@ static void test_wait_growth(void)
     CHECK(!close(event[0]));
 }
 
-void record_locks(void)
-{
+void record_locks(void) {
     const char *path = "/home/record-lock", *alias = "/home/record-alias";
     unlink(alias);
     int fd = open(path, O_RDWR | O_CREAT | O_TRUNC, 0600);
@@ -178,8 +174,8 @@ void record_locks(void)
         CHECK(other >= 0);
         struct flock probe = {.l_type = F_WRLCK, .l_whence = SEEK_SET, .l_start = 12, .l_len = 1};
         CHECK(fcntl(other, F_SETLK, &probe) < 0 && errno == EAGAIN);
-        CHECK(!fcntl(other, F_GETLK, &probe) && probe.l_type == F_WRLCK &&
-              probe.l_start == 10 && probe.l_len == 4 && probe.l_pid == getppid());
+        CHECK(!fcntl(other, F_GETLK, &probe) && probe.l_type == F_WRLCK && probe.l_start == 10 &&
+              probe.l_len == 4 && probe.l_pid == getppid());
         probe.l_type = F_WRLCK;
         probe.l_start = 14;
         probe.l_len = 1;

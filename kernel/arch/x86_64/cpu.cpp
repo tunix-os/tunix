@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/cpu.hpp>
 #include <kernel/owned_array.hpp>
 #include <kernel/virtual_memory.hpp>
@@ -18,10 +21,12 @@ __attribute__((section(".entry.data"))) uintptr_t* x86_cpu_bases = &x86_boot_cpu
 namespace kernel::x86 {
 namespace {
 CpuLocal bsp;
+
 struct alignas(4096) BootStack {
     uint8_t guard[4096];
     uint8_t storage[EmergencyStack::bytes];
 };
+
 BootStack boot_stacks[4];
 constinit OwnedArray<CpuLocal> secondary_cpus{};
 size_t directory_bytes = 0;
@@ -66,7 +71,8 @@ bool prepare_cpu_locals(unsigned aps) {
     auto* bases = static_cast<uintptr_t*>(dir.base);
     bases[0] = uintptr_t(&bsp);
     for (auto& cpu : secondary_cpus) {
-        EmergencyStack* stacks[] = {&cpu.entry, &cpu.emergency[0], &cpu.emergency[1], &cpu.emergency[2]};
+        EmergencyStack* stacks[] = {&cpu.entry, &cpu.emergency[0], &cpu.emergency[1],
+                                    &cpu.emergency[2]};
         for (auto* stack : stacks) {
             const auto allocation = memory::allocate_pages(EmergencyStack::bytes / 4096, true);
             if (!allocation.base)
@@ -137,16 +143,14 @@ void initialize_cpu_local(CpuLocal& cpu) {
         ((seven.b & (1u << 16)) ? TU_DETAIL_AVX512F : 0) |
         ((seven.b & (1u << 3)) ? TU_DETAIL_BMI1 : 0) |
         ((seven.b & (1u << 8)) ? TU_DETAIL_BMI2 : 0) |
-        ((seven.b & (1u << 19)) ? TU_DETAIL_ADX : 0) |
-        ((seven.b & 1) ? TU_DETAIL_FSGSBASE : 0) |
+        ((seven.b & (1u << 19)) ? TU_DETAIL_ADX : 0) | ((seven.b & 1) ? TU_DETAIL_FSGSBASE : 0) |
         ((seven.c & (1u << 3)) ? TU_DETAIL_PKU : 0) |
         ((seven.c & (1u << 7)) ? TU_DETAIL_SHSTK : 0) |
         ((seven.c & (1u << 22)) ? TU_DETAIL_RDPID : 0) |
         ((seven.b & (1u << 9)) ? TU_DETAIL_ERMS : 0) |
         ((seven.d & (1u << 4)) ? TU_DETAIL_FSRM : 0) |
         ((cpuid(0xd, 1).a & 2) ? TU_DETAIL_XSAVEC : 0) |
-        ((leaf1.c & (1u << 25)) ? TU_DETAIL_AES : 0) |
-        ((seven.b & (1u << 29)) ? TU_DETAIL_SHA : 0);
+        ((leaf1.c & (1u << 25)) ? TU_DETAIL_AES : 0) | ((seven.b & (1u << 29)) ? TU_DETAIL_SHA : 0);
     // Establish a known CET policy before CR4.CET is enabled after paging.
     // Native user shadow stacks are always on; only PL3_SSP varies by thread.
     wrmsr(0x6a2, 0); // Supervisor activation uses a fresh bootstrap continuation.

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 
 // Included by guest fixtures with a local check() diagnostic. Use a separate
@@ -5,6 +8,7 @@
 class DiscoveryPressure {
     int stop_;
     pid_t child_;
+
 public:
     explicit DiscoveryPressure(uid_t uid) {
         int control[2], ready[2];
@@ -40,12 +44,14 @@ public:
         check(read(ready[0], &byte, 1) == 1, "large ordinary directory ready");
         close(ready[0]);
     }
+
     ~DiscoveryPressure() {
         int status;
         check(write(stop_, "s", 1) == 1 && waitpid(child_, &status, 0) == child_ && !status,
               "release ordinary discovery objects");
         close(stop_);
     }
+
     DiscoveryPressure(const DiscoveryPressure&) = delete;
     DiscoveryPressure& operator=(const DiscoveryPressure&) = delete;
 };

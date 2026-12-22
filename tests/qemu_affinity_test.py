@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Host-side checks for topology plans and affinity rejection."""
 from pathlib import Path
 import sys

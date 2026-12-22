@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
@@ -6,6 +9,7 @@
 
 namespace raw_nic {
 namespace layout = tunix::e1000;
+
 /** 82574L legacy descriptor engine for the reviewed DMA grant.
  * One driver worker owns all methods. The kernel retains reset/IRQ control and
  * device retirement; this class cannot unmap or free DMA backing. No method waits.
@@ -29,7 +33,8 @@ public:
     };
 
     static_assert(sizeof(Rx) == 16 && sizeof(Tx) == 16);
-    static constexpr unsigned descriptors = layout::descriptors, tx_capacity = descriptors - 1, buffer_bytes = layout::buffer_bytes;
+    static constexpr unsigned descriptors = layout::descriptors, tx_capacity = descriptors - 1,
+                              buffer_bytes = layout::buffer_bytes;
     static constexpr unsigned max_frame = 1514;
     enum class Receive { empty, frame, malformed };
 
@@ -75,7 +80,8 @@ public:
 
     bool submit(uint64_t request, const uint8_t* bytes, unsigned size, unsigned mss = 0) {
         if (!request || !bytes || size < 60 || size > (mss ? 16384u : max_frame) ||
-            !room(size, mss)) return false;
+            !room(size, mss))
+            return false;
         const unsigned slots = (size + buffer_bytes - 1) / buffer_bytes;
         const unsigned padding = data_tail_ + slots > descriptors ? descriptors - data_tail_ : 0;
         const unsigned start = padding ? 0 : data_tail_;
@@ -96,13 +102,16 @@ public:
             // starts at the pseudoheader sum without a length; hardware supplies
             // each segment's length. The IP header is checksummed per segment.
             unsigned sum = 6;
-            for (unsigned i = 26; i < 34; i += 2) sum += (packet[i] << 8) | packet[i + 1];
+            for (unsigned i = 26; i < 34; i += 2)
+                sum += (packet[i] << 8) | packet[i + 1];
             sum = (sum & 65535) + (sum >> 16);
             sum = (sum & 65535) + (sum >> 16);
             packet[16] = packet[17] = packet[24] = packet[25] = 0;
-            packet[50] = uint8_t(sum >> 8); packet[51] = uint8_t(sum);
+            packet[50] = uint8_t(sum >> 8);
+            packet[51] = uint8_t(sum);
             // Context descriptor fields (IP/TCP start, checksum, end offsets).
-            auto* ctx = reinterpret_cast<volatile uint32_t*>(arena_ + layout::tx_table + tx_tail_ * sizeof(Tx));
+            auto* ctx = reinterpret_cast<volatile uint32_t*>(arena_ + layout::tx_table +
+                                                             tx_tail_ * sizeof(Tx));
             ctx[0] = 14 | (24u << 8) | (33u << 16);
             ctx[1] = 34 | (50u << 8);
             ctx[2] = 0x27000000u | (size - header); // DEXT | TSE | IP | TCP
@@ -112,9 +121,9 @@ public:
         auto& descriptor = tx_[tx_tail_];
         descriptor.address = layout::iova + offset;
         descriptor.length = uint16_t(size);
-        descriptor.cso = mss ? 0x10 : 0; // Extended data descriptor type.
+        descriptor.cso = mss ? 0x10 : 0;        // Extended data descriptor type.
         descriptor.command = mss ? 0x2f : 0x0b; // DEXT/TSE for aggregate; EOP/IFCS/RS for both.
-        descriptor.css = mss ? 3 : 0; // IXSM | TXSM
+        descriptor.css = mss ? 3 : 0;           // IXSM | TXSM
         descriptor.special = 0;
         descriptor.status = 0;
         const unsigned q = (request_head_ + pending_) % descriptors;
@@ -131,10 +140,12 @@ public:
     }
 
     bool reap(Result& result) {
-        if (!pending_) return false;
+        if (!pending_)
+            return false;
         const auto entry = ownership_[request_head_];
         const auto status = tx_[entry.last].status;
-        if (!(status & 1)) return false;
+        if (!(status & 1))
+            return false;
         __atomic_thread_fence(__ATOMIC_ACQUIRE);
         result = {requests_[request_head_], lengths_[request_head_], bool(status & 0x0e)};
         request_head_ = (request_head_ + 1) % descriptors;
@@ -167,8 +178,10 @@ public:
     // flushes at the end of each bounded turn and before waiting for progress.
     void flush() {
         __atomic_thread_fence(__ATOMIC_RELEASE);
-        if (tx_dirty_) registers_[0x1818 / 4] = tx_tail_;
-        if (rx_dirty_) registers_[0x818 / 4] = (rx_head_ + descriptors - 1) % descriptors;
+        if (tx_dirty_)
+            registers_[0x1818 / 4] = tx_tail_;
+        if (rx_dirty_)
+            registers_[0x818 / 4] = (rx_head_ + descriptors - 1) % descriptors;
         tx_dirty_ = rx_dirty_ = false;
     }
 
@@ -184,7 +197,11 @@ private:
     uint64_t requests_[descriptors]{};
     unsigned lengths_[descriptors]{};
     bool tx_dirty_{}, rx_dirty_{};
-    struct Ownership { unsigned last, slots, descs; } ownership_[descriptors]{};
+
+    struct Ownership {
+        unsigned last, slots, descs;
+    } ownership_[descriptors]{};
+
     unsigned rx_head_{}, request_head_{}, tx_tail_{}, pending_{};
     unsigned data_tail_{}, used_slots_{}, used_desc_{};
 };

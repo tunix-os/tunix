@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Install the development package and sign a native external driver inside KVM."""
 import argparse
 import json

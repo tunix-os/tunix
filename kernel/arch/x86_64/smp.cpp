@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/smp.hpp>
 #include <kernel/frame_cache.hpp>
 #include <kernel/scratch.hpp>
@@ -59,7 +62,10 @@ struct CpuState {
 // never moves. Allocate only the discovered APs before starting any of them.
 constinit CpuState bootstrap{};
 constinit OwnedArray<CpuState> secondaries{};
-CpuState& state(uint32_t cpu) { return cpu ? secondaries[cpu - 1] : bootstrap; }
+
+CpuState& state(uint32_t cpu) {
+    return cpu ? secondaries[cpu - 1] : bootstrap;
+}
 
 void invalidate_local(const uintptr_t* addresses, size_t length, bool full) {
     if (full) {
@@ -188,9 +194,9 @@ bool initialize() {
     // Dense CpuId and online_count reserve UINT32_MAX for automatic placement.
     if (aps >= UINT32_MAX - 1)
         return false;
-    if ((aps && !secondaries.allocate(aps)) ||
-        !memory::prepare_heap_pools(aps) || !memory::prepare_scratch_shards(aps) ||
-        !memory::prepare_frame_caches(aps) || !thread::prepare_secondary_schedulers(aps) || !process::prepare_ap_accounting(aps) ||
+    if ((aps && !secondaries.allocate(aps)) || !memory::prepare_heap_pools(aps) ||
+        !memory::prepare_scratch_shards(aps) || !memory::prepare_frame_caches(aps) ||
+        !thread::prepare_secondary_schedulers(aps) || !process::prepare_ap_accounting(aps) ||
         !x86::prepare_cpu_locals(aps) || !clock::prepare_cpu_floors(aps + 1))
         return false;
     uint32_t expected = 1;
@@ -218,7 +224,8 @@ bool initialize() {
     }
 
     for (unsigned i = 0; i < expected; ++i)
-        if (!state(i).senders.configure(expected) || !state(i).shootdown.targets_snapshot.configure(expected))
+        if (!state(i).senders.configure(expected) ||
+            !state(i).shootdown.targets_snapshot.configure(expected))
             return false;
 
     if (expected == 1)
@@ -259,7 +266,8 @@ bool initialize() {
         if (!__atomic_load_n(&cpu.online, __ATOMIC_ACQUIRE)) {
             if constexpr (TUNIX_HARDWARE_SURVEY)
                 startup_panic("AP startup timeout CPU=%u APIC-ID=%u stage=%s", uint64_t(i),
-                              uint64_t(target.value), __atomic_load_n(&startup_stage, __ATOMIC_ACQUIRE));
+                              uint64_t(target.value),
+                              __atomic_load_n(&startup_stage, __ATOMIC_ACQUIRE));
             debug::panic("smp", "AP startup timeout");
         }
         __atomic_store_n(&count, i + 1, __ATOMIC_RELEASE);
@@ -302,7 +310,8 @@ static bool mailbox_call(x86::CpuId target, Function function, void* context, Fu
     __atomic_store_n(&mailbox.request, sequence, __ATOMIC_RELEASE);
     if (!apic::send(x86::cpu_at(target).apic_id, mailbox_vector))
         debug::panic("smp", "IPI send failed");
-    if (sender) sender(context);
+    if (sender)
+        sender(context);
     const auto limit = clock::reference_now() + 1000000000;
     while (__atomic_load_n(&mailbox.done, __ATOMIC_ACQUIRE) != sequence) {
         if (clock::reference_now() >= limit)
@@ -327,31 +336,38 @@ bool sample_tsc(x86::CpuId target, uint64_t limit, uint64_t& before, uint64_t& r
         uint64_t timeout, start{}, counter{}, finish{};
         bool ready{}, go{}, sampled{}, tight{};
     } probe{limit * 8};
+
     before = clock::tsc();
-    const bool ok = mailbox_call(target, [](void* opaque) {
-        auto& p = *static_cast<Probe*>(opaque);
-        const auto start = clock::tsc();
-        __atomic_store_n(&p.ready, true, __ATOMIC_RELEASE);
-        while (!__atomic_load_n(&p.go, __ATOMIC_ACQUIRE) && clock::tsc() - start < p.timeout)
-            x86::pause();
-        p.tight = __atomic_load_n(&p.go, __ATOMIC_ACQUIRE);
-        p.counter = clock::tsc();
-        __atomic_store_n(&p.sampled, true, __ATOMIC_RELEASE);
-    }, &probe, [](void* opaque) {
-        auto& p = *static_cast<Probe*>(opaque);
-        const auto start = clock::tsc();
-        while (!__atomic_load_n(&p.ready, __ATOMIC_ACQUIRE)) {
-            if (clock::tsc() - start >= p.timeout) return;
-            x86::pause();
-        }
-        p.start = clock::tsc();
-        __atomic_store_n(&p.go, true, __ATOMIC_RELEASE);
-        while (!__atomic_load_n(&p.sampled, __ATOMIC_ACQUIRE)) {
-            if (clock::tsc() - p.start >= p.timeout) return;
-            x86::pause();
-        }
-        p.finish = clock::tsc();
-    });
+    const bool ok = mailbox_call(
+        target,
+        [](void* opaque) {
+            auto& p = *static_cast<Probe*>(opaque);
+            const auto start = clock::tsc();
+            __atomic_store_n(&p.ready, true, __ATOMIC_RELEASE);
+            while (!__atomic_load_n(&p.go, __ATOMIC_ACQUIRE) && clock::tsc() - start < p.timeout)
+                x86::pause();
+            p.tight = __atomic_load_n(&p.go, __ATOMIC_ACQUIRE);
+            p.counter = clock::tsc();
+            __atomic_store_n(&p.sampled, true, __ATOMIC_RELEASE);
+        },
+        &probe,
+        [](void* opaque) {
+            auto& p = *static_cast<Probe*>(opaque);
+            const auto start = clock::tsc();
+            while (!__atomic_load_n(&p.ready, __ATOMIC_ACQUIRE)) {
+                if (clock::tsc() - start >= p.timeout)
+                    return;
+                x86::pause();
+            }
+            p.start = clock::tsc();
+            __atomic_store_n(&p.go, true, __ATOMIC_RELEASE);
+            while (!__atomic_load_n(&p.sampled, __ATOMIC_ACQUIRE)) {
+                if (clock::tsc() - p.start >= p.timeout)
+                    return;
+                x86::pause();
+            }
+            p.finish = clock::tsc();
+        });
     after = clock::tsc();
     remote = probe.counter;
     if (ok && probe.tight && probe.finish) {

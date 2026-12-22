@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <kernel/file_cache.hpp>
 #include <kernel/file_layout.hpp>
@@ -57,9 +60,9 @@ private:
 };
 
 enum class WritePolicy {
-    byte_edit,             ///< Backend needs existing page contents.
-    replace_pages,         ///< Complete-page replacements can skip old fills.
-    replace_in_place       ///< Layout and bytes publish together without replacing the frame.
+    byte_edit,       ///< Backend needs existing page contents.
+    replace_pages,   ///< Complete-page replacements can skip old fills.
+    replace_in_place ///< Layout and bytes publish together without replacing the frame.
 };
 
 /** Per-filesystem coherence boundary. Independent ext2 publications share the
@@ -101,8 +104,8 @@ struct Domain {
     cache::DirtySet dirty_sources;  ///< Home writeback only. May merge across inodes.
     cache::DirtySet logged_sources; ///< Excluded from ordered commit dependencies.
     bool prefer_logged = false;     ///< Share pressure assistance between the two queues.
-    bool prefer_physical = true; ///< Alternate inode and physical work when both are dirty.
-    unsigned readers = 0;        ///< Current shared domain owners, diagnostic only.
+    bool prefer_physical = true;    ///< Alternate inode and physical work when both are dirty.
+    unsigned readers = 0;           ///< Current shared domain owners, diagnostic only.
     block::ReadSpan reads[block::read_span_limit]{};   ///< Direct fill plan, exclusive gate held.
     block::WriteSpan writes[block::read_span_limit]{}; ///< Write plan pinned by domain admission.
 
@@ -173,7 +176,7 @@ struct WriteBatch {
     static constexpr unsigned capacity = WritePage::batch_pages;
     Source* source = nullptr;         ///< Bound inode; retained by the enclosing operation.
     const WritePage* input = nullptr; ///< Borrowed immutable replacements through finish().
-    unsigned used = 0; ///< Prepared prefix requiring release, including failed preparation.
+    unsigned used = 0;        ///< Prepared prefix requiring release, including failed preparation.
     Source* append = nullptr; ///< Inode-exclusive, outside the old EOF. No owner claims yet.
     uint64_t first_append = 0;
     unsigned prepaid = 0;
@@ -237,7 +240,7 @@ struct Source {
     RangeCache::Map range =
         nullptr; ///< Optional contiguous/hole backend; legacy page fallback remains.
     WriteBehind* write_behind = nullptr; ///< Buffered write snapshots; Domain-exclusive.
-    bool relayout_pending = false; ///< Prevent new snapshots of a retiring alias owner.
+    bool relayout_pending = false;       ///< Prevent new snapshots of a retiring alias owner.
     /** Exclusive Domain/backend admission. Collect snapshots, adding cleaned
      * versions to *completed when supplied. wait=true drains; false can still
      * sleep on admission/error retirement. Device completion is not a fence. */
@@ -297,6 +300,7 @@ struct Source {
     bool logs_data() const {
         return cache.local_dirty == &domain->logged_sources;
     }
+
     bool closed = false;
     bool dead = false; ///< Final unlinked owner only: no future byte observer or retry.
     void initialize(Domain&, vfs::Node&, void*, uint64_t, long (*)(void*, uint64_t, Layout&),

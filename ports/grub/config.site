@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 # GRUB calls its firmware compiler TARGET_CC. CC still builds the Tunix tools.
 TARGET_CC=gcc
 TARGET_NM=nm

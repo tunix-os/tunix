@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 /** @file
  * Native, descriptor-scoped filesystem administration.
  * Namespace inspect/copy/join rights do not grant mount control. Handles are

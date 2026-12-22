@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "store.hpp"
 #include "home.hpp"
 #include <tunix/accounts/records.hpp>
@@ -22,7 +25,9 @@ struct Input {
 
     explicit Input(FILE* input) : file(input) {}
 
-    ~Input() { fclose(file); }
+    ~Input() {
+        fclose(file);
+    }
 
     int next() {
         size = 0;
@@ -88,6 +93,7 @@ struct AccountNames {
         const char* name;
         int slot;
     };
+
     Records<NameSlot> by_name;
     bool built = false;
 
@@ -699,7 +705,8 @@ int Store::autologin() {
         return -EINVAL;
     if (!strcmp(text, "mode=autologin\n"))
         return 1;
-    if (!strcmp(text, "mode=graphical\n") || !strcmp(text, "mode=firstboot\n") || !strcmp(text, "mode=login\n"))
+    if (!strcmp(text, "mode=graphical\n") || !strcmp(text, "mode=firstboot\n") ||
+        !strcmp(text, "mode=login\n"))
         return 0;
     return -EINVAL;
 }

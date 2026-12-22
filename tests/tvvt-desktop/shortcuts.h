@@ -1,27 +1,30 @@
-static void action_state(void *data, struct tvvt_action_v1 *action, uint32_t state) {
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
+static void action_state(void* data, struct tvvt_action_v1* action, uint32_t state) {
     (void)action;
-    ((struct Probe *)data)->approved = state + 1;
+    ((struct Probe*)data)->approved = state + 1;
 }
 
-static void action_activated(void *data, struct tvvt_action_v1 *action) {
+static void action_activated(void* data, struct tvvt_action_v1* action) {
     (void)action;
-    ++((struct Probe *)data)->fired;
+    ++((struct Probe*)data)->fired;
 }
 
-static void active(void *data, struct zwp_keyboard_shortcuts_inhibitor_v1 *inhibitor) {
+static void active(void* data, struct zwp_keyboard_shortcuts_inhibitor_v1* inhibitor) {
     (void)inhibitor;
-    ((struct Probe *)data)->inhibited = true;
+    ((struct Probe*)data)->inhibited = true;
 }
 
-static void inactive(void *data, struct zwp_keyboard_shortcuts_inhibitor_v1 *inhibitor) {
+static void inactive(void* data, struct zwp_keyboard_shortcuts_inhibitor_v1* inhibitor) {
     (void)inhibitor;
-    ((struct Probe *)data)->inhibited = false;
+    ((struct Probe*)data)->inhibited = false;
 }
 
-static void verify_shortcuts(struct Probe *a, struct Probe *b) {
+static void verify_shortcuts(struct Probe* a, struct Probe* b) {
     CHECK(b->entered && !a->entered && a->actions && b->inhibitors);
     static const struct tvvt_action_v1_listener events = {action_state, action_activated};
-    struct tvvt_action_v1 *action =
+    struct tvvt_action_v1* action =
         tvvt_action_manager_v1_subscribe(a->actions, a->surface, a->serial, "sample");
     CHECK(!tvvt_action_v1_add_listener(action, &events, a));
     CHECK(wl_display_roundtrip(a->display) >= 0 && a->approved == 1);
@@ -57,7 +60,7 @@ static void verify_shortcuts(struct Probe *a, struct Probe *b) {
     while (!b->entered)
         CHECK(wl_display_dispatch(b->display) >= 0);
     static const struct zwp_keyboard_shortcuts_inhibitor_v1_listener inhibited = {active, inactive};
-    struct zwp_keyboard_shortcuts_inhibitor_v1 *inhibitor =
+    struct zwp_keyboard_shortcuts_inhibitor_v1* inhibitor =
         zwp_keyboard_shortcuts_inhibit_manager_v1_inhibit_shortcuts(b->inhibitors, b->surface,
                                                                     b->seat);
     CHECK(!zwp_keyboard_shortcuts_inhibitor_v1_add_listener(inhibitor, &inhibited, b));

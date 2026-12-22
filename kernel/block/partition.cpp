@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/block.hpp>
 #include <kernel/partition.hpp>
 #include <kernel/object_index.hpp>
@@ -41,8 +44,7 @@ uint32_t crc(uint32_t state, const uint8_t* data, size_t bytes) {
 }
 
 bool geometry(const Reader& reader) {
-    return reader.read && reader.sectors &&
-           block::supported_sector_bytes(reader.sector_bytes) &&
+    return reader.read && reader.sectors && block::supported_sector_bytes(reader.sector_bytes) &&
            reader.sectors <= UINT64_MAX / reader.sector_bytes;
 }
 

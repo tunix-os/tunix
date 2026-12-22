@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 # Shared across recursive builds and BUILD_DIR variants; never use the system QEMU.
 override QEMU := $(abspath build/tools/qemu-build/qemu-system-x86_64)
 

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "userspace/services/network/internet/wire.hpp"
 #include "userspace/services/network/internet/routes.hpp"
 #include <assert.h>
@@ -47,17 +50,19 @@ static void checksums() {
 // segmentation exercise the exact same extent contract as private packet views.
 static void checksum_bounds() {
     const auto page = size_t(sysconf(_SC_PAGESIZE));
-    auto* memory = static_cast<uint8_t*>(mmap(nullptr, page * 2,
-        PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+    auto* memory = static_cast<uint8_t*>(
+        mmap(nullptr, page * 2, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
     assert(memory != MAP_FAILED);
     assert(!mprotect(memory + page, page, PROT_NONE));
-    for (size_t i = 0; i < page; ++i) memory[i] = uint8_t(i * 73 + 9);
+    for (size_t i = 0; i < page; ++i)
+        memory[i] = uint8_t(i * 73 + 9);
     for (size_t size = 0; size <= page; ++size) {
         const auto* begin = memory + page - size;
         uint64_t oracle = 0;
         for (size_t i = 0; i < size; ++i)
             oracle += uint64_t(begin[i]) << ((i & 1) ? 0 : 8);
-        while (oracle >> 16) oracle = (oracle & 65535) + (oracle >> 16);
+        while (oracle >> 16)
+            oracle = (oracle & 65535) + (oracle >> 16);
         assert(checksum({begin, size}) == uint16_t(~oracle));
         if (size) {
             Checksum split;
@@ -267,7 +272,8 @@ static void secondary_routes() {
     assert(!overlapping.add_route({link, 0, 0xc0a80180, 0, 0}));
     overlapping.seal();
     assert(overlapping.select(1, 0xc0a80190, 0, selected) && selected.source == 0xc0a80181);
-    assert(overlapping.select(1, 0xc0a80190, 0xc0a80101, selected) && selected.source == 0xc0a80101);
+    assert(overlapping.select(1, 0xc0a80190, 0xc0a80101, selected) &&
+           selected.source == 0xc0a80101);
     assert(!overlapping.valid_peer(link, 0xc0a80180));
     // A snapshot can grow past one management page without invalidating a sealed reader.
     RouteSnapshot full;

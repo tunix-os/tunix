@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: GPL-2.0-or-later -->
+<!-- Copyright (c) 2026 Tunix contributors -->
 <node>
   <!-- This is the supported discovery and removable-media subset. Raw
        descriptors and partition-table editing are separate native APIs. -->

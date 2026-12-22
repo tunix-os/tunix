@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/block_device.hpp>
 #include <kernel/nvme.hpp>
 #include <kernel/nvme_protocol.hpp>
@@ -135,7 +138,8 @@ void test() {
         // still progress without ordinary staging allocations or slot reclamation.
         // Repeating also wraps the real SQ/CQ and exercises CID reuse.
         x86::CpuBitmap prior_affinity, selected;
-        require(prior_affinity.configure(smp::online_count()) && selected.configure(smp::online_count()));
+        require(prior_affinity.configure(smp::online_count()) &&
+                selected.configure(smp::online_count()));
         thread::requested_affinity(*thread::current(), prior_affinity);
         selected.set(x86::current_cpu().id.value);
         require(thread::set_affinity(*thread::current(), selected));
@@ -144,8 +148,9 @@ void test() {
             unsigned used = 0;
             for (;;) {
                 require(held.ensure(used + 1));
-                const auto error = block::submit(disk,
-                    {block::Operation::read, 0, 1, disk.geometry.sector_bytes}, nullptr, held[used]);
+                const auto error =
+                    block::submit(disk, {block::Operation::read, 0, 1, disk.geometry.sector_bytes},
+                                  nullptr, held[used]);
                 if (error == block::Error::busy)
                     break;
                 require(error == block::Error::none);
@@ -222,7 +227,8 @@ void test() {
                         unsigned count = 0;
                         while (count < 8 && count < remaining) {
                             const auto error = block::submit(
-                                *p.disk, {block::Operation::read, 0, 1, p.disk->geometry.sector_bytes},
+                                *p.disk,
+                                {block::Operation::read, 0, 1, p.disk->geometry.sector_bytes},
                                 nullptr, requests[count]);
                             if (error == block::Error::busy)
                                 break;

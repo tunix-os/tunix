@@ -1,9 +1,15 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <kernel/service_policy.hpp>
 #include "pci_msix.hpp"
 #include <kernel/pci_acquisition.hpp>
 
-namespace kernel::iommu { class Engine; struct Domain; }
+namespace kernel::iommu {
+class Engine;
+struct Domain;
+}
 
 struct tunix_device_request;
 
@@ -17,12 +23,14 @@ namespace kernel::device {
 struct QueueGeometry {
     // Boot-owned capability snapshot. Valid throughout reset and restart.
     void* transport = nullptr; ///< Boot-owned, aligned private storage sized by the provider.
+
     // Zero disables surface loans. The provider fills this only after
     // verifying the device layout while bus mastering is disabled.
     struct {
         size_t bootstrap_bytes{}, protected_prefix{};
         bool render_allocations{};
     } surfaces;
+
     size_t queue_bytes = 0; ///< Shared queue DMA bytes, excluding kernel-only tail pages.
 };
 
@@ -30,9 +38,11 @@ enum class DriverClass { diagnostic, ethernet, graphics };
 
 struct Provider {
     DriverClass driver_class;
-    char driver_path[sizeof(service_policy::Launch::executable)]; ///< Default executable for this reviewed device.
+    char driver_path[sizeof(
+        service_policy::Launch::executable)]; ///< Default executable for this reviewed device.
     const DevicePolicy* policy;
-    uint64_t register_bytes; ///< Register aperture required by this backend. Acquisition proves the actual BAR extent.
+    uint64_t
+        register_bytes; ///< Register aperture required by this backend. Acquisition proves the actual BAR extent.
     unsigned kernel_pages;
     bool (*quiescent)(volatile uint32_t*);
     bool (*readback)(volatile uint32_t*);
@@ -71,8 +81,8 @@ struct Provider {
     /** Firmware-owned resources needing a protocol-specific handoff before BAR
      * probing. The provider must prove ownership and return the retained record. */
     bool (*boot_requested)(const pci::Function&) = nullptr;
-    bool (*boot_acquire)(pci::ConfigWriter, const pci::Inventory&, size_t,
-                         pci::AcquisitionClaims, pci::DeviceAcquisition&) = nullptr;
+    bool (*boot_acquire)(pci::ConfigWriter, const pci::Inventory&, size_t, pci::AcquisitionClaims,
+                         pci::DeviceAcquisition&) = nullptr;
     /// IRQ cause remains latched while masked, and pending() consumes it.
     bool latched_irq = false;
     /// The delegated register window can change MSI-X enable independently.
@@ -117,11 +127,13 @@ struct Provider {
     /** Check the acquired primary BAR before any register access. A larger
      * assigned BAR is valid. Only policy-listed windows may be delegated. */
     bool accepts_register_extent(const pci::DeviceAcquisition& acquired, uint64_t base) const {
-        if (acquired.count > sizeof(acquired.extents) / sizeof(acquired.extents[0])) return false;
+        if (acquired.count > sizeof(acquired.extents) / sizeof(acquired.extents[0]))
+            return false;
         bool found = false;
         for (size_t i = 0; i < acquired.count; ++i) {
             const auto& bar = acquired.extents[i];
-            if (bar.index != register_bar) continue;
+            if (bar.index != register_bar)
+                continue;
             if (found || bar.io || bar.wide != register_wide || bar.prefetch != register_prefetch ||
                 bar.range.begin != base || bar.range.end <= base ||
                 bar.range.end - base < register_bytes)
@@ -133,10 +145,12 @@ struct Provider {
 };
 
 const Provider* reviewed_provider(const pci::Function&);
+
 inline const Provider* emulated_endpoint(const pci::Function& f) {
     const auto* p = reviewed_provider(f);
     return p && p->emulator_bars ? p : nullptr;
 }
+
 inline const Provider* requested_boot_provider(const pci::Function& f) {
     const auto* p = reviewed_provider(f);
     return p && p->boot_requested && p->boot_requested(f) ? p : nullptr;

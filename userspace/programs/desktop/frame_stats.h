@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 
 #include "native.h"
@@ -13,9 +16,9 @@ struct FrameStats {
 };
 
 /// Sum the non-overlapping boxes of the visible damage in buffer coordinates.
-uint64_t damaged_pixels(const pixman_region32_t *region, uint64_t area);
+uint64_t damaged_pixels(const pixman_region32_t* region, uint64_t area);
 /// Charge a retired submission exactly once. Times use CLOCK_MONOTONIC.
-void account_frame(struct FrameStats *, const struct NativeFrameTiming *, uint64_t area,
+void account_frame(struct FrameStats*, const struct NativeFrameTiming*, uint64_t area,
                    uint64_t damaged, uint64_t submitted, bool accelerated, bool direct);
 /// Emit one machine-readable record per output, away from the paint loop.
-void report_frames(const struct FrameStats *, const char *output);
+void report_frames(const struct FrameStats*, const char* output);

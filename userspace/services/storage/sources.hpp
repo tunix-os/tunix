@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <errno.h>
 #include <stddef.h>
@@ -26,8 +29,13 @@ public:
         free(entries);
     }
 
-    const Source* begin() const { return entries; }
-    const Source* end() const { return count ? entries + count : entries; }
+    const Source* begin() const {
+        return entries;
+    }
+
+    const Source* end() const {
+        return count ? entries + count : entries;
+    }
 
     const Source* find(uint64_t device) const {
         const auto slot = lower_bound(device);

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/block.hpp>
 #if !__STDC_HOSTED__
 #include <kernel/heap.hpp>
@@ -184,8 +187,8 @@ long Volume::load(partition::Reader reader, Workspace& work, bool inspect_unclea
                   bool writable) {
     if (reader_.read)
         return -TU_EBUSY;
-    if (!reader.read || !block::supported_sector_bytes(reader.sector_bytes) ||
-        !reader.sectors || reader.sectors > UINT64_MAX / reader.sector_bytes)
+    if (!reader.read || !block::supported_sector_bytes(reader.sector_bytes) || !reader.sectors ||
+        reader.sectors > UINT64_MAX / reader.sector_bytes)
         return -TU_EINVAL;
     Volume v;
     v.reader_ = reader;
@@ -193,8 +196,8 @@ long Volume::load(partition::Reader reader, Workspace& work, bool inspect_unclea
     auto* s = work.scratch;
     if (v.bytes(1024, s, 1024))
         return -TU_EIO;
-    if (u16(s + 56) != 0xef53 || (!inspect_unclean && u16(s + 58) != 1) || u32(s + 72) != 0 || u32(s + 76) > 1 ||
-        u32(s + 24) > 2 || u32(s + 28) != u32(s + 24))
+    if (u16(s + 56) != 0xef53 || (!inspect_unclean && u16(s + 58) != 1) || u32(s + 72) != 0 ||
+        u32(s + 76) > 1 || u32(s + 24) > 2 || u32(s + 28) != u32(s + 24))
         return -TU_ENOTSUP;
     v.block_bytes_ = 1024u << u32(s + 24);
     // A filesystem block must be independently addressable by the device.

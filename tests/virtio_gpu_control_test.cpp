@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "userspace/services/display/virtio/virgl_batch.hpp"
 #include "userspace/services/display/virtio/presentation.hpp"
 #include "userspace/services/display/virtio/surface_arena.hpp"
@@ -6,24 +9,43 @@
 #include <initializer_list>
 
 using namespace tunix::display::virtio;
+
 namespace {
 struct DamageOwner {
     uint64_t sequence{};
     bool lose_flush{};
     unsigned transfers{}, flushes{}, selects{};
     uint64_t flush_area{};
-    uint64_t fence() { return ++sequence; }
-    bool definite_refusal() const { return false; }
-    template<class Command> bool execute(const Command&) { return true; }
-    bool execute(const SetScanout&) { ++selects; return true; }
-    bool execute(const Transfer&) { ++transfers; return true; }
+
+    uint64_t fence() {
+        return ++sequence;
+    }
+
+    bool definite_refusal() const {
+        return false;
+    }
+
+    template <class Command> bool execute(const Command&) {
+        return true;
+    }
+
+    bool execute(const SetScanout&) {
+        ++selects;
+        return true;
+    }
+
+    bool execute(const Transfer&) {
+        ++transfers;
+        return true;
+    }
+
     bool execute(const Flush& f) {
         ++flushes;
         flush_area += uint64_t(f.rectangle.width) * f.rectangle.height;
         return !lose_flush;
     }
-    template<class Command, class Encode>
-    bool batch(size_t count, Encode encode) {
+
+    template <class Command, class Encode> bool batch(size_t count, Encode encode) {
         for (size_t i = 0; i < count; ++i) {
             Command cmd;
             if (!encode(cmd, fence()) || !execute(cmd))
@@ -37,38 +59,55 @@ void verify_prepare_failure() {
     struct Owner {
         unsigned step{}, fail_at{};
         bool definite{}, lose_cleanup{};
-        uint64_t fence() const { return step + 1; }
-        bool definite_refusal() const { return definite; }
-        bool execute(const Create&) { return ++step != fail_at; }
-        bool execute(const Attach&) { return ++step != fail_at; }
-        bool execute(const Resource&) { ++step; return !lose_cleanup; }
+
+        uint64_t fence() const {
+            return step + 1;
+        }
+
+        bool definite_refusal() const {
+            return definite;
+        }
+
+        bool execute(const Create&) {
+            return ++step != fail_at;
+        }
+
+        bool execute(const Attach&) {
+            return ++step != fail_at;
+        }
+
+        bool execute(const Resource&) {
+            ++step;
+            return !lose_cleanup;
+        }
     };
+
     for (unsigned step : {1u, 2u}) {
         for (bool definite : {false, true}) {
             Owner owner{0, step, definite, false};
             Resource2D resource;
-            assert(!resource.prepare(owner, {1,2,2}, 1, 0x1000, 16));
+            assert(!resource.prepare(owner, {1, 2, 2}, 1, 0x1000, 16));
             assert(resource.indeterminate() == !definite);
             assert(owner.step == (step == 2 && definite ? 3u : step));
         }
     }
     Owner owner{0, 2, true, true};
     Resource2D resource;
-    assert(!resource.prepare(owner, {1,2,2}, 1, 0x1000, 16) && resource.indeterminate());
+    assert(!resource.prepare(owner, {1, 2, 2}, 1, 0x1000, 16) && resource.indeterminate());
 }
 
 void verify_damage() {
     using tunix::display::Damage;
     Resource2D front;
     DamageOwner owner;
-    assert(front.prepare(owner, {1,1920,1080}, 1, 0x1000, 1920 * 1080 * 4));
-    const Damage invalid[]{{0,0,1,1}, {1919,1079,2,1}};
+    assert(front.prepare(owner, {1, 1920, 1080}, 1, 0x1000, 1920 * 1080 * 4));
+    const Damage invalid[]{{0, 0, 1, 1}, {1919, 1079, 2, 1}};
     assert(!front.refresh(owner, invalid, 2));
     assert(!owner.transfers && !owner.flushes);
-    const Damage corners[]{{0,0,1,1}, {1919,1079,1,1}};
+    const Damage corners[]{{0, 0, 1, 1}, {1919, 1079, 1, 1}};
     assert(front.refresh(owner, corners, 2));
     assert(owner.transfers == 2 && owner.flushes == 2 && owner.flush_area == 2);
-    const Damage adjacent[]{{0,0,4,8}, {4,0,4,8}};
+    const Damage adjacent[]{{0, 0, 4, 8}, {4, 0, 4, 8}};
     assert(front.refresh(owner, adjacent, 2));
     assert(owner.transfers == 4 && owner.flushes == 3 && owner.flush_area == 66);
     const unsigned output = 3;
@@ -76,6 +115,7 @@ void verify_damage() {
     assert(owner.selects == 1 && owner.transfers == 5 && owner.flushes == 4);
     assert(owner.flush_area == 66 + 1920u * 1080);
 }
+
 void verify_lane_retirement() {
     using namespace tunix::display;
     DamageOwner owner;
@@ -146,7 +186,9 @@ static void verify_virgl_batch() {
         id = 42;
         return true;
     };
-    auto check = [&](auto& data) { return translate_virgl(data, sizeof(data) / sizeof(data[0]), resolve); };
+    auto check = [&](auto& data) {
+        return translate_virgl(data, sizeof(data) / sizeof(data[0]), resolve);
+    };
     uint32_t sample[]{(6u << 16) | (6u << 8) | 1u, 1, 7, 1, 0, 0, 0};
     assert(check(sample) && sample[2] == 42);
     uint32_t target[]{(5u << 16) | (8u << 8) | 1u, 1, 7, 1, 0, 0};

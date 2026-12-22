@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Account switching through a real foreground login, keyboard and PTYs."""
 import re
 import subprocess

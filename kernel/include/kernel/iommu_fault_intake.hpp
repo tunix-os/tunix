@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <stdint.h>
 
@@ -23,7 +26,9 @@ public:
         return true;
     }
 
-    bool active() const { return __atomic_load_n(&active_, __ATOMIC_ACQUIRE); }
+    bool active() const {
+        return __atomic_load_n(&active_, __ATOMIC_ACQUIRE);
+    }
 
 private:
     uint64_t epoch_ = 0; ///< Never recycled; zero is not a valid drain token.

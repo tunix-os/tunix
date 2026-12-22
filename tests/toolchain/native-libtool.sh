@@ -1,4 +1,7 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 set -eu
 export PATH=/usr/bin:/bin HOME="$PWD" TMPDIR=/tmp LC_ALL=C CONFIG_SHELL=/usr/bin/bash
 tar -xf /usr/share/toolchain-libtool.tar.xz

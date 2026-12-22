@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/mount_namespace.hpp>
 #include <kernel/heap.hpp>
 #include <kernel/debug.hpp>
@@ -8,6 +11,7 @@
 #if TUNIX_SELF_TESTS
 namespace kernel::vfs {
 void mount_view_test_budget(size_t);
+
 namespace {
 void require(bool okay, unsigned line = __builtin_LINE()) {
     if (!okay) {

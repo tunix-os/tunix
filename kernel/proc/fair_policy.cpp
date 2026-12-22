@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/fair_policy.hpp>
 
 namespace kernel::sched {
@@ -97,7 +100,8 @@ bool FairPolicy::advance(uint64_t now) {
         const auto burst = current_->burst_ns_ + (elapsed < left ? uint32_t(elapsed) : left);
         // Only the next request changes. Preemptions and yields do not create a new burst.
         if (renewal_length_ && elapsed >= current_->account_.remaining()) {
-            const auto request = renewal_length_(current_->short_burst_ && burst < long_burst, current_->latency_);
+            const auto request =
+                renewal_length_(current_->short_burst_ && burst < long_burst, current_->latency_);
             invariant(account_.request_length(current_->account_, request));
         }
         if (!account_.charge(current_->account_, elapsed)) {
@@ -199,9 +203,9 @@ bool FairPolicy::begin(uint64_t now, FairTask*& out, uint64_t protection_ns) {
     if (t) {
         protection_ns = expedited_dispatch_ns;
         // Spend this CPU's budget only when the preferred task dispatches.
-        next_expedite_ = now > UINT64_MAX - expedited_interval_ns ? UINT64_MAX : now + expedited_interval_ns;
-    }
-    else
+        next_expedite_ =
+            now > UINT64_MAX - expedited_interval_ns ? UINT64_MAX : now + expedited_interval_ns;
+    } else
         t = task(ready_.eligible(account_.virtual_time()));
     if (t) {
 #if TUNIX_KEY_LATENCY_PROFILE
@@ -400,8 +404,8 @@ bool FairPolicy::observe(uint64_t now, FairDecision& decision) {
         }
     }
 #if TUNIX_KEY_LATENCY_PROFILE
-    const bool protected_wake = traced_wake_ && next.candidate == traced_wake_ &&
-                                current_ && protection_left_ && next.after_ns < protection_left_;
+    const bool protected_wake = traced_wake_ && next.candidate == traced_wake_ && current_ &&
+                                protection_left_ && next.after_ns < protection_left_;
 #endif
     if (current_ && protection_left_ && next.after_ns < protection_left_) {
         // Only defer an otherwise due event. Do not introduce a timer for a
@@ -416,7 +420,8 @@ bool FairPolicy::observe(uint64_t now, FairDecision& decision) {
     // An existing handoff or imminent fair boundary can take the reservation
     // in begin(). Interrupt the runner early only when the next ordinary
     // scheduling opportunity would arrive later than the expedited quantum.
-    if (auto* urgent = expedited(now); urgent && (!current_ || next.after_ns > expedited_dispatch_ns)) {
+    if (auto* urgent = expedited(now);
+        urgent && (!current_ || next.after_ns > expedited_dispatch_ns)) {
         next.candidate = urgent;
         next.preempt = current_ != nullptr;
         next.after_ns = 0;
@@ -424,9 +429,10 @@ bool FairPolicy::observe(uint64_t now, FairDecision& decision) {
 #if TUNIX_KEY_LATENCY_PROFILE
     if (traced_wake_) {
         using enum WakeDecision;
-        const auto reason = next.candidate == traced_wake_ ? selected
-                            : protected_wake ? protected_dispatch
-                            : !account_.eligible(traced_wake_->account_) ? ineligible : later_deadline;
+        const auto reason = next.candidate == traced_wake_               ? selected
+                            : protected_wake                             ? protected_dispatch
+                            : !account_.eligible(traced_wake_->account_) ? ineligible
+                                                                         : later_deadline;
         trace_decision(now, reason);
     }
 #endif

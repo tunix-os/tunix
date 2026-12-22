@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Check guest measurement completeness and trial pairing without booting a VM."""
 import contextlib
 import io

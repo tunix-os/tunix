@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/stream_service.hpp>
 #include <kernel/service_image.hpp>
 #include <kernel/clock.hpp>

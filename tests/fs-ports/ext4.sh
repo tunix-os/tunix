@@ -1,4 +1,7 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 # All media is disposable. The host independently checks the final partition.
 set -eu
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin

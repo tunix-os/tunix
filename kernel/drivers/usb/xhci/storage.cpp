@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "internal.hpp"
 #include <kernel/block_growing_queue.hpp>
 #include <kernel/block_observation.hpp>
@@ -28,6 +31,7 @@ struct Disk {
         block::Request request{};
         memory::ScratchAllocation data{};
     };
+
     block::GrowingQueue<Pending> queue;
 
     memory::PageAllocation reserve[block::Queue::reserve]{};
@@ -124,10 +128,13 @@ bool activity(void* p, uint64_t observed, uint64_t deadline) {
         Disk& disk;
         uint64_t observed;
     } watch{*static_cast<Disk*>(p), observed};
-    return watch.disk.changed.wait([](void* p) {
-        auto& w = *static_cast<Watch*>(p);
-        return observe(&w.disk) != w.observed;
-    }, &watch, deadline) == thread::WaitResult::ready;
+
+    return watch.disk.changed.wait(
+               [](void* p) {
+                   auto& w = *static_cast<Watch*>(p);
+                   return observe(&w.disk) != w.observed;
+               },
+               &watch, deadline) == thread::WaitResult::ready;
 }
 
 Error wait(void* p, block::Ticket ticket, void* data, size_t capacity) {
@@ -196,8 +203,9 @@ const block::Operations operations{
         disk.mutex.unlock();
         return valid ? Error::none : Error::invalid;
     },
-    observe, activity, online
-};
+    observe,
+    activity,
+    online};
 
 using StorageInterface = Controller::Device::StorageInterface;
 
@@ -209,8 +217,12 @@ struct Session {
     bool lost = false;
 
     BulkOnly::Link link(unsigned lun) {
-        return {uint8_t(lun), this, page(controller, device.page + 3), page(controller, controller.payload_page),
-                transfer, clear_halt};
+        return {uint8_t(lun),
+                this,
+                page(controller, device.page + 3),
+                page(controller, controller.payload_page),
+                transfer,
+                clear_halt};
     }
 
     static BulkOnly::Transfer transfer(void* p, bool in, bool payload, unsigned length,
@@ -237,7 +249,8 @@ struct Session {
         return BulkOnly::Transfer::complete;
     }
 
-    BulkOnly::Transfer transfer_chunk(bool in, uint64_t address, unsigned length, unsigned& actual) {
+    BulkOnly::Transfer transfer_chunk(bool in, uint64_t address, unsigned length,
+                                      unsigned& actual) {
         auto& c = controller;
         auto& d = device;
         auto& endpoint = interface.bulk[in];
@@ -249,8 +262,7 @@ struct Session {
             lost = true;
             return BulkOnly::Transfer::lost;
         }
-        const Trb request{address, length,
-                          (1u << 10) | (1u << 5) | (in ? 1u << 2 : 0)};
+        const Trb request{address, length, (1u << 10) | (1u << 5) | (in ? 1u << 2 : 0)};
         uint64_t ticket;
         if (!endpoint.ring.submit(&request, 1, ticket)) {
             unknown_event = true;
@@ -335,8 +347,8 @@ struct Session {
     }
 };
 
-bool register_disk(Controller& c, StorageInterface& interface, unsigned lun, block::Geometry geometry,
-                   block::Metadata metadata) {
+bool register_disk(Controller& c, StorageInterface& interface, unsigned lun,
+                   block::Geometry geometry, block::Metadata metadata) {
     auto* allocation = memory::allocate(sizeof(Disk), alignof(Disk));
     if (!allocation)
         return false;
@@ -366,7 +378,8 @@ bool register_disk(Controller& c, StorageInterface& interface, unsigned lun, blo
 }
 
 static bool prepare_interface(Controller& c, Controller::Device& d, StorageInterface& interface,
-                              unsigned first_page, unsigned number, const EndpointDescription* endpoints[2]) {
+                              unsigned first_page, unsigned number,
+                              const EndpointDescription* endpoints[2]) {
     for (unsigned i = 0; i < 2; ++i) {
         const auto ring_page = first_page + i;
         auto& ep = interface.bulk[i];
@@ -540,8 +553,8 @@ bool service_storage(Controller& c, bool& worked) {
         }
         {
             Guard lock(disk.mutex);
-            if (!disk.queue.finish(ticket, result == BulkOnly::Result::complete ? Error::none :
-                                   Error::io))
+            if (!disk.queue.finish(ticket,
+                                   result == BulkOnly::Result::complete ? Error::none : Error::io))
                 debug::panic("usb-storage", "lost completed ticket");
         }
         disk.notify();

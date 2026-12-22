@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <sys/sem.h>
 #include <pthread.h>
 #include <tunix/capability.h>
@@ -39,16 +42,14 @@ void capacity_checks() {
     argument.array = values;
     check(!semctl(set, 0, SETALL, argument), "large set initialization");
     values[semaphores - 1] = 0;
-    check(!semctl(set, 0, GETALL, argument) && values[semaphores - 1] == 11,
-          "large set snapshot");
+    check(!semctl(set, 0, GETALL, argument) && values[semaphores - 1] == 11, "large set snapshot");
     sembuf batch[operations + 1]{};
     for (unsigned i = 0; i < operations; ++i)
         batch[i] = {static_cast<unsigned short>(i + 64), 1, 0};
     check(semop(set, batch, operations + 1) == -1 && errno == E2BIG,
           "Linux operation count default");
     batch[operations - 1] = {0, -1, IPC_NOWAIT};
-    check(semop(set, batch, operations) == -1 && errno == EAGAIN &&
-              semctl(set, 64, GETVAL) == 0 &&
+    check(semop(set, batch, operations) == -1 && errno == EAGAIN && semctl(set, 64, GETVAL) == 0 &&
               semctl(set, operations + 62, GETVAL) == 0,
           "rollback after hundreds of operations");
     batch[operations - 1] = {operations + 63, 1, 0};

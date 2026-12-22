@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/terminal_direct.hpp>
 #include "user_internal.hpp"
 #include "worker.hpp"
@@ -10,7 +13,7 @@
 namespace kernel::user {
 struct Session {
     UserIdentity identity;
-    unsigned references = 1; // Groups and the controlling terminal own references.
+    unsigned references = 1;               // Groups and the controlling terminal own references.
     TerminalAuthority* terminal = nullptr; // Weak backlink; cleared before final terminal release.
     uint64_t terminal_session = 0;         // Stable across job changes, retired on detach.
     bool terminal_hung_up = false;
@@ -40,7 +43,8 @@ void refresh_job_groups(Process&, Group* previous = nullptr);
 void drain_orphan_events();
 
 bool empty(const IdRecord& record) {
-    return !record.process && !record.task && !record.group && !record.session && !record.terminal_pins;
+    return !record.process && !record.task && !record.group && !record.session &&
+           !record.terminal_pins;
 }
 
 void require(bool value) {
@@ -270,7 +274,8 @@ bool register_process(Process& process, Process* parent, task_resource::Error* e
             process.group = int32_t(process.group_owner->identity.number);
             process.session = int32_t(process.group_owner->session->identity.number);
             process.workload_group = initial_workload ? initial_workload
-                                     : parent ? parent->workload_group : &workload::system();
+                                     : parent         ? parent->workload_group
+                                                      : &workload::system();
             workload::retain(*process.workload_group);
             require(process.group_owner->members.insert(process.group_node, process.incarnation,
                                                         &process));
@@ -278,8 +283,8 @@ bool register_process(Process& process, Process* parent, task_resource::Error* e
             if (process.domain)
                 require(process.domain->processes.insert(process.domain_node, process.incarnation,
                                                          &process));
-            require(identities.publish(
-                result.identity, {&process, nullptr, initial, initial ? initial->session : nullptr}));
+            require(identities.publish(result.identity, {&process, nullptr, initial,
+                                                         initial ? initial->session : nullptr}));
             process.registered = registered = true;
         }
     }
@@ -442,10 +447,15 @@ bool child_ready(Process& parent, ChildSelector selector, unsigned options) {
 long change_group(Process& caller, Process& process, int32_t number) {
     if (!process.workload_gate.lock())
         return -TU_EINTR;
+
     struct Gate {
         thread::Mutex& mutex;
-        ~Gate() { mutex.unlock(); }
+
+        ~Gate() {
+            mutex.unlock();
+        }
     } gate{process.workload_gate};
+
     account::Usage used;
     const bool move = process.workload_attached && workload::creates_job(*process.workload_group) &&
                       number != __atomic_load_n(&process.group, __ATOMIC_ACQUIRE);
@@ -533,9 +543,8 @@ long create_session(Process& process) {
     {
         LockedIrq guard(relationships);
         bool reserved = false;
-        identities.visit(process.identity, [&](IdRecord& record) {
-            reserved = record.group || record.session;
-        });
+        identities.visit(process.identity,
+                         [&](IdRecord& record) { reserved = record.group || record.session; });
         if (process.registered && !reserved) {
             group->identity = process.identity;
             group->session->identity = process.identity;
@@ -680,7 +689,9 @@ void drain_orphan_events() {
     }
 }
 
-bool orphaned(Group& group) { return group.orphan; }
+bool orphaned(Group& group) {
+    return group.orphan;
+}
 
 }
 
@@ -748,7 +759,8 @@ long terminal_access(TerminalAuthority& terminal, TerminalAccess access, bool st
         if (!stop_background || process.group_owner->session != terminal.owner ||
             process.group_owner == terminal.foreground)
             return 0;
-        const bool suppressed = disposition.handler == 1 ||
+        const bool suppressed =
+            disposition.handler == 1 ||
             (__atomic_load_n(&task->mask, __ATOMIC_ACQUIRE) & (uint64_t(1) << (signo - 1)));
         if (suppressed)
             return access == TerminalAccess::read ? -TU_EIO : 0;
@@ -821,8 +833,8 @@ long terminal_acquire(TerminalAuthority& terminal, bool explicit_request) {
     return 0;
 }
 
-bool physical_login_foreground(Process& process, const tunix_login_identity& login,
-                               unsigned& vt, uint64_t& generation) {
+bool physical_login_foreground(Process& process, const tunix_login_identity& login, unsigned& vt,
+                               uint64_t& generation) {
     LockedIrq guard(relationships);
     auto* group = process.group_owner;
     auto* session = group ? group->session : nullptr;
@@ -1056,8 +1068,9 @@ Process* ProcessCursor::next() {
             auto* process = static_cast<Process*>(node->object);
             if (!parent_ && process->incarnation > limit_)
                 return nullptr;
-            if (process->incarnation <= limit_ && (include_building_ ||
-                __atomic_load_n(&process->state, __ATOMIC_ACQUIRE) != State::building)) {
+            if (process->incarnation <= limit_ &&
+                (include_building_ ||
+                 __atomic_load_n(&process->state, __ATOMIC_ACQUIRE) != State::building)) {
                 retain(*process);
                 return process;
             }

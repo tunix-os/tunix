@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 /** @file
  * Private IPC setup and scoped endpoint discovery.
  * Scope descriptors convey lookup/publication rights independently of pathnames.

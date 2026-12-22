@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <kernel/vfs_nodes.hpp>
 
@@ -19,6 +22,7 @@ void release_publication(MountView*);
 class MountTopology {
 public:
     explicit MountTopology(MountNamespace* owner = nullptr) : owner_(owner) {}
+
     ~MountTopology();
     MountTopology(const MountTopology&) = delete;
     MountTopology& operator=(const MountTopology&) = delete;

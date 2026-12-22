@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/event_set.hpp>
 #include <kernel/clock.hpp>
 #include <kernel/heap.hpp>
@@ -27,8 +30,8 @@ bool charge(size_t bytes) {
     do {
         if (used > limit || bytes > limit - used)
             return false;
-    } while (!__atomic_compare_exchange_n(&wired_bytes, &used, used + bytes, true,
-                                          __ATOMIC_RELAXED, __ATOMIC_RELAXED));
+    } while (!__atomic_compare_exchange_n(&wired_bytes, &used, used + bytes, true, __ATOMIC_RELAXED,
+                                          __ATOMIC_RELAXED));
     return true;
 }
 
@@ -60,14 +63,19 @@ void put_domain(EventDomain* domain) {
 
 struct MutexGuard {
     thread::Mutex& mutex;
+
     explicit MutexGuard(thread::Mutex& mutex) : mutex(mutex) {
         if (!mutex.lock())
             debug::panic("event-set", "mutex outside thread context");
     }
-    ~MutexGuard() { mutex.unlock(); }
+
+    ~MutexGuard() {
+        mutex.unlock();
+    }
 };
 
 struct Watch;
+
 struct EventSet {
     EventDomain* domain;
     uint64_t owner;
@@ -196,14 +204,22 @@ PollSource* set_source(vfs::File& file) {
     return task && owns_set(set, *task->process) ? &set.events : nullptr;
 }
 
-const vfs::Operations operations{
-    .read = nullptr, .write = nullptr, .ioctl = nullptr, .release = release_set,
-    .ready = set_ready, .source = set_source, .stat = nullptr, .close_last = close_set,
-    .mandatory_cloexec = true};
+const vfs::Operations operations{.read = nullptr,
+                                 .write = nullptr,
+                                 .ioctl = nullptr,
+                                 .release = release_set,
+                                 .ready = set_ready,
+                                 .source = set_source,
+                                 .stat = nullptr,
+                                 .close_last = close_set,
+                                 .mandatory_cloexec = true};
 
 struct Pin {
     vfs::File* file = nullptr;
-    ~Pin() { vfs::put(file); }
+
+    ~Pin() {
+        vfs::put(file);
+    }
 };
 
 long get_set(vfs::Files& files, int fd, Pin& pin, EventSet*& set) {
@@ -258,11 +274,13 @@ unsigned collect(EventSet& set, tunix_ready_event* output, Claim* claims, unsign
         // Drop ready_lock before taking the source lock. The peer either
         // observes this arm after publishing, or we observe its publication.
         watch->source->interest(watch->link, watch->event.events);
-        const unsigned ready = vfs::ready(*watch->file) & (watch->event.events | TU_POLLERR | TU_POLLHUP);
+        const unsigned ready =
+            vfs::ready(*watch->file) & (watch->event.events | TU_POLLERR | TU_POLLHUP);
         if (ready) {
             auto& claim = claims[written];
             claim.version = 0;
-            const unsigned delivery = watch->event.events & (TUNIX_EVENT_ONESHOT | TUNIX_EVENT_EDGE);
+            const unsigned delivery =
+                watch->event.events & (TUNIX_EVENT_ONESHOT | TUNIX_EVENT_EDGE);
             if (delivery != TUNIX_EVENT_EDGE)
                 watch->source->interest(watch->link, 0);
             if (delivery & TUNIX_EVENT_ONESHOT) {
@@ -377,8 +395,8 @@ long event_set_control(int fd, unsigned operation, int source, uintptr_t address
     // graph between persistent sets.
     if (target.file->operations == &operations)
         return target.file == instance.file ? -TU_EINVAL : -TU_ENOTSUP;
-    auto* poll_source = target.file->operations->source ?
-                            target.file->operations->source(*target.file) : nullptr;
+    auto* poll_source =
+        target.file->operations->source ? target.file->operations->source(*target.file) : nullptr;
     if (!poll_source)
         return -TU_EPERM;
     MutexGuard lock(set->domain->lock);
@@ -400,7 +418,8 @@ long event_set_control(int fd, unsigned operation, int source, uintptr_t address
         watch->link.interest = 0; // ADD queues the initial readiness check.
         watch->link.context = watch;
         set->watches.insert(watch->set_node, unsigned(source), watch);
-        set->domain->by_descriptor.insert(watch->descriptor_node, index_key(unsigned(source), set), watch);
+        set->domain->by_descriptor.insert(watch->descriptor_node, index_key(unsigned(source), set),
+                                          watch);
         poll_source->subscribe(watch->link);
         notify(watch); // Check readiness after the callback has been installed.
         return 0;
@@ -439,16 +458,17 @@ long event_set_wait(int fd, uintptr_t output, int capacity, int timeout, uintptr
         tunix_ready_event* entries = small;
         Claim* claims = small_claims;
         unsigned allocated = sizeof(small) / sizeof(*small);
+
         ~Results() {
             if (entries != small)
                 memory::deallocate(entries);
         }
+
         void reserve(unsigned needed) {
             if (needed <= allocated)
                 return;
-            auto* storage = static_cast<tunix_ready_event*>(
-                memory::allocate(needed * (sizeof(tunix_ready_event) + sizeof(Claim)),
-                                 alignof(tunix_ready_event)));
+            auto* storage = static_cast<tunix_ready_event*>(memory::allocate(
+                needed * (sizeof(tunix_ready_event) + sizeof(Claim)), alignof(tunix_ready_event)));
             if (!storage)
                 return; // Return a smaller batch under memory pressure.
             if (entries != small)
@@ -458,13 +478,15 @@ long event_set_wait(int fd, uintptr_t output, int capacity, int timeout, uintptr
             allocated = needed;
         }
     } results;
+
     if (auto error = user::signal_wait_mask(mask))
         return error;
     long result;
     {
         user::InterruptWait wait(set->ready);
-        const uint64_t deadline = timeout < 0 ? UINT64_MAX :
-                                  timeout ? clock::now() + uint64_t(timeout) * 1000000 : 0;
+        const uint64_t deadline = timeout < 0 ? UINT64_MAX
+                                  : timeout   ? clock::now() + uint64_t(timeout) * 1000000
+                                              : 0;
         for (;;) {
             unsigned candidates;
             {
@@ -473,20 +495,26 @@ long event_set_wait(int fd, uintptr_t output, int capacity, int timeout, uintptr
             }
             const auto desired = candidates < unsigned(capacity) ? candidates : unsigned(capacity);
             results.reserve(desired);
-            const auto count = desired ? collect(*set, results.entries, results.claims,
-                desired < results.allocated ? desired : results.allocated) : 0;
+            const auto count =
+                desired ? collect(*set, results.entries, results.claims,
+                                  desired < results.allocated ? desired : results.allocated)
+                        : 0;
             if (count) {
                 result = user::copy_to(*process.space, output, results.entries,
-                                       count * sizeof(tunix_ready_event)) ? long(count) : -TU_EFAULT;
+                                       count * sizeof(tunix_ready_event))
+                             ? long(count)
+                             : -TU_EFAULT;
                 if (result < 0)
                     retry_claims(*set, results.claims, count);
                 break;
             }
-            const auto waited = set->ready.wait([](void* raw) {
-                auto& set = *static_cast<EventSet*>(raw);
-                LockedIrq guard(set.ready_lock);
-                return set.head || set.closed;
-            }, set, deadline, true);
+            const auto waited = set->ready.wait(
+                [](void* raw) {
+                    auto& set = *static_cast<EventSet*>(raw);
+                    LockedIrq guard(set.ready_lock);
+                    return set.head || set.closed;
+                },
+                set, deadline, true);
             {
                 LockedIrq guard(set->ready_lock);
                 if (set->closed) {
@@ -495,8 +523,9 @@ long event_set_wait(int fd, uintptr_t output, int capacity, int timeout, uintptr
                 }
             }
             if (waited != thread::WaitResult::ready) {
-                result = waited == thread::WaitResult::timed_out ? 0 :
-                         waited == thread::WaitResult::interrupted ? -TU_EINTR : -TU_EINVAL;
+                result = waited == thread::WaitResult::timed_out     ? 0
+                         : waited == thread::WaitResult::interrupted ? -TU_EINTR
+                                                                     : -TU_EINVAL;
                 break;
             }
         }

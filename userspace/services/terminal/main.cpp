@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "../build_version.hpp"
 #include "line.hpp"
 #include "../owner_table.hpp"
@@ -22,6 +25,7 @@ namespace {
 terminal_service::GpuConsole graphics;
 // Once a native scanout was committed, the firmware framebuffer may be stale.
 bool native_console = false;
+
 uint64_t now() {
     timespec time{};
     if (clock_gettime(CLOCK_MONOTONIC, &time))
@@ -355,7 +359,8 @@ bool input_work(bool& progress) {
         } else if (record.kind == TU_INPUT_TEXT) {
 #if TUNIX_SCHED_WAKE_PROFILE
             selected->trace_id = producer->trace_ids[head % TU_INPUT_RING_CAPACITY];
-            tunix_input_service(TU_INPUT_TRACE_CONSUME, reinterpret_cast<void*>(selected->trace_id));
+            tunix_input_service(TU_INPUT_TRACE_CONSUME,
+                                reinterpret_cast<void*>(selected->trace_id));
 #endif
             changed |= UINT64_C(1) << active_vt;
             for (unsigned i = 0; i < record.bytes; ++i)
@@ -389,21 +394,22 @@ bool input_work(bool& progress) {
 
 // Stage every physical VT before presenting its first frame on a new geometry.
 // Only a successful draw or modeset publishes grids and signals applications.
-template<class Paint>
-int replace_grids(unsigned width, unsigned height, Paint paint) {
+template <class Paint> int replace_grids(unsigned width, unsigned height, Paint paint) {
     struct Prepared {
         Prepared* next;
         Console* console;
         terminal_service::Screen screen;
         bool changed;
     };
+
     Prepared* prepared = nullptr;
     Prepared* visible = nullptr;
     int error = 0;
     // Allocate all VT grids before asking the driver to change the output.
     for (auto* console = allocated; console; console = console->next) {
         auto* entry = static_cast<Prepared*>(malloc(sizeof(Prepared)));
-        auto* cells = static_cast<tunix_terminal_cell*>(malloc(size_t(width) * height * 2 * sizeof(tunix_terminal_cell)));
+        auto* cells = static_cast<tunix_terminal_cell*>(
+            malloc(size_t(width) * height * 2 * sizeof(tunix_terminal_cell)));
         auto* dirty = static_cast<bool*>(malloc(height * sizeof(bool)));
         if (!entry || !cells || !dirty) {
             free(entry);
@@ -450,7 +456,8 @@ int replace_grids(unsigned width, unsigned height, Paint paint) {
     return error;
 }
 
-int change_mode(const tunix_display_console& request, const tunix_display_metadata* timing = nullptr) {
+int change_mode(const tunix_display_console& request,
+                const tunix_display_metadata* timing = nullptr) {
     if (!timing && request.width == graphics.width() && request.height == graphics.height())
         return 0;
     unsigned width, height;
@@ -489,8 +496,9 @@ long fetch_work(bool progress, tunix_terminal_message& m) {
                    __atomic_load_n(&input_link.consumer->head, __ATOMIC_RELAXED);
         pending |= __atomic_load_n(&input_link.producer->lost, __ATOMIC_ACQUIRE) != input_lost;
     }
-    const auto next = pending ? TU_TERMINAL_NEXT_NOWAIT :
-                      legacy ? TU_TERMINAL_NEXT_TIMED : TU_TERMINAL_VT_BLOCK;
+    const auto next = pending  ? TU_TERMINAL_NEXT_NOWAIT
+                      : legacy ? TU_TERMINAL_NEXT_TIMED
+                               : TU_TERMINAL_VT_BLOCK;
     const long fetched = tunix_terminal_service(next, &m);
     for (auto* console = allocated; console; console = console->next)
         for (auto& client : console->clients)
@@ -634,7 +642,10 @@ int run(int argc, char** argv) {
             m.result = terminal.write(m.data, m.size);
             break;
         case TU_TERMINAL_NEW_DISPLAY: {
-            if (m.argument == UINT32_MAX) { m.result = admission; break; }
+            if (m.argument == UINT32_MAX) {
+                m.result = admission;
+                break;
+            }
             const int scope = int(m.argument);
             if (graphics.peer_connected()) {
                 close(scope);
@@ -647,14 +658,16 @@ int run(int argc, char** argv) {
             } else {
                 native_console = true;
                 if (graphics.columns() != columns || graphics.rows() != rows) {
-                    m.result = -replace_grids(graphics.columns(), graphics.rows(), [&](auto& screen, unsigned cursor) {
-                        return graphics.draw(screen, cursor, screen.cursor_shape) ? 0 : EIO;
-                    });
+                    m.result = -replace_grids(
+                        graphics.columns(), graphics.rows(), [&](auto& screen, unsigned cursor) {
+                            return graphics.draw(screen, cursor, screen.cursor_shape) ? 0 : EIO;
+                        });
                 } else if (!selected->drain() || !graphics.active()) {
                     m.result = -TU_EIO;
                 }
             }
-            if (m.result) graphics.close_session();
+            if (m.result)
+                graphics.close_session();
             close(scope);
             break;
         }
@@ -662,7 +675,10 @@ int run(int argc, char** argv) {
             m.result = graphics.park() ? 0 : -TU_EIO;
             break;
         case TU_TERMINAL_MODE: {
-            if (!graphics.active()) { m.result = -TU_ENOTSUP; break; }
+            if (!graphics.active()) {
+                m.result = -TU_ENOTSUP;
+                break;
+            }
             if (m.size == sizeof(tunix_display_timing_control)) {
                 tunix_display_timing_control control;
                 memcpy(&control, m.data, sizeof(control));
@@ -670,8 +686,8 @@ int run(int argc, char** argv) {
                 const auto& ref = control.record;
                 int error = graphics.query_mode(control.mode, ref.provider, ref.revision, record);
                 if (!error && control.operation == TU_DISPLAY_TIMING_SET) {
-                    if (!ref.revision || ref.provider != record.provider || ref.output != record.output ||
-                        ref.timing != record.timing)
+                    if (!ref.revision || ref.provider != record.provider ||
+                        ref.output != record.output || ref.timing != record.timing)
                         error = ESTALE;
                     else if (!(record.flags & TU_DISPLAY_CURRENT_MODE)) {
                         tunix_display_console request{};
@@ -687,7 +703,10 @@ int run(int argc, char** argv) {
                 break;
             }
             tunix_display_console request{};
-            if (m.size != sizeof(request)) { m.result = -TU_EINVAL; break; }
+            if (m.size != sizeof(request)) {
+                m.result = -TU_EINVAL;
+                break;
+            }
             memcpy(&request, m.data, sizeof(request));
             if (request.operation == TU_DISPLAY_CONSOLE_SET) {
                 m.result = -change_mode(request);
@@ -704,7 +723,10 @@ int run(int argc, char** argv) {
         }
         case TU_TERMINAL_RESIZE: {
             m.argument = 0;
-            if (!native_console) { m.result = -TU_ENOTSUP; break; }
+            if (!native_console) {
+                m.result = -TU_ENOTSUP;
+                break;
+            }
             tunix_winsize requested{};
             memcpy(&requested, m.data, sizeof(requested));
             const unsigned w = requested.ws_col, h = requested.ws_row;
@@ -712,8 +734,10 @@ int run(int argc, char** argv) {
                 m.result = -TU_EINVAL;
                 break;
             }
-            if (w == console.screen.width && h == console.screen.height) break;
-            auto* grid = static_cast<tunix_terminal_cell*>(calloc(size_t(w) * h, 2 * sizeof(tunix_terminal_cell)));
+            if (w == console.screen.width && h == console.screen.height)
+                break;
+            auto* grid = static_cast<tunix_terminal_cell*>(
+                calloc(size_t(w) * h, 2 * sizeof(tunix_terminal_cell)));
             auto* damage = static_cast<bool*>(calloc(h, sizeof(bool)));
             if (!grid || !damage) {
                 free(grid);
@@ -734,9 +758,9 @@ int run(int argc, char** argv) {
             if (console.index == 0) {
                 tunix_terminal_message sample{};
                 sample.size = snprintf(reinterpret_cast<char*>(sample.data), sizeof(sample.data),
-                    "console-metrics: batches=%llu damage-bytes=%llu\n",
-                    static_cast<unsigned long long>(graphics.presented_batches),
-                    static_cast<unsigned long long>(graphics.damaged_bytes));
+                                       "console-metrics: batches=%llu damage-bytes=%llu\n",
+                                       static_cast<unsigned long long>(graphics.presented_batches),
+                                       static_cast<unsigned long long>(graphics.damaged_bytes));
                 tunix_terminal_service(TU_TERMINAL_EMIT, &sample);
             }
 #endif

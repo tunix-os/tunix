@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <arpa/inet.h>
 #include <errno.h>
 #include <dlfcn.h>
@@ -24,20 +27,18 @@
         }                                                                                          \
     } while (0)
 
-static int bind_error(int type, unsigned port)
-{
+static int bind_error(int type, unsigned port) {
     int fd = socket(AF_INET, type, 0);
     if (fd < 0)
         return errno;
     struct sockaddr_in address = {
         .sin_family = AF_INET, .sin_port = htons(port), .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
-    int error = bind(fd, (struct sockaddr *)&address, sizeof(address)) ? errno : 0;
+    int error = bind(fd, (struct sockaddr*)&address, sizeof(address)) ? errno : 0;
     close(fd);
     return error;
 }
 
-static int remote_probe(void)
-{
+static int remote_probe(void) {
     int ns = tunix_namespace_compat(TU_CAP_PROFILE_SCOPE);
     CHECK(ns >= 0 && !close(ns));
     int fd = tunix_service_connect(TU_CAP_PROFILE_SCOPE, "users", O_CLOEXEC | O_NONBLOCK);
@@ -70,8 +71,7 @@ static int remote_probe(void)
     return 0;
 }
 
-int main(int argc, char **argv)
-{
+int main(int argc, char** argv) {
     if (!getuid()) {
         CHECK(!setgid(1001) && !setuid(1001));
         CHECK(bind_error(SOCK_STREAM, 22) == EACCES);
@@ -83,16 +83,16 @@ int main(int argc, char **argv)
     if (argc == 2 && !strcmp(argv[1], "--late-module")) {
         puts("late module client ready");
         fflush(stdout);
-        for (int i=0; access("/home/cap-module-replaced", F_OK) && i<300; ++i)
+        for (int i = 0; access("/home/cap-module-replaced", F_OK) && i < 300; ++i)
             usleep(100000);
         CHECK(!access("/home/cap-module-replaced", F_OK));
         CHECK(dlopen("libcap-fixture.so", RTLD_NOW) == NULL);
         puts("replacement module denied");
         fflush(stdout);
-        for (int i=0; access("/home/cap-module-restored", F_OK) && i<300; ++i)
+        for (int i = 0; access("/home/cap-module-restored", F_OK) && i < 300; ++i)
             usleep(100000);
         CHECK(!access("/home/cap-module-restored", F_OK));
-        void *module = dlopen("libcap-fixture.so", RTLD_NOW);
+        void* module = dlopen("libcap-fixture.so", RTLD_NOW);
         CHECK(module != NULL);
         int (*value)(void) = (int (*)(void))dlsym(module, "cap_module_value");
         CHECK(value && value() == 73);
@@ -111,8 +111,8 @@ int main(int argc, char **argv)
     if (argc == 2 && !strcmp(argv[1], "--revoke-probe")) {
         CHECK(!bind_error(SOCK_STREAM, 22));
         CHECK(tunix_jit_available());
-        void *draft = tunix_jit_allocate(4096);
-        void *code = tunix_jit_allocate(4096);
+        void* draft = tunix_jit_allocate(4096);
+        void* code = tunix_jit_allocate(4096);
         CHECK(draft != MAP_FAILED && code != MAP_FAILED);
         CHECK(mprotect(code, 4096, PROT_EXEC | PROT_READ) == -1 && errno == EACCES);
         CHECK(!tunix_jit_publish(code, 4096));
@@ -121,8 +121,9 @@ int main(int argc, char **argv)
         pid_t child = fork();
         CHECK(child >= 0);
         if (!child)
-            _exit(!tunix_jit_available() && tunix_jit_publish(draft, 4096) == -1 &&
-                  errno == EACCES ? 0 : 1);
+            _exit(!tunix_jit_available() && tunix_jit_publish(draft, 4096) == -1 && errno == EACCES
+                      ? 0
+                      : 1);
         int status;
         CHECK(waitpid(child, &status, 0) == child && WIFEXITED(status) && !WEXITSTATUS(status));
         puts("capability holder ready");
@@ -152,7 +153,7 @@ int main(int argc, char **argv)
         _exit(bind_error(SOCK_STREAM, 22) == EACCES ? 0 : 1);
     int status = 0;
     CHECK(waitpid(pid, &status, 0) == pid && WIFEXITED(status) && !WEXITSTATUS(status));
-    void *data = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    void* data = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     CHECK(data != MAP_FAILED);
     CHECK(mprotect(data, 4096, PROT_READ | PROT_EXEC) == -1 && errno == EACCES);
     CHECK(!munmap(data, 4096));

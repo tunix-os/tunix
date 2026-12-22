@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <tunix/affinity.h>
 
@@ -44,7 +47,8 @@ void run() {
     uint64_t wide[3]{UINT64_MAX, UINT64_MAX, UINT64_MAX};
     auto* wide_set = reinterpret_cast<cpu_set_t*>(wide);
     check(!pthread_getaffinity_np(self, sizeof(wide), wide_set) && wide[0] == original.__bits &&
-              !wide[1] && !wide[2], "wide affinity GET clears excess caller words");
+              !wide[1] && !wide[2],
+          "wide affinity GET clears excess caller words");
     check(!pthread_setaffinity_np(self, sizeof(wide), wide_set), "wide affinity SET round trip");
     CPU_SET(63, &selected); // The userspace regression guest has fewer than 64 CPUs.
     check(pthread_setaffinity_np(self, sizeof(selected), &selected) == EINVAL,
@@ -54,7 +58,8 @@ void run() {
     CPU_SET(first, &selected);
     check(!pthread_setaffinity_np(self, sizeof(selected), &selected), "pin calling thread");
     // Handoff can be deferred until a scheduler checkpoint, never stack movement.
-    for (unsigned retry = 0; cpu() != first && retry < 1000; ++retry) sched_yield();
+    for (unsigned retry = 0; cpu() != first && retry < 1000; ++retry)
+        sched_yield();
     check(cpu() == first, "calling thread executes on selected CPU");
 
     tunix_thread_affinity request{};
@@ -90,7 +95,8 @@ void run() {
     check(child >= 0, "affinity fork");
     if (!child) {
         check(!pthread_getaffinity_np(pthread_self(), sizeof(actual), &actual) &&
-                  CPU_EQUAL(&actual, &selected), "fork inherits affinity");
+                  CPU_EQUAL(&actual, &selected),
+              "fork inherits affinity");
         request = {};
         request.target = identity;
         request.mask = original.__bits;

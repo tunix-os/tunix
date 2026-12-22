@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <kernel/ext2.hpp>
 #include <kernel/ext4_journal.hpp>
@@ -55,9 +58,9 @@ struct MutationWorkspace {
     /// Already validated dirty data blocks, zero means absent. The smallest
     /// supported filesystem block is 1 KiB, even on 512-byte sector media.
     uint64_t replacement_blocks[file_pages::WritePage::batch_pages][file_pages::page_bytes / 1024];
-    unsigned replacement_count = 0;     ///< Initialized private replacement images in this edit.
-    bool log_data = false;              ///< This edit touches file data with the inode +j override.
-    bool replacement_prepared = false;  ///< finish_pages is owed, including failed preparation.
+    unsigned replacement_count = 0;    ///< Initialized private replacement images in this edit.
+    bool log_data = false;             ///< This edit touches file data with the inode +j override.
+    bool replacement_prepared = false; ///< finish_pages is owed, including failed preparation.
 
     struct HashEntry {
         uint32_t hash;

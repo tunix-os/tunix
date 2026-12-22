@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <kernel/virtual_memory.hpp>
 
@@ -16,8 +19,8 @@ struct ScratchAllocation : PageAllocation {
     // reserve and must never be passed to release_scratch().
     ScratchAllocation(PageAllocation allocation) : PageAllocation(allocation) {}
 
-    size_t slot = SIZE_MAX;     ///< Origin shard; SIZE_MAX denotes uncached backing.
-    uint64_t generation = 0;    ///< Reject stale tokens after a pooled extent is borrowed again.
+    size_t slot = SIZE_MAX;  ///< Origin shard; SIZE_MAX denotes uncached backing.
+    uint64_t generation = 0; ///< Reject stale tokens after a pooled extent is borrowed again.
 };
 
 /** Sleepable kernel context, no spinlocks. Cache misses allocate ordinary

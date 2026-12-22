@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "desktop.h"
 
 // Splitting a leaf appends one branch. Collapsing a pair promotes the
@@ -10,8 +13,8 @@ struct Split {
     double ratio;
 };
 
-static void substitute(struct Workspace *space, struct Cell *before, struct Cell *after) {
-    struct Split *parent = before->parent;
+static void substitute(struct Workspace* space, struct Cell* before, struct Cell* after) {
+    struct Split* parent = before->parent;
     if (!parent)
         space->root = after;
     else if (before == parent->first)
@@ -21,12 +24,12 @@ static void substitute(struct Workspace *space, struct Cell *before, struct Cell
     after->parent = parent;
 }
 
-void untile(struct View *view) {
+void untile(struct View* view) {
     if (!view->space)
         return;
-    struct Split *branch = view->tile.parent;
+    struct Split* branch = view->tile.parent;
     if (branch) {
-        struct Cell *other = branch->first == &view->tile ? branch->last : branch->first;
+        struct Cell* other = branch->first == &view->tile ? branch->last : branch->first;
         substitute(view->space, &branch->cell, other);
         wl_list_remove(&branch->link);
         free(branch);
@@ -37,17 +40,17 @@ void untile(struct View *view) {
     view->tiled = false;
 }
 
-static bool attached(struct View *view) {
+static bool attached(struct View* view) {
     return view->tile.parent || view->space->root == &view->tile;
 }
 
-static void insert(struct View *view, struct Cell *beside) {
-    struct Workspace *space = view->space;
+static void insert(struct View* view, struct Cell* beside) {
+    struct Workspace* space = view->space;
     if (!space->root) {
         space->root = &view->tile;
         return;
     }
-    struct Split *branch = calloc(1, sizeof(*branch));
+    struct Split* branch = calloc(1, sizeof(*branch));
     if (!branch)
         return; // Keep the new client floating on allocation failure.
     branch->first = beside;
@@ -60,7 +63,7 @@ static void insert(struct View *view, struct Cell *beside) {
     wl_list_insert(space->branches.prev, &branch->link);
 }
 
-static void measure(struct Split *branch) {
+static void measure(struct Split* branch) {
     struct Cell *a = branch->first, *b = branch->last;
     int width = a->min_w > b->min_w ? a->min_w : b->min_w;
     int height = a->min_h > b->min_h ? a->min_h : b->min_h;
@@ -72,7 +75,7 @@ static void measure(struct Split *branch) {
     branch->cell.min_h = height;
 }
 
-static void divide(struct Split *branch) {
+static void divide(struct Split* branch) {
     struct Cell *a = branch->first, *b = branch->last;
     struct wlr_box rect = branch->cell.box;
     a->box = b->box = rect;
@@ -91,16 +94,16 @@ static void divide(struct Split *branch) {
     }
 }
 
-static bool eligible(struct View *view, struct SizeHints hints) {
+static bool eligible(struct View* view, struct SizeHints hints) {
     return !view->floating_override && !parent_view(view) &&
            !(hints.min_w == hints.max_w && hints.min_h == hints.max_h);
 }
 
-void reflow(struct Workspace *space) {
+void reflow(struct Workspace* space) {
     if (!space || !space->binary || !space->output->wlr)
         return;
-    struct Cell *beside = NULL;
-    struct View *view;
+    struct Cell* beside = NULL;
+    struct View* view;
     wl_list_for_each(view, &space->recent, recent) {
         if (attached(view)) {
             beside = &view->tile;
@@ -121,16 +124,14 @@ void reflow(struct Workspace *space) {
         view->tile.min_w = participating ? hints.min_w : 0;
         view->tile.min_h = participating ? hints.min_h : 0;
     }
-    struct Split *branch;
-    wl_list_for_each_reverse(branch, &space->branches, link)
-        measure(branch);
+    struct Split* branch;
+    wl_list_for_each_reverse(branch, &space->branches, link) measure(branch);
     struct wlr_box area = space->output->usable;
     bool fits =
         space->root && space->root->min_w <= area.width && space->root->min_h <= area.height;
     if (fits) {
         space->root->box = area;
-        wl_list_for_each(branch, &space->branches, link)
-            divide(branch);
+        wl_list_for_each(branch, &space->branches, link) divide(branch);
     }
     // When even the minimum sizes do not fit, temporarily stack. Never
     // discard the split topology or overwrite saved floating positions.
@@ -140,35 +141,34 @@ void reflow(struct Workspace *space) {
     }
 }
 
-void tile_changed(struct View *view) {
+void tile_changed(struct View* view) {
     if (view->space->binary)
         reflow(view->space);
     else
         layout_view(view, true);
 }
 
-static int set_layout(struct Workspace *space, const char *arg) {
+static int set_layout(struct Workspace* space, const char* arg) {
     bool enabled = !strcmp(arg, "toggle") ? !space->binary : !strcmp(arg, "binary");
     if (strcmp(arg, "stacking") && strcmp(arg, "binary") && strcmp(arg, "toggle"))
         return EINVAL;
     if (space->binary != enabled) {
         end_grab(space->output->desktop);
         space->binary = enabled;
-        struct View *view;
-        wl_list_for_each(view, &space->recent, recent)
-            view->tiled = false;
+        struct View* view;
+        wl_list_for_each(view, &space->recent, recent) view->tiled = false;
         arrange(space->output);
     }
     return 0;
 }
 
-int tiling_action(struct Desktop *desktop, const char *action, const char *arg) {
+int tiling_action(struct Desktop* desktop, const char* action, const char* arg) {
     if (!desktop->current || !desktop->current->wlr)
         return ENODEV;
-    struct Workspace *space = desktop->current->active;
+    struct Workspace* space = desktop->current->active;
     if (!strcmp(action, "layout"))
         return set_layout(space, arg);
-    struct View *view = desktop->input.focus;
+    struct View* view = desktop->input.focus;
     if (!view || view->space != space || !space->binary)
         return ENOENT;
     if (!strcmp(action, "floating")) {
@@ -180,7 +180,7 @@ int tiling_action(struct Desktop *desktop, const char *action, const char *arg) 
     }
     if (!view->tiled || !view->tile.parent)
         return ENOENT;
-    struct Split *branch = view->tile.parent;
+    struct Split* branch = view->tile.parent;
     if (!strcmp(action, "split")) {
         if (!strcmp(arg, "toggle"))
             branch->vertical = !branch->vertical;
@@ -189,11 +189,11 @@ int tiling_action(struct Desktop *desktop, const char *action, const char *arg) 
         else
             return EINVAL;
     } else if (!strcmp(action, "swap")) {
-        struct Cell *first = branch->first;
+        struct Cell* first = branch->first;
         branch->first = branch->last;
         branch->last = first;
     } else if (!strcmp(action, "ratio")) {
-        char *end;
+        char* end;
         long amount = strtol(arg, &end, 10);
         if (!*arg || *end || amount <= -100 || amount >= 100)
             return EINVAL;
@@ -211,13 +211,13 @@ int tiling_action(struct Desktop *desktop, const char *action, const char *arg) 
 
 // Resolve the ancestor every time. A sibling can close or move between
 // two events of one pointer grab, invalidating the previous branch.
-bool resize_split(struct View *view, uint32_t edges, bool apply) {
+bool resize_split(struct View* view, uint32_t edges, bool apply) {
     if (!view->tiled)
         return false;
-    struct Output *output = view_output(view);
-    struct wlr_cursor *cursor = view->desktop->input.cursor;
-    for (struct Cell *cell = &view->tile; cell->parent; cell = &cell->parent->cell) {
-        struct Split *branch = cell->parent;
+    struct Output* output = view_output(view);
+    struct wlr_cursor* cursor = view->desktop->input.cursor;
+    for (struct Cell* cell = &view->tile; cell->parent; cell = &cell->parent->cell) {
+        struct Split* branch = cell->parent;
         bool first = cell == branch->first;
         unsigned edge = branch->vertical ? (first ? WLR_EDGE_BOTTOM : WLR_EDGE_TOP)
                                          : (first ? WLR_EDGE_RIGHT : WLR_EDGE_LEFT);

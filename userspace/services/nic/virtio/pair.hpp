@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include "../../virtio/split_queue.hpp"
 #include <tunix/virtio_net_layout.hpp>
@@ -5,6 +8,7 @@
 
 namespace raw_nic::virtio {
 namespace wire = tunix::virtio_net;
+
 /** One owner-confined modern virtio RX/TX pair. Kernel setup negotiates the
  * software-checksum profile and programs queue addresses/MSI-X; this class owns
  * descriptors, private DMA buffers and notify writes only. Each pair consumes
@@ -45,20 +49,22 @@ public:
     Pair() = default;
     Pair(const Pair&) = delete;
     Pair& operator=(const Pair&) = delete;
-    ~Pair() { free(tx_free_); }
+
+    ~Pair() {
+        free(tx_free_);
+    }
 
     /** Call once on fresh kernel-configured backing. The provider admitted
      * the notify offsets and complete CPU and IOVA extents. On failure, reset
      * and prove DMA retirement before releasing the arena.
      */
-    bool initialize(void* arena, size_t bytes, uint64_t iova, unsigned pair,
-                    unsigned rx_depth, unsigned tx_depth,
-                    volatile uint16_t* rx_notify, volatile uint16_t* tx_notify) {
+    bool initialize(void* arena, size_t bytes, uint64_t iova, unsigned pair, unsigned rx_depth,
+                    unsigned tx_depth, volatile uint16_t* rx_notify, volatile uint16_t* tx_notify) {
         const auto layout = wire::PairLayout::for_depths(rx_depth, tx_depth);
-        if (arena_ || !arena || (uintptr_t(arena) & (wire::page_bytes - 1)) ||
-            !layout.bytes || bytes != layout.bytes || iova > UINT64_MAX - bytes ||
-            (iova & (wire::page_bytes - 1)) || pair >= wire::maximum_pairs || !rx_notify ||
-            !tx_notify || (uintptr_t(rx_notify) & 1) || (uintptr_t(tx_notify) & 1))
+        if (arena_ || !arena || (uintptr_t(arena) & (wire::page_bytes - 1)) || !layout.bytes ||
+            bytes != layout.bytes || iova > UINT64_MAX - bytes || (iova & (wire::page_bytes - 1)) ||
+            pair >= wire::maximum_pairs || !rx_notify || !tx_notify || (uintptr_t(rx_notify) & 1) ||
+            (uintptr_t(tx_notify) & 1))
             return false;
         arena_ = static_cast<uint8_t*>(arena);
         iova_ = iova;
@@ -67,8 +73,8 @@ public:
         tx_free_ = static_cast<uint16_t*>(malloc(tx_depth * sizeof(*tx_free_)));
         if (!tx_free_ ||
             !receive_.initialize(arena_, layout.receive.bytes, rx_depth, iova, bytes) ||
-            !transmit_.initialize(arena_ + layout.tx_ring, layout.transmit.bytes, tx_depth,
-                                  iova, bytes)) {
+            !transmit_.initialize(arena_ + layout.tx_ring, layout.transmit.bytes, tx_depth, iova,
+                                  bytes)) {
             failed_ = true;
             return false;
         }
@@ -184,7 +190,9 @@ public:
         return !failed_ && rx && tx;
     }
 
-    unsigned capacity() const { return tx_depth_; }
+    unsigned capacity() const {
+        return tx_depth_;
+    }
 
     unsigned pending_tx() const {
         return transmit_.live();

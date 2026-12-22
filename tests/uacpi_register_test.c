@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 // Exercise the pinned production register mapper, including atomic lookup.
 #include <assert.h>
 #include <stdio.h>

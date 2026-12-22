@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Run staged SDK applications in a disposable Tunix disk root, never on Linux."""
 from qemu_platform import GUEST_MEMORY_MIB
 from functools import partial

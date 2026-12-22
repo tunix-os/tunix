@@ -1,4 +1,7 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 set -eu
 for old in tvvt tunix-compositor tunix-desktop; do
     [ -x "/usr/bin/$old" ] && [ ! -L "/usr/bin/$old" ] || exit 1

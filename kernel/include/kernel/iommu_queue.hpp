@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <stdint.h>
 
@@ -17,8 +20,8 @@ constexpr QueueSpace queue_space(unsigned bytes, uint64_t head, uint32_t tail, u
     if (bytes < 2 * descriptor_bytes || (bytes & (bytes - 1)))
         return QueueSpace::invalid;
     const unsigned capacity = bytes / descriptor_bytes - 1;
-    if (head >= bytes || tail >= bytes || ((head | tail) & (descriptor_bytes - 1)) ||
-        !wanted || wanted > capacity || reserve > capacity - wanted) {
+    if (head >= bytes || tail >= bytes || ((head | tail) & (descriptor_bytes - 1)) || !wanted ||
+        wanted > capacity || reserve > capacity - wanted) {
         return QueueSpace::invalid;
     }
     const unsigned used = ((tail - unsigned(head)) & (bytes - 1)) / descriptor_bytes;

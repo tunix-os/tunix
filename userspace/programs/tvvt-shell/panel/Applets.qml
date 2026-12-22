@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 import QtQuick
 
 // Create the detailed controls only while the dashboard is visible. Remote

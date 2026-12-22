@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/fortuna.hpp>
 
 // Independent ChaCha blocks occupy SIMD lanes; the stream is byte-identical to

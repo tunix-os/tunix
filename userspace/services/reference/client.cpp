@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "client.hpp"
 #include <sys/socket.h>
 #include <poll.h>

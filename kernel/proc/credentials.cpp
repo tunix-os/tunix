@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "user_internal.hpp"
 #include <kernel/debug.hpp>
 #include <kernel/heap.hpp>
@@ -20,9 +23,9 @@ bool group_reaper_started;
 
 void reap_groups(void*) {
     for (;;) {
-        group_events.wait([](void*) {
-            return __atomic_load_n(&retiring_groups, __ATOMIC_ACQUIRE) != nullptr;
-        }, nullptr);
+        group_events.wait(
+            [](void*) { return __atomic_load_n(&retiring_groups, __ATOMIC_ACQUIRE) != nullptr; },
+            nullptr);
         auto* list = __atomic_exchange_n(&retiring_groups, nullptr, __ATOMIC_ACQUIRE);
         while (auto* block = list) {
             list = block->next;
@@ -49,8 +52,8 @@ void retire_group_block(security::GroupBlock& storage) {
     auto* head = __atomic_load_n(&retiring_groups, __ATOMIC_RELAXED);
     do {
         block.next = head;
-    } while (!__atomic_compare_exchange_n(&retiring_groups, &head, &block, false,
-                                          __ATOMIC_RELEASE, __ATOMIC_RELAXED));
+    } while (!__atomic_compare_exchange_n(&retiring_groups, &head, &block, false, __ATOMIC_RELEASE,
+                                          __ATOMIC_RELAXED));
     group_events.wake_one();
 }
 
@@ -91,7 +94,8 @@ long prepare_supplementary_groups(Process& process, size_t count, uintptr_t inpu
         const size_t total = sizeof(StoredGroups) + bytes;
         task_resource::Ticket charge;
         if (task_resource::reserve(charge, task_resource::Kind::metadata,
-                                   task_resource::Origin::user, total) != task_resource::Error::none ||
+                                   task_resource::Origin::user,
+                                   total) != task_resource::Error::none ||
             !start_group_reaper())
             return -TU_ENOMEM;
         auto* storage = memory::allocate(total, alignof(StoredGroups));
@@ -191,8 +195,8 @@ long login_control(uint64_t operation, uintptr_t address) {
         tunix_login_query query{};
         if (!copy_from(*process.space, &query, address, sizeof(query)))
             return -TU_EFAULT;
-        if (query.version != TUNIX_LOGIN_VERSION || query.size != sizeof(query) ||
-            query.pid <= 0 || query.reserved || !query.process)
+        if (query.version != TUNIX_LOGIN_VERSION || query.size != sizeof(query) || query.pid <= 0 ||
+            query.reserved || !query.process)
             return -TU_EINVAL;
         auto* target = lookup(query.pid);
         if (!target)
@@ -245,10 +249,15 @@ long login_control(uint64_t operation, uintptr_t address) {
             return -TU_EINVAL;
     if (!vfs::lock(process.image_lock))
         return -TU_EINTR;
+
     struct Unlock {
         Process& process;
-        ~Unlock() { process.image_lock.unlock(); }
+
+        ~Unlock() {
+            process.image_lock.unlock();
+        }
     } unlock{process};
+
     {
         LockedIrq guard(process.authority_lock);
         if (process.credentials.user.effective || process.capability_mode ||
@@ -261,20 +270,30 @@ long login_control(uint64_t operation, uintptr_t address) {
         return -TU_EBUSY;
     if (!process.workload_gate.lock())
         return -TU_EINTR;
+
     struct WorkloadGate {
         thread::Mutex& lock;
-        ~WorkloadGate() { lock.unlock(); }
+
+        ~WorkloadGate() {
+            lock.unlock();
+        }
     } workload_gate{process.workload_gate};
+
     account::Usage used;
     if (!process::usage_times(*process.kernel_owner, used))
         return -TU_EAGAIN;
     auto* group = workload::login(value.uid);
     if (!group)
         return -TU_ENOMEM;
+
     struct WorkloadPin {
         Workload* group;
-        ~WorkloadPin() { workload::put(group); }
+
+        ~WorkloadPin() {
+            workload::put(group);
+        }
     } prepared{group};
+
     terminal::Transition transition(false);
     const auto error = login_terminal_snapshot(process, value, true);
     if (error)

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/diagnostic_log.hpp>
 #include <kernel/diagnostic.hpp>
 #include <kernel/console.hpp>
@@ -8,8 +11,10 @@
 #include <thread>
 
 using kernel::diagnostic::BootLog;
+
 namespace {
 std::string screen, serial_output;
+
 std::string read_all(BootLog& log, BootLog::Window window) {
     std::string result;
     while (window.begin < window.end) {
@@ -28,25 +33,39 @@ std::string read_all(BootLog& log, BootLog::Window window) {
 // Exercise the production early/fatal diagnostic path with hosted sinks. It
 // must not acquire console records, touch GS, allocate, or require a clock.
 namespace kernel::console {
-void write(const char* text, Color) { diagnostic::capture(text); }
+void write(const char* text, Color) {
+    diagnostic::capture(text);
+}
+
 void printf(const char*, ...) {}
 }
+
 namespace kernel::memory {
 const BootInfo& boot_information() {
     static BootInfo boot;
     return boot;
 }
+
 bool BootInfo::argument(const char*, ByteView& out) const {
     out = {};
     return true;
 }
 }
+
 namespace kernel::display {
-void write(const char* text, console::Color) { screen += text; }
-void freeze_with_message(const char* text) { screen += text; }
+void write(const char* text, console::Color) {
+    screen += text;
 }
+
+void freeze_with_message(const char* text) {
+    screen += text;
+}
+}
+
 namespace kernel::serial {
-void write(const char* text, console::Color) { serial_output += text; }
+void write(const char* text, console::Color) {
+    serial_output += text;
+}
 }
 
 int main() {
@@ -68,8 +87,7 @@ int main() {
     char bytes[BootLog::max_read];
     size_t copied = 42;
     assert(log.read(0, bytes, sizeof(bytes), copied) == BootLog::Result::overwritten && !copied);
-    assert(log.read(window.end + 1, bytes, sizeof(bytes), copied) ==
-           BootLog::Result::overwritten);
+    assert(log.read(window.end + 1, bytes, sizeof(bytes), copied) == BootLog::Result::overwritten);
     assert(log.read(window.end, bytes, sizeof(bytes), copied) == BootLog::Result::ok && !copied);
 
     const auto retained = window.begin;
@@ -120,5 +138,6 @@ int main() {
     assert(kernel::diagnostic::fatal("fixture", "second fault"));
     assert(kernel::diagnostic::fatal_message() == fatal);
     assert(serial_output == fatal);
-    std::puts("PASS: bounded transcript, wraparound, stale readers, contention and first-fatal retention");
+    std::puts(
+        "PASS: bounded transcript, wraparound, stale readers, contention and first-fatal retention");
 }

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <errno.h>
 #include <signal.h>
 #include <stdio.h>
@@ -6,16 +9,14 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-static void require(int condition, const char *context)
-{
+static void require(int condition, const char* context) {
     if (!condition) {
         fprintf(stderr, "tpkg fixture failure: %s (errno %d)\n", context, errno);
         exit(1);
     }
 }
 
-int main(int argc, char **argv)
-{
+int main(int argc, char** argv) {
     if (argc == 2 && !strcmp(argv[1], "--wait-second")) {
         sleep(1);
         return 0;
@@ -46,13 +47,13 @@ int main(int argc, char **argv)
         require(dup2(output[1], STDOUT_FILENO) == STDOUT_FILENO, "redirect tpkg status");
         close(output[1]);
         if (argc == 3 && !strcmp(argv[1], "--replace"))
-            execl("/usr/bin/tpkg", "tpkg", "add", "--replace", argv[2], (char *)NULL);
+            execl("/usr/bin/tpkg", "tpkg", "add", "--replace", argv[2], (char*)NULL);
         else
-            execl("/usr/bin/tpkg", "tpkg", "add", "interrupted-1.tpkg", (char *)NULL);
+            execl("/usr/bin/tpkg", "tpkg", "add", "interrupted-1.tpkg", (char*)NULL);
         _exit(127);
     }
     close(output[1]);
-    FILE *status = fdopen(output[0], "r");
+    FILE* status = fdopen(output[0], "r");
     require(status != NULL, "open tpkg status stream");
     char line[128];
     int prepared = 0;
@@ -65,7 +66,7 @@ int main(int argc, char **argv)
     }
     int exit_status;
     require(!fclose(status) && waitpid(child, &exit_status, 0) == child && prepared &&
-            WIFSIGNALED(exit_status) && WTERMSIG(exit_status) == SIGKILL,
+                WIFSIGNALED(exit_status) && WTERMSIG(exit_status) == SIGKILL,
             "interrupted package publication");
     return 0;
 }

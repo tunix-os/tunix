@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "userspace/services/network/socket_ids.hpp"
 #include "userspace/services/network/owner_matrix.hpp"
 #include <algorithm>
@@ -36,11 +39,13 @@ static void matrices(unsigned count) {
             for (unsigned round = 0; round < rounds; ++round)
                 for (unsigned producer = 0; producer < count; ++producer) {
                     Value item;
-                    while (!lanes[producer][consumer].pop(item)) std::this_thread::yield();
+                    while (!lanes[producer][consumer].pop(item))
+                        std::this_thread::yield();
                     assert(item && *item == ((uint64_t(producer) << 32) | round));
                 }
         });
-    for (auto& worker : workers) worker.join();
+    for (auto& worker : workers)
+        worker.join();
     for (unsigned from = 0; from < count; ++from)
         for (unsigned to = 0; to < count; ++to)
             assert(lanes[from][to].drained());

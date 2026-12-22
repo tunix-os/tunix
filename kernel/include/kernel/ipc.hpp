@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <kernel/poll.hpp>
 #include <tunix/login.h>
@@ -36,6 +39,7 @@ long semaphore_get(int key, int count, unsigned flags);
 long semaphore_control(int id, unsigned number, int command, uintptr_t argument);
 long semaphore_operate(int id, uintptr_t operations, size_t count);
 void semaphore_exit(user::Process& process);
+
 /** Charge actual local IPC backing against a share of managed RAM. Separate
  * instances isolate the pathname and native copied-transport pools. */
 class SocketMemoryBudget {
@@ -68,6 +72,7 @@ struct SocketRights {
     vfs::Descriptor* descriptors() {
         return reinterpret_cast<vfs::Descriptor*>(this + 1);
     }
+
     size_t allocation() const {
         return sizeof(*this) + capacity * sizeof(vfs::Descriptor);
     }
@@ -109,19 +114,18 @@ const tunix_ucred& transport_peer(const vfs::File&);
 const tunix_login_peer& transport_login_peer(const vfs::File&);
 /// Private connection handles remain pinned by the public socket wrapper.
 long transfer_socket(vfs::File&, vfs::Transfer&, size_t, unsigned flags, bool send);
-long message_socket(vfs::File&, uintptr_t header, unsigned flags, bool send,
-                    uint64_t outer_rights);
+long message_socket(vfs::File&, uintptr_t header, unsigned flags, bool send, uint64_t outer_rights);
 void shutdown_socket(vfs::File&, int how, bool drain);
 /// Adopt the exact rights list on success. The caller starts with a null result.
-long collect_socket_rights(user::Process&, uintptr_t control, size_t bytes,
-                           SocketRights*& result);
+long collect_socket_rights(user::Process&, uintptr_t control, size_t bytes, SocketRights*& result);
 long nic_buffer_map(int, bool, uint64_t&, uint64_t&, uint32_t&);
 long network_delegate(uintptr_t);
 long nic_queue_control(unsigned, uintptr_t);
 void nic_queues_retire(user::Process&);
 long service_peer(int descriptor, tunix_service_peer&);
 void set_login_peer(vfs::File& unpublished, const tunix_login_peer&);
-void set_service_peer(vfs::File& unpublished, const tunix_service_peer& peer, uint64_t display_grant = 0);
+void set_service_peer(vfs::File& unpublished, const tunix_service_peer& peer,
+                      uint64_t display_grant = 0);
 // Before publication only. Server endpoints of a controlled service cannot
 // survive exec; anonymous transports already prohibit descriptor transfer.
 uint64_t account_incarnation();

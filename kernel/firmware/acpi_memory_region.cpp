@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/acpi.hpp>
 #include <kernel/acpi_runtime.hpp>
 #include <kernel/pci.hpp>
@@ -29,8 +32,8 @@ uacpi_status reject() {
 uacpi_status open_extent(Region& r) {
     const auto& io = acpi::platform().io;
     pci::Address address;
-    const auto kind = pci::decode_ecam_region(io.ecam, io.ecam_count, r.base, r.bytes,
-                                              address, r.offset);
+    const auto kind =
+        pci::decode_ecam_region(io.ecam, io.ecam_count, r.base, r.bytes, address, r.offset);
     if (kind == pci::EcamRegion::invalid)
         return reject();
     r.pci = kind == pci::EcamRegion::configuration;
@@ -117,7 +120,8 @@ extern "C" uacpi_status tunix_acpi_memory_region(uacpi_region_op op, uacpi_handl
         return UACPI_STATUS_OK;
     }
     if (op == UACPI_REGION_OP_DETACH) {
-        auto* r = static_cast<Region*>(static_cast<uacpi_region_detach_data*>(opaque)->region_context);
+        auto* r =
+            static_cast<Region*>(static_cast<uacpi_region_detach_data*>(opaque)->region_context);
         if (!r)
             return reject();
         if (r->bytes <= 4096) {
@@ -133,9 +137,8 @@ extern "C" uacpi_status tunix_acpi_memory_region(uacpi_region_op op, uacpi_handl
     auto& data = *static_cast<uacpi_region_rw_data*>(opaque);
     auto* r = static_cast<Region*>(data.region_context);
     const auto width = data.byte_width;
-    if (!r || (width != 1 && width != 2 && width != 4 && width != 8) ||
-        data.address < r->base || data.address - r->base >= r->bytes ||
-        width > r->bytes - (data.address - r->base))
+    if (!r || (width != 1 && width != 2 && width != 4 && width != 8) || data.address < r->base ||
+        data.address - r->base >= r->bytes || width > r->bytes - (data.address - r->base))
         return reject();
     if (r->bytes <= 4096)
         return transfer(r, op, data);

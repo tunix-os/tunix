@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 // Keep Mesa's host-side L3 placement policy from overriding benchmark pins.
 // Build as an LD_PRELOAD library for the QEMU benchmark process only.
 // Host tools set vCPU and helper affinity from outside that process.

@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 // Runs in a disposable login home. Mount tests alone need administration.
 #include <errno.h>
 #include <fcntl.h>
@@ -31,7 +33,7 @@ static void events(void) {
         ;
 }
 
-static void await(unsigned *counter) {
+static void await(unsigned* counter) {
     gint64 deadline = g_get_monotonic_time() + 5000000;
     while (!*counter && g_get_monotonic_time() < deadline) {
         events();
@@ -40,17 +42,17 @@ static void await(unsigned *counter) {
     CHECK(*counter);
 }
 
-static void mounts_changed(GUnixMountMonitor *monitor, gpointer data) {
+static void mounts_changed(GUnixMountMonitor* monitor, gpointer data) {
     (void)monitor;
-    ++*(unsigned *)data;
+    ++*(unsigned*)data;
 }
 
-static void changed(GVolumeMonitor *monitor, GMount *mount, gpointer data) {
+static void changed(GVolumeMonitor* monitor, GMount* mount, gpointer data) {
     (void)monitor;
     g_autoptr(GFile) root = g_mount_get_root(mount);
-    g_autofree char *path = g_file_get_path(root);
+    g_autofree char* path = g_file_get_path(root);
     if (!g_strcmp0(path, "/tmp/gv-volume"))
-        ++*(unsigned *)data;
+        ++*(unsigned*)data;
 }
 
 static int topology(guint op) {
@@ -66,7 +68,7 @@ static int topology(guint op) {
     return fd;
 }
 
-static void attach(int authority, const char *target, gboolean add) {
+static void attach(int authority, const char* target, gboolean add) {
     struct tunix_mount_request r = {.version = TU_MOUNT_VERSION,
                                     .bytes = sizeof r,
                                     .operation = add ? TU_MOUNT_ADD : TU_MOUNT_REMOVE,
@@ -115,7 +117,7 @@ static void topology_checks(void) {
     CHECK(poll(&p, 1, 0) == 1 && p.revents == POLLIN);
     // A failed copy must not acknowledge the topology change.
     size_t page = (size_t)sysconf(_SC_PAGESIZE);
-    void *inaccessible = mmap(NULL, page, PROT_NONE, MAP_ANONYMOUS | MAP_PRIVATE, -1, 0);
+    void* inaccessible = mmap(NULL, page, PROT_NONE, MAP_ANONYMOUS | MAP_PRIVATE, -1, 0);
     CHECK(inaccessible != MAP_FAILED);
     CHECK(read(watch, inaccessible, sizeof first) == -1 && errno == EFAULT);
     CHECK(!munmap(inaccessible, page));
@@ -132,7 +134,7 @@ static void topology_checks(void) {
     CHECK(disk && !g_mount_can_unmount(disk));
     g_autoptr(GVolume) volume = g_mount_get_volume(disk);
     CHECK(volume && !g_volume_should_automount(volume));
-    g_autofree char *uuid = g_volume_get_uuid(volume);
+    g_autofree char* uuid = g_volume_get_uuid(volume);
     if (uuid) {
         g_autoptr(GVolume) by_uuid = g_volume_monitor_get_volume_for_uuid(monitor, uuid);
         CHECK(by_uuid);
@@ -147,19 +149,19 @@ static void topology_checks(void) {
     puts("GVfs namespace isolation, revision cursor and mount signals passed");
 }
 
-static void computer_changed(GFileMonitor *monitor, GFile *child, GFile *other,
+static void computer_changed(GFileMonitor* monitor, GFile* child, GFile* other,
                              GFileMonitorEvent event, gpointer data) {
     (void)monitor;
     (void)other;
     if (event != G_FILE_MONITOR_EVENT_CHANGED && event != G_FILE_MONITOR_EVENT_CREATED &&
         event != G_FILE_MONITOR_EVENT_DELETED)
         return;
-    g_autofree char *name = g_file_get_basename(child);
+    g_autofree char* name = g_file_get_basename(child);
     if (!g_strcmp0(name, "disk1p1.volume"))
-        ++*(unsigned *)data;
+        ++*(unsigned*)data;
 }
 
-static void check_destination(GFile *entry, const char *uri) {
+static void check_destination(GFile* entry, const char* uri) {
     g_autoptr(GFileInfo) info =
         g_file_query_info(entry, "standard::target-uri,mountable::*", 0, NULL, NULL);
     CHECK(info && !g_strcmp0(g_file_info_get_attribute_string(
@@ -204,18 +206,18 @@ static void remount_metadata(void) {
     puts("GVfs removable metadata followed the filesystem after remount");
 }
 
-static void loaded(GObject *source, GAsyncResult *result, gpointer data) {
+static void loaded(GObject* source, GAsyncResult* result, gpointer data) {
     (void)source;
-    *(GAsyncResult **)data = g_object_ref(result);
+    *(GAsyncResult**)data = g_object_ref(result);
 }
 
-static void trash_event(GFileMonitor *monitor, GFile *child, GFile *other, GFileMonitorEvent event,
+static void trash_event(GFileMonitor* monitor, GFile* child, GFile* other, GFileMonitorEvent event,
                         gpointer data) {
     (void)monitor;
     (void)other;
-    g_autofree char *name = g_file_get_basename(child);
+    g_autofree char* name = g_file_get_basename(child);
     if (name && g_str_has_prefix(name, "trash-test-") && event == G_FILE_MONITOR_EVENT_CREATED)
-        ++*(unsigned *)data;
+        ++*(unsigned*)data;
 }
 
 // Two subscribers watch the same directory while the client queries it.
@@ -229,11 +231,11 @@ static void trash_checks(void) {
     unsigned received = 0, duplicate = 0, at_cancel = 0;
     g_signal_connect(monitor, "changed", G_CALLBACK(trash_event), &received);
     g_signal_connect(second, "changed", G_CALLBACK(trash_event), &duplicate);
-    g_autofree char *files = g_build_filename(g_get_user_data_dir(), "Trash", "files", NULL);
+    g_autofree char* files = g_build_filename(g_get_user_data_dir(), "Trash", "files", NULL);
     CHECK(!g_mkdir_with_parents(files, 0700));
     const struct timespec fixed[2] = {{1700000000, 0}, {1700000000, 0}};
     for (int i = 0; i < 8; ++i) {
-        g_autofree char *name = g_strdup_printf("trash-test-%d", i);
+        g_autofree char* name = g_strdup_printf("trash-test-%d", i);
         g_autoptr(GFile) file = g_file_new_for_path(name);
         g_autoptr(GFile) entry = g_file_get_child(trash, name);
         CHECK(g_file_set_contents(name, name, -1, NULL));
@@ -252,7 +254,7 @@ static void trash_checks(void) {
         CHECK(g_file_move(entry, file, 0, NULL, NULL, NULL, NULL));
         CHECK(!utimensat(AT_FDCWD, files, fixed, 0));
         CHECK(!g_file_query_exists(entry, NULL));
-        g_autofree char *bytes = NULL;
+        g_autofree char* bytes = NULL;
         CHECK(g_file_get_contents(name, &bytes, NULL, NULL) && !strcmp(bytes, name));
         CHECK(!unlink(name));
     }
@@ -262,7 +264,7 @@ static void trash_checks(void) {
     puts("GVfs watched trash and immediate restore with fixed timestamps passed");
 }
 
-static void async_read(GFile *file, gboolean cancelled) {
+static void async_read(GFile* file, gboolean cancelled) {
     g_autoptr(GCancellable) cancel = g_cancellable_new();
     g_autoptr(GAsyncResult) result = NULL;
     g_autoptr(GError) error = NULL;
@@ -275,7 +277,7 @@ static void async_read(GFile *file, gboolean cancelled) {
     g_file_load_contents_async(file, cancel, loaded, &result);
     while (!result)
         g_main_context_iteration(NULL, TRUE);
-    g_autofree char *contents = NULL;
+    g_autofree char* contents = NULL;
     gboolean ok = g_file_load_contents_finish(file, result, &contents, NULL, NULL, &error);
     if (cancelled)
         CHECK(!ok && g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED));
@@ -284,8 +286,8 @@ static void async_read(GFile *file, gboolean cancelled) {
     g_cancellable_release_fd(cancel);
 }
 
-static void desktop_tool(const char *tool, const char *path) {
-    char *args[] = {(char *)tool, (char *)path, NULL};
+static void desktop_tool(const char* tool, const char* path) {
+    char* args[] = {(char*)tool, (char*)path, NULL};
     int status;
     CHECK(g_spawn_sync(NULL, args, NULL, G_SPAWN_SEARCH_PATH, NULL, NULL, NULL, NULL, &status,
                        NULL) &&
@@ -295,7 +297,7 @@ static void desktop_tool(const char *tool, const char *path) {
 // A missing home annotation tree can be sampled for one enumeration. The
 // next one, in the very same process, must see the first committed note.
 static void listing_metadata(void) {
-    const char *key = "metadata::annotation";
+    const char* key = "metadata::annotation";
     g_autoptr(GFile) directory = g_file_new_for_path("listing-metadata");
     CHECK(g_file_make_directory(directory, NULL, NULL));
     g_autoptr(GFile) target = g_file_get_child(directory, "target");
@@ -311,9 +313,9 @@ static void listing_metadata(void) {
         CHECK(entries);
         unsigned seen = 0;
         g_autoptr(GError) error = NULL;
-        GFileInfo *info;
+        GFileInfo* info;
         while ((info = g_file_enumerator_next_file(entries, NULL, &error))) {
-            const char *name = g_file_info_get_name(info);
+            const char* name = g_file_info_get_name(info);
             gboolean match = !strcmp(name, "target");
             CHECK(match || !strcmp(name, "other"));
             seen |= match ? 1 : 2;
@@ -330,7 +332,7 @@ static void listing_metadata(void) {
 }
 
 static void association(void) {
-    const char *filename = "Tunix résumé 100%.txt";
+    const char* filename = "Tunix résumé 100%.txt";
     g_autoptr(GFile) file = g_file_new_for_path(filename);
     CHECK(g_file_set_contents(filename, "Tunix text\n", -1, NULL));
     CHECK(g_file_is_native(file));
@@ -349,18 +351,18 @@ static void association(void) {
 
     // A desktop entry and an association belong to the login, never the
     // system image. %f must arrive as one argument, with no shell expansion.
-    g_autofree char *dir = g_build_filename(g_get_user_data_dir(), "applications", NULL);
+    g_autofree char* dir = g_build_filename(g_get_user_data_dir(), "applications", NULL);
     CHECK(!g_mkdir_with_parents(dir, 0700));
-    g_autofree char *path = g_build_filename(dir, "gv-test.desktop", NULL);
+    g_autofree char* path = g_build_filename(dir, "gv-test.desktop", NULL);
     CHECK(g_file_set_contents(
         path,
         "[Desktop Entry]\nType=Application\nName=Tunix test\n"
         "Exec=/usr/bin/gvfs-probe receive %f\nMimeType=text/plain;\nIcon=text-x-generic\n",
         -1, NULL));
     desktop_tool("desktop-file-validate", path);
-    GList *handlers = g_app_info_get_all_for_type("text/plain");
+    GList* handlers = g_app_info_get_all_for_type("text/plain");
     gboolean advertised = FALSE;
-    for (GList *l = handlers; l; l = l->next)
+    for (GList* l = handlers; l; l = l->next)
         advertised |= !g_strcmp0(g_app_info_get_id(l->data), "gv-test.desktop");
     g_list_free_full(handlers, g_object_unref);
     CHECK(advertised);
@@ -369,36 +371,36 @@ static void association(void) {
     CHECK(app && g_app_info_set_as_default_for_type(G_APP_INFO(app), "text/plain", NULL));
     g_autoptr(GAppInfo) chosen = g_app_info_get_default_for_type("text/plain", FALSE);
     CHECK(chosen && !g_strcmp0(g_app_info_get_id(chosen), "gv-test.desktop"));
-    g_autofree char *uri = g_file_get_uri(file);
+    g_autofree char* uri = g_file_get_uri(file);
     CHECK(g_app_info_launch_default_for_uri(uri, NULL, NULL));
-    g_autofree char *received = NULL;
+    g_autofree char* received = NULL;
     for (unsigned i = 0; !received && i < 500; ++i) {
         events();
         g_usleep(10000);
         g_file_get_contents("opened", &received, NULL, NULL);
     }
-    g_autofree char *expected = g_file_get_path(file);
+    g_autofree char* expected = g_file_get_path(file);
     CHECK(received && !strcmp(received, expected));
     puts("GVfs cancellable async IO, xattrs, MIME, icons and desktop dispatch passed");
 
     g_autoptr(GBookmarkFile) history = g_bookmark_file_new();
     g_bookmark_file_add_application(history, uri, "GVfs test", "gvfs-probe receive %f");
     g_bookmark_file_set_mime_type(history, uri, "text/plain");
-    g_autofree char *recent = g_build_filename(g_get_user_data_dir(), "recently-used.xbel", NULL);
+    g_autofree char* recent = g_build_filename(g_get_user_data_dir(), "recently-used.xbel", NULL);
     CHECK(g_bookmark_file_to_file(history, recent, NULL));
 }
 
-static void setting_changed(GSettings *settings, const char *key, gpointer data) {
-    g_autofree char *value = g_settings_get_string(settings, key);
+static void setting_changed(GSettings* settings, const char* key, gpointer data) {
+    g_autofree char* value = g_settings_get_string(settings, key);
     if (!strcmp(value, "prefer-dark"))
-        ++*(unsigned *)data;
+        ++*(unsigned*)data;
 }
 
 static void settings(void) {
     unsigned notified = 0;
     g_autoptr(GSettings) prefs = g_settings_new("org.gnome.desktop.interface");
     g_signal_connect(prefs, "changed::color-scheme", G_CALLBACK(setting_changed), &notified);
-    g_autofree char *initial = g_settings_get_string(prefs, "color-scheme");
+    g_autofree char* initial = g_settings_get_string(prefs, "color-scheme");
     CHECK(initial && !strcmp(initial, "default"));
     int status;
     CHECK(g_spawn_command_line_sync(
@@ -409,13 +411,13 @@ static void settings(void) {
     puts("GVfs cross-process GSettings update passed");
 }
 
-int main(int argc, char **argv) {
+int main(int argc, char** argv) {
     if (argc == 3 && !strcmp(argv[1], "receive"))
         return !g_file_set_contents("opened", argv[2], -1, NULL);
     if (argc == 3 && !strcmp(argv[1], "path")) {
         g_autoptr(GFile) file = g_file_new_for_uri(argv[2]);
-        g_autofree char *path = g_file_get_path(file);
-        g_autofree char *prefix = g_build_filename(g_get_user_runtime_dir(), "gvfs", NULL);
+        g_autofree char* path = g_file_get_path(file);
+        g_autofree char* prefix = g_build_filename(g_get_user_runtime_dir(), "gvfs", NULL);
         CHECK(path && g_str_has_prefix(path, prefix) && path[strlen(prefix)] == '/');
         puts(path);
         return 0;

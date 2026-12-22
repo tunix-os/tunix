@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <kernel/file_layout.hpp>
 #include <kernel/partition.hpp>
@@ -5,7 +8,7 @@
 namespace kernel::fat32 {
 constexpr unsigned name_limit = 255;
 constexpr uint64_t maximum_file_bytes = UINT32_MAX; // 32-bit on-disk file size.
-constexpr uint32_t directory_slots = 65536; // Linux FAT_MAX_DIR_ENTRIES.
+constexpr uint32_t directory_slots = 65536;         // Linux FAT_MAX_DIR_ENTRIES.
 constexpr uint32_t directory_bytes = directory_slots * 32;
 
 struct Entry {
@@ -29,7 +32,11 @@ class Volume {
 public:
     long open(partition::Reader);
     Entry root() const;
-    uint32_t clusters() const { return clusters_; }
+
+    uint32_t clusters() const {
+        return clusters_;
+    }
+
     /// Scan the active FAT once for immutable/read-only allocation statistics.
     long free_clusters(uint32_t&) const;
     long validate(const Entry&, uint32_t& clusters) const;

@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Disposable FAT32 fixtures built by dosfstools/mtools; no mounts or host disks."""
 import argparse
 import os

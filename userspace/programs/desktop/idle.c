@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 // Seat policy runs on the Wayland thread. display-srv owns the lock across
 // compositor teardown. Only its private connection can report a resume.
 #include "desktop.h"
@@ -6,14 +9,14 @@
 #include <wlr/types/wlr_idle_notify_v1.h>
 #include <wlr/types/wlr_session_lock_v1.h>
 
-void update_shield(struct Output *output) {
-    const struct Idle *idle = &output->desktop->idle;
+void update_shield(struct Output* output) {
+    const struct Idle* idle = &output->desktop->idle;
     wlr_scene_rect_set_size(output->shield, output->bounds.width, output->bounds.height);
     wlr_scene_node_set_enabled(&output->shield->node, idle->blanked || idle->locking);
 }
 
-static void blank(struct Desktop *desktop, bool enabled) {
-    struct Idle *idle = &desktop->idle;
+static void blank(struct Desktop* desktop, bool enabled) {
+    struct Idle* idle = &desktop->idle;
     if (enabled) {
         close_launcher(desktop);
         close_overview(desktop);
@@ -25,13 +28,12 @@ static void blank(struct Desktop *desktop, bool enabled) {
     // supported provider can stop scanning, leaving the seat able to wake.
     if (desktop->native && !idle->locking && !idle->parked)
         native_power(desktop->native, !enabled);
-    struct Output *output;
-    wl_list_for_each(output, &desktop->outputs, link)
-        if (output->wlr) {
-            if (enabled)
-                stop_transition(output);
-            update_shield(output);
-        }
+    struct Output* output;
+    wl_list_for_each(output, &desktop->outputs, link) if (output->wlr) {
+        if (enabled)
+            stop_transition(output);
+        update_shield(output);
+    }
     if (enabled)
         wlr_cursor_unset_image(desktop->input.cursor);
     else {
@@ -40,8 +42,8 @@ static void blank(struct Desktop *desktop, bool enabled) {
     }
 }
 
-static void end_interactions(struct Desktop *desktop) {
-    struct Input *input = &desktop->input;
+static void end_interactions(struct Desktop* desktop) {
+    struct Input* input = &desktop->input;
     close_launcher(desktop);
     close_overview(desktop);
     cancel_prompt(desktop);
@@ -59,7 +61,7 @@ static void end_interactions(struct Desktop *desktop) {
 
 // Keep a single pending deadline. Normal activity moves the timestamp, so
 // typing and high-rate mice don't reprogram a timer for every input report.
-static void arm(struct Idle *idle, uint64_t elapsed) {
+static void arm(struct Idle* idle, uint64_t elapsed) {
     if (!idle->timer)
         return;
     uint64_t delay = idle->lock_ns;
@@ -71,8 +73,8 @@ static void arm(struct Idle *idle, uint64_t elapsed) {
     wl_event_source_timer_update(idle->timer, ms > INT_MAX ? INT_MAX : (int)ms);
 }
 
-bool idle_activity(struct Desktop *desktop) {
-    struct Idle *idle = &desktop->idle;
+bool idle_activity(struct Desktop* desktop) {
+    struct Idle* idle = &desktop->idle;
     if (idle->parked || idle->locking)
         return false;
     wlr_idle_notifier_v1_notify_activity(idle->notifier, desktop->input.seat);
@@ -85,7 +87,7 @@ bool idle_activity(struct Desktop *desktop) {
     return true;
 }
 
-int idle_power(struct Desktop *desktop, const char *mode) {
+int idle_power(struct Desktop* desktop, const char* mode) {
     if (!strcmp(mode, "on")) {
         idle_activity(desktop);
         return 0;
@@ -99,28 +101,28 @@ int idle_power(struct Desktop *desktop, const char *mode) {
 
 struct Inhibitor {
     struct wl_listener destroy, unmap;
-    struct Desktop *desktop;
+    struct Desktop* desktop;
 };
 
-static void inhibitor_gone(struct wl_listener *listener, void *data) {
+static void inhibitor_gone(struct wl_listener* listener, void* data) {
     (void)data;
-    struct Inhibitor *watch = wl_container_of(listener, watch, destroy);
+    struct Inhibitor* watch = wl_container_of(listener, watch, destroy);
     wl_list_remove(&watch->destroy.link);
     wl_list_remove(&watch->unmap.link);
     refresh_idle(watch->desktop);
     free(watch);
 }
 
-static void inhibitor_unmap(struct wl_listener *listener, void *data) {
+static void inhibitor_unmap(struct wl_listener* listener, void* data) {
     (void)data;
-    struct Inhibitor *watch = wl_container_of(listener, watch, unmap);
+    struct Inhibitor* watch = wl_container_of(listener, watch, unmap);
     refresh_idle(watch->desktop);
 }
 
-static void track_inhibitor(struct wl_listener *listener, void *data) {
-    struct Desktop *desktop = wl_container_of(listener, desktop, idle.inhibitor);
-    struct wlr_idle_inhibitor_v1 *inhibitor = data;
-    struct Inhibitor *watch = calloc(1, sizeof(*watch));
+static void track_inhibitor(struct wl_listener* listener, void* data) {
+    struct Desktop* desktop = wl_container_of(listener, desktop, idle.inhibitor);
+    struct wlr_idle_inhibitor_v1* inhibitor = data;
+    struct Inhibitor* watch = calloc(1, sizeof(*watch));
     if (!watch) {
         wl_resource_post_no_memory(inhibitor->resource);
         return;
@@ -134,12 +136,12 @@ static void track_inhibitor(struct wl_listener *listener, void *data) {
 // A surface can retain wl_output membership while it is unmapped or
 // suspended on another workspace. Only a mapped, enabled scene branch may
 // inhibit the seat. Never depend on the client destroying its inhibitor.
-static bool inhibitor_visible(struct wlr_surface *surface) {
+static bool inhibitor_visible(struct wlr_surface* surface) {
     if (!surface->mapped || wl_list_empty(&surface->current_outputs))
         return false;
-    struct View *view = view_for_surface(surface);
+    struct View* view = view_for_surface(surface);
     if (view) {
-        struct wlr_scene_node *node = &view->tree->node;
+        struct wlr_scene_node* node = &view->tree->node;
         for (;;) {
             if (!node->enabled)
                 return false;
@@ -151,12 +153,12 @@ static bool inhibitor_visible(struct wlr_surface *surface) {
     return true;
 }
 
-void refresh_idle(struct Desktop *desktop) {
-    struct Idle *idle = &desktop->idle;
+void refresh_idle(struct Desktop* desktop) {
+    struct Idle* idle = &desktop->idle;
     if (!idle->inhibit || !desktop->running)
         return;
     bool visible = false;
-    struct wlr_idle_inhibitor_v1 *inhibitor;
+    struct wlr_idle_inhibitor_v1* inhibitor;
     wl_list_for_each(inhibitor, &idle->inhibit->inhibitors, link) {
         // Destruction is signalled before wlroots unlinks the inhibitor.
         if (wl_signal_get(&inhibitor->events.destroy, inhibitor_gone) &&
@@ -173,7 +175,7 @@ void refresh_idle(struct Desktop *desktop) {
     }
 }
 
-int set_lock_style(struct Desktop *desktop, const char *style) {
+int set_lock_style(struct Desktop* desktop, const char* style) {
     if (!strcmp(style, "console"))
         desktop->idle.lock_layout = TU_LOCK_CONSOLE;
     else if (!strcmp(style, "night"))
@@ -185,8 +187,8 @@ int set_lock_style(struct Desktop *desktop, const char *style) {
     return 0;
 }
 
-int protect_login(struct Desktop *desktop) {
-    struct Idle *idle = &desktop->idle;
+int protect_login(struct Desktop* desktop) {
+    struct Idle* idle = &desktop->idle;
     if (idle->locking || idle->parked)
         return EBUSY;
     if (!desktop->native)
@@ -201,9 +203,9 @@ int protect_login(struct Desktop *desktop) {
     return 0;
 }
 
-static int idle_timeout(void *opaque) {
-    struct Desktop *desktop = opaque;
-    struct Idle *idle = &desktop->idle;
+static int idle_timeout(void* opaque) {
+    struct Desktop* desktop = opaque;
+    struct Idle* idle = &desktop->idle;
     refresh_idle(desktop);
     if (idle->inhibited || idle->parked || idle->locking)
         return 0;
@@ -222,9 +224,9 @@ static int idle_timeout(void *opaque) {
     return 0;
 }
 
-static void transition(void *opaque, unsigned operation) {
-    struct Desktop *desktop = opaque;
-    struct Idle *idle = &desktop->idle;
+static void transition(void* opaque, unsigned operation) {
+    struct Desktop* desktop = opaque;
+    struct Idle* idle = &desktop->idle;
     switch (operation) {
     case TU_SEAT_SUSPEND_OUTPUT:
         idle->parked = true;
@@ -247,13 +249,13 @@ static void transition(void *opaque, unsigned operation) {
     }
 }
 
-bool private_lock(const struct Desktop *desktop, const struct wl_global *global) {
+bool private_lock(const struct Desktop* desktop, const struct wl_global* global) {
     return desktop->idle.locks && desktop->idle.locks->global == global;
 }
 
-static void lock_surface(struct wl_listener *listener, void *data) {
+static void lock_surface(struct wl_listener* listener, void* data) {
     (void)listener;
-    struct wlr_session_lock_surface_v1 *surface = data;
+    struct wlr_session_lock_surface_v1* surface = data;
     int width, height;
     wlr_output_effective_resolution(surface->output, &width, &height);
     // The native credential surface takes precedence. Do not forward keys
@@ -261,18 +263,18 @@ static void lock_surface(struct wl_listener *listener, void *data) {
     wlr_session_lock_surface_v1_configure(surface, width, height);
 }
 
-static void lock_gone(struct wl_listener *listener, void *data) {
+static void lock_gone(struct wl_listener* listener, void* data) {
     (void)data;
-    struct Idle *idle = wl_container_of(listener, idle, destroy);
+    struct Idle* idle = wl_container_of(listener, idle, destroy);
     wl_list_remove(&idle->destroy.link);
     wl_list_remove(&idle->surface.link);
     idle->client = NULL;
 }
 
-static void request_lock(struct wl_listener *listener, void *data) {
-    struct Desktop *desktop = wl_container_of(listener, desktop, idle.request);
-    struct Idle *idle = &desktop->idle;
-    struct wlr_session_lock_v1 *lock = data;
+static void request_lock(struct wl_listener* listener, void* data) {
+    struct Desktop* desktop = wl_container_of(listener, desktop, idle.request);
+    struct Idle* idle = &desktop->idle;
+    struct wlr_session_lock_v1* lock = data;
     if (idle->client || protect_login(desktop)) {
         wlr_session_lock_v1_destroy(lock);
         return;
@@ -282,9 +284,9 @@ static void request_lock(struct wl_listener *listener, void *data) {
     subscribe(&lock->events.destroy, &idle->destroy, lock_gone);
 }
 
-static uint64_t duration(const char *name) {
-    const char *value = getenv(name);
-    char *end;
+static uint64_t duration(const char* name) {
+    const char* value = getenv(name);
+    char* end;
     if (!value || *value < '0' || *value > '9')
         return 0;
     uint64_t seconds = strtoull(value, &end, 10);
@@ -293,27 +295,30 @@ static uint64_t duration(const char *name) {
 
 // Only the three ASCII layout IDs are meaningful here. In particular an
 // account preference cannot supply a greeter executable or an unlock action.
-static void read_greeter(void *data, const char *key, const char *value) {
+static void read_greeter(void* data, const char* key, const char* value) {
     if (!strcmp(key, "greeter"))
         set_lock_style(data, value);
 }
 
-void reload_lock_style(struct Desktop *desktop) {
+void reload_lock_style(struct Desktop* desktop) {
     desktop->idle.lock_layout = TU_LOCK_NIGHT;
-    const char *style = getenv("TVVT_LOCK_STYLE");
+    const char* style = getenv("TVVT_LOCK_STYLE");
     if (style && !set_lock_style(desktop, style))
         return;
     // Use the existing Qt settings file even on desktops without a panel.
     const char *config = getenv("XDG_CONFIG_HOME"), *home = getenv("HOME");
     char path[PATH_MAX];
-    int n = config && *config == '/' ? snprintf(path, sizeof(path), "%s/tvvt-shell/settings.ini", config)
-        : home && *home == '/' ? snprintf(path, sizeof(path), "%s/.config/tvvt-shell/settings.ini", home) : -1;
+    int n = config && *config == '/'
+                ? snprintf(path, sizeof(path), "%s/tvvt-shell/settings.ini", config)
+            : home && *home == '/'
+                ? snprintf(path, sizeof(path), "%s/.config/tvvt-shell/settings.ini", home)
+                : -1;
     if (n > 0 && (size_t)n < sizeof(path))
         appearance_read(path, "", read_greeter, desktop);
 }
 
-bool start_idle(struct Desktop *desktop) {
-    struct Idle *idle = &desktop->idle;
+bool start_idle(struct Desktop* desktop) {
+    struct Idle* idle = &desktop->idle;
     reload_lock_style(desktop);
     idle->notifier = wlr_idle_notifier_v1_create(desktop->display);
     idle->inhibit = wlr_idle_inhibit_v1_create(desktop->display);
@@ -340,7 +345,7 @@ bool start_idle(struct Desktop *desktop) {
     return true;
 }
 
-void stop_idle(struct Desktop *desktop) {
+void stop_idle(struct Desktop* desktop) {
     if (desktop->idle.timer)
         wl_event_source_remove(desktop->idle.timer);
     if (desktop->idle.inhibitor.notify)

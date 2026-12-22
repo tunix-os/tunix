@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include "endpoint.hpp"
 #include "../socket_ids.hpp"
@@ -19,10 +22,11 @@ using Tokens = socket::Tokens;
 template <class Pool, class Transport, class Family = IPv4Family> class Server {
     using Address = typename Family::Address;
     using Wire = typename Family::Wire;
-    static constexpr size_t maximum_data = Family::udp_kind == 6
-        ? socket::ipv6_udp_payload : socket::ipv4_udp_payload;
+    static constexpr size_t maximum_data =
+        Family::udp_kind == 6 ? socket::ipv6_udp_payload : socket::ipv4_udp_payload;
     using Binding = BasicBinding<Family>;
     using Table = Bindings<16, 64, Family>;
+
     struct Socket {
         Binding binding{};
         Endpoint<Pool, Address> queue;
@@ -35,6 +39,7 @@ template <class Pool, class Transport, class Family = IPv4Family> class Server {
         bool withdrawn{};
         Socket *next{}, *previous{}, *hash_next{};
     };
+
     socket::SocketTable<Socket> sockets_;
 
     Table& bindings_;
@@ -51,15 +56,14 @@ template <class Pool, class Transport, class Family = IPv4Family> class Server {
         case Op::bind:
             return !r.argument[0] && !r.argument[1] && r.payload_bytes == sizeof(Wire);
         case Op::connect:
-            return r.argument[0] <= 1 && !r.argument[1] &&
-                   r.payload_bytes == sizeof(Wire);
+            return r.argument[0] <= 1 && !r.argument[1] && r.payload_bytes == sizeof(Wire);
         case Op::send:
             return !(r.argument[0] &
                      ~(uint64_t(3) | (internal ? socket::internal_atomic_datagram : 0))) &&
-                   r.argument[1] <= 1 &&
-                   (!r.argument[1] || r.payload_bytes >= sizeof(Wire));
+                   r.argument[1] <= 1 && (!r.argument[1] || r.payload_bytes >= sizeof(Wire));
         case Op::receive:
-            return r.argument[0] <= maximum_data && !(r.argument[1] & ~uint64_t(7)) && !r.payload_bytes;
+            return r.argument[0] <= maximum_data && !(r.argument[1] & ~uint64_t(7)) &&
+                   !r.payload_bytes;
         case Op::shutdown:
             return r.argument[0] <= 2 && !r.argument[1] && !r.payload_bytes;
         case Op::local_name:
@@ -132,9 +136,10 @@ template <class Pool, class Transport, class Family = IPv4Family> class Server {
         }
         m.state_sequence = ++s.sequence;
         m.state_endpoint = s.binding.endpoint;
-        const bool writable = s.queue.writable() && s.send_buffer.writable() && transport_.writable();
-        m.readiness = (!s.offer && s.queue.readable() ? POLLIN : 0) |
-                      (writable ? POLLOUT : 0) | (s.error ? POLLERR : 0);
+        const bool writable =
+            s.queue.writable() && s.send_buffer.writable() && transport_.writable();
+        m.readiness = (!s.offer && s.queue.readable() ? POLLIN : 0) | (writable ? POLLOUT : 0) |
+                      (s.error ? POLLERR : 0);
         if (s.withdrawn)
             m.readiness = POLLERR | POLLHUP;
         s.last_ready = m.readiness;
@@ -144,7 +149,9 @@ public:
     Server(unsigned owner, Table& bindings, Transport& transport, Tokens& tokens)
         : bindings_(bindings), transport_(transport), owner_(owner), tokens_(tokens) {}
 
-    bool contains(uint64_t endpoint) { return find(endpoint) != nullptr; }
+    bool contains(uint64_t endpoint) {
+        return find(endpoint) != nullptr;
+    }
 
     ~Server() {
         clear();
@@ -160,8 +167,8 @@ public:
      * client-controlled envelope. internal comes only from in-process adapters.
      * Separate cookie realms prevent kernel FD cookies colliding with local jobs.
      */
-    void request(socket::Message& m, bool internal = false,
-                 internet::Bytes bulk_send = {}, const uint8_t** bulk_receive = nullptr) {
+    void request(socket::Message& m, bool internal = false, internet::Bytes bulk_send = {},
+                 const uint8_t** bulk_receive = nullptr) {
         using Op = socket::Operation;
         using Outcome = socket::Outcome;
         const auto r = m.request;
@@ -186,7 +193,8 @@ public:
         bool lease_busy = false;
         const bool large = r.payload_bytes > socket::maximum_payload;
         if (r.abi_version != socket::version || r.reserved || r.flags || !r.request || !r.cookie ||
-            (large && (r.operation != Op::send || !bulk_send.data || r.payload_bytes != bulk_send.size)) ||
+            (large &&
+             (r.operation != Op::send || !bulk_send.data || r.payload_bytes != bulk_send.size)) ||
             !fields(r, internal)) {
             error = EINVAL;
         } else if (r.operation == Op::create) {
@@ -194,8 +202,8 @@ public:
             if (!internal)
                 memcpy(&buffers, m.data, sizeof(buffers));
             if (s || r.endpoint ||
-                (!internal && (!buffers.receive || buffers.receive > INT32_MAX ||
-                               !buffers.send || buffers.send > INT32_MAX)))
+                (!internal && (!buffers.receive || buffers.receive > INT32_MAX || !buffers.send ||
+                               buffers.send > INT32_MAX)))
                 error = EINVAL;
             else {
                 const auto id = tokens_.endpoint(owner_);
@@ -253,8 +261,8 @@ public:
             }
         } else if (!s->published) {
             error = EBUSY;
-        } else if (s->withdrawn && r.operation != Op::get_option &&
-                   r.operation != Op::local_name && r.operation != Op::peer_name)
+        } else if (s->withdrawn && r.operation != Op::get_option && r.operation != Op::local_name &&
+                   r.operation != Op::peer_name)
             error = EADDRNOTAVAIL;
         else if (s->offer && !(s->offered == Op::receive && r.operation == Op::send)) {
             lease_busy = true;
@@ -348,11 +356,12 @@ public:
                     else
                         error = ENOTSUP;
                 } else if constexpr (requires {
-                    transport_.send(route, source, destination, s->binding.port, port,
-                                    payload, &s->send_buffer);
-                })
-                    error = transport_.send(route, source, destination, s->binding.port,
-                                            port, payload, &s->send_buffer);
+                                         transport_.send(route, source, destination,
+                                                         s->binding.port, port, payload,
+                                                         &s->send_buffer);
+                                     })
+                    error = transport_.send(route, source, destination, s->binding.port, port,
+                                            payload, &s->send_buffer);
                 else
                     error =
                         transport_.send(route, source, destination, s->binding.port, port, payload);
@@ -364,7 +373,8 @@ public:
             if (s->error) {
                 error = s->error;
                 s->error = 0;
-            } else if ((!bulk_receive && r.argument[0] > socket::maximum_payload - sizeof(typename Family::Datagram)) ||
+            } else if ((!bulk_receive && r.argument[0] > socket::maximum_payload -
+                                                             sizeof(typename Family::Datagram)) ||
                        r.argument[0] > maximum_data || (r.argument[1] & ~uint64_t(7)))
                 error = EINVAL;
             else {
@@ -373,8 +383,9 @@ public:
                                                r.argument[1] & 4, view)
                               : EOVERFLOW;
                 if (!error && view.token) {
-                    typename Family::Datagram data{address(view.address, view.port), uint32_t(view.original),
-                                          unsigned(view.truncated)};
+                    typename Family::Datagram data{address(view.address, view.port),
+                                                   uint32_t(view.original),
+                                                   unsigned(view.truncated)};
                     const auto bytes = sizeof(data) + view.bytes.size;
                     if (!offer(*s, m, Op::receive, token))
                         transport_.fatal();
@@ -452,8 +463,7 @@ public:
     /** Owner paused at a callback boundary: concrete local bindings pin addresses. */
     template <class Local> bool configuration_allowed(Local local) const {
         for (const auto& socket : sockets_)
-            if (!socket.withdrawn && socket.binding.address &&
-                !local(socket.binding.address))
+            if (!socket.withdrawn && socket.binding.address && !local(socket.binding.address))
                 return false;
         return true;
     }
@@ -486,8 +496,8 @@ public:
             const bool was_writable = s.last_ready & POLLOUT;
             // Only this owner can charge a send, and it publishes that state
             // with its reply. Remote retirement can only return credit.
-            const bool now_writable = writable && s.queue.writable() &&
-                                      (was_writable || s.send_buffer.writable());
+            const bool now_writable =
+                writable && s.queue.writable() && (was_writable || s.send_buffer.writable());
             if (was_writable != now_writable) {
                 socket::Message m;
                 state(s, m);

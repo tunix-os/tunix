@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/mount_namespace.hpp>
 #include <kernel/servicefs.hpp>
 #include <kernel/vfs_namespace.hpp>
@@ -115,7 +118,8 @@ long lookup(vfs::Dentry& directory, const char* name, vfs::Path& output) {
     if (!__atomic_load_n(&state.active, __ATOMIC_ACQUIRE))
         return -TU_EIO;
     for (size_t i = 1; i < state.manifest.size; ++i)
-        if (auto& child = state.manifest[i].entry; child.parent == &directory && equal(name, child.name)) {
+        if (auto& child = state.manifest[i].entry;
+            child.parent == &directory && equal(name, child.name)) {
             output = vfs::Path(&child);
             return 0;
         }
@@ -140,7 +144,8 @@ long entry(vfs::File& file, int64_t cookie, tunix_dirent& output) {
     } else {
         remaining -= 2;
         for (size_t i = 1; i < state.manifest.size; ++i)
-            if (auto& child = state.manifest[i].entry; child.parent == file.entry.get() && !remaining--) {
+            if (auto& child = state.manifest[i].entry;
+                child.parent == file.entry.get() && !remaining--) {
                 selected = &child;
                 name = selected->name;
                 break;
@@ -190,7 +195,8 @@ long prepare(vfs::File& file, unsigned, const security::Credentials& credentials
         update_pending(state);
     }
     state.events.wake_one();
-    if (state.notify) state.notify(state.lifetime);
+    if (state.notify)
+        state.notify(state.lifetime);
     const auto done = [](void* pointer) {
         return __atomic_load_n(&static_cast<const Snapshot*>(pointer)->complete, __ATOMIC_ACQUIRE);
     };
@@ -290,7 +296,8 @@ Instance* create(const Entry* manifest, unsigned count, uint64_t device) {
         state->~Instance();
         memory::deallocate(state);
         __atomic_sub_fetch(&instances, 1u, __ATOMIC_RELEASE);
-        if (finalize) finalize(lifetime);
+        if (finalize)
+            finalize(lifetime);
     };
     for (unsigned i = 0; i < count; ++i) {
         auto& record = state->manifest[i];
@@ -375,7 +382,8 @@ long publish(Instance& state, vfs::MountNamespace& space, const vfs::Path& cover
         __atomic_store_n(&state.active, true, __ATOMIC_RELEASE);
         vfs::Path attachment;
         error = vfs::namespace_attach(space, covered, vfs::Path(state.mount.root), attachment,
-                    vfs::mount_readonly | vfs::mount_nosuid | vfs::mount_noexec | vfs::mount_nodev);
+                                      vfs::mount_readonly | vfs::mount_nosuid | vfs::mount_noexec |
+                                          vfs::mount_nodev);
         if (error)
             __atomic_store_n(&state.active, false, __ATOMIC_RELEASE);
     }
@@ -453,7 +461,8 @@ bool requeue(Instance& state, uint64_t id) {
 }
 
 long reply(Instance& state, uint64_t id, vfs::Transfer& transfer, size_t size, long error) {
-    if (size > PTRDIFF_MAX || (size && !transfer.in) || error > 0 || error < -4095 || (error && size))
+    if (size > PTRDIFF_MAX || (size && !transfer.in) || error > 0 || error < -4095 ||
+        (error && size))
         return -TU_EINVAL;
     {
         LockedIrq guard(state.lock);

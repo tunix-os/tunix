@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/pci_acquisition.hpp>
 
 namespace kernel::pci {
@@ -107,10 +110,10 @@ bool acquire_device(const Catalog& catalog, const Inventory& inventory, uint64_t
     result.state = AcquisitionState::acquired;
     return true;
 }
+
 bool retain_acquisition(const Catalog& catalog, const DeviceAcquisition& owned) {
-    if (owned.state != AcquisitionState::acquired || !owned.owner ||
-        !owned.epoch || owned.epoch != catalog.epoch ||
-        !owned.record || owned.record > catalog.count ||
+    if (owned.state != AcquisitionState::acquired || !owned.owner || !owned.epoch ||
+        owned.epoch != catalog.epoch || !owned.record || owned.record > catalog.count ||
         (retained_count && retained[retained_count - 1]->record >= owned.record) ||
         !retained.ensure(retained_count + 1))
         return false;
@@ -125,8 +128,10 @@ const DeviceAcquisition* retained_acquisition(uint64_t epoch, uint64_t record) {
         const auto* entry = retained[mid];
         if (entry->record == record)
             return entry->epoch == epoch ? entry : nullptr;
-        if (entry->record < record) first = mid + 1;
-        else end = mid;
+        if (entry->record < record)
+            first = mid + 1;
+        else
+            end = mid;
     }
     return nullptr;
 }

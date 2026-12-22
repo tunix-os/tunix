@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 /* Small matched-build startup benchmark, separate from the API assertions. */
 #include <dlfcn.h>
 #include <stdio.h>

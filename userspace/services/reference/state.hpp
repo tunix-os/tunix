@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 
 #include "protocol.hpp"
@@ -8,8 +11,8 @@ enum class Phase { free, preparing, queued, executing, terminal, delivered, exha
 enum class Result { ok, ignored, rejected, protocol_error, wrong_state, closed };
 
 struct Usage {
-    uint64_t requests{}; ///< Reserved logical request credits.
-    uint64_t bytes{}; ///< Reserved payload capacity in bytes.
+    uint64_t requests{};  ///< Reserved logical request credits.
+    uint64_t bytes{};     ///< Reserved payload capacity in bytes.
     uint64_t responses{}; ///< Reserved response credits, independent of queue readiness.
 };
 

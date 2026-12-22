@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Aggregate QEMU NVMe traces; outstanding means IO-command entry to CQ enqueue.
 
 These are emulator observations, not guest SQ depth or physical-device latency.

@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Build matching, host-only Qt generators on a source cache miss.
 
 The target uses private Qt CMake interfaces. Reuse the recipe archive pins,

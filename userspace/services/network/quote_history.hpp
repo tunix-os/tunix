@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include "byte_budget.hpp"
 #include "neighbor_index.hpp"
@@ -57,7 +60,9 @@ template <class Key, uint64_t Lifetime> class QuoteHistory {
 
     static constexpr size_t stride = sizeof(Entry) + sizeof(size_t);
 
-    size_t bucket(uint64_t hash) const { return hash & (capacity_ - 1); }
+    size_t bucket(uint64_t hash) const {
+        return hash & (capacity_ - 1);
+    }
 
     bool grow() {
         if (capacity_ > SIZE_MAX / stride / 2)
@@ -126,9 +131,13 @@ template <class Key, uint64_t Lifetime> class QuoteHistory {
 
 public:
     explicit QuoteHistory(ByteBudget& budget) : budget_(budget) {}
+
     QuoteHistory(const QuoteHistory&) = delete;
     QuoteHistory& operator=(const QuoteHistory&) = delete;
-    ~QuoteHistory() { clear(); }
+
+    ~QuoteHistory() {
+        clear();
+    }
 
     void seed(uint64_t value) {
         if (head_ == absent)
@@ -175,7 +184,9 @@ public:
             clear();
     }
 
-    uint64_t deadline() const { return head_ == absent ? UINT64_MAX : entries_[head_].deadline; }
+    uint64_t deadline() const {
+        return head_ == absent ? UINT64_MAX : entries_[head_].deadline;
+    }
 
     void tick(uint64_t now) {
         constexpr unsigned batch = 64;

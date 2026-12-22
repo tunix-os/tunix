@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #define _POSIX_C_SOURCE 200809L
 #include <time.h>
 #include "latency_load.h"
@@ -32,7 +35,7 @@ static bool ready(int fd) {
     return write(fd, "r", 1) == 1;
 }
 
-static bool cpu_load(int fd, struct LatencyWork *work) {
+static bool cpu_load(int fd, struct LatencyWork* work) {
     volatile uint64_t value = 1;
     if (!ready(fd))
         return false;
@@ -45,18 +48,21 @@ static bool cpu_load(int fd, struct LatencyWork *work) {
     return true;
 }
 
-static bool io_load(int report, struct LatencyWork *work) {
-    const char *directory = getenv("LATENCY_IO_DIRECTORY");
+static bool io_load(int report, struct LatencyWork* work) {
+    const char* directory = getenv("LATENCY_IO_DIRECTORY");
     if (!directory)
         directory = getenv("HOME");
     char path[512];
-    if (!directory || snprintf(path, sizeof(path), "%s/w9-io-XXXXXX", directory) >= (int)sizeof(path))
+    if (!directory ||
+        snprintf(path, sizeof(path), "%s/w9-io-XXXXXX", directory) >= (int)sizeof(path))
         return false;
     const int fd = mkstemp(path);
     if (fd < 0)
         return false;
+
     enum { block_bytes = 64 * 1024, file_bytes = 8 * 1024 * 1024 };
-    char *data = malloc(block_bytes);
+
+    char* data = malloc(block_bytes);
     bool ok = !unlink(path) && data && !ftruncate(fd, file_bytes);
     if (ok) {
         memset(data, 0x5a, block_bytes);
@@ -82,7 +88,7 @@ static bool io_load(int report, struct LatencyWork *work) {
     return !close(fd) && ok;
 }
 
-static GLuint shader(GLenum type, const char *source) {
+static GLuint shader(GLenum type, const char* source) {
     const GLuint object = glCreateShader(type);
     glShaderSource(object, 1, &source, NULL);
     glCompileShader(object);
@@ -94,35 +100,40 @@ static GLuint shader(GLenum type, const char *source) {
     return 0;
 }
 
-static bool gpu_load(int fd, struct LatencyWork *work) {
+static bool gpu_load(int fd, struct LatencyWork* work) {
 #ifdef __tunix__
     if (setenv("GALLIUM_DRIVER", "virpipe", 1))
         return false;
 #endif
-    const EGLDisplay display = eglGetPlatformDisplay(EGL_PLATFORM_SURFACELESS_MESA, EGL_DEFAULT_DISPLAY, NULL);
-    const EGLint config_attrs[] = {EGL_SURFACE_TYPE, EGL_PBUFFER_BIT,
-        EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT, EGL_NONE};
+    const EGLDisplay display =
+        eglGetPlatformDisplay(EGL_PLATFORM_SURFACELESS_MESA, EGL_DEFAULT_DISPLAY, NULL);
+    const EGLint config_attrs[] = {EGL_SURFACE_TYPE, EGL_PBUFFER_BIT, EGL_RENDERABLE_TYPE,
+                                   EGL_OPENGL_ES2_BIT, EGL_NONE};
     const EGLint context_attrs[] = {EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE};
+
     enum { width = 1280, height = 720, draws = 4 };
+
     EGLConfig config;
     EGLint count;
-    if (display == EGL_NO_DISPLAY || !eglInitialize(display, NULL, NULL)
-        || !eglBindAPI(EGL_OPENGL_ES_API)
-        || !eglChooseConfig(display, config_attrs, &config, 1, &count) || !count)
+    if (display == EGL_NO_DISPLAY || !eglInitialize(display, NULL, NULL) ||
+        !eglBindAPI(EGL_OPENGL_ES_API) ||
+        !eglChooseConfig(display, config_attrs, &config, 1, &count) || !count)
         return false;
     const EGLContext context = eglCreateContext(display, config, EGL_NO_CONTEXT, context_attrs);
-    if (context == EGL_NO_CONTEXT || !eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, context))
+    if (context == EGL_NO_CONTEXT ||
+        !eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, context))
         return false;
-    const char *renderer = (const char *)glGetString(GL_RENDERER);
+    const char* renderer = (const char*)glGetString(GL_RENDERER);
     if (!renderer || !strstr(renderer, "virgl"))
         return false;
 
     const GLuint vs = shader(GL_VERTEX_SHADER, "attribute vec2 point;"
-                            "void main() { gl_Position=vec4(point,0.,1.); }");
-    const GLuint fs = shader(GL_FRAGMENT_SHADER, "precision mediump float; uniform float phase;"
-                            "void main() { vec2 p=gl_FragCoord.xy*.01;"
-                            "float t=sin(p.x+phase)+cos(p.y-phase);"
-                            "gl_FragColor=vec4(.5+.2*t,fract(t),fract(p.x*p.y+t),1.); }");
+                                               "void main() { gl_Position=vec4(point,0.,1.); }");
+    const GLuint fs =
+        shader(GL_FRAGMENT_SHADER, "precision mediump float; uniform float phase;"
+                                   "void main() { vec2 p=gl_FragCoord.xy*.01;"
+                                   "float t=sin(p.x+phase)+cos(p.y-phase);"
+                                   "gl_FragColor=vec4(.5+.2*t,fract(t),fract(p.x*p.y+t),1.); }");
     if (!vs || !fs)
         return false;
     const GLuint program = glCreateProgram();
@@ -175,11 +186,11 @@ static bool gpu_load(int fd, struct LatencyWork *work) {
     glDeleteProgram(program);
     glDeleteFramebuffers(1, &framebuffer);
     glDeleteTextures(1, &texture);
-    return eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT)
-        && eglDestroyContext(display, context) && eglTerminate(display) && ok;
+    return eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT) &&
+           eglDestroyContext(display, context) && eglTerminate(display) && ok;
 }
 
-int latency_worker_start(struct LatencyWorker *worker, enum LoadKind kind) {
+int latency_worker_start(struct LatencyWorker* worker, enum LoadKind kind) {
     int pipefd[2];
     if (pipe(pipefd))
         return -1;
@@ -192,8 +203,9 @@ int latency_worker_start(struct LatencyWorker *worker, enum LoadKind kind) {
         struct LatencyWork work = {0};
         const uint64_t start = latency_clock(CLOCK_MONOTONIC);
         const uint64_t cpu = latency_clock(CLOCK_PROCESS_CPUTIME_ID);
-        bool ok = kind == LOAD_CPU ? cpu_load(pipefd[1], &work)
-            : kind == LOAD_IO ? io_load(pipefd[1], &work) : gpu_load(pipefd[1], &work);
+        bool ok = kind == LOAD_CPU  ? cpu_load(pipefd[1], &work)
+                  : kind == LOAD_IO ? io_load(pipefd[1], &work)
+                                    : gpu_load(pipefd[1], &work);
         work.elapsed_ns = latency_clock(CLOCK_MONOTONIC) - start;
         work.cpu_ns = latency_clock(CLOCK_PROCESS_CPUTIME_ID) - cpu;
         _exit(!(ok && work.batches && write(pipefd[1], &work, sizeof(work)) == sizeof(work)));
@@ -210,14 +222,15 @@ int latency_worker_start(struct LatencyWorker *worker, enum LoadKind kind) {
     return -1;
 }
 
-int latency_worker_stop(struct LatencyWorker *worker, struct LatencyWork *work) {
+int latency_worker_stop(struct LatencyWorker* worker, struct LatencyWork* work) {
     if (!worker->pid)
         return -1;
     kill(worker->pid, SIGUSR1);
     const bool reported = read(worker->report, work, sizeof(*work)) == sizeof(*work);
     close(worker->report);
     int status;
-    const bool exited = waitpid(worker->pid, &status, 0) == worker->pid && WIFEXITED(status) && !WEXITSTATUS(status);
+    const bool exited = waitpid(worker->pid, &status, 0) == worker->pid && WIFEXITED(status) &&
+                        !WEXITSTATUS(status);
     worker->pid = 0;
     return reported && exited ? 0 : -1;
 }

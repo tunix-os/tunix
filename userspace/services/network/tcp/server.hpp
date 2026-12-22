@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include "connection.hpp"
 #include "directory.hpp"
@@ -15,13 +18,14 @@ namespace network::tcp {
  * until the kernel confirms checked copyout and FD publication. All connection
  * buffers are embedded by default; pooled receivers borrow prefunded chunks.
  * SYNs retain small cache entries and reserve credit before advertising it. */
-template <class Transport, class Receiver = ReceiveBuffer<65536>,
-          class Family = IPv4Family>
+template <class Transport, class Receiver = ReceiveBuffer<65536>, class Family = IPv4Family>
 class Server {
     using Address = typename Family::Address;
     using Wire = typename Family::Wire;
-    static constexpr size_t maximum_data = socket::maximum_payload - sizeof(typename Family::Datagram) < 8164
-                                             ? socket::maximum_payload - sizeof(typename Family::Datagram) : 8164;
+    static constexpr size_t maximum_data =
+        socket::maximum_payload - sizeof(typename Family::Datagram) < 8164
+            ? socket::maximum_payload - sizeof(typename Family::Datagram)
+            : 8164;
     using Tuple = BasicTuple<Family>;
     using Binding = BasicBinding<Family>;
     using Listener = BasicListener<Family>;
@@ -30,8 +34,7 @@ class Server {
 
     struct Socket {
         Binding binding;
-        uint64_t cookie{}, parent{}, sequence{}, offer{}, request{}, last_offer{},
-            last_request{};
+        uint64_t cookie{}, parent{}, sequence{}, offer{}, request{}, last_offer{}, last_request{};
         typename Listener::Ref listener;
         typename Listener::Ticket admission;
         typename Listener::Offer accepted;
@@ -46,8 +49,10 @@ class Server {
         Conn& tcp() {
             return *reinterpret_cast<Conn*>(storage);
         }
+
         Socket *next{}, *previous{}, *hash_next{};
     };
+
     socket::SocketTable<Socket> sockets_;
 
     Dir& directory_;
@@ -76,9 +81,8 @@ class Server {
         case Op::bind:
             return !r.argument[0] && r.argument[1] < 1024 && r.payload_bytes == sizeof(Wire);
         case Op::connect:
-            return !r.argument[1] &&
-                   ((!r.argument[0] && r.payload_bytes == sizeof(Wire)) ||
-                    (r.argument[0] == 1 && !r.payload_bytes));
+            return !r.argument[1] && ((!r.argument[0] && r.payload_bytes == sizeof(Wire)) ||
+                                      (r.argument[0] == 1 && !r.payload_bytes));
         case Op::listen:
             return r.argument[0] <= INT32_MAX && !r.argument[1] && !r.payload_bytes;
         case Op::accept:
@@ -86,7 +90,8 @@ class Server {
         case Op::send:
             return !(r.argument[0] & ~uint64_t(3)) && r.argument[1] <= 1;
         case Op::receive:
-            return r.argument[0] <= maximum_data && !(r.argument[1] & ~uint64_t(3)) && !r.payload_bytes;
+            return r.argument[0] <= maximum_data && !(r.argument[1] & ~uint64_t(3)) &&
+                   !r.payload_bytes;
         case Op::shutdown:
             return r.argument[0] <= 2 && !r.argument[1] && !r.payload_bytes;
         case Op::release:
@@ -132,29 +137,35 @@ class Server {
         // quantum. A later policy increase cannot invalidate a listener override.
         if (target < (1u << 14)) {
             const unsigned quantum = 1u << (31u - unsigned(__builtin_clz(target)));
-            if (ceiling > 65535u * quantum) ceiling = 65535u * quantum;
+            if (ceiling > 65535u * quantum)
+                ceiling = 65535u * quantum;
         }
-        return {target < 65535 ? target : 65535, ceiling, target,
-                !override && receive_autotune_, override != 0};
+        return {target < 65535 ? target : 65535, ceiling, target, !override && receive_autotune_,
+                override != 0};
     }
 
     bool funded(unsigned initial) {
         const auto chunks = Receiver::funding_chunks(initial);
-        if (!chunks) return true;
-        if (!receive_pool_) return false;
-        if (receive_pool_->cached() >= chunks) return true;
+        if (!chunks)
+            return true;
+        if (!receive_pool_)
+            return false;
+        if (receive_pool_->cached() >= chunks)
+            return true;
         receive_pool_->request(chunks - receive_pool_->cached());
         return false;
     }
 
     void connection(Socket& s, uint32_t iss, ReceivePolicy policy) {
-        if (!funded(policy.initial)) transport_.fatal(); // Preparation must precede publication.
+        if (!funded(policy.initial))
+            transport_.fatal(); // Preparation must precede publication.
         const auto& t = s.binding.tuple;
         new (s.storage) Conn(transport_, t.local, t.peer, t.local_port, t.peer_port, iss, now_,
-                              policy.initial, receive_pool_, policy.ceiling);
+                             policy.initial, receive_pool_, policy.ceiling);
         s.connection = true;
         if (!s.tcp().configure_receive(policy.target ? policy.target : policy.initial,
-                                       policy.automatic)) transport_.fatal();
+                                       policy.automatic))
+            transport_.fatal();
         s.tcp().ack_policy(ack_delay_ns_, coalesce_windows_, now_);
         s.tcp().keepalive(s.keepalive);
         s.tcp().nodelay(s.nodelay);
@@ -289,7 +300,9 @@ class Server {
     }
 
 public:
-    uint64_t placement_load() const { return __atomic_load_n(&placement_load_, __ATOMIC_RELAXED); }
+    uint64_t placement_load() const {
+        return __atomic_load_n(&placement_load_, __ATOMIC_RELAXED);
+    }
 
     /** Owner-local functional evidence, read by this owner or after its join. */
     struct Counts {
@@ -329,7 +342,8 @@ public:
 
     bool attach_window(uint64_t endpoint, uint64_t cookie, const receive::Attachment& a) {
         auto* s = find(endpoint);
-        return s && s->connection && s->cookie == cookie && !s->orphan && !s->withdrawn && s->window.attach(a);
+        return s && s->connection && s->cookie == cookie && !s->orphan && !s->withdrawn &&
+               s->window.attach(a);
     }
 
     void detach_window(uint64_t endpoint, uint64_t cookie, uint64_t binding) {
@@ -343,7 +357,8 @@ public:
     }
 
     /** Only trusted local adapters select internal; no wire field selects a realm. */
-    void request(socket::Message& m, uint64_t now, bool internal = false, bool direct = false, const uint8_t* window = nullptr) {
+    void request(socket::Message& m, uint64_t now, bool internal = false, bool direct = false,
+                 const uint8_t* window = nullptr) {
         now_ = now;
         using Op = socket::Operation;
         const auto r = m.request;
@@ -371,10 +386,13 @@ public:
         int error = 0;
         bool lease_busy = false;
         if (r.abi_version != socket::version || r.flags || r.reserved || !r.request || !r.cookie ||
-            (window ? (!direct || r.operation != Op::send || r.argument[1]) : r.payload_bytes > socket::maximum_payload) || !fields(r))
+            (window ? (!direct || r.operation != Op::send || r.argument[1])
+                    : r.payload_bytes > socket::maximum_payload) ||
+            !fields(r))
             error = EINVAL;
         else if (r.operation == Op::create) {
-            if (s || r.endpoint || r.argument[0] != Family::tcp_kind || r.argument[1] || r.payload_bytes)
+            if (s || r.endpoint || r.argument[0] != Family::tcp_kind || r.argument[1] ||
+                r.payload_bytes)
                 error = EINVAL;
             else {
                 s = allocate();
@@ -399,8 +417,7 @@ public:
                  !s->window.withdraw(s->tcp(), now, r.operation == Op::release)) {
             lease_busy = true;
             error = r.operation == Op::receive ? EAGAIN : EBUSY;
-        }
-        else if (r.operation == Op::release) {
+        } else if (r.operation == Op::release) {
             if (s->connection && s->tcp().state() != State::closed) {
                 change_load(-1);
                 s->orphan = true;
@@ -415,8 +432,8 @@ public:
                 error = EINVAL;
         } else if (!s->published)
             error = EBUSY;
-        else if (s->withdrawn && r.operation != Op::get_option &&
-                 r.operation != Op::local_name && r.operation != Op::peer_name)
+        else if (s->withdrawn && r.operation != Op::get_option && r.operation != Op::local_name &&
+                 r.operation != Op::peer_name)
             error = EADDRNOTAVAIL;
         else if (s->offer && !(s->offered == Op::receive && r.operation == Op::send)) {
             // Data can progress in the other direction while a reader copies.
@@ -440,7 +457,8 @@ public:
                 memcpy(&a, m.data, sizeof(a));
                 const auto ip = Family::decode(a);
                 const uint16_t port = read16(a.port);
-                if (!Family::valid(a) || (r.operation == Op::bind && r.argument[1] && r.argument[1] != port))
+                if (!Family::valid(a) ||
+                    (r.operation == Op::bind && r.argument[1] && r.argument[1] != port))
                     error = EINVAL;
                 else if (s->binding.listener)
                     error = EINVAL;
@@ -465,7 +483,8 @@ public:
                         error = directory_.update(value);
                         if (!error) {
                             s->binding = value;
-                            connection(*s, transport_.random(), receive_policy_for(s->receive_override));
+                            connection(*s, transport_.random(),
+                                       receive_policy_for(s->receive_override));
                             s->tcp().active_open();
                             error = EINPROGRESS;
                         }
@@ -488,7 +507,8 @@ public:
                         error = directory_.update(value, publication);
                         if (!error) {
                             s->listener = static_cast<typename Listener::Ref&&>(publication);
-                            if (!s->binding.listener) change_load(-1);
+                            if (!s->binding.listener)
+                                change_load(-1);
                             s->binding = value;
                             s->backlog = r.argument[0] ? unsigned(r.argument[0]) : 1;
                             s->listener->configure(s->backlog, s->keepalive, s->nodelay,
@@ -559,8 +579,8 @@ public:
                 // output flags and commit checked address/header copyout too.
                 s->count = s->tcp().copy(m.data + sizeof(typename Family::Datagram), r.argument[0]);
                 s->peek = r.argument[1] & 2;
-                typename Family::Datagram meta{address(s->binding.tuple.peer, s->binding.tuple.peer_port),
-                                      s->count, 0};
+                typename Family::Datagram meta{
+                    address(s->binding.tuple.peer, s->binding.tuple.peer_port), s->count, 0};
                 memcpy(m.data, &meta, sizeof(meta));
                 if (!offer(*s, m))
                     error = EOVERFLOW;
@@ -571,8 +591,11 @@ public:
                         // The kernel and direct owner have disjoint request ID
                         // spaces. Count offers here, including MSG_PEEK/retries.
                         const bool direct = r.request >> 63;
-                        ++profile::active->values[direct ? profile::tcp_direct_reads : profile::tcp_broker_reads];
-                        profile::active->values[direct ? profile::tcp_direct_read_bytes : profile::tcp_broker_read_bytes] += s->count;
+                        ++profile::active->values[direct ? profile::tcp_direct_reads
+                                                         : profile::tcp_broker_reads];
+                        profile::active->values[direct ? profile::tcp_direct_read_bytes
+                                                       : profile::tcp_broker_read_bytes] +=
+                            s->count;
                     }
                 }
             } else if (s->tcp().error()) {
@@ -601,11 +624,13 @@ public:
                     value = unsigned(requested);
                     if (option == 2) {
                         // Like other UNIX stacks, clamp tiny socket requests.
-                        if (value && value < 256) value = 256;
+                        if (value && value < 256)
+                            value = 256;
                         if (!requested || requested > receive_ceiling_ ||
                             (s->connection && !s->tcp().configure_receive(value, false)))
                             error = EINVAL;
-                        else s->receive_override = value;
+                        else
+                            s->receive_override = value;
                     } else if (option == 6 && !s->binding.tuple.local_port)
                         s->binding.reuse = value != 0;
                     else if (option == 4) {
@@ -629,8 +654,9 @@ public:
                 if (option == 1)
                     value = s->connection ? s->tcp().error() : 0;
                 else if (option == 2) // SO_RCVBUF in the native socket protocol.
-                    value = s->receive_override ? s->receive_override :
-                            s->connection ? s->tcp().receive_limit() : receive_window_;
+                    value = s->receive_override ? s->receive_override
+                            : s->connection     ? s->tcp().receive_limit()
+                                                : receive_window_;
                 else if (option == 3) // SO_SNDBUF.
                     value = 32768;
                 else if (option == 6)
@@ -725,7 +751,8 @@ public:
                 connection(*child, entry->iss, entry->receive);
                 const auto elapsed = now >= entry->sent_at ? now - entry->sent_at : 0;
                 const auto rtt = entry->sent && !entry->retransmitted && now >= entry->sent_at
-                                     ? (elapsed ? elapsed : 1) : 0;
+                                     ? (elapsed ? elapsed : 1)
+                                     : 0;
                 child->tcp().established(entry->syn_segment(), segment, rtt);
                 child->admission = static_cast<typename Listener::Ticket&&>(entry->ticket);
                 cache_.erase(*entry);
@@ -799,7 +826,8 @@ public:
             const bool close_listener = !(s.offer && s.offered == socket::Operation::accept);
             if (s.binding.tuple.local_port)
                 directory_.release(s.binding, close_listener);
-            if (s.connection) s.window.detach(s.tcp(), now_);
+            if (s.connection)
+                s.window.detach(s.tcp(), now_);
             s.withdrawn = true;
             s.admission.withdraw();
             if (s.listener && close_listener)
@@ -822,11 +850,14 @@ public:
     /// Future handshakes only; cached SYNs and live connections retain their
     /// initial credit and scale policy across runtime default changes.
     /// @pre The caller validated 32768 <= bytes <= 65535.
-    void receive_window(unsigned bytes) { receive_window_ = bytes; }
+    void receive_window(unsigned bytes) {
+        receive_window_ = bytes;
+    }
 
     /// Future handshakes only; live/cache policies are immutable snapshots.
     bool receive_policy(ReceivePolicy policy) {
-        if (!policy.valid() || policy.ceiling > Receiver::capacity) return false;
+        if (!policy.valid() || policy.ceiling > Receiver::capacity)
+            return false;
         receive_window_ = policy.target ? policy.target : policy.initial;
         receive_ceiling_ = policy.ceiling;
         receive_autotune_ = policy.automatic;
@@ -848,16 +879,20 @@ public:
     uint64_t next_deadline() {
         uint64_t result = cache_.next_deadline();
         for (auto& s : sockets_) {
-            if (!s.connection) continue;
-            if (s.window.deadline() < result) result = s.window.deadline();
+            if (!s.connection)
+                continue;
+            if (s.window.deadline() < result)
+                result = s.window.deadline();
             const auto next = s.tcp().next_deadline();
-            if (next < result) result = next;
+            if (next < result)
+                result = next;
         }
         return result;
     }
 
     template <class Publish> void tick(uint64_t now, Publish publish) {
-        if (!sockets_.first() && !cache_.size()) return;
+        if (!sockets_.first() && !cache_.size())
+            return;
         now_ = now;
         cache_.tick(now, transport_);
         // Synchronization or orphan retirement can destroy the current endpoint.

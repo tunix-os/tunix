@@ -1,19 +1,22 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "frame_stats.h"
 
 #include <stdio.h>
 
-uint64_t damaged_pixels(const pixman_region32_t *region, uint64_t area) {
+uint64_t damaged_pixels(const pixman_region32_t* region, uint64_t area) {
     if (!region)
         return area;
     int count;
-    const pixman_box32_t *boxes = pixman_region32_rectangles(region, &count);
+    const pixman_box32_t* boxes = pixman_region32_rectangles(region, &count);
     uint64_t pixels = 0;
     for (int i = 0; i < count; ++i)
         pixels += (uint64_t)(boxes[i].x2 - boxes[i].x1) * (boxes[i].y2 - boxes[i].y1);
     return pixels;
 }
 
-void account_frame(struct FrameStats *stats, const struct NativeFrameTiming *time, uint64_t area,
+void account_frame(struct FrameStats* stats, const struct NativeFrameTiming* time, uint64_t area,
                    uint64_t damaged, uint64_t submitted, bool accelerated, bool direct) {
     // A modeset may attach a bootstrap buffer outside a measured scene frame.
     if (!time->paint)
@@ -37,7 +40,7 @@ void account_frame(struct FrameStats *stats, const struct NativeFrameTiming *tim
     }
 }
 
-void report_frames(const struct FrameStats *s, const char *name) {
+void report_frames(const struct FrameStats* s, const char* name) {
     if (!s->enabled || !s->frames)
         return;
     fprintf(stderr,

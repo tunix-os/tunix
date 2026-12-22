@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <pthread.h>
 #include <poll.h>
 #include <signal.h>
@@ -356,8 +359,7 @@ extern "C" void ipc_tests() {
         check(read(pair[0], &received, sizeof(received)) == sizeof(received), "drain closed peer");
     check(!read(pair[0], &received, sizeof(received)), "channel EOF");
 
-    struct sigaction ignored {
-    }, old;
+    struct sigaction ignored{}, old;
 
     ignored.sa_handler = SIG_IGN;
     check(!sigaction(SIGPIPE, &ignored, &old), "ignore SIGPIPE");
@@ -412,8 +414,8 @@ extern "C" void ipc_tests() {
     unsigned write_count = 0;
     while (write(pair[1], bytes, sizeof(bytes)) == sizeof(bytes))
         ++write_count;
-    check(write_count == unsigned(fcntl(pair[0], F_GETPIPE_SZ)) / sizeof(bytes) &&
-              errno == EAGAIN, "pipe capacity");
+    check(write_count == unsigned(fcntl(pair[0], F_GETPIPE_SZ)) / sizeof(bytes) && errno == EAGAIN,
+          "pipe capacity");
     check(read(pair[0], bytes, 1) == 1, "make partial space");
     check(write(pair[1], bytes, 2) == -1 && errno == EAGAIN, "small nonblocking write atomicity");
     uint8_t large[4097]{};
@@ -421,14 +423,13 @@ extern "C" void ipc_tests() {
           "partially drained page still owns its ring slot");
     check(read(pair[0], bytes, sizeof(bytes) - 1) == sizeof(bytes) - 1,
           "release a complete page slot");
-    check(write(pair[1], large, sizeof(large)) == sizeof(bytes),
-          "large nonblocking partial write");
+    check(write(pair[1], large, sizeof(large)) == sizeof(bytes), "large nonblocking partial write");
     close(pair[0]);
     close(pair[1]);
 
     check(!pipe(pair), "signal pipe");
 
-    struct sigaction action {};
+    struct sigaction action{};
 
     action.sa_handler = handler;
     action.sa_flags = SA_RESTART;
@@ -529,10 +530,12 @@ extern "C" void ipc_tests() {
     check(!socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pair), "UNIX stream pair");
     // An ordered stream read can span multiple atomic-write units.
     static uint8_t bulk[12288], received_bulk[sizeof(bulk)];
-    for (unsigned i = 0; i < sizeof(bulk); ++i) bulk[i] = uint8_t(i ^ (i >> 8));
+    for (unsigned i = 0; i < sizeof(bulk); ++i)
+        bulk[i] = uint8_t(i ^ (i >> 8));
     check(write(pair[1], bulk, sizeof(bulk)) == sizeof(bulk) &&
               read(pair[0], received_bulk, sizeof(bulk)) == sizeof(bulk) &&
-              !memcmp(bulk, received_bulk, sizeof(bulk)), "bulk local stream read");
+              !memcmp(bulk, received_bulk, sizeof(bulk)),
+          "bulk local stream read");
     ucred peer{};
     socklen_t peer_size = sizeof(peer);
     check(!getsockopt(pair[0], SOL_SOCKET, SO_PEERCRED, &peer, &peer_size) &&
@@ -666,9 +669,9 @@ extern "C" void ipc_tests() {
     for (unsigned round = 0; round < 2; ++round) {
         int peers[224][2];
         for (unsigned i = 0; i < sizeof(peers) / sizeof(*peers); ++i) {
-            const auto result = i % 2 ? socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK,
-                                                  0, peers[i])
-                                      : tunix_channel_pair(peers[i], O_NONBLOCK);
+            const auto result = i % 2
+                                    ? socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, peers[i])
+                                    : tunix_channel_pair(peers[i], O_NONBLOCK);
             check(!result, "copied pair admission follows available resources");
         }
         for (unsigned i = 0; i < sizeof(peers) / sizeof(*peers); ++i) {
@@ -678,7 +681,8 @@ extern "C" void ipc_tests() {
                 unsigned result = 0;
                 check(write(descriptors[direction], &data, sizeof(data)) == sizeof(data) &&
                           read(descriptors[1 - direction], &result, sizeof(result)) ==
-                              sizeof(result) && result == data,
+                              sizeof(result) &&
+                          result == data,
                       "on-demand copied pair backing in both directions");
             }
         }

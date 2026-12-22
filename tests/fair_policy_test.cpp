@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/fair_policy.hpp>
 #include <cassert>
 #include <cstdio>
@@ -279,7 +282,8 @@ void expedited_wakeup() {
     assert(policy.begin(end + 1, running) && running == &compute);
     policy.expedite(input, {{&source, 1}, end + 1000000});
     // Even a live reservation cannot run the input worker while it owes service.
-    assert(policy.observe(end + 1, decision) && decision.candidate == &compute && !decision.preempt);
+    assert(policy.observe(end + 1, decision) && decision.candidate == &compute &&
+           !decision.preempt);
     assert(policy.retire(input, end + 1));
     assert(policy.observe(end + 1, decision) && decision.candidate == &compute);
     assert(policy.stop(end + 1, FairStop::retired));
@@ -483,7 +487,8 @@ void randomized_transitions() {
     std::array<FairTask, 16> tasks;
     std::mt19937_64 random(0x71ee);
     for (unsigned i = 0; i < tasks.size(); ++i) {
-        assert(tasks[i].initialize(i + 1, 1 + random() % FairAccount::maximum_weight, 1000 + random() % 1000));
+        assert(tasks[i].initialize(i + 1, 1 + random() % FairAccount::maximum_weight,
+                                   1000 + random() % 1000));
         assert(policies[i % 2].admit(tasks[i], 0));
     }
     uint64_t now = 0;
@@ -529,7 +534,8 @@ void randomized_transitions() {
         case 5:
             if (t.state() != FairState::running) {
                 assert(policy.retire(t, now));
-                assert(t.initialize(t.identity(), 1 + random() % FairAccount::maximum_weight, 1000));
+                assert(
+                    t.initialize(t.identity(), 1 + random() % FairAccount::maximum_weight, 1000));
                 assert(policy.admit(t, now));
             }
             break;

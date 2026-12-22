@@ -1,6 +1,9 @@
-// Shared faults publish ordinary per-page object slots. A producer can
-// allocate one aligned run. Other VAs and processes map those same pages
-// without assuming the producer retained a PMD or is even alive.
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
+/// Shared faults publish ordinary per-page object slots. A producer can
+/// allocate one aligned run. Other VAs and processes map those same pages
+/// without assuming the producer retained a PMD or is even alive.
 bool shared_fault(Space& space, uintptr_t address, uintptr_t base, Backing& backing,
                   uint64_t generation, unsigned order, bool advised, bool& missed) {
     auto& object = *backing.shared;

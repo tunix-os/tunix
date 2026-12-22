@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/usb/mass_storage.hpp>
 #include <kernel/clock.hpp>
 #include <kernel/thread.hpp>
@@ -51,7 +54,8 @@ BulkOnly::Result BulkOnly::command(Link link, const uint8_t* cdb, unsigned cdb_b
     unsigned transferred = 0;
     if (bytes) {
         const auto data = link.transfer(link.context, in, true, bytes, transferred);
-        if (data == Transfer::lost || (data == Transfer::stalled && !link.clear_halt(link.context, in)))
+        if (data == Transfer::lost ||
+            (data == Transfer::stalled && !link.clear_halt(link.context, in)))
             return Result::transport_failed;
     }
     auto status = link.transfer(link.context, true, false, csw_bytes, actual);

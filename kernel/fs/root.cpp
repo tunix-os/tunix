@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/ext2_vfs.hpp>
 #include <kernel/heap.hpp>
 #include <kernel/debug.hpp>
@@ -18,11 +21,15 @@ const block::Device* boot_root_candidate(unsigned& partition) {
     static_assert(TUNIX_ROOT_BUS >= -1 && TUNIX_ROOT_BUS <= 255);
     static_assert(TUNIX_ROOT_SLOT >= 0 && TUNIX_ROOT_SLOT < 32);
     static_assert(TUNIX_ROOT_FUNCTION >= 0 && TUNIX_ROOT_FUNCTION < 8);
-    const block::Selector selector{
-        TUNIX_ROOT_NVME ? block::Transport::nvme :
-        TUNIX_ROOT_USB ? block::Transport::usb : block::Transport::ahci,
-        TUNIX_ROOT_UNIT, TUNIX_ROOT_BUS >= 0, TUNIX_ROOT_SEGMENT,
-        uint8_t(TUNIX_ROOT_BUS), TUNIX_ROOT_SLOT, TUNIX_ROOT_FUNCTION};
+    const block::Selector selector{TUNIX_ROOT_NVME  ? block::Transport::nvme
+                                   : TUNIX_ROOT_USB ? block::Transport::usb
+                                                    : block::Transport::ahci,
+                                   TUNIX_ROOT_UNIT,
+                                   TUNIX_ROOT_BUS >= 0,
+                                   TUNIX_ROOT_SEGMENT,
+                                   uint8_t(TUNIX_ROOT_BUS),
+                                   TUNIX_ROOT_SLOT,
+                                   TUNIX_ROOT_FUNCTION};
     partition = TUNIX_ROOT_PARTITION;
     return block::select(selector);
 #else
@@ -58,8 +65,7 @@ long boot_fstab(const partition::Reader& reader, const BootTable& output) {
         ext2::Inode marker;
         char source[64]{};
         char identity[37]{};
-        if (!memory::boot_information().root_source(source, sizeof(source)) ||
-            source[9 + 36] ||
+        if (!memory::boot_information().root_source(source, sizeof(source)) || source[9 + 36] ||
             volume.lookup(etc, "tunix-survey-id", marker) ||
             (marker.mode & TU_S_IFMT) != TU_S_IFREG || marker.size != sizeof(identity) ||
             volume.read(marker, 0, identity, sizeof(identity)) || identity[36] != '\n')

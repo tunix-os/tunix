@@ -1,11 +1,14 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/device_admission.hpp>
 
 namespace kernel::device {
 namespace {
 bool valid(const DeviceLimits& limits) {
     return limits.dma_bytes && !(limits.dma_bytes & 4095) && limits.dma_objects &&
-           limits.dma_objects <= limits.dma_bytes / 4096 &&
-           limits.dma_access && !(limits.dma_access & ~(device_read | device_write)) &&
+           limits.dma_objects <= limits.dma_bytes / 4096 && limits.dma_access &&
+           !(limits.dma_access & ~(device_read | device_write)) &&
            limits.iova.begin < limits.iova.end && !(limits.iova.begin & 4095) &&
            !(limits.iova.end & 4095) && limits.dma_bytes <= limits.iova.end - limits.iova.begin;
 }
@@ -21,8 +24,8 @@ bool within(const DeviceLimits& requested, const DeviceLimits& ceiling) {
 bool valid_policy(const DevicePolicy& policy) {
     if (!policy.id || !policy.vendor || policy.vendor == UINT16_MAX ||
         policy.class_code > 0xffffff || policy.revision_first > policy.revision_last ||
-        bool(policy.regions) != bool(policy.region_count) || !policy.effects ||
-        !*policy.effects || !valid(policy.limits)) {
+        bool(policy.regions) != bool(policy.region_count) || !policy.effects || !*policy.effects ||
+        !valid(policy.limits)) {
         return false;
     }
     for (size_t i = 0; i < policy.region_count; ++i) {
@@ -57,8 +60,10 @@ bool GroupClaims::initialize(const pci::Discovery& discovery, const pci::Catalog
     }
     attempted_ = true;
     if (discovery.state != pci::DiscoveryState::complete || !catalog.epoch || !catalog.count ||
-        catalog.count > catalog.records.size || catalog.count > discovery.inventory.functions.size || catalog.count != discovery.inventory.count ||
-        !catalog.groups || catalog.groups > catalog.count) {
+        catalog.count > catalog.records.size ||
+        catalog.count > discovery.inventory.functions.size ||
+        catalog.count != discovery.inventory.count || !catalog.groups ||
+        catalog.groups > catalog.count) {
         return false;
     }
     OwnedArray<bool> seen;

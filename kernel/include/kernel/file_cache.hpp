@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
@@ -96,10 +99,10 @@ struct Object {
     long (*write_pages)(void*, uint64_t, const void* const*, unsigned) = nullptr;
     /// Optional filesystem adapter able to submit scattered ranges in one device batch.
     long (*write_vector)(void*, WriteVector) = nullptr;
-    unsigned dirty_pages = 0;         ///< Indexed dirty pages, protected by the cache index.
-    unsigned descendant_dirty = 0;    ///< Managed inode pages charged to this filesystem.
-    unsigned descendant_reserved = 0; ///< Child publication credits, separate from our own.
-    unsigned reserved_dirty = 0;      ///< Protected by the cache index and publication gate.
+    unsigned dirty_pages = 0;          ///< Indexed dirty pages, protected by the cache index.
+    unsigned descendant_dirty = 0;     ///< Managed inode pages charged to this filesystem.
+    unsigned descendant_reserved = 0;  ///< Child publication credits, separate from our own.
+    unsigned reserved_dirty = 0;       ///< Protected by the cache index and publication gate.
     thread::InodeRwLock publication{}; ///< Excludes writeback during a prepared edit's publication.
     /// Backend admission held. Drain before a sync snapshot and report cleaned
     /// pages, so pressure callers count progress made by previously submitted I/O.
@@ -107,7 +110,7 @@ struct Object {
     bool (*collect_async_io)(void*) = nullptr; ///< Nonblocking admission; false retries later.
     /// Optional caller-admitted persistent pipeline; true handles this observation.
     bool (*observe_async_read)(void*, uint64_t start, uint64_t end, bool eager) = nullptr;
-    Readahead readahead{};                           ///< Predictor protected by the cache index.
+    Readahead readahead{}; ///< Predictor protected by the cache index.
     bool (*reclaim_page)(void*, uint64_t, bool age) = nullptr; ///< Called outside cache locks.
     /// Set before the first insertion and immutable until all entries retire.
     /// Managed owners revoke mappings and aliases before explicit invalidation.
@@ -160,6 +163,7 @@ struct Object {
     bool accepts_writes() const {
         return writable && (write || queue_writeback);
     }
+
     Mappings mappings{}; ///< Common VM reverse mappings; cold for ordinary buffered I/O.
 };
 
@@ -587,6 +591,7 @@ private:
     bool stopping_ = false;
     CommitWork *previous_ = nullptr, *next_ = nullptr;
 };
+
 bool start_writeback();
 #if TUNIX_SELF_TESTS
 /// Boot-test-only failpoint; never enabled once userspace has started.

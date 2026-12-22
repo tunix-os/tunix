@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "../build_version.hpp"
 #include "runtime.hpp"
 #include <tunix/service.h>
@@ -42,9 +45,8 @@ extern "C" int main(int argc, char** argv, char** environment) {
     tuning.operation = TU_SYSCTL_WRITE;
     strcpy(tuning.name, "test.nonexistent");
 
-    if (tunix_mount_control(&mount) != -1 || errno != EPERM ||
-        tunix_storage_control(&disk) != -1 || errno != EPERM ||
-        tunix_sysctl(&tuning) != -1 || errno != EPERM ||
+    if (tunix_mount_control(&mount) != -1 || errno != EPERM || tunix_storage_control(&disk) != -1 ||
+        errno != EPERM || tunix_sysctl(&tuning) != -1 || errno != EPERM ||
         tunix_network_management_open(TUNIX_NET_INSPECT | TUNIX_NET_CONFIGURE) != -1 ||
         errno != EPERM || tunix_syscall6(TU_POWER_CONTROL, UINT32_MAX, 0, 0, 0, 0, 0) != -EPERM ||
         execve("/missing-account-test-image", argv, environment) != -1 || errno != EPERM)

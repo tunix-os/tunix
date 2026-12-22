@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include "domains.hpp"
 #include "transaction.hpp"
@@ -73,10 +76,10 @@ public:
 
     /** Validate a complete untrusted replacement before acquiring policy
      * publication exclusion. Input arrays remain sealed through this call. */
-    template<class Admit>
+    template <class Admit>
     int prepare(const tunix_dns_upstream* upstreams, unsigned server_count,
-                const tunix_dns_suffix* suffixes, unsigned route_count,
-                const uint32_t* indices, unsigned member_count, Admit admit) {
+                const tunix_dns_suffix* suffixes, unsigned route_count, const uint32_t* indices,
+                unsigned member_count, Admit admit) {
         if (server_count > maximum_servers || route_count > maximum_routes ||
             member_count > size_t(server_count) * route_count)
             return E2BIG;
@@ -105,8 +108,8 @@ public:
             const auto& input = suffixes[i];
             Name name;
             if (input.flags & ~TUNIX_DNS_DOMAIN_SEARCH ||
-                !decode_name(input.name, input.name_bytes, name) ||
-                input.first_member != used || input.member_count > member_count - used)
+                !decode_name(input.name, input.name_bytes, name) || input.first_member != used ||
+                input.member_count > member_count - used)
                 return EINVAL;
             for (const auto& rule : rules)
                 if (rule.name == name)
@@ -122,8 +125,7 @@ public:
         if (used != member_count)
             return EINVAL;
         for (unsigned i = 0; i < server_count; ++i)
-            if (!(referenced[i / 64] & (uint64_t(1) << (i % 64))) &&
-                !defaults.append(entries[i]))
+            if (!(referenced[i / 64] & (uint64_t(1) << (i % 64))) && !defaults.append(entries[i]))
                 return ENOMEM;
 
         StaticPolicy next;

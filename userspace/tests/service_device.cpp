@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "../services/edu/device.hpp"
 #include "../services/reference/client.hpp"
 #include "../services/supervisor.hpp"

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include "render_commands.hpp"
 #include <string.h>
@@ -5,19 +8,20 @@
 namespace tunix::display::virtio {
 /** Trusted fixture. send waits for the matching renderer fence before returning.
  * The driver owns this transfer page exclusively until teardown. */
-template<class Sender>
-bool exercise_contexts(Sender send, uint64_t& sequence, uint64_t transfer_iova,
-                       uint8_t* mapping) {
+template <class Sender>
+bool exercise_contexts(Sender send, uint64_t& sequence, uint64_t transfer_iova, uint8_t* mapping) {
     auto header = [&](unsigned type, unsigned context) {
         auto h = request(type, ++sequence);
         h.context = context;
         return h;
     };
+
     struct Texture {
         Header header;
         uint32_t id, target, format, bind, width, height, depth, layers;
         uint32_t last_level, samples, flags, padding;
     };
+
     constexpr uint32_t texture = 1;
     if (!send(Context{header(0x200, 1), 8, 0, "producer"}) ||
         !send(Context{header(0x200, 2), 8, 0, "consumer"}) ||
@@ -38,8 +42,7 @@ bool exercise_contexts(Sender send, uint64_t& sequence, uint64_t transfer_iova,
     for (unsigned y = 0; y < height; ++y)
         for (unsigned x = 0; x < width * 4; ++x)
             pixels[y * stride + x] = 1 + y * width * 4 + x;
-    Transfer3D region{header(0x205, 1), 1, 1, 0, width, height, 1, 0,
-                      texture, 0, stride, 0};
+    Transfer3D region{header(0x205, 1), 1, 1, 0, width, height, 1, 0, texture, 0, stride, 0};
     if (!send(region))
         return false;
     region.header = header(0x206, 2);
@@ -68,9 +71,8 @@ bool exercise_contexts(Sender send, uint64_t& sequence, uint64_t transfer_iova,
             view = {(name == context) ? texture : shared, 7, 5};
             return true;
         };
-        RenderBlit command = context == 1
-            ? RenderBlit{{1, 1, 1, 1, 1}, {2, 0, 0, 7, 5}}
-            : RenderBlit{{1, 0, 0, 7, 5}, {2, 1, 1, width, height}};
+        RenderBlit command = context == 1 ? RenderBlit{{1, 1, 1, 1, 1}, {2, 0, 0, 7, 5}}
+                                          : RenderBlit{{1, 0, 0, 7, 5}, {2, 1, 1, width, height}};
         BlitSubmission draw{};
         if (!encode_blit(command, header(0x207, context), resolve, draw) || !send(draw))
             return false;

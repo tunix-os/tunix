@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 # Build only: deployment and one-time GRUB selection are separate operations.
 # Keep these objects away from normal/demo builds and persistent disk images.
 DIAGNOSTIC_BUILD_DIR ?= $(BUILD_DIR)/diagnostic

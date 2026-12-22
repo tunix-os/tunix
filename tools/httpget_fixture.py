@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Deterministic host-local HTTP peer for the protected NIC and filesystem integration test."""
 import contextlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer

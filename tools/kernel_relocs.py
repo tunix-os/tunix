@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Build and check the x86-64 kernel's one-shot relocation list.
 
 Only the runtime image moves. Encode each absolute site as its physical

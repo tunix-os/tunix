@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 
 /** Public IPv6 FD qualification. Loopback traverses the real broker, owner
@@ -485,8 +488,17 @@ static void ipv6_management_live() {
         address.prefix = 64;
         check(records.append(address), "allocate manual IPv6 address fixture");
     }
-    tunix_net_vector vector{TUNIX_NET_VERSION, sizeof(vector), TU_NET_VECTOR_IPV6, mode,
-                            request.provider, request.generation, 2, attachment, 0, -1, 0};
+    tunix_net_vector vector{TUNIX_NET_VERSION,
+                            sizeof(vector),
+                            TU_NET_VECTOR_IPV6,
+                            mode,
+                            request.provider,
+                            request.generation,
+                            2,
+                            attachment,
+                            0,
+                            -1,
+                            0};
     check(network_admin::replace(writer, vector, records), "oversized IPv6 atomic replacement");
     unsigned found = 0;
     for (unsigned attempt = 0; attempt < 8; ++attempt) {

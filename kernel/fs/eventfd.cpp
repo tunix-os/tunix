@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 // Semantics follow Linux fs/eventfd.c. A single scalar replaces a pipe and
 // its byte queue for cross-thread GMainContext and cancellation wakeups.
 #include <kernel/eventfd.hpp>

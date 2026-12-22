@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 # Add the distro's Weston DRM backend and the common benchmark client to R0's initramfs.
 set -euo pipefail
 base=${1:?R0 initrd.zst}

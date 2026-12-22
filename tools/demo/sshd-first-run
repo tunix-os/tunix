@@ -1,4 +1,7 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 # Only fresh demo images use this run script. Restore the packaged script
 # before serving so a runit restart never re-approves a revoked profile.
 set -eu

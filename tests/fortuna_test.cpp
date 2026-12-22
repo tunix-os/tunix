@@ -1,14 +1,63 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/fortuna.hpp>
 #include <openssl/sha.h>
 #include <openssl/evp.h>
+#include <algorithm>
 #include <cassert>
 #include <cstring>
 #include <cstdio>
 #include <chrono>
 #include <vector>
+#include <sys/mman.h>
+#include <unistd.h>
+#ifdef TUNIX_SHA256_USER
+#include <cpuid.h>
+#endif
 using namespace kernel::crypto;
 
+// The assembly reads whole blocks directly. Put the final byte against an
+// inaccessible page to catch any read beyond the caller's range, including
+// when a fragmented update completes a buffered block.
+static void check_sha_boundaries() {
+    const auto page = size_t(sysconf(_SC_PAGESIZE));
+    auto* data = static_cast<uint8_t*>(
+        mmap(nullptr, page * 2, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+    assert(data != MAP_FAILED && mprotect(data + page, page, PROT_NONE) == 0);
+    for (size_t i = 0; i < page; ++i)
+        data[i] = uint8_t(i * 37);
+    for (size_t length :
+         {size_t(0), size_t(55), size_t(56), size_t(63), size_t(64), size_t(65), page - 1, page}) {
+        const auto* input = data + page - length;
+        uint8_t digest[32], reference[32];
+        SHA256(input, length, reference);
+        for (size_t chunk : {1, 7, 63, 64, 65, 127, 4096}) {
+            Sha256 hash;
+            hash.init();
+            for (size_t at = 0; at < length; at += chunk) {
+                hash.update(input + at, std::min(chunk, length - at));
+                hash.update(nullptr, 0);
+            }
+            hash.finish(digest);
+            assert(!memcmp(digest, reference, sizeof(digest)));
+            const uint8_t clear[sizeof(hash)]{};
+            assert(!memcmp(&hash, clear, sizeof(hash)));
+        }
+    }
+    assert(munmap(data, page * 2) == 0);
+}
+
 int main(int argc, char**) {
+#ifdef TUNIX_SHA256_USER
+    unsigned a, b, c, d;
+    if (!__get_cpuid(1, &a, &b, &c, &d) || !(c & bit_SSSE3) ||
+        !__get_cpuid_count(7, 0, &a, &b, &c, &d) || !(b & bit_SHA)) {
+        puts("SKIP: host lacks SHA-NI or SSSE3");
+        return 0;
+    }
+#endif
+    check_sha_boundaries();
     uint8_t input[8192], digest[32], reference[32], key[32]{};
     for (unsigned i = 0; i < sizeof(input); ++i)
         input[i] = uint8_t(i * 37);

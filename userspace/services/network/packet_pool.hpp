@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <pthread.h>
 #include <stddef.h>
@@ -61,7 +64,9 @@ public:
             return pool_ ? pool_->slots_[key_.slot].length : 0;
         }
 
-        size_t allocation_bytes() const { return pool_ ? sizeof(Slot) : 0; }
+        size_t allocation_bytes() const {
+            return pool_ ? sizeof(Slot) : 0;
+        }
 
         void reset() {
             if (pool_) {
@@ -235,7 +240,8 @@ private:
     }
 
     bool drop(unsigned index) {
-        if (--slots_[index].references) return false;
+        if (--slots_[index].references)
+            return false;
         retired_[retired_count_++] = index;
         --live_;
         // The allocator drains the whole list under this mutex. Only its

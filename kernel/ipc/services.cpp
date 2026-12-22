@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/ipc.hpp>
 #include <tunix/display_inventory.h>
 #include <kernel/object_index.hpp>
@@ -19,7 +22,7 @@ SocketMemoryBudget private_discovery_memory, controlled_discovery_memory;
 
 SocketMemoryBudget& discovery_memory(service_image::Role role) {
     return role == service_image::Role::none ? private_discovery_memory
-                                            : controlled_discovery_memory;
+                                             : controlled_discovery_memory;
 }
 
 struct Scope {
@@ -94,6 +97,7 @@ bool publisher_live(const Scope& scope) {
 // lock. A replacement has a fresh incarnation and cannot acquire old clients.
 SpinLock render_lock;
 ObjectIndex render_providers;
+
 struct Listener {
     ObjectNode render_node{};
     vfs::File* render_scope{};
@@ -191,7 +195,8 @@ PollSource* listener_source(vfs::File& file) {
 const vfs::Operations scope_operations{nullptr, nullptr, nullptr, release_scope};
 const vfs::Operations directory_operations{nullptr, nullptr, nullptr, release_directory};
 const vfs::Operations delegation_operations{nullptr, nullptr, nullptr, release_directory,
-                                           nullptr, nullptr, nullptr, false, false, nullptr, true};
+                                            nullptr, nullptr, nullptr, false,
+                                            false,   nullptr, true};
 const vfs::Operations publication_operations{nullptr, nullptr, nullptr, release_scope,
                                              nullptr, nullptr, nullptr, false,
                                              false,   nullptr, true};
@@ -230,7 +235,8 @@ long make_directory(const vfs::Operations& operations, vfs::File*& file) {
 
 long get_scope(int descriptor, uint64_t rights, vfs::File*& file,
                tunix_service_peer* delegated = nullptr, uint64_t* display_grant = nullptr) {
-    if (delegated) *delegated = {};
+    if (delegated)
+        *delegated = {};
     auto error = vfs::get(*user::current_task()->process->files, descriptor, rights, file);
     if (error)
         return error;
@@ -240,20 +246,25 @@ long get_scope(int descriptor, uint64_t rights, vfs::File*& file,
             auto& recipient = *user::current_task()->process;
             if (rights != TU_RIGHT_LOOKUP || directory.recipient != recipient.pid ||
                 directory.recipient_incarnation != recipient.incarnation ||
-                directory.recipient_image != __atomic_load_n(&recipient.image_epoch, __ATOMIC_ACQUIRE) ||
+                directory.recipient_image !=
+                    __atomic_load_n(&recipient.image_epoch, __ATOMIC_ACQUIRE) ||
                 user::active_service_role(recipient) != directory.recipient_role) {
-                vfs::put(file); file = nullptr;
+                vfs::put(file);
+                file = nullptr;
                 return -TU_EPERM;
             }
-            if (directory.display_grant && !usb::seat::current_display_grant(directory.display_grant)) {
-                vfs::put(file); file = nullptr;
+            if (directory.display_grant &&
+                !usb::seat::current_display_grant(directory.display_grant)) {
+                vfs::put(file);
+                file = nullptr;
                 return -TU_ESTALE;
             }
             if (display_grant)
                 *display_grant = directory.display_grant;
             if (delegated) {
                 const auto flags = directory.recipient_role == service_image::Role::none
-                    ? TUNIX_SERVICE_PEER_DISPLAY : TUNIX_SERVICE_PEER_DELEGATED;
+                                       ? TUNIX_SERVICE_PEER_DISPLAY
+                                       : TUNIX_SERVICE_PEER_DELEGATED;
                 *delegated = {uint32_t(directory.recipient_role), flags, recipient.incarnation,
                               directory.recipient_image, 0};
             }
@@ -268,8 +279,8 @@ long get_scope(int descriptor, uint64_t rights, vfs::File*& file,
              static_cast<Scope*>(current->context)->role == service_image::Role::users ||
              static_cast<Scope*>(current->context)->role == service_image::Role::storage ||
              static_cast<Scope*>(current->context)->role == service_image::Role::gpu_driver))
-            *delegated = {TU_ROLE_INIT, TUNIX_SERVICE_PEER_SUPERVISOR,
-                          caller.incarnation, directory.image, 0};
+            *delegated = {TU_ROLE_INIT, TUNIX_SERVICE_PEER_SUPERVISOR, caller.incarnation,
+                          directory.image, 0};
         vfs::put(file);
         file = current;
     }
@@ -348,7 +359,8 @@ static long create_delegation(user::Process& recipient, int descriptor, vfs::Fil
                               service_image::Role recipient_role, service_image::Role provider_role,
                               service_instance::DeviceIdentity* device) {
     result = nullptr;
-    if (device) *device = {};
+    if (device)
+        *device = {};
     auto& caller = *user::current_task()->process;
     const auto caller_role = user::active_service_role(caller);
     const bool policy = caller_role == service_image::Role::display_policy &&
@@ -373,20 +385,24 @@ static long create_delegation(user::Process& recipient, int descriptor, vfs::Fil
     }
     auto& original = *static_cast<Directory*>(source->context);
     const bool owner = policy ? original.recipient == caller.pid &&
-                                original.recipient_incarnation == caller.incarnation &&
-                                original.recipient_image == caller.image_epoch &&
-                                original.recipient_role == caller_role
-                              : original.supervisor == caller.pid && original.incarnation == caller.incarnation &&
-                                original.image == caller.image_epoch;
-    if (!owner ||
-        ((provider_role == service_image::Role::nic_driver || provider_role == service_image::Role::gpu_driver) ? !original.device.valid() : !original.device.empty())) {
+                                    original.recipient_incarnation == caller.incarnation &&
+                                    original.recipient_image == caller.image_epoch &&
+                                    original.recipient_role == caller_role
+                              : original.supervisor == caller.pid &&
+                                    original.incarnation == caller.incarnation &&
+                                    original.image == caller.image_epoch;
+    if (!owner || ((provider_role == service_image::Role::nic_driver ||
+                    provider_role == service_image::Role::gpu_driver)
+                       ? !original.device.valid()
+                       : !original.device.empty())) {
         vfs::put(source);
         return -TU_EPERM;
     }
     auto* snapshot = current_scope(original);
     auto& scope = *static_cast<Scope*>(snapshot->context);
     if (scope.role != provider_role || !publisher_live(scope)) {
-        vfs::put(snapshot); vfs::put(source);
+        vfs::put(snapshot);
+        vfs::put(source);
         return -TU_ECONNREFUSED;
     }
     vfs::File* file;
@@ -398,7 +414,8 @@ static long create_delegation(user::Process& recipient, int descriptor, vfs::Fil
     auto* directory = static_cast<Directory*>(file->context);
     directory->current = snapshot;
     directory->device = original.device;
-    if (device) *device = original.device;
+    if (device)
+        *device = original.device;
     directory->recipient = recipient.pid;
     directory->recipient_role = recipient_role;
     directory->recipient_incarnation = recipient.incarnation;
@@ -447,7 +464,8 @@ long create_gpu_delegation(user::Process& recipient, int descriptor, vfs::File*&
                              service_image::Role::gpu_driver, nullptr);
 }
 
-long create_display_policy_delegation(user::Process& recipient, int descriptor, vfs::File*& result) {
+long create_display_policy_delegation(user::Process& recipient, int descriptor,
+                                      vfs::File*& result) {
     return create_delegation(recipient, descriptor, result, service_image::Role::display_policy,
                              service_image::Role::gpu_driver, nullptr);
 }
@@ -520,7 +538,8 @@ long service_provider(int descriptor, uint32_t role, user::Process*& result) {
             result = process;
             error = 0;
         } else {
-            if (process) user::put(*process);
+            if (process)
+                user::put(*process);
             error = -TU_ECONNREFUSED;
         }
     }
@@ -677,8 +696,7 @@ long service_listen(int descriptor, uintptr_t address, unsigned type, unsigned b
     listener.name.owner = &listener;
     listener.key = key;
     user::login_peer_snapshot(process, listener.login);
-    listener.identity = {int32_t(process.pid), listener.login.uid,
-                         listener.login.gid};
+    listener.identity = {int32_t(process.pid), listener.login.uid, listener.login.gid};
     listener.kind = type == TU_SOCK_STREAM ? TransportKind::stream : TransportKind::packet;
     listener.backlog = listen_backlog(backlog);
     auto* file = make_file(scope.publisher ? service_listener_operations : listener_operations,
@@ -711,7 +729,8 @@ long service_listen(int descriptor, uintptr_t address, unsigned type, unsigned b
             }
             if (publish.render_scope) {
                 LockedIrq render_guard(render_lock);
-                if (!render_providers.insert(listener.render_node, listener.scope->incarnation, &listener)) {
+                if (!render_providers.insert(listener.render_node, listener.scope->incarnation,
+                                             &listener)) {
                     publish.result = -TU_EADDRINUSE;
                     return false;
                 }
@@ -783,7 +802,8 @@ void retire_account_scope(user::Process& p) {
     vfs::File* retired = nullptr;
     {
         LockedIrq guard(account_lock);
-        if (account_scope && static_cast<Scope*>(account_scope->context)->incarnation == p.incarnation) {
+        if (account_scope &&
+            static_cast<Scope*>(account_scope->context)->incarnation == p.incarnation) {
             retired = account_scope;
             account_scope = nullptr;
         }
@@ -798,17 +818,21 @@ static long render_scope_for(const char* name, size_t length, vfs::File*& file) 
         return -TU_ENOENT;
     uint64_t id = 0;
     if (length != 6) {
-        if (length < 8 || name[6] != '.') return -TU_ENOENT;
+        if (length < 8 || name[6] != '.')
+            return -TU_ENOENT;
         for (size_t i = 7; i < length; ++i) {
             unsigned digit = unsigned(name[i] - '0');
-            if (digit > 9 || id > (UINT64_MAX - digit) / 10) return -TU_EINVAL;
+            if (digit > 9 || id > (UINT64_MAX - digit) / 10)
+                return -TU_EINVAL;
             id = id * 10 + digit;
         }
-        if (!id) return -TU_EINVAL;
+        if (!id)
+            return -TU_EINVAL;
     }
     LockedIrq guard(render_lock);
     auto* node = render_providers.lower_bound(id);
-    if (!node || (id && node->key != id)) return -TU_ENODEV;
+    if (!node || (id && node->key != id))
+        return -TU_ENODEV;
     file = static_cast<Listener*>(node->object)->render_scope;
     __atomic_add_fetch(&file->references, 1u, __ATOMIC_RELAXED);
     return 0;
@@ -827,7 +851,8 @@ long service_connect(int descriptor, uintptr_t address, unsigned flags) {
     tunix_service_peer delegated{};
     uint64_t display_grant = 0;
     if (descriptor == TU_RENDER_SCOPE) {
-        if (user::capability_mode(process) || user::active_service_role(process) != service_image::Role::none)
+        if (user::capability_mode(process) ||
+            user::active_service_role(process) != service_image::Role::none)
             return -TU_EPERM;
         if (auto result = render_scope_for(name, size_t(length), scope_file))
             return result;
@@ -841,31 +866,44 @@ long service_connect(int descriptor, uintptr_t address, unsigned flags) {
             !grant->admits(user::credentials(caller).user.effective))
             return -TU_EPERM;
         LockedIrq guard(account_lock);
-        if (!account_scope || static_cast<Scope*>(account_scope->context)->incarnation != caller.space->cap_accounts)
+        if (!account_scope ||
+            static_cast<Scope*>(account_scope->context)->incarnation != caller.space->cap_accounts)
             return -TU_ECONNREFUSED;
         scope_file = account_scope;
         __atomic_add_fetch(&scope_file->references, 1u, __ATOMIC_RELAXED);
-        const unsigned peer_flags = TUNIX_SERVICE_PEER_REMOTE_AUTH |
-            ((grant->spec.service_flags & TU_CAP_SESSION_MONITOR) ? TUNIX_SERVICE_PEER_SESSION_MONITOR : 0u);
+        const unsigned peer_flags =
+            TUNIX_SERVICE_PEER_REMOTE_AUTH | ((grant->spec.service_flags & TU_CAP_SESSION_MONITOR)
+                                                  ? TUNIX_SERVICE_PEER_SESSION_MONITOR
+                                                  : 0u);
         delegated = {0, peer_flags, caller.incarnation, caller.image_epoch, 0};
     } else
         error = get_scope(descriptor, TU_RIGHT_LOOKUP, scope_file, &delegated, &display_grant);
     if (error)
         return error;
     if (delegated.flags == TUNIX_SERVICE_PEER_DISPLAY &&
-        (length != sizeof("display") - 1 || __builtin_memcmp(name, "display", sizeof("display") - 1))) {
+        (length != sizeof("display") - 1 ||
+         __builtin_memcmp(name, "display", sizeof("display") - 1))) {
         vfs::put(scope_file);
         return -TU_EPERM;
     }
     const auto key = IpcNames::key(name, size_t(length));
+
     // A delegated connection cannot wait on provider backlog while holding the
     // image gate. Explicit nonblocking setup permits bounded caller retries.
     struct ImagePin {
         user::Process* process = nullptr;
-        ~ImagePin() { if (process) process->image_lock.unlock(); }
+
+        ~ImagePin() {
+            if (process)
+                process->image_lock.unlock();
+        }
     } image;
+
     if (delegated.flags) {
-        if (!(flags & TU_O_NONBLOCK)) { vfs::put(scope_file); return -TU_EINVAL; }
+        if (!(flags & TU_O_NONBLOCK)) {
+            vfs::put(scope_file);
+            return -TU_EINVAL;
+        }
         auto& caller = *user::current_task()->process;
         caller.image_lock.lock();
         image.process = &caller;
@@ -873,7 +911,8 @@ long service_connect(int descriptor, uintptr_t address, unsigned flags) {
             (delegated.flags == TUNIX_SERVICE_PEER_RENDER && user::capability_mode(caller)) ||
             caller.image_epoch != delegated.image ||
             uint32_t(user::active_service_role(caller)) != delegated.role) {
-            vfs::put(scope_file); return -TU_EPERM;
+            vfs::put(scope_file);
+            return -TU_EPERM;
         }
     }
     auto& scope = *static_cast<Scope*>(scope_file->context);

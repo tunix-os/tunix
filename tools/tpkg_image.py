@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Record ownership of a fresh image in the native tpkg schema."""
 
 import json
@@ -8,6 +11,7 @@ import sqlite3
 import tempfile
 
 import tpkg
+import port_notices
 import tpkg_abi
 
 ASSEMBLY = '.tpkg-assembly.json'
@@ -74,6 +78,10 @@ def seed(tree, assembly, base_paths, inventory, *, version, api, native):
                              held=False))
     owned = []
     by_name = {record['name']: record for record in manifests}
+    # Include the metapackage's copyright in its archive too. Keep core
+    # notices in the installed ownership database alongside the boot payload.
+    notices = {port_notices.install(tree, name, port_notices.project(name)): name
+               for name in system}
     entries = inventory(tree)
     for path, entry in entries.items():
         if (entry['kind'] == 'directory' or path == STATE or path.startswith(STATE + '/')):
@@ -82,6 +90,7 @@ def seed(tree, assembly, base_paths, inventory, *, version, api, native):
         owner = candidates[0] if len(candidates) == 1 and candidates[0] in by_name else CORE
         if path in base_paths:
             owner = native.get(path, CORE)
+        owner = notices.get(path, owner)
         config = entry['kind'] == 'file' and (path.startswith('etc/') or
                  path in by_name.get(owner, {}).get('config_files', []))
         vendor = entry
@@ -90,7 +99,7 @@ def seed(tree, assembly, base_paths, inventory, *, version, api, native):
             if not vendor or any(vendor.get(k) != v for k, v in entry.items()
                                  if k != 'hardlink' and (k != 'sha256' or not config)):
                 raise ValueError(f'image path differs from {owner} manifest: /{path}')
-        elif owner in (TOOLS, DRIVERS):
+        elif owner in (TOOLS, DRIVERS, BASE):
             files = system[owner]['files']
             # Archive links only within an owner's payload. Independent copies
             # of a shared inode are sufficient when ownership differs.

@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 .DEFAULT_GOAL := all
 .DELETE_ON_ERROR:
 
@@ -130,6 +133,7 @@ help:
 	  'make test-random-unseeded   Exercise an explicitly unseeded diagnostic image' \
 	  'make benchmark-vm     Measure page sizes, latency, COW, remap and cache faults' \
 	  'make benchmark-vm-fragment   Compare THP compaction under fragmentation' \
+	  'make benchmark-sha256            Measure complete SHA-256 messages in the kernel' \
 	  'make benchmark-platform[-uefi]   Run the confined multiprocess workload' \
 	  'make benchmark-platform-linux    Run the same RPC protocol on Linux in KVM' \
 	  'make benchmark-platform-tvvt     Render with an isolated worker during a native build' \

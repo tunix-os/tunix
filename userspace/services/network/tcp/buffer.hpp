@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include "wire.hpp"
 #include "receive_storage.hpp"
@@ -66,8 +69,10 @@ public:
         const auto count = input.size < available() ? unsigned(input.size) : available();
         const unsigned slot = end() & (Capacity - 1);
         const unsigned first = count < Capacity - slot ? count : Capacity - slot;
-        if (first) memcpy(bytes_ + slot, input.data, first);
-        if (count > first) memcpy(bytes_, input.data + first, count - first);
+        if (first)
+            memcpy(bytes_ + slot, input.data, first);
+        if (count > first)
+            memcpy(bytes_, input.data + first, count - first);
         count_ += count;
         return count;
     }
@@ -79,8 +84,10 @@ public:
         const auto count = count_ - offset < capacity ? count_ - offset : capacity;
         const unsigned slot = sequence & (Capacity - 1);
         const unsigned first = count < Capacity - slot ? count : Capacity - slot;
-        if (first) memcpy(output, bytes_ + slot, first);
-        if (count > first) memcpy(output + first, bytes_, count - first);
+        if (first)
+            memcpy(output, bytes_ + slot, first);
+        if (count > first)
+            memcpy(output + first, bytes_, count - first);
         return count;
     }
 
@@ -127,30 +134,39 @@ class ReceiveBuffer {
         unsigned kept = 0;
         for (unsigned i = 0; i < reports_count_; ++i) {
             auto r = reports_[i];
-            if (!after(r.first, next_) || !before(r.first, extent_)) continue;
-            if (after(r.last, extent_)) r.last = extent_;
+            if (!after(r.first, next_) || !before(r.first, extent_))
+                continue;
+            if (after(r.last, extent_))
+                r.last = extent_;
             reports_[kept++] = r;
         }
         reports_count_ = kept;
-        if (first == last || !after(first, next_) || !before(first, extent_)) return;
-        if (after(last, extent_)) last = extent_;
+        if (first == last || !after(first, next_) || !before(first, extent_))
+            return;
+        if (after(last, extent_))
+            last = extent_;
         // A continuous accepted segment joins every cached block it touches.
         // In the usual case that extends the previous block in constant time.
         for (unsigned i = 0; i < kept; ++i) {
             const auto r = reports_[i];
-            if (before(last, r.first) || after(first, r.last)) continue;
-            if (before(r.first, first)) first = r.first;
-            if (after(r.last, last)) last = r.last;
+            if (before(last, r.first) || after(first, r.last))
+                continue;
+            if (before(r.first, first))
+                first = r.first;
+            if (after(r.last, last))
+                last = r.last;
         }
         // A neighbor may have been evicted from the bounded reporting history.
         // Recover its full extent before describing this block to the peer.
-        while (first != next_ && storage_.present(uint32_t(first - base_ - 1))) --first;
+        while (first != next_ && storage_.present(uint32_t(first - base_ - 1)))
+            --first;
         last = base_ + storage_.find(uint32_t(last - base_), uint32_t(extent_ - base_), false);
         Sack next[4]{{first, last}};
         unsigned n = 1;
         for (unsigned i = 0; i < kept && n < 4; ++i) {
             const auto r = reports_[i];
-            if (before(r.last, first) || after(r.first, last)) next[n++] = r;
+            if (before(r.last, first) || after(r.first, last))
+                next[n++] = r;
         }
         memcpy(reports_, next, n * sizeof(Sack));
         reports_count_ = n;
@@ -158,12 +174,17 @@ class ReceiveBuffer {
 
 public:
     static constexpr unsigned capacity = Capacity;
+
     static constexpr unsigned funding_chunks(unsigned bytes) {
         return Storage::funding_chunks(bytes);
     }
+
     ReceiveBuffer() = default;
+
     explicit ReceiveBuffer(ReceivePool& pool) : storage_(pool) {}
+
     explicit ReceiveBuffer(ReceivePool* pool) : storage_(pool) {}
+
     ReceiveBuffer(const ReceiveBuffer&) = delete;
     ReceiveBuffer& operator=(const ReceiveBuffer&) = delete;
 
@@ -186,21 +207,28 @@ public:
         return uint32_t(next_ - base_);
     }
 
-    unsigned occupied() const { return stored_; }
+    unsigned occupied() const {
+        return stored_;
+    }
 
-    unsigned window() const { return eof_ ? 0 : limit_ - size(); }
+    unsigned window() const {
+        return eof_ ? 0 : limit_ - size();
+    }
 
     /// Connection setup only; never shrink a live peer's advertised right edge.
     bool window_limit(unsigned bytes) {
-        if (!bytes || bytes > Capacity || stored_ || have_fin_) return false;
-        if (!storage_.reserve(bytes)) return false;
+        if (!bytes || bytes > Capacity || stored_ || have_fin_)
+            return false;
+        if (!storage_.reserve(bytes))
+            return false;
         limit_ = bytes;
         return true;
     }
 
     /// Fund before publishing; retained OOO bytes and read offers stay in place.
     bool grow(unsigned bytes) {
-        if (bytes < limit_ || bytes > Capacity || !storage_.reserve(bytes)) return false;
+        if (bytes < limit_ || bytes > Capacity || !storage_.reserve(bytes))
+            return false;
         limit_ = bytes;
         return true;
     }
@@ -208,7 +236,8 @@ public:
     /// Shrink only when both the caller's old wire credit and every queued
     /// out-of-order byte fit. Copy-based read offers remain stable across trim.
     bool shrink(unsigned bytes) {
-        if (!bytes || bytes > limit_ || size() > bytes) return false;
+        if (!bytes || bytes > limit_ || size() > bytes)
+            return false;
         const auto extent = uint32_t(extent_ - base_);
         if (stored_ != size() && bytes < extent && storage_.find(bytes, extent, true) < extent)
             return false;
@@ -222,10 +251,13 @@ public:
     // configured size for getsockopt while returning the private chunk backing.
     // Final close can also retire an empty buffer once new payload is refused.
     void retire_empty_storage() {
-        if (!stored_) storage_.trim(0);
+        if (!stored_)
+            storage_.trim(0);
     }
 
-    unsigned window_limit() const { return limit_; }
+    unsigned window_limit() const {
+        return limit_;
+    }
 
     bool eof() const {
         return eof_;
@@ -256,18 +288,20 @@ public:
             unsigned offset = skip ? 0 : uint32_t(sequence - base_);
             unsigned bound = have_fin_ ? uint32_t(fin_ - base_) : limit_;
             if (skip < input.size && offset < bound) {
-                const auto length = input.size - skip < bound - offset
-                                        ? unsigned(input.size - skip) : bound - offset;
+                const auto length = input.size - skip < bound - offset ? unsigned(input.size - skip)
+                                                                       : bound - offset;
                 const unsigned end = offset + length;
                 while (offset < end) {
                     const auto first = storage_.find(offset, end, false);
                     const auto last = storage_.find(first, end, true);
-                    if (first == end) break;
+                    if (first == end)
+                        break;
                     storage_.write(first, {input.data + skip + first - offset, last - first});
                     storage_.mark(first, last - first, true);
                     stored_ += last - first;
 
-                    if (after(base_ + last, extent_)) extent_ = base_ + last;
+                    if (after(base_ + last, extent_))
+                        extent_ = base_ + last;
                     changed = true;
                     skip += last - offset;
                     offset = last;
@@ -303,24 +337,28 @@ public:
     /** Report received blocks above the cumulative ACK, most recent first.
      * No DSACK in this profile. A byte bitmap bounds both storage and work. */
     unsigned sacks(Sack* output, unsigned capacity) const {
-        if (!capacity || eof_ || stored_ == size()) return 0;
+        if (!capacity || eof_ || stored_ == size())
+            return 0;
         unsigned count = 0, reported = 0;
         for (; count < reports_count_ && count < capacity; ++count) {
             output[count] = reports_[count];
             reported += output[count].last - output[count].first;
         }
-        if (count == capacity || reported == stored_ - size()) return count;
+        if (count == capacity || reported == stored_ - size())
+            return count;
         // Recover older blocks only if the option has space for another one.
         const unsigned extent = uint32_t(extent_ - base_);
         for (unsigned offset = size(); offset < extent && count < capacity;) {
             offset = storage_.find(offset, extent, true);
-            if (offset == extent) break;
+            if (offset == extent)
+                break;
             const uint32_t first = base_ + offset;
             offset = storage_.find(offset, extent, false);
             bool known = false;
             for (unsigned i = 0; i < reports_count_; ++i)
                 known |= reports_[i].first == first;
-            if (!known) output[count++] = {first, base_ + offset};
+            if (!known)
+                output[count++] = {first, base_ + offset};
         }
         return count;
     }
@@ -340,7 +378,8 @@ public:
         storage_.advance(count);
         base_ += count;
         stored_ -= count;
-        if (!stored_) extent_ = base_;
+        if (!stored_)
+            extent_ = base_;
         return true;
     }
 };

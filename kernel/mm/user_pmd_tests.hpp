@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 // Included with the other internal VM tests. The placement fixture deliberately
 // controls physical adjacency so the walk is tested independently of THP policy.
 bool pmd_self_test() {

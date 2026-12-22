@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/block_device.hpp>
 #include <assert.h>
 #include <stdio.h>
@@ -30,8 +33,8 @@ int main() {
         },
         [](void* p, Ticket t) { return static_cast<Backend*>(p)->queue.release(t); },
         [](void* p, Ticket t, Lifecycle::State& state, Error& error) {
-            return static_cast<Backend*>(p)->queue.inspect(t, state, error)
-                       ? Error::none : Error::invalid;
+            return static_cast<Backend*>(p)->queue.inspect(t, state, error) ? Error::none
+                                                                            : Error::invalid;
         },
         [](void* p) { return static_cast<Backend*>(p)->progress; },
         [](void* p, uint64_t sequence, uint64_t deadline) {

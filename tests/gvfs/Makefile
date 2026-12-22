@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 all: gvfs-probe gvfs-events gvfs-bench
 
 CPPFLAGS += $(shell $(PKG_CONFIG) --cflags gio-unix-2.0)

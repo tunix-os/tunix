@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "internal.hpp"
 #include <kernel/usb/xhci_context.hpp>
 #include <kernel/clock.hpp>
@@ -23,7 +26,8 @@ bool has_driver(const Configuration& config, Speed speed, bool persistent) {
         if (speed != Speed::super && alt.device_class == 9 && alt.protocol <= 2)
             return true;
         if (speed != Speed::super && supported_hid(alt) &&
-            (persistent || (alt.subclass == 1 && alt.protocol == 1)) && alt.interrupt_endpoint(true))
+            (persistent || (alt.subclass == 1 && alt.protocol == 1)) &&
+            alt.interrupt_endpoint(true))
             return true;
         const EndpointDescription *out, *in;
         if (persistent && alt.bulk_only_pipes(out, in))
@@ -83,8 +87,8 @@ bool probe_device(Controller& c, DeviceRoute route, Speed rate, unsigned depth, 
         return false;
     const unsigned packet = rate == Speed::super && data[7] == 9 ? 512 : data[7];
     if ((rate == Speed::low && packet != 8) || (rate == Speed::high && packet != 64) ||
-        (rate == Speed::super ? packet != 512 :
-                               packet != 8 && packet != 16 && packet != 32 && packet != 64))
+        (rate == Speed::super ? packet != 512
+                              : packet != 8 && packet != 16 && packet != 32 && packet != 64))
         return false;
     if (packet != d.packet) {
         if (!address_context(input, 4096, c.capability.context64, route, iova(d.page + 2), packet))
@@ -128,8 +132,8 @@ bool probe_device(Controller& c, DeviceRoute route, Speed rate, unsigned depth, 
     node.unit = parent ? downstream_port : d.port;
     node.vendor = vendor;
     node.product = product;
-    node.class_code = (uint32_t(observed.device_class) << 16) |
-                      (uint32_t(observed.subclass) << 8) | observed.protocol;
+    node.class_code = (uint32_t(observed.device_class) << 16) | (uint32_t(observed.subclass) << 8) |
+                      observed.protocol;
     if (!devtree::add(d.tree, node))
         return false;
     Configuration configuration_data;
@@ -145,8 +149,10 @@ bool probe_device(Controller& c, DeviceRoute route, Speed rate, unsigned depth, 
             return false;
         const auto* bytes = total > 4096 ? page(c, c.payload_page) : data;
         if (!configuration(bytes, actual, configuration_data)) {
-            KLOG(error, "xhci", "configuration rejected controller=%u port=%u slot=%u index=%u bytes=%u",
-                 uint64_t(c.ordinal), uint64_t(d.port), uint64_t(slot), uint64_t(i), uint64_t(actual));
+            KLOG(error, "xhci",
+                 "configuration rejected controller=%u port=%u slot=%u index=%u bytes=%u",
+                 uint64_t(c.ordinal), uint64_t(d.port), uint64_t(slot), uint64_t(i),
+                 uint64_t(actual));
             return false;
         }
         if (has_driver(configuration_data, rate, c.persistent))

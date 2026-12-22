@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 # Build a disposable Linux initramfs with the host Mesa libraries. Choose a
 # matching, readable distro kernel with a built-in serial console and virtio PCI.
 set -euo pipefail

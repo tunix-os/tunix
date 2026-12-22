@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 // Storage benchmark for Tunix and comparison guests. Uses exclusive creation and validates every
 // byte; reported write time includes fsync. Never overwrites an existing file.
 #include <fcntl.h>

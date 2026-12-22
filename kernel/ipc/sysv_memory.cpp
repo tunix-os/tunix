@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "funded.hpp"
 #include <kernel/ipc_namespace.hpp>
 #include <kernel/ipc.hpp>
@@ -120,8 +123,8 @@ bool allowed(const Segment& segment, const security::Credentials& credentials, u
                               segment.permission.gid, mode);
 }
 
-long observe(Segment& segment, const security::Credentials& credentials,
-             size_t bytes, unsigned flags) {
+long observe(Segment& segment, const security::Credentials& credentials, size_t bytes,
+             unsigned flags) {
     LockedIrq guard(segment.lock);
     if ((flags & (TU_IPC_CREAT | TU_IPC_EXCL)) == (TU_IPC_CREAT | TU_IPC_EXCL))
         return -TU_EEXIST;

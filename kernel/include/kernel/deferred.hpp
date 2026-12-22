@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <stddef.h>
 
@@ -22,7 +25,7 @@ struct DeferredWork {
     DeferredWork(const DeferredWork&) = delete;
     DeferredWork& operator=(const DeferredWork&) = delete;
     const Callback callback; ///< Fixed callback for the entire work-item lifetime.
-    void* const context; ///< Borrowed argument retained by the producer through execution.
+    void* const context;     ///< Borrowed argument retained by the producer through execution.
 
     bool executing() const {
         return executing_;

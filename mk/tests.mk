@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 EXT2_INDEXED ?= 0
 
 HOST_CXX ?= g++
@@ -253,7 +256,7 @@ test-kvm-monitor:
 test-baseline: disk
 	$(PYTHON) tools/smoke.py --qemu "$(QEMU)" --disk "$(DISK_IMAGE)" --accel tcg --cpu qemu64 \
 	  --expect 'tunix: CPU requires Zen 3/Tiger Lake feature baseline (INVPCID/PKU/SHSTK)'
-	@for feature in bmi2 smep smap invpcid pku cet-ss; do \
+	@for feature in ssse3 sha-ni bmi2 smep smap invpcid pku cet-ss; do \
 	  $(PYTHON) tools/smoke.py --qemu "$(QEMU)" --disk "$(DISK_IMAGE)" \
 	    --accel kvm --cpu "$(KVM_TEST_CPU),$$feature=off" \
 	    --expect 'tunix: CPU requires Zen 3/Tiger Lake feature baseline (INVPCID/PKU/SHSTK)' || exit 1; \
@@ -2132,11 +2135,30 @@ $(BUILD_DIR)/tests/libc_memory_benchmark: tests/libc_memory_benchmark.cpp usersp
 
 .PHONY: test-fortuna
 test: test-fortuna
-test-fortuna: $(BUILD_DIR)/tests/fortuna_test
+test-fortuna: $(BUILD_DIR)/tests/fortuna_test $(BUILD_DIR)/tests/fortuna_sha_ni_test
 	$<
-$(BUILD_DIR)/tests/fortuna_test: tests/fortuna_test.cpp kernel/crypto/fortuna.cpp kernel/crypto/sha256.cpp kernel/crypto/chacha.cpp kernel/crypto/chacha_simd.cpp kernel/include/kernel/fortuna.hpp include/tunix/crypto/sha256.hpp
+	$(BUILD_DIR)/tests/fortuna_sha_ni_test
+$(BUILD_DIR)/tests/fortuna_sha_ni_test: private SHA_TEST_FLAGS = -DTUNIX_SHA256_USER
+$(BUILD_DIR)/tests/fortuna_sha_ni_test: kernel/arch/x86_64/sha256_ni.S
+$(BUILD_DIR)/tests/fortuna_test $(BUILD_DIR)/tests/fortuna_sha_ni_test: tests/fortuna_test.cpp \
+  kernel/crypto/fortuna.cpp kernel/crypto/sha256.cpp kernel/crypto/chacha.cpp \
+  kernel/crypto/chacha_simd.cpp kernel/include/kernel/fortuna.hpp include/tunix/crypto/sha256.hpp
 	@mkdir -p "$(@D)"
-	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include -fsanitize=address,undefined -fno-pie -no-pie $(filter %.cpp,$^) -lcrypto -o "$@"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include $(SHA_TEST_FLAGS) \
+	  -fsanitize=address,undefined -fno-pie -no-pie $(filter %.cpp %.S,$^) -lcrypto -o "$@"
+
+.PHONY: benchmark-sha256
+benchmark-sha256: check-qemu
+	$(MAKE) disk check-gpr BUILD_DIR="$(BUILD_DIR)/sha256-benchmark" BASH=0 BUSYBOX=0 \
+	  SELF_TESTS=0 SCHED_DEBUG=0 PERF_TESTS=1 SHA256_BENCHMARK=1 LTO_DEFAULT=1
+	$(PYTHON) tools/smoke.py --qemu "$(QEMU)" --disk "$(BUILD_DIR)/sha256-benchmark/images/tunix.img" \
+	  --accel kvm --cpu host,migratable=off --machine q35,kernel-irqchip=split --iommu "$(QEMU_IOMMU_PROFILE)" \
+	  --native-wait "$(QEMU_WAIT_PROFILE)" --cpus 2 --memory "$(QEMU_MEMORY)" --timeout 60 \
+	  --vcpu-cpus "$(SERVICE_BENCH_VCPU_CPUS)" --helper-cpus "$(SERVICE_BENCH_HELPER_CPUS)" \
+	  --affinity-report "$(BUILD_DIR)/sha256-benchmark/affinity.json" \
+	  --pin-checkpoint 'sha256: placement checkpoint' --pin-measurement-start 'sha256: measurement start' \
+	  --expect 'init: native wait backend=' --require 'clock: common source=validated-TSC' \
+	  --require 'sha256: benchmark complete'
 
 # Exercise the placement axes independently. Require successful randomization
 # for enabled axes in a roomy guest with the native CPU and complete RAM map.

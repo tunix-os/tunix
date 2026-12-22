@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "user_internal.hpp"
 #include "priority_inheritance.hpp"
 #include <kernel/tuning.hpp>
@@ -9,16 +12,16 @@ uint32_t fair_nice_weight(int value) {
     // reduction in fair service, with unity at nice zero.
     static constexpr uint32_t weights[] = {
         88761, 71755, 56483, 46273, 36291, 29154, 23254, 18705, 14949, 11916,
-        9548, 7620, 6100, 4904, 3906, 3121, 2501, 1991, 1586, 1277,
-        1024, 820, 655, 526, 423, 335, 272, 215, 172, 137,
-        110, 87, 70, 56, 45, 36, 29, 23, 18, 15,
+        9548,  7620,  6100,  4904,  3906,  3121,  2501,  1991,  1586,  1277,
+        1024,  820,   655,   526,   423,   335,   272,   215,   172,   137,
+        110,   87,    70,    56,    45,    36,    29,    23,    18,    15,
     };
     return weights[value + 20];
 }
 
 namespace {
-long priority_for(Process& target, bool mutate, bool relative, int value,
-                  bool admin, uint32_t uid, bool filter_uid, uint32_t selected_uid) {
+long priority_for(Process& target, bool mutate, bool relative, int value, bool admin, uint32_t uid,
+                  bool filter_uid, uint32_t selected_uid) {
     if (mutate && !target.fair_controls.lock())
         return -TU_EBUSY;
     long result;
@@ -37,8 +40,7 @@ long priority_for(Process& target, bool mutate, bool relative, int value,
             result = 20 - nice;
         else if (!admin && uid != user.real && uid != user.effective)
             result = -TU_EPERM;
-        else if (!admin && next < nice &&
-                 uint64_t(20 - next) > target.resource_limits.nice.current)
+        else if (!admin && next < nice && uint64_t(20 - next) > target.resource_limits.nice.current)
             result = -TU_EACCES;
         else {
             changed = next != nice;
@@ -60,8 +62,7 @@ long priority_for(Process& target, bool mutate, bool relative, int value,
 }
 
 long fair_priority(unsigned operation, unsigned which, uint32_t who, int value) {
-    if (operation > TU_PRIO_ADJUST || which > TU_PRIO_USER ||
-        (operation == TU_PRIO_GET && value) ||
+    if (operation > TU_PRIO_ADJUST || which > TU_PRIO_USER || (operation == TU_PRIO_GET && value) ||
         (operation == TU_PRIO_ADJUST && (which != TU_PRIO_PROCESS || who)) ||
         (which != TU_PRIO_USER && who > INT32_MAX))
         return -TU_EINVAL;
@@ -80,8 +81,8 @@ long fair_priority(unsigned operation, unsigned which, uint32_t who, int value) 
         auto* target = foreign ? lookup(int32_t(who)) : &self;
         if (!target)
             return -TU_ESRCH;
-        const auto result = priority_for(*target, mutate, relative, value, admin,
-                                         identity.effective, false, 0);
+        const auto result =
+            priority_for(*target, mutate, relative, value, admin, identity.effective, false, 0);
         if (foreign)
             put(*target);
         return result;
@@ -96,8 +97,8 @@ long fair_priority(unsigned operation, unsigned which, uint32_t who, int value) 
     ProcessCursor cursor(which == TU_PRIO_PGRP ? int32_t(who) : 0);
     long best = -TU_ESRCH, error = 0;
     while (auto* target = cursor.next()) {
-        const auto result = priority_for(*target, mutate, false, value, admin,
-                                         identity.effective, which == TU_PRIO_USER, who);
+        const auto result = priority_for(*target, mutate, false, value, admin, identity.effective,
+                                         which == TU_PRIO_USER, who);
         put(*target);
         if (result >= 0 && result > best)
             best = result;
@@ -172,7 +173,8 @@ long thread_schedule(uint64_t operation, uintptr_t argument) {
         if (foreign || (process_target && !current))
             return -TU_EPERM;
         if (request.parameters.priority || (set ? request.parameters.policy < TU_LATENCY_AUTO ||
-                request.parameters.policy > TU_LATENCY_BATCH : request.parameters.policy != 0))
+                                                      request.parameters.policy > TU_LATENCY_BATCH
+                                                : request.parameters.policy != 0))
             return -TU_EINVAL;
         if (!TUNIX_SCHED_EEVDF && set)
             return -TU_ENOTSUP;
@@ -186,9 +188,9 @@ long thread_schedule(uint64_t operation, uintptr_t argument) {
             auto* target = current ? &self : lookup_task(id.pid, id.tid, id.thread_incarnation);
             if (!target)
                 return -TU_ESRCH;
-            const auto result = set
-                ? thread::set_latency_hint(*target->thread, unsigned(request.parameters.policy))
-                : thread::get_latency_hint(*target->thread);
+            const auto result =
+                set ? thread::set_latency_hint(*target->thread, unsigned(request.parameters.policy))
+                    : thread::get_latency_hint(*target->thread);
             if (!current)
                 put_task(*target);
             if (result < 0)
@@ -218,8 +220,9 @@ long thread_schedule(uint64_t operation, uintptr_t argument) {
 
     // The leader occupies the PID's slot. Lookup acquires a lease on the
     // exact task in one registry visit, including through PID reuse or exec.
-    auto* target = current ? &self : lookup_task(id.pid, process_target ? id.pid : id.tid,
-                                                id.thread_incarnation);
+    auto* target =
+        current ? &self
+                : lookup_task(id.pid, process_target ? id.pid : id.tid, id.thread_incarnation);
     if (!target)
         return -TU_ESRCH;
     bool exiting;
@@ -240,7 +243,8 @@ long thread_schedule(uint64_t operation, uintptr_t argument) {
         else {
             using enum thread::SchedulingChange;
             const auto change = operation == TU_SCHED_SET ? policy_and_priority
-                                : process_target ? process_priority : thread_priority;
+                                : process_target          ? process_priority
+                                                          : thread_priority;
             result = thread::set_scheduling(*target->thread, schedule, change);
             if (!result)
                 inheritance::reprioritize(*target);
@@ -259,8 +263,9 @@ long thread_schedule(uint64_t operation, uintptr_t argument) {
             return 0;
         return TUNIX_SCHED_EEVDF ? long(tuning::get(tuning::scheduler_request)) : 5000000;
     }
-    const int policy = schedule.policy == fifo ? TU_SCHED_FIFO
-                       : schedule.policy == round_robin ? TU_SCHED_RR : TU_SCHED_OTHER;
+    const int policy = schedule.policy == fifo          ? TU_SCHED_FIFO
+                       : schedule.policy == round_robin ? TU_SCHED_RR
+                                                        : TU_SCHED_OTHER;
     request.parameters = {policy, int32_t(schedule.priority)};
     return copy_to(*process.space, argument, &request, sizeof(request)) ? 0 : -TU_EFAULT;
 }

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <stdint.h>
 #include <stdio.h>
@@ -105,10 +108,18 @@ public:
     TuningFile() = default;
     TuningFile(const TuningFile&) = delete;
     TuningFile& operator=(const TuningFile&) = delete;
-    ~TuningFile() { free(entries_); }
 
-    size_t size() const { return count_; }
-    const Entry& operator[](size_t index) const { return entries_[index]; }
+    ~TuningFile() {
+        free(entries_);
+    }
+
+    size_t size() const {
+        return count_;
+    }
+
+    const Entry& operator[](size_t index) const {
+        return entries_[index];
+    }
 
     /** Replace the current list only after the complete stream is valid. */
     bool load(FILE* stream) {

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "userspace/services/network/autoconf/dhcp6_client.hpp"
 #include <assert.h>
 #include <stdio.h>
@@ -160,8 +163,7 @@ void leases() {
     Lease lease;
     assert(make_lease(reply, false, 10 * second, lease));
     assert(lease.addresses.size() == 1 && lease.renew_at == 60 * second &&
-           lease.rebind_at == 90 * second &&
-           lease.addresses[0].preferred_until == 110 * second &&
+           lease.rebind_at == 90 * second && lease.addresses[0].preferred_until == 110 * second &&
            lease.addresses[0].valid_until == 210 * second);
     reply.t1 = 100;
     reply.t2 = 50;

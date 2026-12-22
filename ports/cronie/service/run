@@ -1,3 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 exec 2>&1
 exec /usr/sbin/crond -n -s -m off

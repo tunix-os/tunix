@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "funded.hpp"
 #include "local_socket_internal.hpp"
 #include "unix_lanes.hpp"
@@ -57,6 +60,7 @@ void discard(Packet* packet) {
 }
 
 SpinLock inode_shards[64];
+
 SpinLock& binding_lock(const vfs::Node& node) {
     const uintptr_t address = reinterpret_cast<uintptr_t>(&node);
     return inode_shards[((address >> 4) ^ (address >> 12)) % 64];
@@ -197,8 +201,7 @@ void release(vfs::File& file) {
     put(socket);
 }
 
-long decode(user::Space& space, uintptr_t pointer, size_t size, Address& result,
-            bool disconnect) {
+long decode(user::Space& space, uintptr_t pointer, size_t size, Address& result, bool disconnect) {
     if (size < sizeof(result.family) || size > sizeof(result.family) + TU_UNIX_PATH_MAX)
         return -TU_EINVAL;
     if (!user::copy_from(space, &result, pointer, size))
@@ -229,8 +232,8 @@ long find_peer(const Address& address, Peer& peer) {
         return -TU_EPERM;
     auto authority = user::credentials(process);
     vfs::Path path;
-    if (auto error = vfs::resolve(user::current_directory(process), address.path, path,
-                                  &authority, false, true, process.filesystem->mounts))
+    if (auto error = vfs::resolve(user::current_directory(process), address.path, path, &authority,
+                                  false, true, process.filesystem->mounts))
         return error;
     auto& node = *path->node;
     if ((node.mode & TU_S_IFMT) != TU_S_IFSOCK)
@@ -260,10 +263,10 @@ long bind(Socket& socket, const Address& address) {
         socket.binding = true;
     }
     vfs::Path path;
-    const auto result = vfs::create_at(user::current_directory(process), address.path,
-                                        TU_S_IFSOCK | 0777, user::creation_mask(process), nullptr,
-                                        user::credentials(process), false,
-                                        process.filesystem->mounts, &path);
+    const auto result =
+        vfs::create_at(user::current_directory(process), address.path, TU_S_IFSOCK | 0777,
+                       user::creation_mask(process), nullptr, user::credentials(process), false,
+                       process.filesystem->mounts, &path);
     {
         LockedIrq guard(socket.lock);
         socket.binding = false;
@@ -389,9 +392,15 @@ void stat(vfs::File& file, tunix_stat& out) {
 }
 
 const vfs::Operations operations{
-    .read = read, .write = write, .ioctl = nullptr, .release = release, .ready = ready,
+    .read = read,
+    .write = write,
+    .ioctl = nullptr,
+    .release = release,
+    .ready = ready,
     .source = [](vfs::File& file) { return &static_cast<Socket*>(file.context)->events; },
-    .stat = stat, .write_empty = true, .close_last = close_last};
+    .stat = stat,
+    .write_empty = true,
+    .close_last = close_last};
 
 long make_socket(unsigned type, unsigned flags, const security::Credentials& credentials,
                  vfs::File*& result) {
@@ -455,7 +464,8 @@ long connect_stream(vfs::File& file, const Address& address) {
                     LockedIrq guard(listener.lock);
                     return listener.closed || !listener.backlog ||
                            listener.pending_count < listener.backlog;
-                }, &listener, nonblocking(file, 0) ? 0 : UINT64_MAX, true);
+                },
+                &listener, nonblocking(file, 0) ? 0 : UINT64_MAX, true);
             if (outcome != thread::WaitResult::ready)
                 return outcome == thread::WaitResult::interrupted ? -TU_EINTR : -TU_EAGAIN;
         }
@@ -467,8 +477,8 @@ long connect_stream(vfs::File& file, const Address& address) {
             direct = listener.direct;
         }
         vfs::File* ends[2];
-        const auto kind = socket.type == TU_SOCK_STREAM ? ipc::TransportKind::stream
-                                                       : ipc::TransportKind::packet;
+        const auto kind =
+            socket.type == TU_SOCK_STREAM ? ipc::TransportKind::stream : ipc::TransportKind::packet;
         if (auto error = ipc::create_transport(0, kind, ends, &ipc::local_socket_accounting))
             return error;
         if (direct) {
@@ -496,7 +506,8 @@ long connect_stream(vfs::File& file, const Address& address) {
                 auto& accepted = of(*child);
                 accepted.accepted = true;
                 accepted.passcred = listener.passcred;
-                accepted.connecting_image = __atomic_load_n(&caller().image_epoch, __ATOMIC_ACQUIRE);
+                accepted.connecting_image =
+                    __atomic_load_n(&caller().image_epoch, __ATOMIC_ACQUIRE);
                 accepted.uid = listener.listening_identity.uid;
                 accepted.gid = listener.listening_identity.gid;
                 accepted.address = listener.address;
@@ -642,9 +653,11 @@ long accept(int fd, uintptr_t address, uintptr_t length, unsigned flags) {
     auto& listener = pin.socket();
     if (listener.type == TU_SOCK_DGRAM)
         return -TU_ENOTSUP;
+
     struct Claim {
         Socket& listener;
         vfs::File* child = nullptr;
+
         static bool acquire(void* context) {
             auto& claim = *static_cast<Claim*>(context);
             auto& listener = claim.listener;
@@ -658,11 +671,11 @@ long accept(int fd, uintptr_t address, uintptr_t length, unsigned flags) {
             return true;
         }
     } claim{listener};
+
     {
         user::InterruptWait waiting(listener.reader);
         const auto outcome = listener.reader.wait(Claim::acquire, &claim,
-                                                  nonblocking(*pin.file, 0) ? 0 : UINT64_MAX,
-                                                  true);
+                                                  nonblocking(*pin.file, 0) ? 0 : UINT64_MAX, true);
         if (outcome != thread::WaitResult::ready)
             return outcome == thread::WaitResult::interrupted ? -TU_EINTR : -TU_EAGAIN;
     }
@@ -672,6 +685,7 @@ long accept(int fd, uintptr_t address, uintptr_t length, unsigned flags) {
     // The pending head stays owned and exclusively claimed until its address
     // copyout and descriptor publication succeed, including on EMFILE.
     auto& accepted = of(*claim.child);
+
     struct Output {
         Socket& socket;
         uintptr_t address, length;
@@ -696,14 +710,16 @@ long accept(int fd, uintptr_t address, uintptr_t length, unsigned flags) {
                 uint32_t capacity;
                 if (!user::copy_from(*caller().space, &capacity, out.length, sizeof(capacity)) ||
                     !copy_address(name, out.address, capacity) ||
-                    !user::copy_to(*caller().space, out.length, &name.length, sizeof(name.length))) {
+                    !user::copy_to(*caller().space, out.length, &name.length,
+                                   sizeof(name.length))) {
                     out.fd = -TU_EFAULT;
                     return false;
                 }
             }
             out.fd = descriptors[0];
             return true;
-        }, &out);
+        },
+        &out);
     {
         LockedIrq guard(listener.lock);
         if (installed == 1) {
@@ -779,7 +795,8 @@ long option(int fd, int level, int option, uintptr_t value, uintptr_t length, bo
             return -TU_EINVAL;
         if (!user::copy_from(space, &state, value, sizeof(state)))
             return -TU_EFAULT;
-        if (option == TU_SO_RCVBUF && (state < int(sizeof(Packet)) || size_t(state) > ipc::SocketMemoryBudget::limit()))
+        if (option == TU_SO_RCVBUF &&
+            (state < int(sizeof(Packet)) || size_t(state) > ipc::SocketMemoryBudget::limit()))
             return -TU_EINVAL;
         {
             LockedIrq guard(socket.lock);
@@ -821,7 +838,8 @@ long option(int fd, int level, int option, uintptr_t value, uintptr_t length, bo
         const uint32_t size = capacity < sizeof(identity) ? capacity : sizeof(identity);
         return (!size || user::copy_to(space, value, &identity, size)) &&
                        user::copy_to(space, length, &size, sizeof(size))
-                   ? 0 : -TU_EFAULT;
+                   ? 0
+                   : -TU_EFAULT;
     }
     {
         LockedIrq guard(socket.lock);
@@ -839,13 +857,20 @@ long option(int fd, int level, int option, uintptr_t value, uintptr_t length, bo
                 return -TU_ENOPROTOOPT;
             state = int(socket.receive_bytes);
             break;
-        case TU_SO_PASSCRED: state = socket.passcred; break;
-        case TU_SO_TYPE: state = int(socket.type); break;
+        case TU_SO_PASSCRED:
+            state = socket.passcred;
+            break;
+        case TU_SO_TYPE:
+            state = int(socket.type);
+            break;
         case TU_SO_ACCEPTCONN:
             state = socket.backlog != 0;
             break;
-        case TU_SO_ERROR: state = 0; break;
-        default: return -TU_ENOPROTOOPT;
+        case TU_SO_ERROR:
+            state = 0;
+            break;
+        default:
+            return -TU_ENOPROTOOPT;
         }
     }
     uint32_t size;
@@ -855,7 +880,8 @@ long option(int fd, int level, int option, uintptr_t value, uintptr_t length, bo
         size = sizeof(state);
     return (!size || user::copy_to(space, value, &state, size)) &&
                    user::copy_to(space, length, &size, sizeof(size))
-               ? 0 : -TU_EFAULT;
+               ? 0
+               : -TU_EFAULT;
 }
 
 long stream_peer(int fd, tunix_login_peer& peer, uint64_t& image) {
@@ -917,11 +943,11 @@ long shutdown(int fd, int how) {
     return 0;
 }
 
-long buffer(int fd, uintptr_t data, size_t size, unsigned flags, bool send,
-            uintptr_t peer, uintptr_t peer_length) {
+long buffer(int fd, uintptr_t data, size_t size, unsigned flags, bool send, uintptr_t peer,
+            uintptr_t peer_length) {
     Pin pin;
-    const unsigned allowed = TU_MSG_DONTWAIT |
-                             (send ? TU_MSG_NOSIGNAL : TU_MSG_PEEK | TU_MSG_TRUNC);
+    const unsigned allowed =
+        TU_MSG_DONTWAIT | (send ? TU_MSG_NOSIGNAL : TU_MSG_PEEK | TU_MSG_TRUNC);
     if (flags & ~allowed)
         return -TU_ENOTSUP;
     if (auto error = pin.get(fd, send ? TU_RIGHT_WRITE : TU_RIGHT_READ))
@@ -939,8 +965,8 @@ long buffer(int fd, uintptr_t data, size_t size, unsigned flags, bool send,
             if (!user::copy_to(*caller().space, peer_length, &unnamed, sizeof(unnamed)))
                 return -TU_EFAULT;
         }
-        return ipc::transfer_socket(*connection, transfer, size,
-                                    inherited_wait(*pin.file, flags), send);
+        return ipc::transfer_socket(*connection, transfer, size, inherited_wait(*pin.file, flags),
+                                    send);
     }
     if (send) {
         Address destination;
@@ -949,12 +975,15 @@ long buffer(int fd, uintptr_t data, size_t size, unsigned flags, bool send,
                 return error;
         return send_data(*pin.file, transfer, size, flags, peer ? &destination : nullptr);
     }
+
     struct Output {
         vfs::Transfer& transfer;
         uintptr_t peer, length;
         uint32_t capacity = 0;
     } output{transfer, peer, peer_length};
-    if (peer && !user::copy_from(*caller().space, &output.capacity, peer_length, sizeof(output.capacity)))
+
+    if (peer &&
+        !user::copy_from(*caller().space, &output.capacity, peer_length, sizeof(output.capacity)))
         return -TU_EFAULT;
     return read_data(*pin.file, transfer, size, flags,
                      {&output, [](void* context, Packet& packet, size_t count, bool) -> long {
@@ -963,28 +992,32 @@ long buffer(int fd, uintptr_t data, size_t size, unsigned flags, bool send,
                                            !user::copy_to(*caller().space, out.length,
                                                           &packet.source.length, sizeof(uint32_t))))
                               return -TU_EFAULT;
-                          return !count || out.transfer.out(out.transfer.context, 0, packet.payload(), count)
-                                     ? 0 : -TU_EFAULT;
+                          return !count || out.transfer.out(out.transfer.context, 0,
+                                                            packet.payload(), count)
+                                     ? 0
+                                     : -TU_EFAULT;
                       }});
 }
 
 long message(int fd, uintptr_t address, unsigned flags, bool send) {
-    const unsigned allowed = TU_MSG_DONTWAIT |
-                             (send ? TU_MSG_NOSIGNAL : TU_MSG_PEEK | TU_MSG_TRUNC | TU_MSG_CMSG_CLOEXEC);
+    const unsigned allowed =
+        TU_MSG_DONTWAIT |
+        (send ? TU_MSG_NOSIGNAL : TU_MSG_PEEK | TU_MSG_TRUNC | TU_MSG_CMSG_CLOEXEC);
     if (flags & ~allowed)
         return -TU_ENOTSUP;
     vfs::Descriptor description;
-    if (auto error = vfs::pin_description(*caller().files, fd, send ? TU_RIGHT_WRITE : TU_RIGHT_READ,
-                                          description))
+    if (auto error = vfs::pin_description(*caller().files, fd,
+                                          send ? TU_RIGHT_WRITE : TU_RIGHT_READ, description))
         return error;
     Pin pin{description.file};
     if (!matches(*pin.file))
         return -TU_ENOTSOCK;
     if (pin.socket().type != TU_SOCK_DGRAM) {
         auto* connection = lane(pin.socket());
-        return connection ? ipc::message_socket(*connection, address, inherited_wait(*pin.file, flags),
-                                                send, description.rights)
-                          : -TU_ENOTCONN;
+        return connection
+                   ? ipc::message_socket(*connection, address, inherited_wait(*pin.file, flags),
+                                         send, description.rights)
+                   : -TU_ENOTCONN;
     }
     return datagram_message(*pin.file, address, flags, send, description.rights);
 }

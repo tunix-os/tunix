@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include "../configuration/buffer.hpp"
 #include <stddef.h>
@@ -63,6 +66,7 @@ class RouteSnapshot {
         configuration::Buffer<Route> routes;
         bool sealed = false;
     };
+
     Storage* storage_{};
 
     void release() {
@@ -82,7 +86,9 @@ class RouteSnapshot {
         return !storage_->sealed && __atomic_load_n(&storage_->refs, __ATOMIC_RELAXED) == 1;
     }
 
-    bool sealed() const { return storage_ && storage_->sealed; }
+    bool sealed() const {
+        return storage_ && storage_->sealed;
+    }
 
     const InterfaceAddress* find(Attachment identity, uint32_t address = 0) const {
         for (size_t i = 0; i < address_count(); ++i)
@@ -114,7 +120,11 @@ class RouteSnapshot {
 
 public:
     RouteSnapshot() = default;
-    RouteSnapshot(const RouteSnapshot& other) { *this = other; }
+
+    RouteSnapshot(const RouteSnapshot& other) {
+        *this = other;
+    }
+
     RouteSnapshot& operator=(const RouteSnapshot& other) {
         if (storage_ != other.storage_) {
             release();
@@ -124,7 +134,10 @@ public:
         }
         return *this;
     }
-    ~RouteSnapshot() { release(); }
+
+    ~RouteSnapshot() {
+        release();
+    }
 
     /** Reserve both tables before validation so memory failure is distinct from
      * invalid routing policy. Ordinary readers never allocate. */
@@ -177,7 +190,8 @@ public:
         if (!sealed() || !physical_unicast(peer))
             return false;
         for (size_t i = 0; i < address_count(); ++i)
-            if (storage_->interfaces[i].attachment == attachment && on_link(storage_->interfaces[i], peer))
+            if (storage_->interfaces[i].attachment == attachment &&
+                on_link(storage_->interfaces[i], peer))
                 return true;
         return false;
     }
@@ -201,9 +215,8 @@ public:
     /** Reject duplicates, invalid addresses and unsupported MTUs without mutation.
      * The IPv4 minimum reassembly size is not a minimum interface MTU. */
     bool add_interface(InterfaceAddress value) {
-        if (!value.attachment.valid() ||
-            !physical_unicast(value.address) || value.prefix > 32 || value.mtu < 68 ||
-            !on_link(value, value.address) || !builder())
+        if (!value.attachment.valid() || !physical_unicast(value.address) || value.prefix > 32 ||
+            value.mtu < 68 || !on_link(value, value.address) || !builder())
             return false;
         for (size_t i = 0; i < address_count(); ++i) {
             const auto& old = storage_->interfaces[i];

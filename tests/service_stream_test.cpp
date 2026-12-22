@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "../userspace/services/stream/buffer.hpp"
 #include <assert.h>
 #include <stdio.h>

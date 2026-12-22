@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/block.hpp>
 #include <kernel/fat32.hpp>
 #include <tunix/abi.h>
@@ -199,8 +202,8 @@ long Volume::chain(uint32_t first, uint32_t limit, uint32_t& count) const {
 long Volume::open(partition::Reader reader) {
     if (reader_.read)
         return -TU_EBUSY;
-    if (!reader.read || !block::supported_sector_bytes(reader.sector_bytes) ||
-        !reader.sectors || reader.sectors > UINT64_MAX / reader.sector_bytes)
+    if (!reader.read || !block::supported_sector_bytes(reader.sector_bytes) || !reader.sectors ||
+        reader.sectors > UINT64_MAX / reader.sector_bytes)
         return -TU_EINVAL;
     Volume candidate;
     candidate.reader_ = reader;
@@ -264,8 +267,8 @@ long Volume::open(partition::Reader reader) {
             (u32(entries + 4) & 0x0fffffff) < 0x0ffffff8)
             return -TU_EIO;
     }
-    if (const auto error = candidate.chain(candidate.root_, directory_bytes / candidate.cluster_bytes_,
-                                           value))
+    if (const auto error =
+            candidate.chain(candidate.root_, directory_bytes / candidate.cluster_bytes_, value))
         return error;
     *this = candidate;
     return 0;
@@ -288,8 +291,9 @@ long Volume::validate(const Entry& file, uint32_t& count) const {
         count = 0;
         return 0;
     }
-    const auto limit = file.directory() ? directory_bytes / cluster_bytes_
-                                       : (maximum_file_bytes + cluster_bytes_ - 1) / cluster_bytes_;
+    const auto limit = file.directory()
+                           ? directory_bytes / cluster_bytes_
+                           : (maximum_file_bytes + cluster_bytes_ - 1) / cluster_bytes_;
     if (auto error = chain(file.cluster, uint32_t(limit), count))
         return error;
     return uint64_t(count) * cluster_bytes_ < file.size ? -TU_EIO : 0;
@@ -310,8 +314,8 @@ long Volume::layout(const Entry& node, uint64_t page, file_pages::Layout& result
     while (offset < 4096 && page * 4096 + offset < node.size) {
         if (cluster < 2 || cluster >= clusters_ + 2)
             return -TU_EIO;
-        const auto bytes = cluster_bytes_ - within < 4096 - offset
-                             ? cluster_bytes_ - within : 4096 - offset;
+        const auto bytes =
+            cluster_bytes_ - within < 4096 - offset ? cluster_bytes_ - within : 4096 - offset;
         result.extents[result.count++] = {address(cluster) + within, offset, bytes};
         offset += bytes;
         within = 0;
@@ -544,12 +548,14 @@ long Volume::free_clusters(uint32_t& output) const {
     uint32_t free = 0, at = 2;
     while (at < clusters_ + 2) {
         const unsigned count = clusters_ + 2 - at < 128 ? clusters_ + 2 - at : 128;
-        if (auto error = bytes(fat_ + uint64_t(active_) * fat_bytes_ + uint64_t(at) * 4,
-                               data, count * 4)) return error;
+        if (auto error =
+                bytes(fat_ + uint64_t(active_) * fat_bytes_ + uint64_t(at) * 4, data, count * 4))
+            return error;
         for (unsigned i = 0; i < count; ++i) {
             const auto* p = data + i * 4;
-            const uint32_t value = (uint32_t(p[0]) | uint32_t(p[1]) << 8 |
-                                   uint32_t(p[2]) << 16 | uint32_t(p[3]) << 24) & 0x0fffffff;
+            const uint32_t value = (uint32_t(p[0]) | uint32_t(p[1]) << 8 | uint32_t(p[2]) << 16 |
+                                    uint32_t(p[3]) << 24) &
+                                   0x0fffffff;
             free += value == 0;
         }
         at += count;

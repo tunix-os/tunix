@@ -1,3 +1,6 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* Copyright (c) 2026 Tunix contributors */
+
 .section .rodata.user_images,"a"
 .balign 16
 .global tunix_init_start, tunix_init_end

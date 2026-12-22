@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Independent local DNS peers for the production asynchronous transaction engine."""
 import socketserver
 import struct

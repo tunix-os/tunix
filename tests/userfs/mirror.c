@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 // Test-only loopback. Start in a fresh private backing directory with -f.
 // All path components come from the VFS and links are resolved by the client.
 #define FUSE_USE_VERSION 31

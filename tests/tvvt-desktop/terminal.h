@@ -1,9 +1,12 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <poll.h>
 #include <termios.h>
 
 // The shell probe is a child of the Big Terminal. Talk to it through the
 // PTY and create an unrelated, public Wayland connection for the clipboard.
-static size_t read_paste(char *text, size_t capacity) {
+static size_t read_paste(char* text, size_t capacity) {
     const char start[] = "\033[200~", end[] = "\033[201~";
     size_t used = 0;
     while (used < capacity) {
@@ -22,11 +25,11 @@ static size_t read_paste(char *text, size_t capacity) {
     return 0;
 }
 
-static void send_terminal_text(void *data, struct wl_data_source *source, const char *type,
+static void send_terminal_text(void* data, struct wl_data_source* source, const char* type,
                                int fd) {
     (void)source;
     CHECK(!strcmp(type, "text/plain;charset=utf-8"));
-    *(int *)data = fd;
+    *(int*)data = fd;
 }
 
 // Make the transfer larger than both the clipboard pipe and PTY input queue.
@@ -34,9 +37,10 @@ static void send_terminal_text(void *data, struct wl_data_source *source, const 
 // without reordering input or replaying the bracket markers.
 static void verify_long_paste(int fd) {
     enum { payload = 96 * 1024 + 13 };
+
     static const char bytes[] = "ok\033[201~\001\302\233\342\202\254";
     static const char filtered[] = "ok[201~\342\202\254";
-    char *text = malloc(payload + sizeof(filtered) + 12);
+    char* text = malloc(payload + sizeof(filtered) + 12);
     CHECK(text);
     for (size_t i = 0; i < payload; ++i)
         text[i] = 'a' + i % 26;
@@ -92,7 +96,7 @@ static void verify_terminal_clipboard(void) {
 
     struct Probe app = {0};
     open_window(&app, true, "fixture.second", "Clipboard");
-    struct wl_data_device *device = wl_data_device_manager_get_data_device(app.clipboard, app.seat);
+    struct wl_data_device* device = wl_data_device_manager_get_data_device(app.clipboard, app.seat);
     static const struct wl_data_device_listener clipboard = {.data_offer = offer,
                                                              .selection = selection};
     CHECK(!wl_data_device_add_listener(device, &clipboard, &app));
@@ -118,7 +122,7 @@ static void verify_terminal_clipboard(void) {
     close(full[0]);
     close(ready[0]);
 
-    struct wl_data_source *source = wl_data_device_manager_create_data_source(app.clipboard);
+    struct wl_data_source* source = wl_data_device_manager_create_data_source(app.clipboard);
     static const struct wl_data_source_listener events = {.send = send_terminal_text};
     int writer = -1;
     CHECK(!wl_data_source_add_listener(source, &events, &writer));

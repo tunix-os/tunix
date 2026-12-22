@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <pthread.h>
 #include <stdio.h>
 #include <semaphore.h>
@@ -295,8 +298,10 @@ void attributes() {
     else {
         int protocol;
         check(!pthread_mutexattr_setprotocol(&ma, PTHREAD_PRIO_INHERIT) &&
-              !pthread_mutexattr_getprotocol(&ma, &protocol) && protocol == PTHREAD_PRIO_INHERIT &&
-              !pthread_mutexattr_setprotocol(&ma, PTHREAD_PRIO_NONE), "mutex protocol round trip");
+                  !pthread_mutexattr_getprotocol(&ma, &protocol) &&
+                  protocol == PTHREAD_PRIO_INHERIT &&
+                  !pthread_mutexattr_setprotocol(&ma, PTHREAD_PRIO_NONE),
+              "mutex protocol round trip");
     }
     clockid_t clock = -1;
     check(!pthread_condattr_getclock(&ca, &clock) && clock == CLOCK_REALTIME,
@@ -408,8 +413,9 @@ void* recover_mutex(void* argument) {
     auto& test = *static_cast<RobustTest*>(argument);
     check(!sem_post(&test.entered), "publish robust waiter");
     const auto error = pthread_mutex_lock(&test.mutex);
-    check(!error || (error == EOWNERDEAD && !test.completed &&
-                     !pthread_mutex_consistent(&test.mutex)), "recover dead shared owner");
+    check(!error ||
+              (error == EOWNERDEAD && !test.completed && !pthread_mutex_consistent(&test.mutex)),
+          "recover dead shared owner");
     ++test.completed;
     check(!pthread_mutex_unlock(&test.mutex), "release restored mutex");
     return nullptr;
@@ -440,7 +446,9 @@ void robust_mutexes() {
                       check(!pthread_mutex_lock(&list[i]), "take robust lock");
                   return nullptr;
               },
-              list) && !pthread_join(owner, nullptr), "retire robust owner thread");
+              list) &&
+              !pthread_join(owner, nullptr),
+          "retire robust owner thread");
     for (unsigned i = 0; i < locks; ++i) {
         check(pthread_mutex_lock(&list[i]) == EOWNERDEAD, "each abandoned lock is recoverable");
         if (i & 1) {
@@ -457,15 +465,16 @@ void robust_mutexes() {
     check(!munmap(list, locks * sizeof(*list)), "release large robust list");
 
     const int backing = shm_open("/pthread-robust-test", O_CREAT | O_EXCL | O_RDWR, 0600);
-    check(backing >= 0 && !shm_unlink("/pthread-robust-test") &&
-              !ftruncate(backing, 4096), "create shared robust backing");
-    auto* shared = static_cast<RobustTest*>(mmap(nullptr, 4096, PROT_READ | PROT_WRITE,
-                                                MAP_SHARED, backing, 0));
+    check(backing >= 0 && !shm_unlink("/pthread-robust-test") && !ftruncate(backing, 4096),
+          "create shared robust backing");
+    auto* shared = static_cast<RobustTest*>(
+        mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, backing, 0));
     check(shared != MAP_FAILED && !close(backing) &&
               !sem_init(&shared->entered, PTHREAD_PROCESS_SHARED, 0) &&
               !pthread_mutexattr_setpshared(&attributes, PTHREAD_PROCESS_SHARED) &&
               !pthread_mutex_init(&shared->mutex, &attributes) &&
-              !pthread_mutexattr_destroy(&attributes), "allocate process-shared robust mutex");
+              !pthread_mutexattr_destroy(&attributes),
+          "allocate process-shared robust mutex");
     const pid_t child = fork();
     check(child >= 0, "fork robust owner");
     if (!child) {
@@ -478,7 +487,8 @@ void robust_mutexes() {
     pthread_t waiters[4];
     for (auto& waiter : waiters)
         check(!pthread_create(&waiter, nullptr, recover_mutex, shared) &&
-                  !sem_wait(&shared->entered), "start shared robust contender");
+                  !sem_wait(&shared->entered),
+              "start shared robust contender");
     const timespec settle{0, 5000000};
     check(!nanosleep(&settle, nullptr) && !kill(child, SIGKILL), "kill parked robust owner");
     for (auto& waiter : waiters)
@@ -488,7 +498,8 @@ void robust_mutexes() {
               shared->completed == sizeof(waiters) / sizeof(*waiters),
           "robust owner death wakes all sequentially");
     check(!sem_destroy(&shared->entered) && !pthread_mutex_destroy(&shared->mutex) &&
-              !munmap(shared, 4096), "retire shared robust fixture");
+              !munmap(shared, 4096),
+          "retire shared robust fixture");
     constexpr char marker[] = "userspace: private and shared robust mutex recovery passed\n";
     write(1, marker, sizeof(marker) - 1);
 }
@@ -526,25 +537,26 @@ void realtime_deadlines() {
     tunix_sync_stats stats;
     tunix_sync_get_stats(&stats, 1);
     check(!pthread_mutex_timedlock(&lock, &past) && !pthread_mutex_unlock(&lock) &&
-          !pthread_rwlock_timedrdlock(&rwlock, &past) && !pthread_rwlock_unlock(&rwlock) &&
-          !pthread_rwlock_timedwrlock(&rwlock, &past) && !pthread_rwlock_unlock(&rwlock) &&
-          !sem_timedwait(&available, &past), "available objects succeed with an expired deadline");
+              !pthread_rwlock_timedrdlock(&rwlock, &past) && !pthread_rwlock_unlock(&rwlock) &&
+              !pthread_rwlock_timedwrlock(&rwlock, &past) && !pthread_rwlock_unlock(&rwlock) &&
+              !sem_timedwait(&available, &past),
+          "available objects succeed with an expired deadline");
     tunix_sync_get_stats(&stats, 0);
     check(!stats.waits && !stats.wakes && !stats.hardware_attempts && !stats.pauses,
           "uncontended timed waits avoid parks and speculation");
     check(!pthread_mutex_lock(&lock) &&
-          pthread_cond_timedwait(&condition, &lock, &past) == ETIMEDOUT &&
-          !pthread_mutex_unlock(&lock) && !pthread_cond_destroy(&condition) &&
-          !pthread_mutex_destroy(&lock) && !pthread_rwlock_destroy(&rwlock) &&
-          sem_timedwait(&available, &past) == -1 && errno == ETIMEDOUT &&
-          !sem_destroy(&available), "default realtime timeout paths");
+              pthread_cond_timedwait(&condition, &lock, &past) == ETIMEDOUT &&
+              !pthread_mutex_unlock(&lock) && !pthread_cond_destroy(&condition) &&
+              !pthread_mutex_destroy(&lock) && !pthread_rwlock_destroy(&rwlock) &&
+              sem_timedwait(&available, &past) == -1 && errno == ETIMEDOUT &&
+              !sem_destroy(&available),
+          "default realtime timeout paths");
 
     timespec wall, before;
     check(!clock_gettime(CLOCK_MONOTONIC, &before) && !clock_gettime(CLOCK_REALTIME, &wall),
           "read clock anchors");
     WallWaitTest test{};
-    check(!sem_init(&test.ready, 0, 0) && !sem_init(&test.blocked, 0, 0),
-          "clock step semaphores");
+    check(!sem_init(&test.ready, 0, 0) && !sem_init(&test.blocked, 0, 0), "clock step semaphores");
     test.deadline = wall;
     test.deadline.tv_nsec += 120000000;
     if (test.deadline.tv_nsec >= 1000000000) {
@@ -556,15 +568,16 @@ void realtime_deadlines() {
     const timespec backward{wall.tv_sec - 2, wall.tv_nsec};
     const timespec forward{wall.tv_sec + 2, wall.tv_nsec};
     check(!pthread_create(&waiter, nullptr, await_wall_deadline, &test) &&
-          !pthread_create(&sleeper, nullptr, sleep_until_wall_deadline, &test) &&
-          !sem_wait(&test.ready) && !sem_wait(&test.ready) && !nanosleep(&enroll, nullptr) &&
-          !clock_settime(CLOCK_REALTIME, &backward), "step wall clock before expiry");
+              !pthread_create(&sleeper, nullptr, sleep_until_wall_deadline, &test) &&
+              !sem_wait(&test.ready) && !sem_wait(&test.ready) && !nanosleep(&enroll, nullptr) &&
+              !clock_settime(CLOCK_REALTIME, &backward),
+          "step wall clock before expiry");
     check(!nanosleep(&old_deadline, nullptr) &&
-          __atomic_load_n(&test.result, __ATOMIC_ACQUIRE) == -1 &&
-          __atomic_load_n(&test.sleeper, __ATOMIC_ACQUIRE) == -1,
+              __atomic_load_n(&test.result, __ATOMIC_ACQUIRE) == -1 &&
+              __atomic_load_n(&test.sleeper, __ATOMIC_ACQUIRE) == -1,
           "backward step extends an armed deadline past its old monotonic target");
     check(!clock_settime(CLOCK_REALTIME, &forward) && !pthread_join(waiter, nullptr) &&
-          !pthread_join(sleeper, nullptr) && test.result == ETIMEDOUT && !test.sleeper,
+              !pthread_join(sleeper, nullptr) && test.result == ETIMEDOUT && !test.sleeper,
           "forward step expires a realtime futex and absolute sleep");
     timespec after;
     check(!clock_gettime(CLOCK_MONOTONIC, &after), "monotonic after wall-clock steps");
@@ -578,12 +591,13 @@ void realtime_deadlines() {
         ++wall.tv_sec;
     }
     check(!clock_settime(CLOCK_REALTIME, &wall) && !sem_destroy(&test.blocked) &&
-          !sem_destroy(&test.ready), "restore wall clock");
+              !sem_destroy(&test.ready),
+          "restore wall clock");
     errno = EDOM;
     timespec untouched{7, 8};
     check(!clock_nanosleep(CLOCK_REALTIME, TIMER_ABSTIME, &past, &untouched) &&
-          untouched.tv_sec == 7 && untouched.tv_nsec == 8 && errno == EDOM &&
-          clock_nanosleep(CLOCK_MONOTONIC, 2, &past, nullptr) == EINVAL,
+              untouched.tv_sec == 7 && untouched.tv_nsec == 8 && errno == EDOM &&
+              clock_nanosleep(CLOCK_MONOTONIC, 2, &past, nullptr) == EINVAL,
           "clock_nanosleep return convention and absolute remainder");
     write(1, "userspace: realtime deadline clock steps passed\n",
           sizeof("userspace: realtime deadline clock steps passed\n") - 1);
@@ -619,14 +633,16 @@ void barriers() {
 
     const int backing = shm_open("/pthread-barrier-test", O_CREAT | O_EXCL | O_RDWR, 0600);
     check(backing >= 0 && !shm_unlink("/pthread-barrier-test") &&
-          !ftruncate(backing, sizeof(BarrierTest)), "shared barrier object");
-    auto* shared = static_cast<BarrierTest*>(mmap(nullptr, sizeof(BarrierTest),
-        PROT_READ | PROT_WRITE, MAP_SHARED, backing, 0));
+              !ftruncate(backing, sizeof(BarrierTest)),
+          "shared barrier object");
+    auto* shared = static_cast<BarrierTest*>(
+        mmap(nullptr, sizeof(BarrierTest), PROT_READ | PROT_WRITE, MAP_SHARED, backing, 0));
     check(shared != MAP_FAILED && !close(backing), "shared barrier backing");
     pthread_barrierattr_t attr;
     check(!pthread_barrierattr_init(&attr) &&
-          !pthread_barrierattr_setpshared(&attr, PTHREAD_PROCESS_SHARED) &&
-          !pthread_barrier_init(&shared->barrier, &attr, 2) && !pthread_barrierattr_destroy(&attr),
+              !pthread_barrierattr_setpshared(&attr, PTHREAD_PROCESS_SHARED) &&
+              !pthread_barrier_init(&shared->barrier, &attr, 2) &&
+              !pthread_barrierattr_destroy(&attr),
           "shared barrier init");
     const auto child = fork();
     check(child >= 0, "shared barrier fork");
@@ -641,21 +657,24 @@ void barriers() {
     check(!pthread_barrier_destroy(&shared->barrier) && !munmap(shared, sizeof(*shared)),
           "shared barrier cleanup");
 }
+
 void priority_ceilings() {
     if (sched_get_priority_max(SCHED_FIFO) < 0)
         return;
     check(sysconf(_SC_THREAD_PRIO_PROTECT) == 200809L &&
-          sysconf(_SC_THREAD_ROBUST_PRIO_PROTECT) == 200809L, "ceiling feature queries");
+              sysconf(_SC_THREAD_ROBUST_PRIO_PROTECT) == 200809L,
+          "ceiling feature queries");
     pthread_mutexattr_t attributes;
     pthread_mutex_t lock;
     int value = -1;
     check(!pthread_mutexattr_init(&attributes) &&
-          !pthread_mutexattr_getprotocol(&attributes, &value) && value == PTHREAD_PRIO_NONE &&
-          !pthread_mutexattr_setprotocol(&attributes, PTHREAD_PRIO_PROTECT) &&
-          !pthread_mutexattr_setprioceiling(&attributes, 20) &&
-          !pthread_mutexattr_getprioceiling(&attributes, &value) && value == 20 &&
-          !pthread_mutexattr_settype(&attributes, PTHREAD_MUTEX_RECURSIVE) &&
-          !pthread_mutex_init(&lock, &attributes), "ceiling attribute round trip");
+              !pthread_mutexattr_getprotocol(&attributes, &value) && value == PTHREAD_PRIO_NONE &&
+              !pthread_mutexattr_setprotocol(&attributes, PTHREAD_PRIO_PROTECT) &&
+              !pthread_mutexattr_setprioceiling(&attributes, 20) &&
+              !pthread_mutexattr_getprioceiling(&attributes, &value) && value == 20 &&
+              !pthread_mutexattr_settype(&attributes, PTHREAD_MUTEX_RECURSIVE) &&
+              !pthread_mutex_init(&lock, &attributes),
+          "ceiling attribute round trip");
 
     const auto self = pthread_self();
     cpu_set_t previous{}, single{};
@@ -664,42 +683,52 @@ void priority_ceilings() {
     single.__bits = previous.__bits & -previous.__bits;
     check(!pthread_setaffinity_np(self, sizeof(single), &single), "single-CPU ceiling test");
     check(!pthread_mutex_lock(&lock) && !pthread_mutex_trylock(&lock) &&
-          !pthread_mutex_unlock(&lock), "recursive ceiling ownership");
+              !pthread_mutex_unlock(&lock),
+          "recursive ceiling ownership");
     check(!pthread_mutex_setprioceiling(&lock, 21, &value) && value == 20 &&
-          !pthread_mutex_getprioceiling(&lock, &value) && value == 21 &&
-          pthread_mutex_destroy(&lock) == EBUSY, "recursive ceiling update retains ownership");
+              !pthread_mutex_getprioceiling(&lock, &value) && value == 21 &&
+              pthread_mutex_destroy(&lock) == EBUSY,
+          "recursive ceiling update retains ownership");
     sched_param priority{};
     check(sched_getscheduler(0) == SCHED_OTHER && !sched_getparam(0, &priority) &&
-          priority.sched_priority == 0, "ceiling preserves configured scheduling");
+              priority.sched_priority == 0,
+          "ceiling preserves configured scheduling");
     pthread_attr_t competitor;
     priority.sched_priority = 12;
     check(!pthread_attr_init(&competitor) &&
-          !pthread_attr_setinheritsched(&competitor, PTHREAD_EXPLICIT_SCHED) &&
-          !pthread_attr_setschedpolicy(&competitor, SCHED_FIFO) &&
-          !pthread_attr_setschedparam(&competitor, &priority), "medium competitor attributes");
+              !pthread_attr_setinheritsched(&competitor, PTHREAD_EXPLICIT_SCHED) &&
+              !pthread_attr_setschedpolicy(&competitor, SCHED_FIFO) &&
+              !pthread_attr_setschedparam(&competitor, &priority),
+          "medium competitor attributes");
     bool ran = false;
     pthread_t competing;
-    check(!pthread_create(&competing, &competitor, [](void* pointer) -> void* {
-        __atomic_store_n(static_cast<bool*>(pointer), true, __ATOMIC_RELEASE);
-        return nullptr;
-    }, &ran), "medium competitor launch");
+    check(!pthread_create(
+              &competing, &competitor,
+              [](void* pointer) -> void* {
+                  __atomic_store_n(static_cast<bool*>(pointer), true, __ATOMIC_RELEASE);
+                  return nullptr;
+              },
+              &ran),
+          "medium competitor launch");
     sched_yield();
     check(!__atomic_load_n(&ran, __ATOMIC_ACQUIRE), "ceiling defeats priority inversion");
     check(!pthread_mutex_unlock(&lock) && !pthread_join(competing, nullptr) && ran &&
-          !pthread_attr_destroy(&competitor), "ceiling withdrawal");
+              !pthread_attr_destroy(&competitor),
+          "ceiling withdrawal");
     check(!pthread_setaffinity_np(self, sizeof(previous), &previous), "restore test affinity");
 
     check(!pthread_mutex_setprioceiling(&lock, 6, &value) && value == 21 &&
-          !pthread_mutex_getprioceiling(&lock, &value) && value == 6, "replace ceiling");
+              !pthread_mutex_getprioceiling(&lock, &value) && value == 6,
+          "replace ceiling");
     priority.sched_priority = 12;
     check(!pthread_setschedparam(self, SCHED_FIFO, &priority) &&
-          pthread_mutex_trylock(&lock) == EINVAL &&
-          !pthread_mutex_setprioceiling(&lock, 14, &value) && value == 6 &&
-          !pthread_mutex_lock(&lock) && !pthread_mutex_unlock(&lock),
+              pthread_mutex_trylock(&lock) == EINVAL &&
+              !pthread_mutex_setprioceiling(&lock, 14, &value) && value == 6 &&
+              !pthread_mutex_lock(&lock) && !pthread_mutex_unlock(&lock),
           "base priority admission and ceiling update exemption");
     priority.sched_priority = 0;
-    check(!pthread_setschedparam(self, SCHED_OTHER, &priority) &&
-          !pthread_mutex_destroy(&lock), "restore ordinary base policy");
+    check(!pthread_setschedparam(self, SCHED_OTHER, &priority) && !pthread_mutex_destroy(&lock),
+          "restore ordinary base policy");
 
     const int backing = shm_open("/pthread-ceiling-test", O_CREAT | O_EXCL | O_RDWR, 0600);
     check(backing >= 0 && !shm_unlink("/pthread-ceiling-test") && !ftruncate(backing, 4096),
@@ -707,10 +736,10 @@ void priority_ceilings() {
     auto* shared = static_cast<pthread_mutex_t*>(
         mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, backing, 0));
     check(shared != MAP_FAILED && !close(backing) &&
-          !pthread_mutexattr_settype(&attributes, PTHREAD_MUTEX_ERRORCHECK) &&
-          !pthread_mutexattr_setpshared(&attributes, PTHREAD_PROCESS_SHARED) &&
-          !pthread_mutexattr_setrobust(&attributes, PTHREAD_MUTEX_ROBUST) &&
-          !pthread_mutex_init(shared, &attributes) && !pthread_mutexattr_destroy(&attributes),
+              !pthread_mutexattr_settype(&attributes, PTHREAD_MUTEX_ERRORCHECK) &&
+              !pthread_mutexattr_setpshared(&attributes, PTHREAD_PROCESS_SHARED) &&
+              !pthread_mutexattr_setrobust(&attributes, PTHREAD_MUTEX_ROBUST) &&
+              !pthread_mutex_init(shared, &attributes) && !pthread_mutexattr_destroy(&attributes),
           "shared robust ceiling initialization");
     check(!pthread_mutex_lock(shared) && pthread_mutex_lock(shared) == EDEADLK,
           "error-checking ceiling ownership");
@@ -725,7 +754,7 @@ void priority_ceilings() {
             deadline.tv_nsec -= 1000000000;
         }
         check(pthread_mutex_trylock(shared) == EBUSY &&
-              pthread_mutex_clocklock(shared, CLOCK_MONOTONIC, &deadline) == ETIMEDOUT,
+                  pthread_mutex_clocklock(shared, CLOCK_MONOTONIC, &deadline) == ETIMEDOUT,
               "shared ceiling wait timeout");
         _exit(0);
     }
@@ -737,11 +766,11 @@ void priority_ceilings() {
     pthread_cond_t condition;
     const timespec past{};
     check(!pthread_condattr_init(&condattr) &&
-          !pthread_condattr_setpshared(&condattr, PTHREAD_PROCESS_SHARED) &&
-          !pthread_cond_init(&condition, &condattr) &&
-          !pthread_condattr_destroy(&condattr) && !pthread_mutex_lock(shared) &&
-          pthread_cond_clockwait(&condition, shared, CLOCK_MONOTONIC, &past) == ETIMEDOUT &&
-          !pthread_mutex_unlock(shared) && !pthread_cond_destroy(&condition),
+              !pthread_condattr_setpshared(&condattr, PTHREAD_PROCESS_SHARED) &&
+              !pthread_cond_init(&condition, &condattr) && !pthread_condattr_destroy(&condattr) &&
+              !pthread_mutex_lock(shared) &&
+              pthread_cond_clockwait(&condition, shared, CLOCK_MONOTONIC, &past) == ETIMEDOUT &&
+              !pthread_mutex_unlock(shared) && !pthread_cond_destroy(&condition),
           "condition wait reacquires the ceiling");
 
     pid = fork();
@@ -750,9 +779,9 @@ void priority_ceilings() {
         check(!pthread_mutex_lock(shared), "shared ceiling child owner");
         _exit(0);
     }
-    check(waitpid(pid, &status, 0) == pid && !status &&
-          pthread_mutex_lock(shared) == EOWNERDEAD && !pthread_mutex_consistent(shared) &&
-          !pthread_mutex_unlock(shared), "shared ceiling owner death and recovery");
+    check(waitpid(pid, &status, 0) == pid && !status && pthread_mutex_lock(shared) == EOWNERDEAD &&
+              !pthread_mutex_consistent(shared) && !pthread_mutex_unlock(shared),
+          "shared ceiling owner death and recovery");
     pid = fork();
     check(pid >= 0, "ceiling authority fork");
     if (!pid) {
@@ -760,8 +789,9 @@ void priority_ceilings() {
               "unauthorized ceiling grant");
         _exit(0);
     }
-    check(waitpid(pid, &status, 0) == pid && !status &&
-          !pthread_mutex_destroy(shared) && !munmap(shared, 4096), "shared ceiling retirement");
+    check(waitpid(pid, &status, 0) == pid && !status && !pthread_mutex_destroy(shared) &&
+              !munmap(shared, 4096),
+          "shared ceiling retirement");
     puts("userspace: pthread mutex ceilings and robust owner recovery passed");
 }
 
@@ -769,18 +799,21 @@ void priority_inheritance() {
     if (sched_get_priority_max(SCHED_FIFO) < 0)
         return;
     check(sysconf(_SC_THREAD_PRIO_INHERIT) == 200809L &&
-          sysconf(_SC_THREAD_ROBUST_PRIO_INHERIT) == 200809L, "inheritance feature queries");
+              sysconf(_SC_THREAD_ROBUST_PRIO_INHERIT) == 200809L,
+          "inheritance feature queries");
 
     struct Chain {
         pthread_mutex_t low, middle;
         sem_t middle_ready, high_ready;
         bool competitor_ran = false;
     } chain{};
+
     pthread_mutexattr_t attribute;
     check(!pthread_mutexattr_init(&attribute) &&
-          !pthread_mutexattr_setprotocol(&attribute, PTHREAD_PRIO_INHERIT) &&
-          !pthread_mutex_init(&chain.low, &attribute) && !pthread_mutex_init(&chain.middle, &attribute) &&
-          !sem_init(&chain.middle_ready, 0, 0) && !sem_init(&chain.high_ready, 0, 0),
+              !pthread_mutexattr_setprotocol(&attribute, PTHREAD_PRIO_INHERIT) &&
+              !pthread_mutex_init(&chain.low, &attribute) &&
+              !pthread_mutex_init(&chain.middle, &attribute) &&
+              !sem_init(&chain.middle_ready, 0, 0) && !sem_init(&chain.high_ready, 0, 0),
           "inheritance chain attributes");
     const auto self = pthread_self();
     cpu_set_t original{}, single{};
@@ -791,12 +824,15 @@ void priority_inheritance() {
           "single-CPU chain owner");
 
     pthread_attr_t fifo;
-    check(!pthread_attr_init(&fifo) && !pthread_attr_setinheritsched(&fifo, PTHREAD_EXPLICIT_SCHED) &&
-          !pthread_attr_setschedpolicy(&fifo, SCHED_FIFO), "inheritance worker policy");
+    check(!pthread_attr_init(&fifo) &&
+              !pthread_attr_setinheritsched(&fifo, PTHREAD_EXPLICIT_SCHED) &&
+              !pthread_attr_setschedpolicy(&fifo, SCHED_FIFO),
+          "inheritance worker policy");
     auto start = [&](pthread_t& worker, int prio, void* (*entry)(void*)) {
         const sched_param parameters{prio};
         check(!pthread_attr_setschedparam(&fifo, &parameters) &&
-              !pthread_create(&worker, &fifo, entry, &chain), "launch inheritance worker");
+                  !pthread_create(&worker, &fifo, entry, &chain),
+              "launch inheritance worker");
     };
     pthread_t middle, high, competitor;
     start(middle, 2, [](void* argument) -> void* {
@@ -804,7 +840,8 @@ void priority_inheritance() {
         check(!pthread_mutex_lock(&f.middle) && !sem_post(&f.middle_ready),
               "transitive owner holds second mutex");
         check(!pthread_mutex_lock(&f.low) && !pthread_mutex_unlock(&f.low) &&
-              !pthread_mutex_unlock(&f.middle), "transitive handoff");
+                  !pthread_mutex_unlock(&f.middle),
+              "transitive handoff");
         return nullptr;
     });
     check(!sem_wait(&chain.middle_ready), "middle started");
@@ -812,7 +849,8 @@ void priority_inheritance() {
     start(high, 30, [](void* argument) -> void* {
         auto& f = *static_cast<Chain*>(argument);
         check(!sem_post(&f.high_ready) && !pthread_mutex_lock(&f.middle) &&
-              !pthread_mutex_unlock(&f.middle), "donor acquires after handoff");
+                  !pthread_mutex_unlock(&f.middle),
+              "donor acquires after handoff");
         return nullptr;
     });
     check(!sem_wait(&chain.high_ready), "donor started");
@@ -829,10 +867,11 @@ void priority_inheritance() {
     check(__atomic_load_n(&chain.competitor_ran, __ATOMIC_ACQUIRE),
           "live donor reprioritization updates both owners");
     check(!pthread_mutex_unlock(&chain.low) && !pthread_join(high, nullptr) &&
-          !pthread_join(middle, nullptr) && !pthread_join(competitor, nullptr) &&
-          !pthread_attr_destroy(&fifo) && !pthread_mutex_destroy(&chain.low) &&
-          !pthread_mutex_destroy(&chain.middle) && !sem_destroy(&chain.middle_ready) &&
-          !sem_destroy(&chain.high_ready) && !pthread_setaffinity_np(self, sizeof(original), &original),
+              !pthread_join(middle, nullptr) && !pthread_join(competitor, nullptr) &&
+              !pthread_attr_destroy(&fifo) && !pthread_mutex_destroy(&chain.low) &&
+              !pthread_mutex_destroy(&chain.middle) && !sem_destroy(&chain.middle_ready) &&
+              !sem_destroy(&chain.high_ready) &&
+              !pthread_setaffinity_np(self, sizeof(original), &original),
           "retire transitive inheritance state");
 
     const int fd = shm_open("/pthread-inheritance-test", O_CREAT | O_EXCL | O_RDWR, 0600);
@@ -843,9 +882,9 @@ void priority_inheritance() {
     auto* alias = static_cast<pthread_mutex_t*>(
         mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0));
     check(shared != MAP_FAILED && alias != MAP_FAILED && !close(fd) &&
-          !pthread_mutexattr_setpshared(&attribute, PTHREAD_PROCESS_SHARED) &&
-          !pthread_mutexattr_setrobust(&attribute, PTHREAD_MUTEX_ROBUST) &&
-          !pthread_mutex_init(shared, &attribute) && !pthread_mutexattr_destroy(&attribute),
+              !pthread_mutexattr_setpshared(&attribute, PTHREAD_PROCESS_SHARED) &&
+              !pthread_mutexattr_setrobust(&attribute, PTHREAD_MUTEX_ROBUST) &&
+              !pthread_mutex_init(shared, &attribute) && !pthread_mutexattr_destroy(&attribute),
           "shared robust inheritance initialization");
     check(!pthread_mutex_lock(alias), "hold through second shared alias");
     auto pid = fork();
@@ -859,7 +898,7 @@ void priority_inheritance() {
             deadline.tv_nsec -= 1000000000;
         }
         check(pthread_mutex_trylock(shared) == EBUSY &&
-              pthread_mutex_timedlock(shared, &deadline) == ETIMEDOUT,
+                  pthread_mutex_timedlock(shared, &deadline) == ETIMEDOUT,
               "shared alias waiter timeout");
         _exit(0);
     }
@@ -872,10 +911,10 @@ void priority_inheritance() {
         check(!setuid(1234) && !pthread_mutex_lock(shared), "unprivileged inheritance acquisition");
         _exit(0);
     }
-    check(waitpid(pid, &status, 0) == pid && !status &&
-          pthread_mutex_lock(alias) == EOWNERDEAD && !pthread_mutex_consistent(alias) &&
-          !pthread_mutex_unlock(shared) && !pthread_mutex_destroy(alias) &&
-          !munmap(shared, 4096) && !munmap(alias, 4096), "robust inheritance recovery");
+    check(waitpid(pid, &status, 0) == pid && !status && pthread_mutex_lock(alias) == EOWNERDEAD &&
+              !pthread_mutex_consistent(alias) && !pthread_mutex_unlock(shared) &&
+              !pthread_mutex_destroy(alias) && !munmap(shared, 4096) && !munmap(alias, 4096),
+          "robust inheritance recovery");
     puts("userspace: transitive pthread priority inheritance and withdrawal passed");
 }
 
@@ -928,8 +967,9 @@ extern "C" void sync_tests() {
         check(!sem_init(&go, 0, 1) && !sem_wait(&go) && !sem_post(&go), "fast semaphore");
         pthread_barrier_t singleton;
         check(!pthread_barrier_init(&singleton, nullptr, 1) &&
-              pthread_barrier_wait(&singleton) == PTHREAD_BARRIER_SERIAL_THREAD &&
-              !pthread_barrier_destroy(&singleton), "uncontended single-participant barrier");
+                  pthread_barrier_wait(&singleton) == PTHREAD_BARRIER_SERIAL_THREAD &&
+                  !pthread_barrier_destroy(&singleton),
+              "uncontended single-participant barrier");
         tunix_sync_get_stats(&stats, 0);
         check(!stats.waits && !stats.wakes && !stats.hardware_attempts && !stats.pauses,
               "uncontended paths have no waits/syscalls");

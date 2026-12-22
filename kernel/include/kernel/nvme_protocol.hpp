@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <kernel/block.hpp>
 #include <kernel/owned_array.hpp>
@@ -9,10 +12,10 @@ constexpr unsigned namespace_ids_per_page = page_bytes / sizeof(uint32_t);
 
 /** Checked controller limits; queue and MMIO allocation still require ownership. */
 struct Capability {
-    uint32_t queue_entries = 0;   ///< Full CAP.MQES + 1, before DMA-budget negotiation.
+    uint32_t queue_entries = 0;     ///< Full CAP.MQES + 1, before DMA-budget negotiation.
     uint32_t io_doorbell_pairs = 0; ///< Complete I/O queue pairs addressable in the BAR.
-    uint32_t doorbell_stride = 0; ///< Byte spacing, checked against the owned BAR.
-    uint64_t transition_ns = 0;   ///< CAP.TO-derived enable/disable deadline interval.
+    uint32_t doorbell_stride = 0;   ///< Byte spacing, checked against the owned BAR.
+    uint64_t transition_ns = 0;     ///< CAP.TO-derived enable/disable deadline interval.
 };
 
 /** Validate copied registers; success publishes output, failure leaves it unchanged. */
@@ -55,9 +58,11 @@ constexpr unsigned list_pages(unsigned bytes) {
     constexpr unsigned entries = page_bytes / sizeof(uint64_t);
     return pages <= 2 ? 0 : (pages - 2 + entries - 2) / (entries - 1);
 }
+
 struct Prps {
     uint64_t first = 0, second = 0;
 };
+
 /// Write only hardware-consumed entries. An intermediate list ends in a link.
 bool prps(uint64_t window, uint64_t* lists, unsigned transfer_limit, unsigned bytes, Prps&);
 /** Encode Read/Write/Flush only; caller retains admitted PRPs through retirement. */
@@ -78,6 +83,7 @@ static_assert(sizeof(Completion) == 16);
 struct QueueLayout {
     unsigned depth = 0, cq_page = 0, staging_page = 0, pages = 0;
 };
+
 QueueLayout queue_layout(unsigned mqes_entries, unsigned slot_pages, uint64_t budget_pages);
 
 /**
@@ -124,10 +130,12 @@ private:
     unsigned depth_ = 0, tail_ = 0, sq_head_ = 0, cq_head_ = 0, outstanding_ = 0;
     uint16_t qid_ = 0;
     bool phase_ = true, failed_ = false;
+
     struct Entry {
         bool live = false, consumed = false; // Indexed by CID.
         uint16_t slot_cid = 0;               // Indexed by submission ring position.
     };
+
     OwnedArray<Entry> entries_;
 };
 }

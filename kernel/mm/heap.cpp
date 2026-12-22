@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/heap.hpp>
 #include <kernel/object_index.hpp>
 #include <kernel/virtual_memory.hpp>
@@ -11,7 +14,10 @@
 namespace kernel::memory {
 namespace {
 #if !__STDC_HOSTED__
-size_t pool_count() { return smp::online_count(); }
+size_t pool_count() {
+    return smp::online_count();
+}
+
 using Pin = MemoryPin;
 
 bool writable_context() {
@@ -22,7 +28,9 @@ size_t local_pool() {
     return x86::current_cpu().id.value;
 }
 #else
-constexpr size_t pool_count() { return 1; }
+constexpr size_t pool_count() {
+    return 1;
+}
 
 struct Pin {};
 

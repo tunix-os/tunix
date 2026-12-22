@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/acpi.hpp>
 #include <kernel/device_contract.hpp>
 
@@ -250,7 +253,8 @@ Error validate(IoKind kind, IoTable& out) {
         pos += length;
     }
     if (records) {
-        out.records = static_cast<IoTable::Record*>(memory::allocate_zeroed(records, sizeof(IoTable::Record)));
+        out.records = static_cast<IoTable::Record*>(
+            memory::allocate_zeroed(records, sizeof(IoTable::Record)));
         if (!out.records)
             return Error::limit;
     }

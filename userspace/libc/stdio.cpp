@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <stdio.h>
 #include <stdio_ext.h>
 #include <stdlib.h>
@@ -93,23 +96,28 @@ struct MemoryStream {
     bool owns_data = false, append = false;
     wchar_t** wide_output = nullptr;
 
-    bool grows() const { return output || wide_output; }
-    size_t unit() const { return wide_output ? sizeof(wchar_t) : 1; }
+    bool grows() const {
+        return output || wide_output;
+    }
+
+    size_t unit() const {
+        return wide_output ? sizeof(wchar_t) : 1;
+    }
 };
 
 struct tunix_file {
     StreamLock lock;
     FILE* next;
-    unsigned pins;      // Registry walkers keep a closed node linked until they advance.
+    unsigned pins; // Registry walkers keep a closed node linked until they advance.
     bool retired;
     int fd;
     pid_t pipe_child; ///< 0: ordinary stream; -1: preparing popen; positive: child PID.
     bool readable, writable, permanent;
     bool eof, error, used;
-    int8_t orientation; ///< Negative is byte, positive is wide.
-    bool wide_utf8; ///< LC_CTYPE fixed when wide I/O starts.
+    int8_t orientation;       ///< Negative is byte, positive is wide.
+    bool wide_utf8;           ///< LC_CTYPE fixed when wide I/O starts.
     int buffering, direction; // 0: neutral, 1: reading, 2: writing.
-    unsigned char pushed[8]; ///< LIFO lookahead, including unbuffered and memory streams.
+    unsigned char pushed[8];  ///< LIFO lookahead, including unbuffered and memory streams.
     unsigned pushed_count;
     unsigned char* buffer;
     size_t capacity, position, end;
@@ -190,7 +198,8 @@ int flush_output(FILE* file) {
                 *memory->output = memory->data;
             *memory->size = memory->offset < memory->length ? memory->offset : memory->length;
         } else if (file->direction == 2 && memory->allocated) {
-            const size_t at = memory->offset < memory->allocated ? memory->offset : memory->allocated - 1;
+            const size_t at =
+                memory->offset < memory->allocated ? memory->offset : memory->allocated - 1;
             memory->data[at] = 0;
         }
         return 0;
@@ -223,6 +232,7 @@ struct Cursor {
     FILE* file;
     Cursor* previous;
 };
+
 thread_local Cursor* local_cursors;
 
 void reclaim_stream(FILE* file) {
@@ -257,7 +267,8 @@ int flush_streams(FILE* input) {
         if (file != input && __atomic_load_n(&file->writable, __ATOMIC_RELAXED)) {
             Guard guard(file);
             if (!file->retired && file->writable &&
-                (input ? file->fd >= 0 && file->buffering == _IOLBF : file->fd >= 0 || file->memory) &&
+                (input ? file->fd >= 0 && file->buffering == _IOLBF
+                       : file->fd >= 0 || file->memory) &&
                 flush_output(file))
                 result = EOF;
         }
@@ -284,7 +295,8 @@ size_t unread(FILE* file) {
 int synchronize(FILE* file) {
     if (auto* memory = file->memory) {
         if (file->pushed_count) {
-            memory->offset -= memory->offset < file->pushed_count ? memory->offset : file->pushed_count;
+            memory->offset -=
+                memory->offset < file->pushed_count ? memory->offset : file->pushed_count;
             file->pushed_count = 0;
         }
         return flush_output(file);
@@ -349,8 +361,8 @@ int read_character(FILE* file, int8_t mode = -1) {
     if (file->eof) {
         return EOF;
     }
-    const auto count = stream_read(file->fd, file->buffer,
-                                   file->buffering == _IONBF ? 1 : file->capacity);
+    const auto count =
+        stream_read(file->fd, file->buffer, file->buffering == _IONBF ? 1 : file->capacity);
     if (count <= 0) {
         file->error |= count < 0;
         file->eof |= !count;
@@ -539,12 +551,14 @@ size_t write_bytes(FILE* file, const unsigned char* source, size_t size, int8_t 
                 const auto n = stream_write(file->fd, source + done + emitted, bulk - emitted);
                 if (n <= 0) {
                     file->error = true;
-                    if (!n) errno = EIO;
+                    if (!n)
+                        errno = EIO;
                     // Preserve at most the partial block a buffered flush
                     // would have retained. Never read beyond caller storage.
                     const auto remaining = bulk - emitted;
                     file->end = file->capacity - emitted % file->capacity;
-                    if (file->end > remaining) file->end = remaining;
+                    if (file->end > remaining)
+                        file->end = remaining;
                     memcpy(file->buffer, source + done + emitted, file->end);
                     return done + emitted;
                 }
@@ -624,8 +638,8 @@ int wide_format_write(void* context, const wchar_t* text, size_t count) {
                 return -1;
             used = 0;
         }
-        const auto bytes = tunix_encode_scalar(buffer + used, unsigned(text[i]),
-                                               output.file->wide_utf8);
+        const auto bytes =
+            tunix_encode_scalar(buffer + used, unsigned(text[i]), output.file->wide_utf8);
         if (bytes < 0) {
             if (used && format_write(context, buffer, used))
                 return -1;
@@ -686,14 +700,15 @@ int vfscanf(FILE* file, const char* format, va_list args) {
     Guard guard(file);
     if (!orient(file, -1))
         return fail(file, EINVAL);
-    return __tunix_scan_stream(file,
-        [](void* context) { return read_character(static_cast<FILE*>(context)); },
+    return __tunix_scan_stream(
+        file, [](void* context) { return read_character(static_cast<FILE*>(context)); },
         [](void* context, int value) {
             auto* input = static_cast<FILE*>(context);
             // The scanner returns a byte it just consumed, leaving a slot free.
             input->pushed[input->pushed_count++] = static_cast<unsigned char>(value);
             input->eof = false;
-        }, format, args);
+        },
+        format, args);
 }
 
 int fscanf(FILE* file, const char* format, ...) {
@@ -721,14 +736,18 @@ int vfwscanf(FILE* file, const wchar_t* format, va_list args) {
     Guard guard(file);
     if (prepare_read(file, 1))
         return EOF;
-    return __tunix_scan_wstream(file, [](void* context) {
-        bool failed = false;
-        const auto value = read_wide_character(static_cast<FILE*>(context), &failed);
-        return value != WEOF ? int(value) : failed ? -2 : -1;
-    }, [](void* context, int value) {
-        // Reading this scalar freed enough space to put its encoding back.
-        push_wide_character(static_cast<FILE*>(context), wint_t(value));
-    }, format, MB_CUR_MAX > 1, args);
+    return __tunix_scan_wstream(
+        file,
+        [](void* context) {
+            bool failed = false;
+            const auto value = read_wide_character(static_cast<FILE*>(context), &failed);
+            return value != WEOF ? int(value) : failed ? -2 : -1;
+        },
+        [](void* context, int value) {
+            // Reading this scalar freed enough space to put its encoding back.
+            push_wide_character(static_cast<FILE*>(context), wint_t(value));
+        },
+        format, MB_CUR_MAX > 1, args);
 }
 
 int fwscanf(FILE* file, const wchar_t* format, ...) {
@@ -776,11 +795,12 @@ int vfwprintf(FILE* file, const wchar_t* text, va_list args) {
         return fail(file, EBADF);
     errno = saved;
     StreamFormat output{file, {}, 0, 1, MB_CUR_MAX > 1};
-    tunix_wformat_sink sink{&output, wide_format_write, [](void* context, wchar_t* value,
-                                                         const char* input) {
-        return tunix::wide::format_decode(value, input,
-                                          static_cast<StreamFormat*>(context)->input_utf8);
-    }, wide_memory(file) ? nullptr : format_write};
+    tunix_wformat_sink sink{&output, wide_format_write,
+                            [](void* context, wchar_t* value, const char* input) {
+                                return tunix::wide::format_decode(
+                                    value, input, static_cast<StreamFormat*>(context)->input_utf8);
+                            },
+                            wide_memory(file) ? nullptr : format_write};
     const int result = __tunix_wformat(&sink, text, args);
     if (result < 0 && errno == EILSEQ)
         file->error = true;
@@ -876,15 +896,18 @@ FILE* fmemopen(void* buffer, size_t size, const char* text) {
     }
     auto* file = static_cast<FILE*>(calloc(1, sizeof(FILE) + BUFSIZ));
     auto* memory = static_cast<MemoryStream*>(calloc(1, sizeof(MemoryStream)));
-    auto* data = buffer ? static_cast<char*>(buffer) : static_cast<char*>(calloc(1, size ? size : 1));
+    auto* data =
+        buffer ? static_cast<char*>(buffer) : static_cast<char*>(calloc(1, size ? size : 1));
     if (!file || !memory || !data) {
         free(file);
         free(memory);
-        if (!buffer) free(data);
+        if (!buffer)
+            free(data);
         return nullptr;
     }
     size_t length = *text == 'r' ? size : *text == 'a' ? strnlen(data, size) : 0;
-    *memory = {nullptr, nullptr, data, size, length, mode.append ? length : 0, !buffer, mode.append};
+    *memory = {nullptr, nullptr,    data, size, length, mode.append ? length : 0,
+               !buffer, mode.append};
     file->memory = memory;
     file->fd = -1;
     file->readable = mode.read;
@@ -1198,7 +1221,8 @@ wint_t fputwc(wchar_t value, FILE* file) {
         return WEOF;
     }
     return write_bytes(file, reinterpret_cast<unsigned char*>(encoded), bytes, 1) == bytes
-               ? wint_t(value) : WEOF;
+               ? wint_t(value)
+               : WEOF;
 }
 
 wint_t putwc(wchar_t value, FILE* file) {
@@ -1383,8 +1407,10 @@ int fseeko(FILE* file, off_t offset, int origin) {
         return -1;
     }
     if (auto* memory = file->memory) {
-        off_t base = origin == SEEK_SET ? 0 : origin == SEEK_CUR ? off_t(memory->offset) - file->pushed_count
-                                 : origin == SEEK_END ? off_t(memory->length) : -1;
+        off_t base = origin == SEEK_SET   ? 0
+                     : origin == SEEK_CUR ? off_t(memory->offset) - file->pushed_count
+                     : origin == SEEK_END ? off_t(memory->length)
+                                          : -1;
         off_t next;
         if (base < 0 || __builtin_add_overflow(base, offset, &next) || next < 0) {
             errno = EINVAL;
@@ -1487,7 +1513,8 @@ ssize_t getdelim(char** output, size_t* capacity, int delimiter, FILE* file) {
             return file->error || !used ? -1 : ssize_t(used);
         }
         used += got;
-        if (static_cast<unsigned char>((*output)[used - 1]) == static_cast<unsigned char>(delimiter)) {
+        if (static_cast<unsigned char>((*output)[used - 1]) ==
+            static_cast<unsigned char>(delimiter)) {
             (*output)[used] = 0;
             return ssize_t(used);
         }

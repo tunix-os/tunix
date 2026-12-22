@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Exercise real source preparation, dependency caches and package ownership."""
 import hashlib
 import gzip
@@ -17,6 +20,8 @@ import sqlite3
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
 from ports import Ports, audit_payload, inventory, merge, generate_info_index
+import port_inputs
+import port_notices
 import qt_host
 import recovery_manifest
 import tpkg
@@ -53,6 +58,29 @@ check_native_manuals()
 with tempfile.TemporaryDirectory(prefix='ports-test-', dir=ROOT / 'build') as temporary:
     os.umask(0o022)
     base = Path(temporary)
+    # Only the exact comment prefix can be ignored for compatible reuse.
+    # A change to the interpreter, header body or build flags still matters.
+    prologue = b'# SPDX-License-Identifier: GPL-2.0-or-later\n# Copyright (c) 2026 Tunix contributors\n\n'
+    body = b'#!/bin/sh\n' + prologue + b'make all\n'
+    assert port_inputs.before_notice(body) == b'#!/bin/sh\nmake all\n'
+    assert port_inputs.before_notice(body.replace(b'all', b'install')) != port_inputs.before_notice(body)
+    assert port_inputs.before_notice(b'prefix' + body) == b'prefix' + body
+
+    upstream = base / 'release'
+    upstream.mkdir()
+    staged = base / 'notice-test'
+    staged.mkdir()
+    recipe_info = dict(name='utility')
+    pin = dict(kind='archive', url='https://example.org/utility.tar.gz')
+    rejected(lambda: port_notices.collect(recipe_info, pin, upstream, staged))
+    (upstream / 'COPYING').write_text('Original license')
+    (upstream / 'NOTICE').write_text('Additional terms')
+    text = port_notices.collect(recipe_info, pin, upstream, staged)
+    assert 'Original license' in text and 'Additional terms' in text
+    (staged / 'usr').symlink_to(upstream)
+    rejected(lambda: port_notices.install(staged, 'utility', text))
+    assert not (upstream / 'share').exists()
+
     # CRT objects travel as data files under the development library tree.
     # The same bytes placed on PATH or marked executable must be refused.
     objects = base / 'relocatable'
@@ -150,6 +178,7 @@ with tempfile.TemporaryDirectory(prefix='ports-test-', dir=ROOT / 'build') as te
         source = base / ('source-' + name)
         source.mkdir(exist_ok=True)
         (source / 'data').write_text('original\n')
+        (source / 'COPYING').write_text('Fixture redistribution notice\n')
         (source / 'Makefile').write_text(
             'all:\n\t@echo built > stamp\n'
             'install:\n\tmkdir -p $(DESTDIR)/usr/share/' + name + '\n'
@@ -589,6 +618,10 @@ with tempfile.TemporaryDirectory(prefix='ports-test-', dir=ROOT / 'build') as te
                            version='0.0.1-test', api='0.0.1', native={})
     tpkg_image.write_database(output, seed)
     with sqlite3.connect(output / tpkg_image.STATE / 'installed.db') as db:
+        for name in ('tunix-core', 'tunix-base', 'tunix-tools', 'tunix-drivers-base'):
+            path = f'usr/share/doc/{name}/copyright'
+            assert db.execute('SELECT name FROM owned WHERE path=?', (path,)).fetchone() == (name,)
+            assert 'GPL-2.0-or-later' in (output / path).read_text()
         assert db.execute('PRAGMA journal_mode').fetchone() == ('wal',)
         assert db.execute('SELECT name,manual,held FROM packages ORDER BY name').fetchall() == [
             ('a', 0, 0), ('feature', 1, 0), ('tunix-base', 1, 0),
@@ -627,6 +660,11 @@ with tempfile.TemporaryDirectory(prefix='ports-test-', dir=ROOT / 'build') as te
     assert not (split_build.build / 'packages/split/root/usr/include').exists()
     split_replay = Ports(base / 'split-replay', sdk, recipes, cache=cache)
     split_replay.execute('stage', ['split', 'split-dev'], binary_only=True)
+    for name in ('split', 'split-dev'):
+        notice = split_replay.build / 'ports-root/usr/share/doc' / name / 'copyright'
+        assert not notice.is_symlink() and notice.stat().st_mode & 0o777 == 0o644
+        assert notice.read_text().startswith(f'Package: {name}\n')
+        assert 'Fixture redistribution notice' in notice.read_text()
     assert (split_replay.build / 'ports-root/usr/include/split.h').read_text() == 'original\n'
     assert (split_replay.build / 'ports-root/usr/bin/split-data').read_text() == 'original\n'
 

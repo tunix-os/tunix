@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/display_cells.hpp>
 #include <cassert>
 #include <cstdint>
@@ -14,7 +17,8 @@ int main() {
             store_pixel(pixels + offset, bytes, 0x12345678);
             for (unsigned i = 0; i < sizeof(pixels); ++i)
                 assert(pixels[i] == (i >= offset && i < offset + bytes
-                     ? uint8_t(0x12345678 >> ((i - offset) * 8)) : 0xa5));
+                                         ? uint8_t(0x12345678 >> ((i - offset) * 8))
+                                         : 0xa5));
         }
     uint16_t cells[8]{};
     uint16_t rendered[8]{};
@@ -30,7 +34,8 @@ int main() {
     auto update = [&](unsigned first, const uint16_t* source, unsigned count, unsigned cursor,
                       unsigned shape = TU_CURSOR_UNDERLINE) {
         paints = 0;
-        update_cells(cells, 8, previous, previous_shape, first, source, count, cursor, shape, paint);
+        update_cells(cells, 8, previous, previous_shape, first, source, count, cursor, shape,
+                     paint);
         for (unsigned i = 0; i < 8; ++i)
             assert(rendered[i] == cells[i] &&
                    overlay[i] == (cursor == i ? shape : unsigned(TU_CURSOR_NONE)));
@@ -58,7 +63,8 @@ int main() {
         random = random * 1664525 + 1013904223;
         const unsigned first = random % 8, count = random / 8 % (9 - first);
         uint16_t source[8];
-        for (unsigned i = 0; i < count; ++i) source[i] = uint16_t(random >> (i % 16));
+        for (unsigned i = 0; i < count; ++i)
+            source[i] = uint16_t(random >> (i % 16));
         update(first, source, count, random / 64 % 9);
     }
     puts("PASS: display cursor/range coherence, bounded paints and packed/aligned pixels");

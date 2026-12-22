@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include "nic_contract.hpp"
 #include <errno.h>
@@ -76,6 +79,7 @@ public:
     unsigned capacity() const {
         return entries_.size();
     }
+
     Buffers(const Buffers&) = delete;
     Buffers& operator=(const Buffers&) = delete;
 
@@ -114,8 +118,7 @@ public:
             return false;
         for (unsigned i = 0; i < bank.count; ++i) {
             const unsigned id = bank.first + i;
-            entries_[id - 1] = {object, size_t(i) * stride, stride, id, access,
-                                false};
+            entries_[id - 1] = {object, size_t(i) * stride, stride, id, access, false};
         }
         last_id_ += bank.count;
         return true;
@@ -199,7 +202,9 @@ public:
         return slots_.size();
     }
 
-    void enable_tso() { tso_ = direction_ == Operation::transmit; }
+    void enable_tso() {
+        tso_ = direction_ == Operation::transmit;
+    }
 
     bool matches(Identity identity) const {
         return identity.driver_instance == identity_.driver_instance &&
@@ -213,15 +218,17 @@ public:
         if (used_ == capacity())
             return Admission::pressure;
         auto* buffer = buffers_.find(request.buffer);
-        const bool aggregate = tso_ && request.flags == tcp4_segmentation &&
-                               request.reserved[0] && request.reserved[0] <= 1460;
+        const bool aggregate = tso_ && request.flags == tcp4_segmentation && request.reserved[0] &&
+                               request.reserved[0] <= 1460;
         if (!request.request || request.request <= last_request_ || !request.lease ||
-            request.lease <= last_lease_ || request.operation != direction_ || (!aggregate && request.flags) ||
-            (!aggregate && request.reserved[0]) || request.reserved[1] || request.reserved[2] || !buffer ||
-            buffer->busy || buffer->access != static_cast<uint32_t>(direction_) ||
+            request.lease <= last_lease_ || request.operation != direction_ ||
+            (!aggregate && request.flags) || (!aggregate && request.reserved[0]) ||
+            request.reserved[1] || request.reserved[2] || !buffer || buffer->busy ||
+            buffer->access != static_cast<uint32_t>(direction_) ||
             request.offset > buffer->extent || request.length > buffer->extent - request.offset ||
-            (direction_ == Operation::transmit ? request.length < 60 || request.length > (aggregate ? tso_stride : max_frame_)
-                                               : request.length < max_frame_)) {
+            (direction_ == Operation::transmit
+                 ? request.length < 60 || request.length > (aggregate ? tso_stride : max_frame_)
+                 : request.length < max_frame_)) {
             closed_ = true;
             return Admission::malformed;
         }
@@ -270,7 +277,8 @@ public:
     bool complete(uint64_t request, uint32_t error, uint32_t length, Completion& result,
                   uint64_t& cursor, bool require_committed = false) {
         auto* slot = find(request);
-        if (!slot || (slot->state != State::committed && (require_committed || slot->state != State::queued)))
+        if (!slot || (slot->state != State::committed &&
+                      (require_committed || slot->state != State::queued)))
             return false;
         if ((error && length) ||
             (!error && (length < 60 || length > (slot->request.flags ? tso_stride : max_frame_) ||
@@ -350,7 +358,8 @@ private:
     Slot* find(uint64_t request) {
         for (unsigned i = 0; i < capacity(); ++i) {
             auto& slot = slots_[(request + i) & (capacity() - 1)];
-            if (slot.state != State::free && slot.request.request == request) return &slot;
+            if (slot.state != State::free && slot.request.request == request)
+                return &slot;
         }
         return nullptr;
     }

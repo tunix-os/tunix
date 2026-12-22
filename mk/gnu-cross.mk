@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 # Linux-hosted tools and target libraries live outside the wrapper SDK.
 GNU_CROSS_DIR ?= $(abspath $(BUILD_DIR)/gnu-cross)
 GNU_TARGET := x86_64-unknown-tunix

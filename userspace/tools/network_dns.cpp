@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "network_inventory.hpp"
 #include "network_replace.hpp"
 #include <tunix/network_management.h>
@@ -33,9 +36,10 @@ struct Policy {
 
     bool replace(int fd) const {
         const tunix_dns_policy_header header{options, uint32_t(upstreams.count),
-                                            uint32_t(routes.count), uint32_t(members.count), 0};
+                                             uint32_t(routes.count), uint32_t(members.count), 0};
         const size_t used = sizeof(header) + upstreams.count * sizeof(tunix_dns_upstream) +
-                            routes.count * sizeof(tunix_dns_suffix) + members.count * sizeof(uint32_t);
+                            routes.count * sizeof(tunix_dns_suffix) +
+                            members.count * sizeof(uint32_t);
         Buffer<uint8_t> bytes;
         if (!bytes.reserve(used)) {
             errno = ENOMEM;
@@ -60,9 +64,9 @@ struct Policy {
     }
 };
 
-template<class T, size_t N>
-bool pages(int fd, unsigned kind, T (tunix_dns_dump::*data)[N], unsigned total,
-           uint64_t generation, Buffer<T>& out) {
+template <class T, size_t N>
+bool pages(int fd, unsigned kind, T (tunix_dns_dump::*data)[N], unsigned total, uint64_t generation,
+           Buffer<T>& out) {
     if (!out.reserve(total)) {
         errno = ENOMEM;
         return false;
@@ -251,8 +255,7 @@ bool server_index(const char* text, unsigned& value) {
     return true;
 }
 
-template<class Next>
-bool domain(Policy& config, const char* text, bool search, Next next) {
+template <class Next> bool domain(Policy& config, const char* text, bool search, Next next) {
     if (config.routes.count >= TUNIX_DNS_STATIC_ROUTES_MAX || !text)
         return false;
     tunix_dns_suffix route{};
@@ -441,9 +444,8 @@ int network_dns_main(int argc, char** argv) {
                 ok = server(fd, config, argv[i]);
         } else if ((!strcmp(action, "route") || !strcmp(action, "search")) && argc >= 3) {
             int at = 3;
-            ok = domain(config, argv[2], !strcmp(action, "search"), [&]() -> const char* {
-                return at < argc ? argv[at++] : nullptr;
-            });
+            ok = domain(config, argv[2], !strcmp(action, "search"),
+                        [&]() -> const char* { return at < argc ? argv[at++] : nullptr; });
         } else if (!strcmp(action, "bind") && argc == 5 && !strcmp(argv[3], "dev")) {
             unsigned ordinal;
             ok = server_index(argv[2], ordinal) && ordinal < config.upstreams.count &&

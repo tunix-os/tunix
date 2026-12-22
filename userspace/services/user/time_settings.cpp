@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "time_settings.hpp"
 #include "../../libc/timezone_data.hpp"
 #include <tunix/internal/time_config.hpp>

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/device_catalog.hpp>
 #include <kernel/device_names.hpp>
 #include "../userspace/services/device/rules.hpp"

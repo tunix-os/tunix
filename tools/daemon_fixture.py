@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Stage runit and Cronie and verify them in the ordinary disk boot profile."""
 import argparse
 from pathlib import Path

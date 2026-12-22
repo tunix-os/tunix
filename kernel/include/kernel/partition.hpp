@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <kernel/owned_array.hpp>
 #include <stddef.h>
@@ -59,8 +62,8 @@ struct Catalog {
     unsigned count;
     uint8_t disk_guid[16];
     uint64_t first_data, end_data; ///< Sectors between GPT metadata, end exclusive.
-    uint32_t gpt_checksum; ///< Validated checksum of the complete entry array.
-    uint32_t mbr_signature; ///< Disk signature from the MBR that provided these entries.
+    uint32_t gpt_checksum;         ///< Validated checksum of the complete entry array.
+    uint32_t mbr_signature;        ///< Disk signature from the MBR that provided these entries.
     OwnedArray<Entry> entries;
 };
 
@@ -75,7 +78,8 @@ struct Workspace {
 // complete raw image recorded in its protective MBR. Partition editors always
 // use the physical disk geometry.
 enum class GeometryPolicy { whole_disk, raw_image };
-Error discover(const Reader&, Workspace&, Catalog& output, GeometryPolicy = GeometryPolicy::whole_disk);
+Error discover(const Reader&, Workspace&, Catalog& output,
+               GeometryPolicy = GeometryPolicy::whole_disk);
 
 // Checked byte extent shared by cached views and host tests. Output is unchanged
 // on failure. An empty read is allowed exactly at EOF, never beyond it.

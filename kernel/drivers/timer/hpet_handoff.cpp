@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "../handoff/internal.hpp"
 
 namespace kernel::device {
@@ -8,9 +11,8 @@ bool stop_hpet_interrupts(ControllerControl io, ControllerStop& result) {
         return false;
     Transition t{io, result};
     uint32_t capability, period;
-    if (!io.write || !read(io.registers, 0, capability) ||
-        !read(io.registers, 4, period) || !(capability & 255) || !period ||
-        period > 100000000)
+    if (!io.write || !read(io.registers, 0, capability) || !read(io.registers, 4, period) ||
+        !(capability & 255) || !period || period > 100000000)
         return t.fail(StopError::invalid);
     const uint32_t count = ((capability >> 8) & 31) + 1;
     if (io.registers.bytes < 0x100 + (count - 1) * 0x20 + 4)
@@ -25,8 +27,7 @@ bool stop_hpet_interrupts(ControllerControl io, ControllerStop& result) {
     for (uint32_t i = 0; i < count; ++i) {
         const auto offset = 0x100 + i * 0x20;
         uint32_t config;
-        if (!t.sample(offset, config) ||
-            !t.write(offset, config & ~(interrupt_enable | value_set)))
+        if (!t.sample(offset, config) || !t.write(offset, config & ~(interrupt_enable | value_set)))
             return false;
     }
     // Verify the complete set after the final write. Preserve the main counter,

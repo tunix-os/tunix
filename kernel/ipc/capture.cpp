@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 // A private descriptor authorizes release of pixels by the physical compositor.
 // The compositor already owns its scene. No framebuffer or GPU authority is
 // exposed to a recorder and the kernel never participates in the pixel copy.

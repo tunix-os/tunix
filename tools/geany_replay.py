@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Check Geany's project replay through guest content and RFB pixels."""
 import json
 import re

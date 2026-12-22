@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <limits.h>
@@ -101,19 +104,22 @@ int vswprintf(wchar_t* output, size_t size, const wchar_t* text, va_list args) {
         return -1;
     }
     WideBuffer buffer{output, 0, size - 1, MB_CUR_MAX > 1};
-    tunix_wformat_sink sink{&buffer, [](void* context, const wchar_t* input, size_t count) {
-        auto& output = *static_cast<WideBuffer*>(context);
-        if (count > output.limit - output.used) {
-            errno = EOVERFLOW;
-            return -1;
-        }
-        wmemcpy(output.text + output.used, input, count);
-        output.used += count;
-        return 0;
-    }, [](void* context, wchar_t* value, const char* input) {
-        return tunix::wide::format_decode(value, input,
-                                          static_cast<WideBuffer*>(context)->input_utf8);
-    }, nullptr};
+    tunix_wformat_sink sink{&buffer,
+                            [](void* context, const wchar_t* input, size_t count) {
+                                auto& output = *static_cast<WideBuffer*>(context);
+                                if (count > output.limit - output.used) {
+                                    errno = EOVERFLOW;
+                                    return -1;
+                                }
+                                wmemcpy(output.text + output.used, input, count);
+                                output.used += count;
+                                return 0;
+                            },
+                            [](void* context, wchar_t* value, const char* input) {
+                                return tunix::wide::format_decode(
+                                    value, input, static_cast<WideBuffer*>(context)->input_utf8);
+                            },
+                            nullptr};
     const int result = __tunix_wformat(&sink, text, args);
     output[buffer.used] = L'\0';
     return result;

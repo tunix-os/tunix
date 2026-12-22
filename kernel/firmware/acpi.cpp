@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/acpi.hpp>
 
 namespace kernel::acpi {
@@ -96,7 +99,8 @@ struct Parser {
         for (size_t i = 0; i < out.processor_count; ++i)
             if (out.processors[i].apic_id == id || out.processors[i].uid == uid)
                 return Error::duplicate;
-        if (!out.processors.append(out.processor_count, {uid, id, bool(flags & 1), bool(flags & 2)}))
+        if (!out.processors.append(out.processor_count,
+                                   {uid, id, bool(flags & 1), bool(flags & 2)}))
             return Error::limit;
         return Error::none;
     }
@@ -277,8 +281,8 @@ struct Parser {
             if (out.hpets[i].number == bytes[16] ||
                 out.hpets[i].registers.address == registers.address)
                 return Error::duplicate;
-        if (!out.hpets.append(out.hpet_count, {registers, u32(bytes), u16(bytes + 17),
-                                               bytes[16], bytes[19]}))
+        if (!out.hpets.append(out.hpet_count,
+                              {registers, u32(bytes), u16(bytes + 17), bytes[16], bytes[19]}))
             return Error::limit;
         return Error::none;
     }
@@ -356,12 +360,12 @@ struct Parser {
                 if (result == Error::none) {
                     const auto entries = out.io.mcfg.count;
                     if (entries) {
-                        out.io.ecam = static_cast<Ecam*>(memory::allocate_zeroed(entries, sizeof(Ecam)));
+                        out.io.ecam =
+                            static_cast<Ecam*>(memory::allocate_zeroed(entries, sizeof(Ecam)));
                         if (!out.io.ecam)
                             return Error::limit;
                     }
-                    result = decode_ecam(out.io.mcfg, out.io.ecam, entries,
-                                         out.io.ecam_count);
+                    result = decode_ecam(out.io.mcfg, out.io.ecam, entries, out.io.ecam_count);
                 }
             } else if (signature(header, "DMAR", 4)) {
                 if (out.io.dmar.length) {

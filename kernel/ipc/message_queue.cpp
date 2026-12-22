@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "funded.hpp"
 #include <kernel/ipc_namespace.hpp>
 #include <kernel/ipc.hpp>
@@ -18,7 +21,9 @@ struct Message {
     int64_t type;
     size_t bytes;
 
-    unsigned char* data() { return reinterpret_cast<unsigned char*>(this + 1); }
+    unsigned char* data() {
+        return reinterpret_cast<unsigned char*>(this + 1);
+    }
 };
 
 struct Queue {
@@ -125,7 +130,8 @@ Message* select(const Queue& queue, int64_t type) {
     auto* message = static_cast<Message*>(node->object);
     // Unsigned negation handles LONG_MIN without overflow.
     return (type > 0 ? message->type == type : uint64_t(message->type) <= 0 - uint64_t(type))
-               ? message : nullptr;
+               ? message
+               : nullptr;
 }
 
 void unlink(Queue& queue, Message& message) {
@@ -296,8 +302,8 @@ long message_send(int id, uintptr_t address, size_t bytes, unsigned flags) {
     if (!storage)
         return -TU_ENOMEM;
     Pending pending{new (storage) Message{{}, nullptr, nullptr, type, bytes}};
-    if (bytes && !user::copy_from(*process.space, pending.message->data(), address + sizeof(type),
-                                 bytes))
+    if (bytes &&
+        !user::copy_from(*process.space, pending.message->data(), address + sizeof(type), bytes))
         return -TU_EFAULT;
     Lease lease(id);
     if (!lease.queue)
@@ -385,8 +391,8 @@ long message_receive(int id, uintptr_t address, size_t bytes, int64_t type, unsi
         if (message) {
             // The queue lease and receive reservation keep the message alive
             // through copyout, including concurrent append and IPC_RMID.
-            bool success = user::copy_to(*process.space, address, &message->type,
-                                          sizeof(message->type));
+            bool success =
+                user::copy_to(*process.space, address, &message->type, sizeof(message->type));
             if (success && copied)
                 success = address <= UINTPTR_MAX - sizeof(message->type) &&
                           user::copy_to(*process.space, address + sizeof(message->type),

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
 #include <pthread.h>
@@ -16,22 +19,19 @@ struct Test {
     EGLenum api;
 };
 
-static void *exercise(void *opaque) {
-    const struct Test *test = opaque;
+static void* exercise(void* opaque) {
+    const struct Test* test = opaque;
     const int es = test->api == EGL_OPENGL_ES_API;
-    EGLint attributes[] = {
-        EGL_RENDERABLE_TYPE, es ? EGL_OPENGL_ES2_BIT : EGL_OPENGL_BIT,
-        EGL_SURFACE_TYPE, EGL_PBUFFER_BIT,
-        EGL_NONE
-    };
+    EGLint attributes[] = {EGL_RENDERABLE_TYPE, es ? EGL_OPENGL_ES2_BIT : EGL_OPENGL_BIT,
+                           EGL_SURFACE_TYPE, EGL_PBUFFER_BIT, EGL_NONE};
     EGLConfig config;
     EGLint count;
     const EGLint es_version[] = {EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE};
-    if (!eglBindAPI(test->api) ||
-        !eglChooseConfig(test->display, attributes, &config, 1, &count) || !count)
+    if (!eglBindAPI(test->api) || !eglChooseConfig(test->display, attributes, &config, 1, &count) ||
+        !count)
         return opaque;
-    const EGLContext ctx = eglCreateContext(test->display, config, EGL_NO_CONTEXT,
-                                           es ? es_version : NULL);
+    const EGLContext ctx =
+        eglCreateContext(test->display, config, EGL_NO_CONTEXT, es ? es_version : NULL);
     if (!ctx || !eglMakeCurrent(test->display, EGL_NO_SURFACE, EGL_NO_SURFACE, ctx))
         return opaque;
 
@@ -45,12 +45,13 @@ static void *exercise(void *opaque) {
 
 #include <EGL/egltunix.h>
 
-static int offer_frame(EGLDisplay display, EGLContext context, unsigned width, unsigned height, int control_fd) {
+static int offer_frame(EGLDisplay display, EGLContext context, unsigned width, unsigned height,
+                       int control_fd) {
     GLuint texture;
     CHECK(!draw_texture(width, height, &texture, 0));
     glFinish();
     EGLImage image = eglCreateImage(display, context, EGL_GL_TEXTURE_2D,
-                                     (EGLClientBuffer)(uintptr_t)texture, NULL);
+                                    (EGLClientBuffer)(uintptr_t)texture, NULL);
     CHECK(image != EGL_NO_IMAGE);
     int leaf = eglExportTunixImageTUNIX(display, image);
     CHECK(leaf >= 0);
@@ -59,13 +60,16 @@ static int offer_frame(EGLDisplay display, EGLContext context, unsigned width, u
           info.layout.width == width && info.layout.height == height);
     char tag = 'p';
     struct iovec payload = {&tag, sizeof(tag)};
+
     union {
         struct cmsghdr align;
         char raw[CMSG_SPACE(sizeof(int))];
     } control = {};
-    struct msghdr message = {.msg_iov = &payload, .msg_iovlen = 1,
-                            .msg_control = control.raw, .msg_controllen = sizeof(control.raw)};
-    struct cmsghdr *header = CMSG_FIRSTHDR(&message);
+    struct msghdr message = {.msg_iov = &payload,
+                             .msg_iovlen = 1,
+                             .msg_control = control.raw,
+                             .msg_controllen = sizeof(control.raw)};
+    struct cmsghdr* header = CMSG_FIRSTHDR(&message);
     header->cmsg_level = SOL_SOCKET;
     header->cmsg_type = SCM_RIGHTS;
     header->cmsg_len = CMSG_LEN(sizeof(leaf));
@@ -81,7 +85,8 @@ static int present(EGLDisplay display, unsigned width, unsigned height, int cont
     CHECK(width && height);
     EGLConfig config;
     EGLint count;
-    const EGLint attrs[] = {EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT, EGL_SURFACE_TYPE, EGL_PBUFFER_BIT, EGL_NONE};
+    const EGLint attrs[] = {EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT, EGL_SURFACE_TYPE,
+                            EGL_PBUFFER_BIT, EGL_NONE};
     const EGLint version[] = {EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE};
     CHECK(eglChooseConfig(display, attrs, &config, 1, &count) && count);
     EGLContext context = eglCreateContext(display, config, EGL_NO_CONTEXT, version);
@@ -92,34 +97,38 @@ static int present(EGLDisplay display, unsigned width, unsigned height, int cont
     CHECK(eglDestroyContext(display, context));
     // Parent kills the renderer after receiving both texture leaves. The
     // driver must preserve them while reclaiming this client's other state.
-    for (;;) pause();
+    for (;;)
+        pause();
 }
 
-int main(int argc, char **argv) {
+int main(int argc, char** argv) {
     const int control = argc == 5 && !strcmp(argv[1], "--present") ? strtol(argv[4], NULL, 10) : -1;
-#define INITIALIZE(condition) do { \
-    if (!(condition)) { \
-        if (control >= 0) { \
-            char diag[96]; \
-            snprintf(diag, sizeof(diag), "line %u: EGL error %x errno %d", __LINE__, eglGetError(), errno); \
-            send(control, diag, strlen(diag), MSG_NOSIGNAL); \
-        } \
-        return 1; \
-    } \
-} while (0)
+#define INITIALIZE(condition)                                                                      \
+    do {                                                                                           \
+        if (!(condition)) {                                                                        \
+            if (control >= 0) {                                                                    \
+                char diag[96];                                                                     \
+                snprintf(diag, sizeof(diag), "line %u: EGL error %x errno %d", __LINE__,           \
+                         eglGetError(), errno);                                                    \
+                send(control, diag, strlen(diag), MSG_NOSIGNAL);                                   \
+            }                                                                                      \
+            return 1;                                                                              \
+        }                                                                                          \
+    } while (0)
     const int gpu = tunix_service_connect(TU_RENDER_SCOPE, "render", SOCK_NONBLOCK | SOCK_CLOEXEC);
     if (gpu >= 0) {
         close(gpu);
         CHECK(!setenv("GALLIUM_DRIVER", "virpipe", 1));
     }
-    EGLDisplay display = eglGetPlatformDisplay(EGL_PLATFORM_SURFACELESS_MESA,
-                                               EGL_DEFAULT_DISPLAY, NULL);
+    EGLDisplay display =
+        eglGetPlatformDisplay(EGL_PLATFORM_SURFACELESS_MESA, EGL_DEFAULT_DISPLAY, NULL);
     INITIALIZE(display != EGL_NO_DISPLAY);
     EGLint major, minor;
     INITIALIZE(eglInitialize(display, &major, &minor));
     CHECK(major == 1 && minor >= 5);
     if (control >= 0) {
-        const int error = present(display, strtoul(argv[2], NULL, 10), strtoul(argv[3], NULL, 10), control);
+        const int error =
+            present(display, strtoul(argv[2], NULL, 10), strtoul(argv[3], NULL, 10), control);
         INITIALIZE(!error);
         return 0;
     }
@@ -129,7 +138,7 @@ int main(int argc, char **argv) {
     for (unsigned i = 0; i < sizeof(workers) / sizeof(workers[0]); ++i)
         CHECK(!pthread_create(&workers[i], NULL, exercise, &tests[i]));
     for (unsigned i = 0; i < sizeof(workers) / sizeof(workers[0]); ++i) {
-        void *error;
+        void* error;
         CHECK(!pthread_join(workers[i], &error) && !error);
     }
     CHECK(eglTerminate(display));

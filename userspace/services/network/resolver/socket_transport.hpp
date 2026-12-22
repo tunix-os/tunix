@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include "transaction.hpp"
 #include "tcp_frame.hpp"
@@ -50,6 +53,7 @@ template <class Backend> class SocketTransport {
         uint8_t incoming[4096];
         TcpFrame frame;
     };
+
     socket::SocketTable<Slot, &Slot::endpoint> slots_;
 
     Backend& backend_;
@@ -61,7 +65,8 @@ template <class Backend> class SocketTransport {
         return now > UINT64_MAX - retry_ns ? UINT64_MAX : now + retry_ns;
     }
 
-    void prepare(socket::Message& m, socket::Operation operation, uint64_t endpoint, uint64_t cookie) {
+    void prepare(socket::Message& m, socket::Operation operation, uint64_t endpoint,
+                 uint64_t cookie) {
         m = {};
         const auto request = backend_.token();
         if (!request)
@@ -78,7 +83,8 @@ template <class Backend> class SocketTransport {
         if (ipv6) {
             if constexpr (requires { backend_.request6(transport, m, now); })
                 backend_.request6(transport, m, now);
-            else backend_.fatal();
+            else
+                backend_.fatal();
         } else
             backend_.request(transport, m, now);
     }
@@ -134,8 +140,8 @@ template <class Backend> class SocketTransport {
         invoke(s, m, now);
     }
 
-    void bind_message(Slot& s, socket::Message& m, socket::Operation op, Scoped6 ip,
-                      uint16_t port, uint64_t now) {
+    void bind_message(Slot& s, socket::Message& m, socket::Operation op, Scoped6 ip, uint16_t port,
+                      uint64_t now) {
         prepare(s, m, op);
         const auto a = IPv6Family::encode(ip, port);
         memcpy(m.data, &a, sizeof(a));
@@ -205,14 +211,16 @@ template <class Backend> class SocketTransport {
             return s.failed = true;
         const auto prefix = s.server.ipv6 ? sizeof(socket::Datagram6) : sizeof(socket::Datagram);
         if (m.reply.outcome != socket::Outcome::offered || m.reply.payload_bytes < prefix ||
-            m.reply.result > 4096 || m.reply.payload_bytes != prefix + m.reply.result) backend_.fatal();
+            m.reply.result > 4096 || m.reply.payload_bytes != prefix + m.reply.result)
+            backend_.fatal();
         bool matched;
         uint32_t flags, original;
         if (s.server.ipv6) {
             socket::Datagram6 meta;
             memcpy(&meta, m.data, sizeof(meta));
-            const auto expected = IPv6Family::encode({s.server.address6,
-                s.server.address6.link_local() ? uint32_t(s.server.link) : 0}, s.server.port);
+            const auto expected = IPv6Family::encode(
+                {s.server.address6, s.server.address6.link_local() ? uint32_t(s.server.link) : 0},
+                s.server.port);
             matched = !memcmp(&meta.peer, &expected, sizeof(expected));
             flags = meta.flags;
             original = meta.original_length;
@@ -264,16 +272,19 @@ public:
         Scoped6 source6;
         if (server.ipv6) {
             if constexpr (requires { backend_.admit(server, source6); }) {
-                if (!backend_.admit(server, source6) || !source6) return Submission::failed;
-            } else return Submission::failed;
-        } else if (!backend_.admit(server, source) || !source) return Submission::failed;
+                if (!backend_.admit(server, source6) || !source6)
+                    return Submission::failed;
+            } else
+                return Submission::failed;
+        } else if (!backend_.admit(server, source) || !source)
+            return Submission::failed;
         const auto cookie = backend_.token();
         if (!cookie)
             return Submission::failed;
         socket::Message m;
         prepare(m, socket::Operation::create, 0, cookie);
         m.request.argument[0] = server.ipv6 ? (transport == Transport::tcp ? 5 : 6)
-                                           : (transport == Transport::tcp ? 1 : 2);
+                                            : (transport == Transport::tcp ? 1 : 2);
         request(server.ipv6, transport, m, now);
         if (m.reply.error)
             return m.reply.error == ENOBUFS || m.reply.error == ENOMEM || m.reply.error == EAGAIN
@@ -308,8 +319,10 @@ public:
         bool bound = false;
         for (unsigned tries = 0; tries < 8; ++tries) {
             const auto port = uint16_t(49152 + (backend_.random() & 16383));
-            if (server.ipv6) bind_message(s, m, socket::Operation::bind, source6, port, now);
-            else bind_message(s, m, socket::Operation::bind, source, port, now);
+            if (server.ipv6)
+                bind_message(s, m, socket::Operation::bind, source6, port, now);
+            else
+                bind_message(s, m, socket::Operation::bind, source, port, now);
             if (!m.reply.error) {
                 bound = true;
                 break;
@@ -322,9 +335,12 @@ public:
             return m.reply.error == EADDRINUSE ? Submission::blocked : Submission::failed;
         }
         if (server.ipv6)
-            bind_message(s, m, socket::Operation::connect,
-                         Scoped6{server.address6, server.address6.link_local() ? uint32_t(server.link) : 0}, server.port, now);
-        else bind_message(s, m, socket::Operation::connect, server.address, server.port, now);
+            bind_message(
+                s, m, socket::Operation::connect,
+                Scoped6{server.address6, server.address6.link_local() ? uint32_t(server.link) : 0},
+                server.port, now);
+        else
+            bind_message(s, m, socket::Operation::connect, server.address, server.port, now);
         if (m.reply.error && m.reply.error != EINPROGRESS) {
             release(s, now);
             return Submission::failed;

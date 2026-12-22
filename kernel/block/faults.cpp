@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/storage_faults.hpp>
 #include <kernel/ahci.hpp>
 #include <kernel/nvme.hpp>

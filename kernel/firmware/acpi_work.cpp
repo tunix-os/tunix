@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/acpi_runtime.hpp>
 #if TUNIX_ACPI_NAMESPACE
 #include <kernel/wait.hpp>

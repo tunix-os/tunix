@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <pthread.h>
 #include <sched.h>
 #include <sys/mman.h>
@@ -259,8 +262,8 @@ void shared_folios() {
     check(a[2 * page] == 44);
     check(!munmap(a, 2 * span) && !munmap(b, 2 * span) && !close(fd));
 
-    auto* shared = static_cast<unsigned char*>(mmap(nullptr, page, rw,
-                                                   MAP_SHARED | MAP_ANONYMOUS, -1, 0));
+    auto* shared =
+        static_cast<unsigned char*>(mmap(nullptr, page, rw, MAP_SHARED | MAP_ANONYMOUS, -1, 0));
     check(shared != MAP_FAILED);
     child = fork();
     check(child >= 0);

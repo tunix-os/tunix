@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Multiqueue NIC fixture inside an explicit fresh `unshare -Urn` namespace.
 
 No host link, route or firewall is changed. QEMU receives real multiqueue TAP

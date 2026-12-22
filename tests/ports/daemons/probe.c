@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <errno.h>
 #include <fcntl.h>
 #include <grp.h>
@@ -10,8 +12,8 @@
 #include <unistd.h>
 
 static int check_job_identity(void) {
-    const struct passwd *account = getpwnam("cron-test");
-    const struct group *team = getgrnam("cron-team");
+    const struct passwd* account = getpwnam("cron-test");
+    const struct group* team = getgrnam("cron-team");
     if (!account || !team || account->pw_uid == 0 || getuid() != account->pw_uid ||
         geteuid() != account->pw_uid || getgid() != account->pw_gid ||
         getegid() != account->pw_gid || setuid(0) != -1 || errno != EPERM)
@@ -40,22 +42,21 @@ static int check_job_identity(void) {
 }
 
 static int check_zoneinfo(void) {
-    const time_t july = 1719835200; /* 2024-07-01 12:00 UTC. */
+    const time_t july = 1719835200;    /* 2024-07-01 12:00 UTC. */
     const time_t january = 1798804800; /* 2027-01-01 12:00 UTC. */
     struct tm local;
 
-    if (setenv("TZ", "America/New_York", 1) || !localtime_r(&july, &local) ||
-        local.tm_hour != 8 || local.tm_gmtoff != -14400 || !local.tm_isdst ||
-        mktime(&local) != july)
+    if (setenv("TZ", "America/New_York", 1) || !localtime_r(&july, &local) || local.tm_hour != 8 ||
+        local.tm_gmtoff != -14400 || !local.tm_isdst || mktime(&local) != july)
         return 1;
 
-    if (setenv("TZ", "US/Eastern", 1) || !localtime_r(&january, &local) ||
-        local.tm_hour != 7 || local.tm_gmtoff != -18000 || local.tm_isdst)
+    if (setenv("TZ", "US/Eastern", 1) || !localtime_r(&january, &local) || local.tm_hour != 7 ||
+        local.tm_gmtoff != -18000 || local.tm_isdst)
         return 1;
 
     /* IANA 2026f records Cuba skipping the November 2026 clock change. */
-    if (setenv("TZ", "America/Havana", 1) || !localtime_r(&january, &local) ||
-        local.tm_hour != 8 || local.tm_gmtoff != -14400 || mktime(&local) != january)
+    if (setenv("TZ", "America/Havana", 1) || !localtime_r(&january, &local) || local.tm_hour != 8 ||
+        local.tm_gmtoff != -14400 || mktime(&local) != january)
         return 1;
 
     /* This disposable root starts without a system zone. Never replace an
@@ -64,8 +65,8 @@ static int check_zoneinfo(void) {
     if (symlink("/usr/share/zoneinfo/Asia/Tokyo", "/etc/localtime"))
         return 1;
     int failed = unsetenv("TZ") || !localtime_r(&january, &local) || local.tm_hour != 21 ||
-                 local.tm_gmtoff != 32400 || mktime(&local) != january ||
-                 setenv("TZ", "", 1) || !localtime_r(&january, &local) || local.tm_hour != 12 ||
+                 local.tm_gmtoff != 32400 || mktime(&local) != january || setenv("TZ", "", 1) ||
+                 !localtime_r(&january, &local) || local.tm_hour != 12 ||
                  setenv("TZ", "America/New_York", 1) || !localtime_r(&january, &local) ||
                  local.tm_hour != 7 || unsetenv("TZ") || !localtime_r(&january, &local) ||
                  local.tm_hour != 21;
@@ -78,7 +79,7 @@ static int check_zoneinfo(void) {
     return 0;
 }
 
-int main(int argc, char **argv) {
+int main(int argc, char** argv) {
     if (argc != 2)
         return 2;
     if (strcmp(argv[1], "delay") == 0)
@@ -88,7 +89,7 @@ int main(int argc, char **argv) {
     if (strcmp(argv[1], "zoneinfo") == 0)
         return check_zoneinfo();
 
-    char *end;
+    char* end;
     errno = 0;
     const long long seconds = strtoll(argv[1], &end, 10);
     if (errno || !*argv[1] || *end)

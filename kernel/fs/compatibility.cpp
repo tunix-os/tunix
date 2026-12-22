@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/compatibility.hpp>
 #include <kernel/cap_profile.hpp>
 #include <kernel/servicefs.hpp>
@@ -14,6 +17,7 @@
 namespace kernel::compatibility {
 namespace {
 struct Family;
+
 struct Tree {
     Family* family;
     unsigned kind;
@@ -23,6 +27,7 @@ struct Tree {
 
     Tree(Family* owner, unsigned index) : family(owner), kind(index) {}
 };
+
 struct Family {
     const uint64_t identity;
     unsigned references = 1;
@@ -178,14 +183,14 @@ constexpr servicefs::Entry sys[]{{0, 0, "sys"},
 
 bool create(Tree& tree) {
     const auto* manifest = tree.kind ? sys : proc;
-    const unsigned count = tree.kind ? sizeof(sys) / sizeof(sys[0]) : sizeof(proc) / sizeof(proc[0]);
+    const unsigned count =
+        tree.kind ? sizeof(sys) / sizeof(sys[0]) : sizeof(proc) / sizeof(proc[0]);
     tree.instance = servicefs::create(manifest, count, 0x434f4d50 + tree.kind);
     if (!tree.instance)
         return false;
     __atomic_add_fetch(&tree.family->references, 1u, __ATOMIC_RELAXED);
-    servicefs::configure(*tree.instance, &tree, wake_tree, publication, [](void* pointer) {
-        release(*static_cast<Tree*>(pointer)->family);
-    });
+    servicefs::configure(*tree.instance, &tree, wake_tree, publication,
+                         [](void* pointer) { release(*static_cast<Tree*>(pointer)->family); });
     return true;
 }
 
@@ -214,8 +219,8 @@ long populate(int scope, user::FsContext& context, uint64_t& transaction) {
         const auto* grant = caller.space->cap_generation;
         Guard guard;
         if (!grant || !(grant->spec.service_flags & TU_CAP_COMPAT_VIEW) ||
-            !grant->admits(user::credentials(caller).user.effective) ||
-            !owner_incarnation || caller.space->cap_compatibility != owner_incarnation)
+            !grant->admits(user::credentials(caller).user.effective) || !owner_incarnation ||
+            caller.space->cap_compatibility != owner_incarnation)
             return -TU_EPERM;
         provider.process = user::lookup(owner_pid);
         if (!provider.process || !owns(*provider.process))
@@ -323,8 +328,8 @@ long control(unsigned operation, uintptr_t address) {
         tunix_compat_reply reply;
         if (!user::copy_from(*process.space, &reply, address, sizeof(reply)))
             return -TU_EFAULT;
-        if (reply.reserved || reply.bytes > PTRDIFF_MAX || reply.error > 0 ||
-            reply.error < -4095 || (reply.error && reply.bytes))
+        if (reply.reserved || reply.bytes > PTRDIFF_MAX || reply.error > 0 || reply.error < -4095 ||
+            (reply.error && reply.bytes))
             return -TU_EINVAL;
         servicefs::Instance* tree = nullptr;
         {
@@ -338,14 +343,21 @@ long control(unsigned operation, uintptr_t address) {
         }
         if (!tree)
             return -TU_EIO;
+
         // Retirement can close the pinned tree during copyin. The backend
         // checks the request identity again before publishing its snapshot.
-        struct Payload { user::Space& space; uintptr_t address; } payload{*process.space, reply.data};
-        vfs::Transfer transfer{&payload, nullptr, [](void* pointer, size_t, void* out, size_t bytes) {
-            auto& payload = *static_cast<Payload*>(pointer);
-            return user::copy_from(payload.space, out, payload.address, bytes);
-        }};
-        const auto result = servicefs::reply(*tree, reply.request, transfer, reply.bytes, reply.error);
+        struct Payload {
+            user::Space& space;
+            uintptr_t address;
+        } payload{*process.space, reply.data};
+
+        vfs::Transfer transfer{
+            &payload, nullptr, [](void* pointer, size_t, void* out, size_t bytes) {
+                auto& payload = *static_cast<Payload*>(pointer);
+                return user::copy_from(payload.space, out, payload.address, bytes);
+            }};
+        const auto result =
+            servicefs::reply(*tree, reply.request, transfer, reply.bytes, reply.error);
         servicefs::release(tree);
         return result;
     }
@@ -367,8 +379,8 @@ long control(unsigned operation, uintptr_t address) {
                     return result;
                 if (servicefs::has_pending(*tree->instance))
                     wake_tree(tree);
-                const tunix_compat_request wire{tree->family->identity * 2 + tree->kind,
-                                                request.id, request.key, 0};
+                const tunix_compat_request wire{tree->family->identity * 2 + tree->kind, request.id,
+                                                request.key, 0};
                 if (!user::copy_to(*process.space, address, &wire, sizeof(wire))) {
                     servicefs::requeue(*tree->instance, request.id);
                     return -TU_EFAULT;

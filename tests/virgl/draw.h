@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <GLES2/gl2.h>
 #include <stdio.h>
@@ -13,7 +16,7 @@
 
 /** Render into a texture and verify every pixel. Caller owns a current GL
  * or GLES context. Compatibility desktop GL and GLES share these entry points. */
-static int draw_texture(unsigned width, unsigned height, GLuint *result, int verify) {
+static int draw_texture(unsigned width, unsigned height, GLuint* result, int verify) {
     GLuint f, t[2];
     glGenFramebuffers(1, &f);
     glBindFramebuffer(GL_FRAMEBUFFER, f);
@@ -26,10 +29,9 @@ static int draw_texture(unsigned width, unsigned height, GLuint *result, int ver
     glBindTexture(GL_TEXTURE_2D, t[1]);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, color);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-    const char* src[] = {
-        "attribute vec2 p; void main(){gl_Position=vec4(p,0.,1.);}",
-        "#ifdef GL_ES\nprecision mediump float;\n#endif\n"
-        "uniform sampler2D s; void main(){gl_FragColor=texture2D(s,vec2(.5));}"};
+    const char* src[] = {"attribute vec2 p; void main(){gl_Position=vec4(p,0.,1.);}",
+                         "#ifdef GL_ES\nprecision mediump float;\n#endif\n"
+                         "uniform sampler2D s; void main(){gl_FragColor=texture2D(s,vec2(.5));}"};
     GLuint prog = glCreateProgram();
     for (int i = 0; i < 2; i++) {
         GLuint sh = glCreateShader(i ? GL_FRAGMENT_SHADER : GL_VERTEX_SHADER);
@@ -68,7 +70,6 @@ static int draw_texture(unsigned width, unsigned height, GLuint *result, int ver
     glDeleteFramebuffers(1, &f);
     return 0;
 }
-
 
 static int draw_and_readback(void) {
     GLuint texture;

@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Build a GPT survey stick as a regular file, using a matching host Linux kernel/module tree."""
 
 import argparse

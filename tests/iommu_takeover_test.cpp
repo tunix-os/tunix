@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <initializer_list>
 #include <kernel/iommu_takeover.hpp>
 #include <kernel/amd_iommu_control.hpp>
@@ -59,7 +62,8 @@ void reset() {
     firmware.reset();
     for (auto* table : {&firmware.dmar, &firmware.ivrs}) {
         table->bytes = static_cast<uint8_t*>(memory::allocate_zeroed(1, 512));
-        table->records = static_cast<acpi::IoTable::Record*>(memory::allocate_zeroed(8, sizeof(acpi::IoTable::Record)));
+        table->records = static_cast<acpi::IoTable::Record*>(
+            memory::allocate_zeroed(8, sizeof(acpi::IoTable::Record)));
         assert(table->bytes && table->records);
     }
     discovery = {};
@@ -112,7 +116,8 @@ int main() {
     assert(!iommu::amd_cold_engine(f34_control, 0, UINT64_MAX));
     for (unsigned bit = 0; bit < 64; ++bit) {
         assert(!iommu::amd_cold_engine(f34_control, 1ull << bit, features));
-        assert(iommu::amd_cold_engine(1ull << bit, 0, features) == (bit == 45 || bit == 41 || bit == 10));
+        assert(iommu::amd_cold_engine(1ull << bit, 0, features) ==
+               (bit == 45 || bit == 41 || bit == 10));
     }
     reset();
     iommu::TakeoverPlan plan;
@@ -262,14 +267,18 @@ int main() {
     put(rmrr + 6, 9, 2);
     put(rmrr + 8, 0x7c000000, 8);
     put(rmrr + 16, 0x807fffff, 8);
-    rmrr[24] = 1; rmrr[25] = 8; rmrr[29] = 32; rmrr[30] = 2;
+    rmrr[24] = 1;
+    rmrr[25] = 8;
+    rmrr[29] = 32;
+    rmrr[30] = 2;
     bool approved = true;
-    const iommu::PhysicalTakeoverPolicy physical{&approved,
-        [](void* p, const pci::Function& f, const iommu::Scope&,
-           const iommu::ReservedMemory* ranges, size_t count) {
-            return *static_cast<bool*>(p) && (f.device_id == 2
-                ? count == 1 && ranges[0].begin == 0x7c000000 && ranges[0].end == 0x80800000
-                : !count);
+    const iommu::PhysicalTakeoverPolicy physical{
+        &approved, [](void* p, const pci::Function& f, const iommu::Scope&,
+                      const iommu::ReservedMemory* ranges, size_t count) {
+            return *static_cast<bool*>(p) &&
+                   (f.device_id == 2
+                        ? count == 1 && ranges[0].begin == 0x7c000000 && ranges[0].end == 0x80800000
+                        : !count);
         }};
     // Two independent firmware requesters on the same VT-d engine. Each
     // policy review must see only the reservation covering that requester.
@@ -283,9 +292,11 @@ int main() {
         put(second + 16, 0x9000fff, 8);
         second[30] = 3;
         iommu::TakeoverPlan multiple;
-        const iommu::PhysicalTakeoverPolicy per_device{nullptr,
-            [](void*, const pci::Function& f, const iommu::Scope&, const iommu::ReservedMemory* ranges, size_t n) {
-                if (f.device_id < 2) return !n;
+        const iommu::PhysicalTakeoverPolicy per_device{
+            nullptr, [](void*, const pci::Function& f, const iommu::Scope&,
+                        const iommu::ReservedMemory* ranges, size_t n) {
+                if (f.device_id < 2)
+                    return !n;
                 return n == 1 && ranges[0].begin == (f.device_id == 2 ? 0x7c000000u : 0x9000000u);
             }};
         assert(multiple.prepare_physical(firmware, discovery, catalog, config, per_device));
@@ -305,9 +316,10 @@ int main() {
     assert(physical_plan.quiesce(0, provider));
     assert(!physical_plan.consume(0, scope)); // Whole platform must be ready.
     assert(physical_plan.unit(0)->state == iommu::TakeoverState::ready);
-    const iommu::TakeoverProvider keep{nullptr, platform,
-        [](void*, size_t i, const pci::Function&, const iommu::Scope&) {
-            if (i != 2) commands[i] &= ~4u;
+    const iommu::TakeoverProvider keep{
+        nullptr, platform, [](void*, size_t i, const pci::Function&, const iommu::Scope&) {
+            if (i != 2)
+                commands[i] &= ~4u;
             return true;
         }};
     assert(physical_plan.quiesce(1, keep) && (commands[2] & 4));
@@ -326,23 +338,23 @@ int main() {
     // Configuration-only host function: explicit physical review only. It
     // receives no preserved DMA context and the virtual BME rule is unchanged.
     bool allow_fixed = true;
-    const iommu::PhysicalTakeoverPolicy fixed{&allow_fixed,
-        [](void*, const pci::Function&, const iommu::Scope&, const iommu::ReservedMemory*, size_t n) {
-            return n == 0;
-        }, [](void* p, const pci::Function& f) {
-            return *static_cast<bool*>(p) && f.device_id == 0;
-        }};
+    const iommu::PhysicalTakeoverPolicy fixed{
+        &allow_fixed,
+        [](void*, const pci::Function&, const iommu::Scope&, const iommu::ReservedMemory*,
+           size_t n) { return n == 0; },
+        [](void* p, const pci::Function& f) { return *static_cast<bool*>(p) && f.device_id == 0; }};
     iommu::TakeoverPlan host;
-    assert(host.prepare_physical(firmware,discovery,catalog,config,fixed));
-    const iommu::TakeoverProvider keep_host{nullptr,platform,
-        [](void*,size_t i,const pci::Function&,const iommu::Scope&) {
-            if(i) commands[i]&=~4u;
+    assert(host.prepare_physical(firmware, discovery, catalog, config, fixed));
+    const iommu::TakeoverProvider keep_host{
+        nullptr, platform, [](void*, size_t i, const pci::Function&, const iommu::Scope&) {
+            if (i)
+                commands[i] &= ~4u;
             return true;
         }};
-    assert(host.quiesce(0,keep_host) && host.quiesce(1,keep_host));
+    assert(host.quiesce(0, keep_host) && host.quiesce(1, keep_host));
     assert(!host.preserved(0));
-    allow_fixed=false;
-    assert(!host.consume(0,scope));
+    allow_fixed = false;
+    assert(!host.consume(0, scope));
     reset();
     allow_fixed = true;
     auto gated = fixed;
@@ -376,9 +388,13 @@ int main() {
     put(ivrs.bytes + 89, UINT16_MAX, 2);
     auto root_only = fixed;
     root_only.platform_function = [](const pci::Function& f, iommu::Scope& source) {
-        source = {iommu::Vendor::amd, 0xf7600000, f.address.segment,
-                  static_cast<uint16_t>(f.address.bus << 8 | f.address.device << 3 | f.address.function),
-                  2, 4};
+        source = {
+            iommu::Vendor::amd,
+            0xf7600000,
+            f.address.segment,
+            static_cast<uint16_t>(f.address.bus << 8 | f.address.device << 3 | f.address.function),
+            2,
+            4};
         return true;
     };
     iommu::TakeoverPlan control_only;

@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 // Desktop association helpers. Let GIO handle MIME aliases, XDG precedence,
 // D-Bus activation and Exec field codes on the current login's session bus.
 #include <gio/gdesktopappinfo.h>

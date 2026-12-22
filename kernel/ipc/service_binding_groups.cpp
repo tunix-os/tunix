@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "funded.hpp"
 #include <kernel/service_bindings.hpp>
 #include <kernel/debug.hpp>
@@ -28,8 +31,8 @@ bool Pool::prepare_group(Binding& b, unsigned lanes, unsigned lane) {
 #else
         g.physical = memory::pages.allocate(control_pages);
 #endif
-        const bool okay = g.physical &&
-            map_group_region(g, g.physical, control_pages, 0, g.client_control, g.server_control);
+        const bool okay = g.physical && map_group_region(g, g.physical, control_pages, 0,
+                                                         g.client_control, g.server_control);
         if (!okay) {
             destroy_group(g); // Nothing was exposed; prepared regions can disappear.
             return false;
@@ -88,22 +91,24 @@ bool Pool::map_group_region(Group& g, uint64_t physical, unsigned pages, unsigne
     server = user::reserve_service_mapping(*g.server, physical, bytes, &g);
     return client && server && user::prepare_service_mapping_close(*g.client, client, &g) &&
            user::prepare_service_mapping_close(*g.server, server, &g) &&
-           user::activate_service_mapping(*g.client, client, &g,
-                                          user::read | (writer == 1 ? unsigned(user::write) : 0u)) &&
+           user::activate_service_mapping(
+               *g.client, client, &g, user::read | (writer == 1 ? unsigned(user::write) : 0u)) &&
            user::activate_service_mapping(*g.server, server, &g,
                                           user::read | (writer == 2 ? unsigned(user::write) : 0u));
 }
 
 void Pool::retire_group_region(Group& g, uintptr_t client, uintptr_t server, bool exposed) {
     if (server) {
-        const bool okay = exposed && g.uncertain ? user::close_service_mapping(*g.server, server, &g)
-                                                 : user::revoke_service_mapping(*g.server, server, &g);
+        const bool okay = exposed && g.uncertain
+                              ? user::close_service_mapping(*g.server, server, &g)
+                              : user::revoke_service_mapping(*g.server, server, &g);
         if (!okay)
             debug::panic("service-binding", "lost group server mapping");
     }
     if (client) {
-        const bool okay = exposed && g.exposed ? user::close_service_mapping(*g.client, client, &g)
-                                               : user::revoke_service_mapping(*g.client, client, &g);
+        const bool okay = exposed && g.exposed
+                              ? user::close_service_mapping(*g.client, client, &g)
+                              : user::revoke_service_mapping(*g.client, client, &g);
         if (!okay)
             debug::panic("service-binding", "lost group client mapping");
     }
@@ -118,8 +123,10 @@ Pool::GroupLane* Pool::prepare_group_lane(Group& g, unsigned number) {
     auto* lane = new (storage) GroupLane{};
     lane->physical = memory::pages.allocate(2);
     if (lane->physical &&
-        map_group_region(g, lane->physical, 1, 1, lane->client_address[0], lane->server_address[0]) &&
-        map_group_region(g, lane->physical + 4096, 1, 2, lane->client_address[1], lane->server_address[1])) {
+        map_group_region(g, lane->physical, 1, 1, lane->client_address[0],
+                         lane->server_address[0]) &&
+        map_group_region(g, lane->physical + 4096, 1, 2, lane->client_address[1],
+                         lane->server_address[1])) {
         g.used_lanes.insert(lane->index, number, lane);
         return lane;
     }

@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Independent IPv6 link-local ND/UDP peer for protected NIC fixtures.
 
 No production encoder is shared. Multicast controls are checksum/hop checked;

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <stdint.h>
 #include <tunix/abi.h>
@@ -31,6 +34,7 @@ struct Credentials {
     GroupBlock* extended_ = nullptr; ///< Owning reference. Use the credential lifetime operations.
 
     Credentials() = default;
+
     Credentials(const Credentials& source)
         : user(source.user), group(source.group), group_count(source.group_count),
           extended_(source.extended_) {
@@ -51,7 +55,9 @@ struct Credentials {
         return *this;
     }
 
-    ~Credentials() { clear_groups(); }
+    ~Credentials() {
+        clear_groups();
+    }
 
     void clear_groups() {
         auto* retired = extended_;
@@ -82,7 +88,9 @@ struct Credentials {
         }
     }
 
-    const uint32_t* group_data() const { return extended_ ? extended_->ids : groups; }
+    const uint32_t* group_data() const {
+        return extended_ ? extended_->ids : groups;
+    }
 
     bool member(uint32_t gid) const {
         if (group.effective == gid)

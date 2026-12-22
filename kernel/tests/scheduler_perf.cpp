@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/cpu_bitmap.hpp>
 #include <kernel/performance.hpp>
 #include <kernel/tuning.hpp>
@@ -205,7 +208,8 @@ void load(const char* name, unsigned kind, unsigned sample) {
     }
     for (unsigned i = 0; i < count; ++i) {
         const auto& mask = kind == 2 || kind >= 6 || (kind == 4 && i >= cpus)
-                                  ? all_cpus : singleton[kind == 1 || kind == 4 ? i % cpus : 0];
+                               ? all_cpus
+                               : singleton[kind == 1 || kind == 4 ? i % cpus : 0];
         work[i] = {&gate, &end, 0, i + 1ull, &mask, false, kind == 3 && i == 0};
         work[i].churn = kind == 9;
         work[i].streaming = kind == 8;
@@ -333,6 +337,7 @@ struct FanIn {
         uint64_t sent = 0, latency[128]{};
         thread::WaitQueue acknowledged;
     };
+
     OwnedArray<Producer> producers;
 };
 
@@ -387,7 +392,8 @@ void fan_in(unsigned sample) {
     auto& fan = *new (allocation.base) FanIn;
     OwnedArray<thread::Thread*> tasks;
     const auto cpus = smp::online_count();
-    require(tasks.allocate(size_t(cpus) + 1) && fan.producers.allocate(cpus) && fan.consumed.allocate(cpus));
+    require(tasks.allocate(size_t(cpus) + 1) && fan.producers.allocate(cpus) &&
+            fan.consumed.allocate(cpus));
     for (unsigned i = 0; i < cpus; ++i) {
         auto& p = fan.producers[i];
         p.owner = &fan;
@@ -500,9 +506,12 @@ void spread(unsigned mode, unsigned sample, unsigned a, unsigned b, bool periodi
     for (unsigned i = 0; i < smp::online_count(); ++i)
         ipis += after[i].remote_ipis - before[i].remote_ipis;
     const auto x = work[0].first, y = work[1].first;
-    console::printf(color, "smt-spread sample=%u mode=%u first_ns=%u ops=%u migrations=%u ipis=%u periodic=%u worst_ns=%u\n",
-                    uint64_t(sample), uint64_t(mode), x && y ? (x < y ? x : y) : x | y,
-                    work[0].operations + work[1].operations, results[0].migrations + results[1].migrations, ipis, uint64_t(periodic), worst);
+    console::printf(
+        color,
+        "smt-spread sample=%u mode=%u first_ns=%u ops=%u migrations=%u ipis=%u periodic=%u worst_ns=%u\n",
+        uint64_t(sample), uint64_t(mode), x && y ? (x < y ? x : y) : x | y,
+        work[0].operations + work[1].operations, results[0].migrations + results[1].migrations,
+        ipis, uint64_t(periodic), worst);
 }
 #endif
 
@@ -512,6 +521,7 @@ void spread(unsigned mode, unsigned sample, unsigned a, unsigned b, bool periodi
 struct alignas(64) CacheLine {
     unsigned next;
 };
+
 constexpr unsigned table_lines = 12288;
 
 struct alignas(64) PairWorker {
@@ -548,8 +558,7 @@ bool pair_topology() {
         return false;
     for (unsigned cpu = 0; cpu < 8; ++cpu) {
         const auto t = x86::topology::get(cpu);
-        if (!t.core_known || !t.cache_known || t.llc != 255 ||
-            t.siblings != (3ull << (cpu & ~1u)))
+        if (!t.core_known || !t.cache_known || t.llc != 255 || t.siblings != (3ull << (cpu & ~1u)))
             return false;
     }
     return true;
@@ -588,7 +597,8 @@ void pair_trials(bool automatic) {
             request.version = TUNIX_SYSCTL_VERSION;
             request.bytes = sizeof(request);
             request.operation = TU_SYSCTL_WRITE;
-            __builtin_memcpy(request.name, "kern.sched.smt_process", sizeof("kern.sched.smt_process"));
+            __builtin_memcpy(request.name, "kern.sched.smt_process",
+                             sizeof("kern.sched.smt_process"));
             request.value = paired;
             require(!tuning::control(request));
         }
@@ -603,10 +613,15 @@ void pair_trials(bool automatic) {
             // Move only the second thread of each pair to the next core.
             const auto cpu = paired || !(i & 1) ? i : (i + 2) % 8;
             work[i] = {static_cast<CacheLine*>(tables[shared ? group : i].base),
-                       1723 * i, automatic ? nullptr : &gate, &start, 0, 0};
+                       1723 * i,
+                       automatic ? nullptr : &gate,
+                       &start,
+                       0,
+                       0};
             if (automatic && (i & 1)) {
                 tasks[i] = thread::create_suspended(*owners[group], pair_worker, &work[i]);
-                require(tasks[i] && thread::set_affinity(*tasks[i], 0xaa) && thread::start(*tasks[i]));
+                require(tasks[i] && thread::set_affinity(*tasks[i], 0xaa) &&
+                        thread::start(*tasks[i]));
             } else {
                 tasks[i] = thread::create(*owners[group], pair_worker, &work[i], {cpu});
                 require(tasks[i]);
@@ -642,7 +657,8 @@ void pair_trials(bool automatic) {
         unsigned matches = 0;
         for (unsigned i = 1; i < 8; i += 2)
             matches += work[i].first_cpu_plus_one == i + 1;
-        console::printf(color, "%s trial=%u paired=%u shared=%u ops=%u p99_ns=%u max_ns=%u matches=%u\n",
+        console::printf(color,
+                        "%s trial=%u paired=%u shared=%u ops=%u p99_ns=%u max_ns=%u matches=%u\n",
                         automatic ? "smt-placement" : "smt-pair", uint64_t(trial), uint64_t(paired),
                         uint64_t(shared), ops, lateness[117], lateness[118], uint64_t(matches));
     }
@@ -677,7 +693,8 @@ void run(void*) {
         policy, uint64_t(smp::online_count()), uint64_t(repetitions - 1),
         uint64_t((TUNIX_SCHED_EEVDF || TUNIX_SCHED_SHARED) ? TUNIX_SCHED_PROTECT_NS : 0),
         uint64_t(TUNIX_SCHED_TOPOLOGY), uint64_t(TUNIX_SCHED_GROUP_LLC),
-        uint64_t(TUNIX_SCHED_EXTENDED), uint64_t(TUNIX_SCHED_EEVDF && TUNIX_SCHED_LLC_ASSIST && TUNIX_SCHED_EXTENDED));
+        uint64_t(TUNIX_SCHED_EXTENDED),
+        uint64_t(TUNIX_SCHED_EEVDF && TUNIX_SCHED_LLC_ASSIST && TUNIX_SCHED_EXTENDED));
     unsigned sibling = UINT32_MAX, same = UINT32_MAX, other = UINT32_MAX;
     for (unsigned cpu = 0; cpu < smp::online_count(); ++cpu) {
         const auto first = x86::topology::get(0, cpu / 64);

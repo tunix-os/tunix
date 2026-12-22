@@ -1,12 +1,19 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "../userspace/services/terminal/cursor.hpp"
 #include "../userspace/programs/compositor/tvvt_compose.hpp"
 #include "../userspace/programs/compositor/tvvt_history.hpp"
 #include <cassert>
 #include <cstring>
+
 struct Screen : terminal_service::Screen {
     tunix_terminal_cell grid[4000]{};
     bool damage[25]{};
-    Screen() { initialize(80, 25, grid, damage); }
+
+    Screen() {
+        initialize(80, 25, grid, damage);
+    }
 };
 
 void feed(Screen& s, const char* text) {
@@ -35,7 +42,8 @@ int main() {
     const char* sequence = "\033[10;20H\033[92mZ\033[K";
     for (const char* p = sequence; *p; ++p)
         s.feed(reinterpret_cast<const uint8_t*>(p), 1);
-    assert((tunix_terminal_cell_attribute(s.cells[9 * 80 + 19])) == 10 && (tunix_terminal_cell_scalar(s.cells[9 * 80 + 19])) == 'Z');
+    assert((tunix_terminal_cell_attribute(s.cells[9 * 80 + 19])) == 10 &&
+           (tunix_terminal_cell_scalar(s.cells[9 * 80 + 19])) == 'Z');
     Screen highlighted;
     feed(highlighted, "\033[7mA\033[7mB\033[31mC\033[27mD\033[7;0mE");
     assert((tunix_terminal_cell_attribute(highlighted.cells[0])) == 0x70);
@@ -47,13 +55,18 @@ int main() {
     Screen window;
     feed(window, "header\033[2;1Hfirst\033[3;1Hsecond\033[4;1Hfooter");
     feed(window, "\033[2;3r\033[3;1H\033D");
-    assert((tunix_terminal_cell_scalar(window.cells[0])) == 'h' && (tunix_terminal_cell_scalar(window.cells[80])) == 's');
-    assert((tunix_terminal_cell_scalar(window.cells[160])) == ' ' && (tunix_terminal_cell_scalar(window.cells[240])) == 'f');
+    assert((tunix_terminal_cell_scalar(window.cells[0])) == 'h' &&
+           (tunix_terminal_cell_scalar(window.cells[80])) == 's');
+    assert((tunix_terminal_cell_scalar(window.cells[160])) == ' ' &&
+           (tunix_terminal_cell_scalar(window.cells[240])) == 'f');
     feed(window, "\033[2;1H\033M");
-    assert((tunix_terminal_cell_scalar(window.cells[80])) == ' ' && (tunix_terminal_cell_scalar(window.cells[160])) == 's');
+    assert((tunix_terminal_cell_scalar(window.cells[80])) == ' ' &&
+           (tunix_terminal_cell_scalar(window.cells[160])) == 's');
     feed(window, "\033[2;1Habcd\033[2;2H\033[2@XY\033[1P");
-    assert((tunix_terminal_cell_scalar(window.cells[80])) == 'a' && (tunix_terminal_cell_scalar(window.cells[81])) == 'X' &&
-           (tunix_terminal_cell_scalar(window.cells[82])) == 'Y' && (tunix_terminal_cell_scalar(window.cells[83])) == 'c');
+    assert((tunix_terminal_cell_scalar(window.cells[80])) == 'a' &&
+           (tunix_terminal_cell_scalar(window.cells[81])) == 'X' &&
+           (tunix_terminal_cell_scalar(window.cells[82])) == 'Y' &&
+           (tunix_terminal_cell_scalar(window.cells[83])) == 'c');
     feed(window, "\033[31m\0337\033[H\033[0m\0338Z");
     assert(window.row == 1 && (tunix_terminal_cell_scalar(window.cells[83])) == 'Z' &&
            (tunix_terminal_cell_attribute(window.cells[83])) == 4);
@@ -71,7 +84,8 @@ int main() {
     feed(resized, "\xa9");
     assert(tunix_terminal_cell_scalar(small[3]) == 0xe9);
     feed(resized, "\033[?1049l");
-    assert(tunix_terminal_cell_scalar(small[0]) == 'p' && tunix_terminal_cell_scalar(small[3]) == 'm');
+    assert(tunix_terminal_cell_scalar(small[0]) == 'p' &&
+           tunix_terminal_cell_scalar(small[3]) == 'm');
     Screen cursor;
     terminal_service::CursorBlink blink;
     assert(cursor.cursor_shape == TU_CURSOR_UNDERLINE && cursor.cursor_blink);
@@ -151,7 +165,8 @@ int main() {
     const auto feed_graphical = [&](const char* text) {
         indexed.feed(reinterpret_cast<const uint8_t*>(text), strlen(text));
     };
-    const char* indexed_escapes = "\033[38;5;208;48;5;17mX\033[7mY\033[0m\033(B\033[>4;2m\033]2;title\007Z";
+    const char* indexed_escapes =
+        "\033[38;5;208;48;5;17mX\033[7mY\033[0m\033(B\033[>4;2m\033]2;title\007Z";
     feed_graphical(indexed_escapes);
     const auto& a = indexed.cells[0];
     const auto& b = indexed.cells[1];
@@ -187,12 +202,14 @@ int main() {
         static_cast<decltype(color_history)*>(context)->push(cells, cols, wrapped);
     };
     feed_graphical("\r\n");
-    assert(color_history.last->cells[4].background == (rgb | 0x010203) && color_history.last->wrapped);
+    assert(color_history.last->cells[4].background == (rgb | 0x010203) &&
+           color_history.last->wrapped);
     assert(indexed.character(color_history.last->cells[4]) ==
            ('B' | TrueColorScreen::bold_glyph | TrueColorScreen::bold_background));
     color_history.move(1);
     color_history.limit(0);
-    assert(!color_history.first && !color_history.last && !color_history.view && !color_history.used);
+    assert(!color_history.first && !color_history.last && !color_history.view &&
+           !color_history.used);
 
     indexed.initialize(8, 2, indexed_grid, indexed_damage);
     feed_graphical("\033[1;31mA\033[7mB\033[27;91mC\033[38;2;1;2;3mD\033[22;31mE");
@@ -207,7 +224,8 @@ int main() {
 
     TerminalHistory<tunix_terminal_cell> history;
     const tunix_terminal_cell line[]{
-        tunix_make_terminal_cell('A', 7), tunix_make_terminal_cell('B', 7),
+        tunix_make_terminal_cell('A', 7),
+        tunix_make_terminal_cell('B', 7),
     };
     const size_t row_bytes = sizeof(decltype(history)::Row) + sizeof(line);
     history.budget = row_bytes * 2;

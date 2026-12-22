@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include "network_inventory.hpp"
 #include "network_replace.hpp"
@@ -108,13 +111,22 @@ inline bool apply(int fd, const Interface& policy, uint64_t interface, uint64_t 
         return false;
     };
     for (size_t i = 0; i < policy.address6_count; ++i)
-        if (!append(TU_NET_ADDRESS, policy.addresses6[i].address.bytes, policy.addresses6[i].prefix))
+        if (!append(TU_NET_ADDRESS, policy.addresses6[i].address.bytes,
+                    policy.addresses6[i].prefix))
             return false;
     if (!policy.gateway6.unspecified() && !append(TU_NET_ROUTE, policy.gateway6.bytes, 0))
         return false;
-    const tunix_net_vector request{TUNIX_NET_VERSION, sizeof(tunix_net_vector),
-                                   TU_NET_VECTOR_IPV6, mode, message.provider,
-                                   message.generation, interface, attachment, 0, -1, 0};
+    const tunix_net_vector request{TUNIX_NET_VERSION,
+                                   sizeof(tunix_net_vector),
+                                   TU_NET_VECTOR_IPV6,
+                                   mode,
+                                   message.provider,
+                                   message.generation,
+                                   interface,
+                                   attachment,
+                                   0,
+                                   -1,
+                                   0};
     return network_admin::replace(fd, request, records);
 }
 

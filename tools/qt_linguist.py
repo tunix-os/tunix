@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Build the opt-in Qt translation compiler for the build host only."""
 
 import fcntl

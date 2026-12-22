@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 // Exercise the production parser, selection and rendering without inventing a
 // second model of its behavior. Live exec/query coverage runs in the guest.
 #include "../userspace/tools/ps.cpp"

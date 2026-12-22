@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <unistd.h>
 #include "userspace/services/nic/hardware_queue.hpp"
 #include "userspace/services/nic/shared.hpp"

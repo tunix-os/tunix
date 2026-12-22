@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <tunix/network_direct.hpp>
 #include <tunix/network_receive.hpp>
@@ -59,7 +62,9 @@ class Owner {
         memset(static_cast<void*>(&message_), 0, offsetof(socket::Message, data));
     }
 
-    template <class Run> void command(Binding& b, socket::Operation operation, Run& run, const uint8_t* window = nullptr) {
+    template <class Run>
+    void command(Binding& b, socket::Operation operation, Run& run,
+                 const uint8_t* window = nullptr) {
         if (next_request_ < (uint64_t(1) << 63)) {
             b.poisoned = true;
             message_.reply.error = TU_EOVERFLOW;
@@ -119,8 +124,8 @@ class Owner {
                 response_.result = -TU_EPERM;
                 return;
             }
-            if (!b.transmit || !r.size || r.size > b.transmit_bytes || r.count ||
-                r.destination || (r.flags & ~(TU_MSG_DONTWAIT | TU_MSG_NOSIGNAL)))
+            if (!b.transmit || !r.size || r.size > b.transmit_bytes || r.count || r.destination ||
+                (r.flags & ~(TU_MSG_DONTWAIT | TU_MSG_NOSIGNAL)))
                 return;
             // Only the owner-private call receives this bounded pointer. TCP
             // copies accepted bytes directly into its retransmission storage.
@@ -131,8 +136,9 @@ class Owner {
                 if (message_.reply.result > r.size) {
                     b.poisoned = true;
                     response_.result = -TU_EIO;
-                } else response_.result = message_.reply.error ? -long(message_.reply.error)
-                                                               : long(message_.reply.result);
+                } else
+                    response_.result = message_.reply.error ? -long(message_.reply.error)
+                                                            : long(message_.reply.result);
             }
             return;
         }
@@ -143,7 +149,8 @@ class Owner {
             }
             if (r.flags & ~(TU_MSG_DONTWAIT | TU_MSG_NOSIGNAL))
                 return;
-            if (!r.count || r.count > chunks || ((b.mapping.kind == 2 || b.mapping.kind == 6) && r.count != 1))
+            if (!r.count || r.count > chunks ||
+                ((b.mapping.kind == 2 || b.mapping.kind == 6) && r.count != 1))
                 return;
             unsigned total = 0;
             for (unsigned i = 0; i < chunks; ++i) {
@@ -152,7 +159,8 @@ class Owner {
                         return;
                     continue;
                 }
-                if (r.lengths[i] > ((b.mapping.kind == 1 || b.mapping.kind == 5) ? chunk_bytes : capacity) ||
+                if (r.lengths[i] >
+                        ((b.mapping.kind == 1 || b.mapping.kind == 5) ? chunk_bytes : capacity) ||
                     r.lengths[i] > capacity - total)
                     return;
                 total += r.lengths[i];
@@ -169,8 +177,10 @@ class Owner {
             const bool ipv6 = b.mapping.kind == 5 || b.mapping.kind == 6;
             const unsigned prefix = r.destination ? (ipv6 ? sizeof(r.peer6) : sizeof(r.peer)) : 0;
             if (prefix) {
-                if (ipv6) memcpy(message_.data, &r.peer6, prefix);
-                else memcpy(message_.data, &r.peer, prefix);
+                if (ipv6)
+                    memcpy(message_.data, &r.peer6, prefix);
+                else
+                    memcpy(message_.data, &r.peer, prefix);
             }
             memcpy(message_.data + prefix, r.data, total);
             message_.request.payload_bytes = prefix + total;
@@ -236,8 +246,10 @@ class Owner {
             response_.token = b.offer;
             response_.result = message_.reply.result;
             response_.size = message_.reply.payload_bytes - prefix;
-            if (ipv6) memcpy(&response_.datagram6, message_.data, prefix);
-            else memcpy(&response_.datagram, message_.data, prefix);
+            if (ipv6)
+                memcpy(&response_.datagram6, message_.data, prefix);
+            else
+                memcpy(&response_.datagram, message_.data, prefix);
             memcpy(response_.data, message_.data + prefix, response_.size);
         }
     }
@@ -276,12 +288,13 @@ public:
                    0};
         if (r.operation == socket::Operation::attach_transmit_window) {
             receive::Attachment a{};
-            if (r.payload_bytes == sizeof(a)) memcpy(&a, m.data, sizeof(a));
+            if (r.payload_bytes == sizeof(a))
+                memcpy(&a, m.data, sizeof(a));
             auto* b = find(a.identity);
             if (b && b->endpoint == r.endpoint && b->cookie == r.cookie &&
                 b->incarnation == r.incarnation && a.cursor && !a.data && !a.reserved &&
-                !b->transmit && (b->mapping.kind == 1 || b->mapping.kind == 5) &&
-                a.pages && a.pages <= receive::maximum_pages) {
+                !b->transmit && (b->mapping.kind == 1 || b->mapping.kind == 5) && a.pages &&
+                a.pages <= receive::maximum_pages) {
                 b->transmit = reinterpret_cast<const uint8_t*>(a.cursor);
                 b->transmit_bytes = a.pages * receive::page;
                 return true;

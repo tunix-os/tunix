@@ -1,12 +1,15 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "desktop.h"
 #include <wlr/types/wlr_xdg_dialog_v1.h>
 
 // Zones are percentages of the usable area, excluding panels. Compute the
 // two boundaries independently so adjacent zones share an exact pixel edge
 // on odd-sized outputs. A zero width means stacking at the saved position.
-bool parse_zone(const char *name, struct wlr_box *zone) {
+bool parse_zone(const char* name, struct wlr_box* zone) {
     static const struct {
-        const char *name;
+        const char* name;
         struct wlr_box percent;
     } common[] = {
         {"left", {0, 0, 50, 100}},
@@ -28,7 +31,7 @@ bool parse_zone(const char *name, struct wlr_box *zone) {
     }
     int values[4];
     for (int i = 0; i < 4; ++i) {
-        char *end;
+        char* end;
         unsigned long n = strtoul(name, &end, 10);
         if (end == name || n > 100 || *end != (i == 3 ? '\0' : ','))
             return false;
@@ -41,7 +44,7 @@ bool parse_zone(const char *name, struct wlr_box *zone) {
            zone->y + zone->height <= 100;
 }
 
-struct wlr_box zone_box(struct Output *output, struct wlr_box zone) {
+struct wlr_box zone_box(struct Output* output, struct wlr_box zone) {
     struct wlr_box work = output->usable;
     const int64_t w = work.width, h = work.height;
     int left = w * zone.x / 100, top = h * zone.y / 100;
@@ -49,7 +52,7 @@ struct wlr_box zone_box(struct Output *output, struct wlr_box zone) {
                             h * (zone.y + zone.height) / 100 - top};
 }
 
-int snap(struct View *view, const char *name) {
+int snap(struct View* view, const char* name) {
     struct wlr_box zone;
     if (!parse_zone(name, &zone))
         return EINVAL;
@@ -67,9 +70,9 @@ int snap(struct View *view, const char *name) {
     return 0;
 }
 
-void update_preview(struct View *view) {
-    struct Input *input = &view->desktop->input;
-    struct Output *output = view_output(view);
+void update_preview(struct View* view) {
+    struct Input* input = &view->desktop->input;
+    struct Output* output = view_output(view);
     const struct wlr_box b = output->bounds;
     double x = input->cursor->x - output->root->node.x;
     double y = input->cursor->y - output->root->node.y;
@@ -79,7 +82,7 @@ void update_preview(struct View *view) {
     int row = y < edge ? -1 : y >= b.height - edge ? 1 : 0;
     input->preview_zone = NULL;
     if (column || row) {
-        const char *names[3][3] = {
+        const char* names[3][3] = {
             {"up-left", "up", "up-right"},
             {"left", NULL, "right"},
             {"down-left", "down", "down-right"},
@@ -107,13 +110,13 @@ int clamp_axis(int64_t value, int minimum, int maximum) {
 }
 
 // All management geometry includes server chrome. Client constraints do not.
-struct SizeHints size_hints(struct View *view) {
-    const struct DecorationTheme *theme = &view->desktop->decor_theme;
+struct SizeHints size_hints(struct View* view) {
+    const struct DecorationTheme* theme = &view->desktop->decor_theme;
     bool frame = framed(view);
     if (view->decoration && !is_fullscreen(view) && !view->background)
         frame = view->decoration->scheduled_mode == WLR_XDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE;
     const int x = frame ? 2 * theme->border : 0, y = frame ? x + theme->title_height : 0;
-    const struct wlr_xdg_toplevel_state *client = &view->toplevel->current;
+    const struct wlr_xdg_toplevel_state* client = &view->toplevel->current;
     int w = clamp_axis((int64_t)client->min_width + x, x + 1, INT_MAX);
     int h = clamp_axis((int64_t)client->min_height + y, y + 1, INT_MAX);
     return (struct SizeHints){
@@ -125,15 +128,15 @@ struct SizeHints size_hints(struct View *view) {
         y};
 }
 
-struct View *parent_view(struct View *view) {
-    struct wlr_xdg_toplevel *parent = view->toplevel->parent;
-    struct View *result = parent ? view_for_surface(parent->base->surface) : NULL;
+struct View* parent_view(struct View* view) {
+    struct wlr_xdg_toplevel* parent = view->toplevel->parent;
+    struct View* result = parent ? view_for_surface(parent->base->surface) : NULL;
     return result && !result->background ? result : NULL;
 }
 
 // Respect a modal dialog while it is mapped. wlroots rejects cycles in
 // xdg_toplevel.set_parent. Walk iteratively even for deep dialog chains.
-struct View *modal_target(struct View *view) {
+struct View* modal_target(struct View* view) {
     if (!view || view->background)
         return view;
     for (;;) {
@@ -141,7 +144,7 @@ struct View *modal_target(struct View *view) {
         wl_list_for_each(child, &view->space->recent, recent) {
             if (child->minimized || parent_view(child) != view)
                 continue;
-            struct wlr_xdg_dialog_v1 *dialog =
+            struct wlr_xdg_dialog_v1* dialog =
                 wlr_xdg_dialog_v1_try_from_wlr_xdg_toplevel(child->toplevel);
             if (dialog && dialog->modal) {
                 next = child;
@@ -154,8 +157,8 @@ struct View *modal_target(struct View *view) {
     }
 }
 
-void place_window(struct View *view) {
-    struct View *parent = parent_view(view);
+void place_window(struct View* view) {
+    struct View* parent = parent_view(view);
     if (parent && parent->space != view->space)
         move_to_space(view, parent->space, false);
     const struct wlr_box work = view_output(view)->usable;

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 // Small streaming HTTP/1.x client. Framing follows RFC 9112 sections 6 and 7;
 // unsupported encodings, ambiguous lengths and incomplete bodies fail closed.
 #include <arpa/inet.h>
@@ -78,18 +81,22 @@ struct Url {
         const char* port_text = nullptr;
         if (*value == '[') {
             const char* close = static_cast<const char*>(memchr(value, ']', n));
-            if (!close || close == value + 1 || (close != value + n - 1 && close[1] != ':')) return false;
+            if (!close || close == value + 1 || (close != value + n - 1 && close[1] != ':'))
+                return false;
             const auto length = size_t(close - value - 1);
             memcpy(host, value + 1, length);
             in6_addr address;
-            if (inet_pton(AF_INET6, host, &address) != 1) return false;
+            if (inet_pton(AF_INET6, host, &address) != 1)
+                return false;
             literal6 = true;
-            if (close != value + n - 1) port_text = close + 2;
+            if (close != value + n - 1)
+                port_text = close + 2;
         } else {
             memcpy(host, value, n);
             for (const char* p = authority; *p; ++p)
                 if (!((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') ||
-                      (*p >= '0' && *p <= '9') || *p == '-' || *p == '.' || *p == ':')) return false;
+                      (*p >= '0' && *p <= '9') || *p == '-' || *p == '.' || *p == ':'))
+                    return false;
             if (char* colon = strchr(host, ':')) {
                 *colon = 0;
                 port_text = value + (colon - host) + 1;
@@ -98,10 +105,12 @@ struct Url {
         if (port_text) {
             char text[6]{};
             const auto length = size_t(value + n - port_text);
-            if (!length || length >= sizeof(text)) return false;
+            if (!length || length >= sizeof(text))
+                return false;
             memcpy(text, port_text, length);
             uint64_t parsed;
-            if (!number(text, parsed) || !parsed || parsed > 65535) return false;
+            if (!number(text, parsed) || !parsed || parsed > 65535)
+                return false;
             port = unsigned(parsed);
         }
         if (!*host)
@@ -432,7 +441,8 @@ int httpget_main(int argc, char** argv) {
             puts(
                 "usage: httpget [-4|-6] [-o FILE] [--address IP] [--timeout SECONDS] http://HOST[:PORT]/PATH");
             puts("Diagnostics: --stats --discard --write-buffer BYTES (0..1048576; default 65536)");
-            puts("Hostnames resolve automatically. --address overrides DNS with a numeric IPv4/IPv6 address.");
+            puts(
+                "Hostnames resolve automatically. --address overrides DNS with a numeric IPv4/IPv6 address.");
             puts("Plain HTTP only. No redirects, resume, authentication or decompression.");
             return 0;
         }

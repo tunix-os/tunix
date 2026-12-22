@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/shared_rates.hpp>
 
 namespace kernel::sched {
@@ -40,8 +43,8 @@ bool SharedRates::Workspace::prepare(unsigned cpus, unsigned tasks) {
     return true;
 }
 
-uint64_t SharedRates::cut(const uint64_t* masks, unsigned members_count, const uint64_t* cpus, unsigned words,
-                          unsigned& processors) {
+uint64_t SharedRates::cut(const uint64_t* masks, unsigned members_count, const uint64_t* cpus,
+                          unsigned words, unsigned& processors) {
 #if __STDC_HOSTED__ || TUNIX_PERF_TESTS
     ++flows_;
 #endif
@@ -53,7 +56,7 @@ uint64_t SharedRates::cut(const uint64_t* masks, unsigned members_count, const u
     for (unsigned i = 0; i < members_count; ++i) {
         unsigned group = 0;
         while (group < count && !same_mask(masks + size_t(groups[group].representative) * words,
-                                          masks + size_t(i) * words, words))
+                                           masks + size_t(i) * words, words))
             ++group;
         if (group == count) {
             groups[count++].representative = i;
@@ -169,9 +172,7 @@ bool SharedRates::solve(const uint32_t* weights, const uint64_t* masks, unsigned
     if (!words || words > UINT32_MAX / 64 || (workspace_ && count > workspace_->members.size))
         return false;
     const auto row = [&](unsigned i) { return masks + size_t(i) * words; };
-    const auto equal = [&](unsigned i, unsigned j) {
-        return same_mask(row(i), row(j), words);
-    };
+    const auto equal = [&](unsigned i, unsigned j) { return same_mask(row(i), row(j), words); };
     const auto population = [&](const uint64_t* bits) {
         unsigned n = 0;
         for (unsigned w = 0; w < words; ++w)
@@ -219,8 +220,7 @@ bool SharedRates::solve(const uint32_t* weights, const uint64_t* masks, unsigned
                 unsigned capped = 0;
                 uint64_t capped_weight = 0;
                 for (unsigned i = first; i < count; ++i)
-                    if (!rates[i] && equal(i, first) &&
-                        uint64_t(capacity) * weights[i] >= weight) {
+                    if (!rates[i] && equal(i, first) && uint64_t(capacity) * weights[i] >= weight) {
                         rates[i] = scale;
                         ++capped;
                         capped_weight += weights[i];
@@ -255,9 +255,11 @@ bool SharedRates::solve(const uint32_t* weights, const uint64_t* masks, unsigned
                     delta = cap;
             }
         for (unsigned i = 0; i < count; ++i)
-            members[i].freeze = members[i].active && ((scale - rates[i]) << 16) / weights[i] == delta;
+            members[i].freeze =
+                members[i].active && ((scale - rates[i]) << 16) / weights[i] == delta;
         bool feasible = false;
-        for (size_t refinement = 0; refinement <= size_t(count) + processors_in_domain; ++refinement) {
+        for (size_t refinement = 0; refinement <= size_t(count) + processors_in_domain;
+             ++refinement) {
             uint64_t total = 0;
             for (unsigned i = 0; i < count; ++i) {
                 members[i].demand = rates[i] + (members[i].active ? (delta * weights[i]) >> 16 : 0);

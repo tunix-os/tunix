@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <kernel/deferred.hpp>
 #include <kernel/object_index.hpp>
@@ -13,8 +16,7 @@ struct Timer {
     using Callback = void (*)(void*);
     enum class Delivery : uint8_t { deferred, wait_timeout };
 
-    constexpr explicit Timer(Callback fn, void* arg = nullptr,
-                             Delivery mode = Delivery::deferred)
+    constexpr explicit Timer(Callback fn, void* arg = nullptr, Delivery mode = Delivery::deferred)
         : delivery(mode), callback(fn), context(arg), work(deliver, this) {}
 
     Timer(const Timer&) = delete;

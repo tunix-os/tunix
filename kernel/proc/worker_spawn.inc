@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 // Private to userspace.cpp. Reuse the ordinary ELF loader, task preparation
 // and wait publication. No unconfined fork child or user trampoline exists.
 namespace {

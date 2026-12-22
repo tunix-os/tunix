@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
@@ -10,9 +13,11 @@ struct Descriptor {
     uint8_t length = 0, type = 0;
 };
 enum class Walk { descriptor, end, malformed };
+
 class DescriptorCursor {
 public:
     DescriptorCursor(const uint8_t* bytes, size_t length) : bytes_(bytes), size_(length) {}
+
     Walk next(Descriptor& out) {
         out = {};
         if (failed_)
@@ -27,6 +32,7 @@ public:
         at_ += out.length;
         return Walk::descriptor;
     }
+
 private:
     const uint8_t* bytes_;
     size_t size_, at_ = 0;

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "userspace/services/network/resolver/wire.hpp"
 #include "userspace/services/network/resolver/tcp_frame.hpp"
 #include <assert.h>
@@ -51,7 +54,8 @@ void names() {
     assert(Name::decode(chain, sizeof(chain), at, name) && at == sizeof(chain) && name == same);
     write16(chain + 3, 0xc000 | (sizeof(chain) - 2));
     at = sizeof(chain) - 2;
-    assert(!Name::decode(chain, sizeof(chain), at, name) && at == sizeof(chain) - 2 && name == same);
+    assert(!Name::decode(chain, sizeof(chain), at, name) && at == sizeof(chain) - 2 &&
+           name == same);
 
     const uint8_t cycle[]{0xc0, 2, 0xc0, 0};
     at = 0;

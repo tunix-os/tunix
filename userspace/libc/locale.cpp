@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <locale.h>
 #include <langinfo.h>
 #include <stdlib.h>
@@ -15,11 +18,12 @@ namespace {
 char c_name[] = "C", utf8_name[] = "C.UTF-8", decimal[] = ".", empty[] = "";
 unsigned utf8_categories;
 constexpr unsigned all_categories = LC_ALL_MASK;
-constexpr const char* categories[] = {
-    "LC_CTYPE", "LC_NUMERIC", "LC_TIME", "LC_COLLATE", "LC_MONETARY", "LC_MESSAGES"
-};
+constexpr const char* categories[] = {"LC_CTYPE",   "LC_NUMERIC",  "LC_TIME",
+                                      "LC_COLLATE", "LC_MONETARY", "LC_MESSAGES"};
+
 struct LocaleCatalog {
     tunix_locale variants[LC_ALL_MASK + 1]{};
+
     constexpr LocaleCatalog() {
         for (unsigned mask = 0; mask <= all_categories; ++mask) {
             auto& variant = variants[mask];
@@ -37,6 +41,7 @@ struct LocaleCatalog {
         }
     }
 };
+
 constexpr LocaleCatalog catalog;
 thread_local locale_t selected_locale; // nullptr selects the global locale.
 
@@ -61,8 +66,7 @@ constinit lconv conventions = c_conventions();
 int encoding(const char* name, size_t length) {
     if ((length == 1 && *name == 'C') || (length == 5 && !memcmp(name, "POSIX", 5)))
         return 0;
-    if ((length == 7 && !memcmp(name, "C.UTF-8", 7)) ||
-        (length == 6 && !memcmp(name, "C.utf8", 6)))
+    if ((length == 7 && !memcmp(name, "C.UTF-8", 7)) || (length == 6 && !memcmp(name, "C.utf8", 6)))
         return 1;
     return -1;
 }
@@ -116,13 +120,14 @@ unsigned fold(unsigned char c) {
 
 extern "C" {
 int __tunix_locale_environment(unsigned);
+
 int __tunix_locale_encoding(const char* name) {
     return encoding(name, strlen(name));
 }
 
 size_t __tunix_mb_cur_max() {
     const auto modes = selected_locale ? selected_locale->categories
-        : __atomic_load_n(&utf8_categories, __ATOMIC_RELAXED);
+                                       : __atomic_load_n(&utf8_categories, __ATOMIC_RELAXED);
     return (modes & LC_CTYPE_MASK) ? 4 : 1;
 }
 
@@ -197,8 +202,8 @@ char* setlocale(int category, const char* name) {
     unsigned updated;
     do {
         updated = (old & ~mask) | (unsigned(modes) & mask);
-    } while (!__atomic_compare_exchange_n(&utf8_categories, &old, updated, true,
-                                          __ATOMIC_RELAXED, __ATOMIC_RELAXED));
+    } while (!__atomic_compare_exchange_n(&utf8_categories, &old, updated, true, __ATOMIC_RELAXED,
+                                          __ATOMIC_RELAXED));
     return describe(category, updated);
 }
 
@@ -206,61 +211,61 @@ static char* langinfo(nl_item item, bool utf8) {
     if (item == CODESET && utf8)
         return const_cast<char*>("UTF-8");
     static constexpr const char* values[] = {
-        "US-ASCII", // CODESET
+        "US-ASCII",             // CODESET
         "%a %b %e %H:%M:%S %Y", // D_T_FMT
-        "%m/%d/%y", // D_FMT
-        "%H:%M:%S", // T_FMT
-        "%I:%M:%S %p", // T_FMT_AMPM
-        "AM", // AM_STR
-        "PM", // PM_STR
-        "Sunday", // DAY_1
-        "Monday", // DAY_2
-        "Tuesday", // DAY_3
-        "Wednesday", // DAY_4
-        "Thursday", // DAY_5
-        "Friday", // DAY_6
-        "Saturday", // DAY_7
-        "Sun", // ABDAY_1
-        "Mon", // ABDAY_2
-        "Tue", // ABDAY_3
-        "Wed", // ABDAY_4
-        "Thu", // ABDAY_5
-        "Fri", // ABDAY_6
-        "Sat", // ABDAY_7
-        "January", // MON_1
-        "February", // MON_2
-        "March", // MON_3
-        "April", // MON_4
-        "May", // MON_5
-        "June", // MON_6
-        "July", // MON_7
-        "August", // MON_8
-        "September", // MON_9
-        "October", // MON_10
-        "November", // MON_11
-        "December", // MON_12
-        "Jan", // ABMON_1
-        "Feb", // ABMON_2
-        "Mar", // ABMON_3
-        "Apr", // ABMON_4
-        "May", // ABMON_5
-        "Jun", // ABMON_6
-        "Jul", // ABMON_7
-        "Aug", // ABMON_8
-        "Sep", // ABMON_9
-        "Oct", // ABMON_10
-        "Nov", // ABMON_11
-        "Dec", // ABMON_12
-        "", // ERA
-        "", // ERA_D_FMT
-        "", // ERA_D_T_FMT
-        "", // ERA_T_FMT
-        "", // ALT_DIGITS
-        ".", // RADIXCHAR
-        "", // THOUSEP
-        "^[yY]", // YESEXPR
-        "^[nN]", // NOEXPR
-        "-", // CRNCYSTR
+        "%m/%d/%y",             // D_FMT
+        "%H:%M:%S",             // T_FMT
+        "%I:%M:%S %p",          // T_FMT_AMPM
+        "AM",                   // AM_STR
+        "PM",                   // PM_STR
+        "Sunday",               // DAY_1
+        "Monday",               // DAY_2
+        "Tuesday",              // DAY_3
+        "Wednesday",            // DAY_4
+        "Thursday",             // DAY_5
+        "Friday",               // DAY_6
+        "Saturday",             // DAY_7
+        "Sun",                  // ABDAY_1
+        "Mon",                  // ABDAY_2
+        "Tue",                  // ABDAY_3
+        "Wed",                  // ABDAY_4
+        "Thu",                  // ABDAY_5
+        "Fri",                  // ABDAY_6
+        "Sat",                  // ABDAY_7
+        "January",              // MON_1
+        "February",             // MON_2
+        "March",                // MON_3
+        "April",                // MON_4
+        "May",                  // MON_5
+        "June",                 // MON_6
+        "July",                 // MON_7
+        "August",               // MON_8
+        "September",            // MON_9
+        "October",              // MON_10
+        "November",             // MON_11
+        "December",             // MON_12
+        "Jan",                  // ABMON_1
+        "Feb",                  // ABMON_2
+        "Mar",                  // ABMON_3
+        "Apr",                  // ABMON_4
+        "May",                  // ABMON_5
+        "Jun",                  // ABMON_6
+        "Jul",                  // ABMON_7
+        "Aug",                  // ABMON_8
+        "Sep",                  // ABMON_9
+        "Oct",                  // ABMON_10
+        "Nov",                  // ABMON_11
+        "Dec",                  // ABMON_12
+        "",                     // ERA
+        "",                     // ERA_D_FMT
+        "",                     // ERA_D_T_FMT
+        "",                     // ERA_T_FMT
+        "",                     // ALT_DIGITS
+        ".",                    // RADIXCHAR
+        "",                     // THOUSEP
+        "^[yY]",                // YESEXPR
+        "^[nN]",                // NOEXPR
+        "-",                    // CRNCYSTR
     };
     static_assert(sizeof(values) / sizeof(*values) == CRNCYSTR + 1);
     return item >= 0 && item <= CRNCYSTR ? const_cast<char*>(values[item]) : empty;
@@ -320,5 +325,4 @@ int strcasecmp_l(const char* left, const char* right, locale_t) {
 int strncasecmp_l(const char* left, const char* right, size_t count, locale_t) {
     return strncasecmp(left, right, count);
 }
-
 }

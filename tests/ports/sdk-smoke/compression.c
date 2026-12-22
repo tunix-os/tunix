@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 /* Real CPL3 faults while another CPU repeatedly withdraws anonymous mappings. */
 #include <pthread.h>
 #include <stdint.h>

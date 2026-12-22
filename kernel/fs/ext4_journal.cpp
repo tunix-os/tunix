@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 // JBD2 disk format and ordering reference: Linux v6.12 include/linux/jbd2.h,
 // fs/jbd2/{journal,commit,recovery}.c and fs/ext4/{fast_commit.c,fast_commit.h}.
 // JBD2 fields are big endian. Ext4 payloads and fast-commit TLVs are little endian.

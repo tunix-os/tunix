@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <tunix.h>
 #include <tunix/sysctl.h>
 #include <tunix/process_info.h>
@@ -111,7 +114,8 @@ void flock_test() {
     MAP_CHECK(flock(peer, LOCK_EX | LOCK_NB) == -1 && errno == EWOULDBLOCK);
     MAP_CHECK(recvmsg(sockets[1], &message, 0) == 1);
     header = CMSG_FIRSTHDR(&message);
-    MAP_CHECK(header && header->cmsg_type == SCM_RIGHTS && header->cmsg_len == CMSG_LEN(sizeof(int)));
+    MAP_CHECK(header && header->cmsg_type == SCM_RIGHTS &&
+              header->cmsg_len == CMSG_LEN(sizeof(int)));
     int retained;
     memcpy(&retained, CMSG_DATA(header), sizeof(retained));
     MAP_CHECK(!close(retained) && !flock(peer, LOCK_EX | LOCK_NB));
@@ -127,7 +131,11 @@ void flock_test() {
     int entered[2];
     const auto waiter = open(path, O_RDONLY);
     MAP_CHECK(waiter >= 0 && !pipe(entered));
-    struct Attempt { int fd, entered; } attempt{waiter, entered[1]};
+
+    struct Attempt {
+        int fd, entered;
+    } attempt{waiter, entered[1]};
+
     const auto acquire = +[](void* context) -> void* {
         const auto& attempt = *static_cast<Attempt*>(context);
         MAP_CHECK(write(attempt.entered, "w", 1) == 1);
@@ -137,12 +145,14 @@ void flock_test() {
     const timespec settle{0, 20000000};
     pthread_t worker;
     void* result;
-    MAP_CHECK(!pthread_create(&worker, nullptr, acquire, &attempt) && read(entered[0], &byte, 1) == 1);
+    MAP_CHECK(!pthread_create(&worker, nullptr, acquire, &attempt) &&
+              read(entered[0], &byte, 1) == 1);
     MAP_CHECK(!nanosleep(&settle, nullptr) && !pthread_cancel(worker) &&
               !pthread_join(worker, &result) && result == PTHREAD_CANCELED);
-    MAP_CHECK(!pthread_create(&worker, nullptr, acquire, &attempt) && read(entered[0], &byte, 1) == 1);
-    MAP_CHECK(!nanosleep(&settle, nullptr) && !close(waiter) &&
-              !pthread_join(worker, &result) && uintptr_t(result) == EBADF);
+    MAP_CHECK(!pthread_create(&worker, nullptr, acquire, &attempt) &&
+              read(entered[0], &byte, 1) == 1);
+    MAP_CHECK(!nanosleep(&settle, nullptr) && !close(waiter) && !pthread_join(worker, &result) &&
+              uintptr_t(result) == EBADF);
     alarm(0);
     MAP_CHECK(!close(entered[0]) && !close(entered[1]) && !close(peer) && !unlink(path));
 
@@ -199,7 +209,8 @@ void file_size_limit_test(bool allocate) {
     expect_signal();
 
     char result[8];
-    MAP_CHECK(pread(fd, result, sizeof(result), 0) == sizeof(result) && !memcmp(result, "12345abc", 8));
+    MAP_CHECK(pread(fd, result, sizeof(result), 0) == sizeof(result) &&
+              !memcmp(result, "12345abc", 8));
     MAP_CHECK(!setrlimit(RLIMIT_FSIZE, &original) && !ftruncate(fd, 24));
     MAP_CHECK(!setrlimit(RLIMIT_FSIZE, &limited) && !ftruncate(fd, 16));
     MAP_CHECK(!setrlimit(RLIMIT_FSIZE, &original));
@@ -758,8 +769,8 @@ void file_future_locks() {
     const char* path = "/mnt/work/locked-holes";
     const int fd = open(path, O_CREAT | O_EXCL | O_RDWR, 0600);
     REQUIRE(fd >= 0 && !ftruncate(fd, pages * page));
-    auto* bytes = static_cast<char*>(mmap(nullptr, pages * page, PROT_READ | PROT_WRITE,
-                                         MAP_SHARED, fd, 0));
+    auto* bytes =
+        static_cast<char*>(mmap(nullptr, pages * page, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0));
     REQUIRE(bytes != MAP_FAILED && !mlock(bytes, pages * page));
     (void)resident_file_test_bytes();
     const auto before = resident_file_test_bytes();
@@ -1204,8 +1215,8 @@ void file_allocation_tests() {
     REQUIRE(lseek(fd, -1, SEEK_HOLE) == -1 && errno == ENXIO);
     REQUIRE(lseek(fd, 0, SEEK_CUR) == marker + 1);
     REQUIRE(lseek(fd, 7, SEEK_SET) == 7);
-    auto* data = static_cast<char*>(
-        mmap(nullptr, 14 * page, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0));
+    auto* data =
+        static_cast<char*>(mmap(nullptr, 14 * page, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0));
     REQUIRE(data != MAP_FAILED && data[marker] == 'X' && data[13 * page] == 0);
     data[marker] = 'Y';
     struct stat before{}, after{};
@@ -1304,8 +1315,8 @@ void asynchronous_file_tests() {
     REQUIRE(!aio_error(&second) && aio_return(&second) == 3);
     REQUIRE(aio_return(&second) == -1 && errno == EINVAL);
     siginfo_t info{};
-    REQUIRE(sigtimedwait(&mask, &info, &deadline) == SIGRTMIN + 2 &&
-            info.si_code == SI_ASYNCIO && info.si_value.sival_int == 413);
+    REQUIRE(sigtimedwait(&mask, &info, &deadline) == SIGRTMIN + 2 && info.si_code == SI_ASYNCIO &&
+            info.si_value.sival_int == 413);
     REQUIRE(!pthread_sigmask(SIG_SETMASK, &saved, nullptr));
 
     auto* target = static_cast<char*>(
@@ -1358,8 +1369,7 @@ void asynchronous_file_tests() {
     const auto started = now();
     REQUIRE(!lio_listio(LIO_WAIT, requests, 98, nullptr));
     for (unsigned i = 0; i < 96; ++i)
-        REQUIRE(!aio_error(&batch[i]) && aio_return(&batch[i]) == 1 &&
-                digits[i] == payload[i % 6]);
+        REQUIRE(!aio_error(&batch[i]) && aio_return(&batch[i]) == 1 && digits[i] == payload[i % 6]);
     const auto async_ns = now() - started;
     const auto serial_start = now();
     for (unsigned i = 0; i < 96; ++i)
@@ -1384,8 +1394,8 @@ void asynchronous_file_tests() {
     REQUIRE(__atomic_load_n(&callback_called, __ATOMIC_ACQUIRE));
     for (unsigned i = 0; i < 96; ++i) {
         if (i == 95 && canceled == AIO_CANCELED)
-            REQUIRE(aio_error(&batch[i]) == ECANCELED &&
-                    aio_return(&batch[i]) == -1 && errno == ECANCELED);
+            REQUIRE(aio_error(&batch[i]) == ECANCELED && aio_return(&batch[i]) == -1 &&
+                    errno == ECANCELED);
         else
             REQUIRE(!aio_error(&batch[i]) && aio_return(&batch[i]) == 1);
     }
@@ -1393,8 +1403,8 @@ void asynchronous_file_tests() {
     REQUIRE(replacing >= 0);
     if (!replacing) {
         char buffer[6];
-        const tunix_aio_request job{0x12345, uintptr_t(buffer), sizeof(buffer), 0, fd,
-                                    TU_AIO_READ, {0, TU_SIGEV_NONE, 0}};
+        const tunix_aio_request job{0x12345, uintptr_t(buffer), sizeof(buffer),       0,
+                                    fd,      TU_AIO_READ,       {0, TU_SIGEV_NONE, 0}};
         REQUIRE(!tunix_syscall6(TU_AIO, TU_AIO_SUBMIT, uintptr_t(&job), 1, 0, 0, 0));
         execl("/bin/child", "child", "aio-exec", static_cast<char*>(nullptr));
         _exit(91);
@@ -1439,23 +1449,25 @@ extern "C" void filesystem_tests() {
         REQUIRE(fd >= 0);
         static uint8_t block[8000];
         for (unsigned pass = 0; pass < 7; ++pass) {
-            for (unsigned i = 0; i < sizeof(block); ++i) block[i] = uint8_t(3 * i + pass);
+            for (unsigned i = 0; i < sizeof(block); ++i)
+                block[i] = uint8_t(3 * i + pass);
             REQUIRE(write(fd, block, sizeof(block)) == ssize_t(sizeof(block)));
         }
         REQUIRE(!fsync(fd));
         REQUIRE(!posix_fadvise(fd, 4096, 16000, POSIX_FADV_WILLNEED));
-        auto* view = static_cast<const unsigned char*>(
-            mmap(nullptr, 8192, PROT_READ, MAP_PRIVATE, fd, 0));
-        REQUIRE(view != MAP_FAILED && !posix_madvise(const_cast<unsigned char*>(view), 8192,
-                                                    POSIX_MADV_WILLNEED));
-        REQUIRE(view[4097] == uint8_t(3 * 4097) &&
-                !munmap(const_cast<unsigned char*>(view), 8192));
+        auto* view =
+            static_cast<const unsigned char*>(mmap(nullptr, 8192, PROT_READ, MAP_PRIVATE, fd, 0));
+        REQUIRE(view != MAP_FAILED &&
+                !posix_madvise(const_cast<unsigned char*>(view), 8192, POSIX_MADV_WILLNEED));
+        REQUIRE(view[4097] == uint8_t(3 * 4097) && !munmap(const_cast<unsigned char*>(view), 8192));
         REQUIRE(!posix_fadvise(fd, 0, 0, POSIX_FADV_SEQUENTIAL));
         for (unsigned pass = 0; pass < 7; ++pass) {
             if (pass == 3)
                 REQUIRE(!posix_fadvise(fd, 0, 0, POSIX_FADV_RANDOM));
-            REQUIRE(pread(fd, block, sizeof(block), pass * sizeof(block)) == ssize_t(sizeof(block)));
-            for (unsigned i = 0; i < sizeof(block); ++i) REQUIRE(block[i] == uint8_t(3 * i + pass));
+            REQUIRE(pread(fd, block, sizeof(block), pass * sizeof(block)) ==
+                    ssize_t(sizeof(block)));
+            for (unsigned i = 0; i < sizeof(block); ++i)
+                REQUIRE(block[i] == uint8_t(3 * i + pass));
         }
         REQUIRE(!close(fd) && !unlink("/mnt/append-tail-test"));
     }
@@ -1614,8 +1626,7 @@ extern "C" void filesystem_tests() {
     REQUIRE(symlink(link_target, "/mnt/work/oversized") == -1 && errno == ENAMETOOLONG);
     link_target[block_bytes - 1] = 0;
     REQUIRE(!symlink(link_target, "/mnt/work/maximum"));
-    REQUIRE(!lstat("/mnt/work/maximum", &status) &&
-            size_t(status.st_size) == block_bytes - 1);
+    REQUIRE(!lstat("/mnt/work/maximum", &status) && size_t(status.st_size) == block_bytes - 1);
     REQUIRE(!unlink("/mnt/work/maximum"));
 
     memset(link_target, '.', sizeof(link_target));
@@ -1745,8 +1756,8 @@ extern "C" void filesystem_tests() {
     REQUIRE(!acl_calc_mask(&wide) && !acl_get_tag_type(owner, &tag) && tag == ACL_USER_OBJ);
     REQUIRE(!acl_set_fd(wide_fd, wide) && !acl_free(wide) && !fsync(wide_fd));
     tunix_acl legacy_acl{};
-    REQUIRE(tunix_syscall6(TU_ACL_GET, wide_fd, 0, TU_ACL_ACCESS,
-                           uintptr_t(&legacy_acl), sizeof(legacy_acl), 0) == -TU_ERANGE);
+    REQUIRE(tunix_syscall6(TU_ACL_GET, wide_fd, 0, TU_ACL_ACCESS, uintptr_t(&legacy_acl),
+                           sizeof(legacy_acl), 0) == -TU_ERANGE);
     REQUIRE(tunix_syscall6(TU_ACL_GET, wide_fd, 0, TU_ACL_ACCESS, 0, 0, TU_ACL_VECTOR) == 84);
     wide = acl_get_fd(wide_fd);
     text = acl_to_text(wide, nullptr);

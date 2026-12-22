@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Per-VM OVMF pflash configuration; variable templates are never modified."""
 from pathlib import Path
 import shutil

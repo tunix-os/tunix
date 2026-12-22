@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "login.hpp"
 #include "storage.hpp"
 #include "shutdown.hpp"
@@ -74,7 +77,8 @@ int policy(bool& autologin, bool& graphical) {
     return EINVAL;
 }
 
-[[noreturn]] void worker(int scope, int nic, int compatibility, bool autologin, unsigned index, int storage, int admission, int greeter, int dialog) {
+[[noreturn]] void worker(int scope, int nic, int compatibility, bool autologin, unsigned index,
+                         int storage, int admission, int greeter, int dialog) {
     // Duplicate all inputs before closing or renumbering: source numbers may
     // overlap the destination layout. Only connect-only directories survive.
     const int sources[]{nic, compatibility, scope, storage, admission, greeter, dialog};
@@ -193,7 +197,8 @@ void Manager::spawn(unsigned index) {
     console.text_once = false;
     console.child = fork();
     if (!console.child)
-        worker(users_.scope(), nic_, compatibility_, autologin_, index, storage_running_ ? storage_.scope() : -1, endpoints[1], greeter, dialog);
+        worker(users_.scope(), nic_, compatibility_, autologin_, index,
+               storage_running_ ? storage_.scope() : -1, endpoints[1], greeter, dialog);
     if (dialog >= 0)
         close(dialog);
     if (greeter >= 0)
@@ -273,7 +278,8 @@ void Manager::collected(int pid, int status) {
         printf("init: storage broker exited; issued descriptors remain scoped\n");
     }
     if (users_.collected(pid, status)) {
-        if (storage_running_) storage_.stop();
+        if (storage_running_)
+            storage_.stop();
         storage_running_ = false;
         storage_attempts_ = 0;
         running_ = false;
@@ -330,11 +336,13 @@ void Manager::tick() {
     }
     if (!storage_running_ && storage_attempts_ < 3 && now() >= storage_retry_) {
         ++storage_attempts_;
-        int error = storage_.start(10000, users_.scope()) ? errno : storage_boot::enroll(storage_.scope());
+        int error =
+            storage_.start(10000, users_.scope()) ? errno : storage_boot::enroll(storage_.scope());
         if (error) {
             storage_.stop();
             storage_retry_ = now() + 5000000000;
-            printf("init: storage broker startup failed error=%d attempt=%u\n", error, storage_attempts_);
+            printf("init: storage broker startup failed error=%d attempt=%u\n", error,
+                   storage_attempts_);
         } else {
             storage_started_ = now();
             storage_running_ = true;

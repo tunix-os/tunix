@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <kernel/mounted_partition.hpp>
 #include <kernel/vfs_path.hpp>
@@ -10,10 +13,18 @@ namespace kernel::thread {
 class Mutex;
 }
 
-namespace kernel::file_pages { struct Source; }
-namespace kernel::local_socket { struct Socket; }
+namespace kernel::file_pages {
+struct Source;
+}
+
+namespace kernel::local_socket {
+struct Socket;
+}
+
 namespace kernel::vfs {
-namespace fsnotify { struct Mark; }
+namespace fsnotify {
+struct Mark;
+}
 struct Directory;
 struct Filesystem;
 struct Operations;
@@ -53,19 +64,20 @@ struct Mount {
     bool attached = true; ///< Topology-protected; detached roots cannot escape via covered.
     bool read_only = true;
     block::MountedPartition storage_observation{};
-    Mount* legacy_next = nullptr;     ///< Borrowed legacy publication registry; ancestry protected.
+    Mount* legacy_next = nullptr; ///< Borrowed legacy publication registry; ancestry protected.
     bool nosuid = true; ///< Privileged exec needs explicit mount policy, never stored bits alone.
     MountAncestry* ancestry = nullptr; ///< Lazily published before the first scoped view.
     unsigned retained_views = 0; ///< Atomic: published, detached and prepared attachment objects.
-    void (*view_retired)() = nullptr; ///< Optional nonblocking reclamation hint; no borrowed arguments.
+    void (*view_retired)() =
+        nullptr; ///< Optional nonblocking reclamation hint; no borrowed arguments.
     fsnotify::Mark* notification_head = nullptr; ///< Weak backing list for final unmount.
     uint64_t notification_epoch = 0; ///< Advances on final withdrawal, before republication.
-    uint32_t child_interest = 0; ///< Atomic union of directory interest in ordinary file I/O.
-    uint64_t child_counts[6]{}; ///< Counts by ABI bit ACCESS through OPEN, across all UIDs.
+    uint32_t child_interest = 0;     ///< Atomic union of directory interest in ordinary file I/O.
+    uint64_t child_counts[6]{};      ///< Counts by ABI bit ACCESS through OPEN, across all UIDs.
     unsigned published_views = 0, published_roots = 0; ///< Ancestry-protected observation counts.
     unsigned filesystem_options = 0; ///< Effective backend policy, shared by every view.
-    void (*publication_changed)(Mount&) = nullptr; ///< Nonblocking observation only; no IO/allocation.
-
+    void (*publication_changed)(Mount&) =
+        nullptr; ///< Nonblocking observation only; no IO/allocation.
 };
 
 enum MountRestriction : unsigned {
@@ -114,19 +126,20 @@ uint64_t new_filesystem_identity();
  * @see [Subsystem contract](mount-namespaces.md)
  */
 struct MountView {
-    Mount* backing = nullptr; ///< Borrowed through root; never inferred from covered.
-    Dentry* root = nullptr;   ///< One owned reference, acquired before publication.
-    Path covered; ///< Owning parent location, including its original mount view.
-    uint64_t identity = 0; ///< Nonrecycled attachment identity, not join authority.
+    Mount* backing = nullptr;  ///< Borrowed through root; never inferred from covered.
+    Dentry* root = nullptr;    ///< One owned reference, acquired before publication.
+    Path covered;              ///< Owning parent location, including its original mount view.
+    uint64_t identity = 0;     ///< Nonrecycled attachment identity, not join authority.
     unsigned restrictions = 0; ///< Immutable additive policy; backing limits still apply.
     unsigned references = 1;
     void (*destroy)(MountView*) = nullptr;
-    const MountTopology* publication = nullptr; ///< Borrowed while indexed; cleared before retirement.
+    const MountTopology* publication =
+        nullptr; ///< Borrowed while indexed; cleared before retirement.
     ObjectNode identity_index, cover_index, inode_index, backing_index; ///< Topology-owned.
     MountView *published_previous = nullptr, *published_next = nullptr; ///< Topology order.
-    unsigned published_children = 0; ///< Checked under the topology lease.
+    unsigned published_children = 0;         ///< Checked under the topology lease.
     fsnotify::Mark* retired_marks = nullptr; ///< Last view takes the backing list in O(1).
-    MountView* retirement_next = nullptr; ///< Private batch link after publication is withdrawn.
+    MountView* retirement_next = nullptr;    ///< Private batch link after publication is withdrawn.
     uint64_t propagation = 0; ///< Active group token, ancestry writer protected; cleared on detach.
     bool directory_root = false; ///< Immutable subtree boundary on a private namespace root.
     bool published_once = false; ///< Ancestry writer protected; never republish a retired view.
@@ -142,7 +155,7 @@ struct MountView {
 struct Node {
     Mount* mount;
     uint64_t inode; ///< Backend inode number, interpreted together with the mount.
-    uint32_t mode; ///< Object type and permission bits; attachment policy is separate.
+    uint32_t mode;  ///< Object type and permission bits; attachment policy is separate.
     uint64_t device;
     const uint8_t* data;
     size_t bytes;
@@ -151,17 +164,21 @@ struct Node {
     unsigned references = 1;
     void (*destroy)(Node*) = nullptr;
     thread::Mutex* metadata_lock = nullptr;
-    file_pages::Source* file_source = nullptr; ///< Canonical regular-file residency, owned by inode.
+    file_pages::Source* file_source =
+        nullptr; ///< Canonical regular-file residency, owned by inode.
     Directory* children = nullptr;
-    uint64_t links = 0; ///< Dynamic count, or explicit immutable alias count; zero uses bootstrap defaults.
-    void* fifo_state = nullptr;  ///< Active named pipe; protected by the inode metadata mutex.
+    uint64_t links =
+        0; ///< Dynamic count, or explicit immutable alias count; zero uses bootstrap defaults.
+    void* fifo_state = nullptr;      ///< Active named pipe; protected by the inode metadata mutex.
     fsnotify::Mark* marks = nullptr; ///< Protected by the inode notification stripe.
-    uint32_t notify_mask = 0; ///< Atomic interest summary. Zero permits inode cache pruning.
+    uint32_t notify_mask = 0;        ///< Atomic interest summary. Zero permits inode cache pruning.
     bool transient_identity = false; ///< Synthesized per lookup, so no stable inode to watch.
-    RecordChannel* record_channel = nullptr; ///< Live contention channel, under the record-lock gate.
+    RecordChannel* record_channel =
+        nullptr;                        ///< Live contention channel, under the record-lock gate.
     RecordRange* record_head = nullptr; ///< Advisory ranges, protected by the record-lock gate.
     WholeFileLocks* whole_file_locks = nullptr; ///< Inode-local flock ownership and wait state.
-    local_socket::Socket* local_socket = nullptr; ///< Weak live binding, guarded by the socket inode shard.
+    local_socket::Socket* local_socket =
+        nullptr; ///< Weak live binding, guarded by the socket inode shard.
 };
 
 /** Name-to-inode link; retained references may outlive unlink or mount detachment.
@@ -179,9 +196,9 @@ struct Dentry {
     unsigned references = 1;
     void (*destroy)(Dentry*) = nullptr;
     Dentry* hash_next = nullptr;
-    uint64_t name_epoch = 0; ///< Negative lookup generation under the backend cache lock.
-    uint64_t cookie = 0; ///< Directory enumeration position; not a pointer or FD.
-    bool linked = true; ///< Current name visibility; false does not invalidate retained pins.
+    uint64_t name_epoch = 0;  ///< Negative lookup generation under the backend cache lock.
+    uint64_t cookie = 0;      ///< Directory enumeration position; not a pointer or FD.
+    bool linked = true;       ///< Current name visibility; false does not invalidate retained pins.
     unsigned mount_views = 0; ///< Published covers across namespaces; ancestry writer protected.
     char* mutable_name = nullptr; ///< Private inline storage in managed dentries.
 };

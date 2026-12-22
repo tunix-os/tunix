@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/drivers/handoff.hpp>
 #include <cassert>
 #include <cstdio>
@@ -79,6 +82,7 @@ struct HpetFixture {
     uint32_t words[1024]{};
     unsigned reads = 0, writes = 0, fail_read = 0, fail_write = 0;
     bool stuck = false;
+
     HpetFixture() {
         words[0] = 0x8086a701;
         words[1] = 0x31aba85;
@@ -88,15 +92,17 @@ struct HpetFixture {
             words[(0x108 + i * 0x20) / 4] = 0x12345678;
         }
     }
+
     ControllerControl io() {
-        return {{this, sizeof(words), [](void* p, uint32_t at, uint32_t& v) {
-                    auto& f = *static_cast<HpetFixture*>(p);
-                    assert(at < sizeof(f.words) && !(at & 3));
-                    if (++f.reads == f.fail_read)
-                        return false;
-                    v = f.words[at / 4];
-                    return true;
-                }},
+        return {{this, sizeof(words),
+                 [](void* p, uint32_t at, uint32_t& v) {
+                     auto& f = *static_cast<HpetFixture*>(p);
+                     assert(at < sizeof(f.words) && !(at & 3));
+                     if (++f.reads == f.fail_read)
+                         return false;
+                     v = f.words[at / 4];
+                     return true;
+                 }},
                 [](void* p, uint32_t at, uint32_t v) {
                     auto& f = *static_cast<HpetFixture*>(p);
                     assert(at >= 0x100 && at <= 0x1e0 && !((at - 0x100) % 0x20));
@@ -109,7 +115,9 @@ struct HpetFixture {
                         v |= 4;
                     f.words[at / 4] = v;
                     return true;
-                }, nullptr, nullptr};
+                },
+                nullptr,
+                nullptr};
     }
 };
 

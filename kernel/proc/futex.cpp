@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "user_internal.hpp"
 #include <kernel/clock.hpp>
 #include <kernel/futex_wait.hpp>
@@ -19,6 +22,7 @@ Bucket buckets[64];
 struct alignas(64) Counters {
     tunix_futex_stats values;
 };
+
 OwnedArray<Counters> counters;
 
 // All updates occur with local IRQs masked under a bucket lock. Remote snapshot
@@ -134,8 +138,8 @@ long futex(uintptr_t address, int operation, uint64_t value, uintptr_t timeout) 
     const bool realtime = command == TU_FUTEX_WAIT_REALTIME || command == TU_FUTEX_WAIT64_REALTIME;
     const bool wide = command == TU_FUTEX_WAIT64 || command == TU_FUTEX_WAIT64_MONOTONIC ||
                       command == TU_FUTEX_WAIT64_REALTIME;
-    const bool absolute = realtime || command == TU_FUTEX_WAIT_MONOTONIC ||
-                          command == TU_FUTEX_WAIT64_MONOTONIC;
+    const bool absolute =
+        realtime || command == TU_FUTEX_WAIT_MONOTONIC || command == TU_FUTEX_WAIT64_MONOTONIC;
     if (!wide)
         value = uint32_t(value);
     if ((address & (wide ? 7 : 3)))
@@ -242,8 +246,10 @@ void futex_wake_invalidated() {
         for (auto* waiter = b.waiters; waiter; waiter = waiter->next) {
             if (!__atomic_load_n(&waiter->key->invalidated, __ATOMIC_ACQUIRE))
                 continue;
-            if (waiter->poll) waiter->poll->notify();
-            else waiter->queue.wake_one();
+            if (waiter->poll)
+                waiter->poll->notify();
+            else
+                waiter->queue.wake_one();
         }
     }
 }

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include "../../../../data/driver-sdk/include/tunix/driver/display_state.hpp"
 #include <stddef.h>
@@ -29,18 +32,17 @@ inline Header request(uint32_t type, uint64_t fence) {
 }
 
 inline bool completed(const Header& header, uint32_t type, uint64_t fence) {
-    return header.type == type && header.flags == 1 && header.fence == fence &&
-           header.context == 0;
+    return header.type == type && header.flags == 1 && header.fence == fence && header.context == 0;
 }
 
 inline Header get_display_info(uint64_t fence) {
     return request(0x0100, fence);
 }
 
-// Inspect a private completion snapshot only after the used-ring acquire.
-// Validate the full response before publishing any connector changes.
-inline bool valid_display_info(const DisplayInfo& info, size_t written,
-                               unsigned advertised, uint64_t fence) {
+/// Inspect a private completion snapshot only after the used-ring acquire.
+/// Validate the full response before publishing any connector changes.
+inline bool valid_display_info(const DisplayInfo& info, size_t written, unsigned advertised,
+                               uint64_t fence) {
     if (written != sizeof(info) || !advertised || advertised > 16 ||
         !completed(info.header, 0x1101, fence))
         return false;
@@ -74,14 +76,15 @@ struct Edid {
     uint32_t bytes, padding;
     uint8_t data[1024]; // Fixed response payload in the virtio-gpu ABI.
 };
+
 static_assert(sizeof(GetEdid) == 32 && sizeof(Edid) == 1056);
 
 inline GetEdid get_edid(unsigned scanout, uint64_t fence) {
     return {request(0x010a, fence), scanout, 0};
 }
 
-// QEMU advertises its entire EDID allocation, including unused padding.
-// Publish only complete, checksummed blocks named by the base block.
+/// QEMU advertises its entire EDID allocation, including unused padding.
+/// Publish only complete, checksummed blocks named by the base block.
 inline size_t edid_bytes(const Edid& response, size_t written, uint64_t fence) {
     constexpr uint8_t signature[]{0, 255, 255, 255, 255, 255, 255, 0};
     if (!completed(response.header, 0x1104, fence) || written > sizeof(response) ||
@@ -137,11 +140,11 @@ static_assert(sizeof(Create) == 40 && sizeof(Resource) == 32);
 static_assert(sizeof(Attach) == 48 && offsetof(Attach, iova) == 32);
 static_assert(sizeof(SetScanout) == 48 && sizeof(Flush) == 48);
 
-// The provider supplies one contiguous IOVA extent. Its physical pages need
-// not be contiguous. Describe the pixels only, excluding allocator padding.
-inline bool prepare_resource(Mode mode, uint64_t stride, uint64_t available,
-                             uint32_t resource, uint64_t iova, uint64_t create_fence,
-                             uint64_t attach_fence, Create& create, Attach& attach) {
+/// The provider supplies one contiguous IOVA extent. Its physical pages need
+/// not be contiguous. Describe the pixels only, excluding allocator padding.
+inline bool prepare_resource(Mode mode, uint64_t stride, uint64_t available, uint32_t resource,
+                             uint64_t iova, uint64_t create_fence, uint64_t attach_fence,
+                             Create& create, Attach& attach) {
     if (!resource || !fits(mode, stride, available) || stride != uint64_t(mode.width) * 4 ||
         mode.height > UINT32_MAX / stride)
         return false;
@@ -180,18 +183,19 @@ struct Transfer {
     uint64_t offset;
     uint32_t resource, padding;
 };
+
 static_assert(sizeof(Transfer) == 56);
 
-// For RESOURCE_CREATE_2D XRGB8888 the host derives stride from the resource
-// width. TRANSFER_TO_HOST_2D has a byte offset but no guest stride field.
-// The QEMU 2D backend indexes these transfers with 32-bit byte offsets.
+/// For RESOURCE_CREATE_2D XRGB8888 the host derives stride from the resource
+/// width. TRANSFER_TO_HOST_2D has a byte offset but no guest stride field.
+/// The QEMU 2D backend indexes these transfers with 32-bit byte offsets.
 inline bool transfer(Mode mode, uint64_t stride, uint64_t bytes, uint32_t resource,
                      Damage rectangle, uint64_t fence, Transfer& out) {
     if (!resource || !fits(mode, stride, bytes) || stride != uint64_t(mode.width) * 4 ||
         mode.height > UINT32_MAX / stride || !inside(mode, rectangle))
         return false;
-    out = {request(0x0105, fence), rectangle,
-           stride * rectangle.y + uint64_t(rectangle.x) * 4, resource, 0};
+    out = {request(0x0105, fence), rectangle, stride * rectangle.y + uint64_t(rectangle.x) * 4,
+           resource, 0};
     return true;
 }
 }

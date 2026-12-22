@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Reject incomplete or contradictory guest worker-placement evidence."""
 import sys
 import unittest

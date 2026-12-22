@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <kernel/object_index.hpp>
 #include <kernel/device_catalog.hpp>
@@ -33,7 +36,10 @@ enum class Fetch { found, empty, short_buffer };
 /// Payloads above the inline size have one allocation with trailing bytes.
 struct ReportPayload {
     ReportPayload* next = nullptr; ///< Owned by a retirement chain after withdrawal.
-    uint8_t* data() { return reinterpret_cast<uint8_t*>(this + 1); }
+
+    uint8_t* data() {
+        return reinterpret_cast<uint8_t*>(this + 1);
+    }
 };
 
 struct Event {
@@ -45,7 +51,9 @@ struct Event {
     ReportPayload* payload = nullptr;
     uint8_t small[inline_bytes]{};
 
-    const uint8_t* data() const { return payload ? payload->data() : small; }
+    const uint8_t* data() const {
+        return payload ? payload->data() : small;
+    }
 };
 
 // External serialization protects mutation and snapshots. Only pending() is
@@ -87,11 +95,23 @@ public:
     bool next_interface(unsigned&, Description&) const;
     /// On short_buffer returns the required bytes and leaves the event queued.
     Fetch next(Event&, size_t capacity);
-    bool next(Event& event) { return next(event, tunix::hid::report_bytes) == Fetch::found; }
+
+    bool next(Event& event) {
+        return next(event, tunix::hid::report_bytes) == Fetch::found;
+    }
+
     bool live(Handle) const;
-    uint64_t last_sequence() const { return sequence_; }
+
+    uint64_t last_sequence() const {
+        return sequence_;
+    }
+
     void discard_events();
-    bool needs_block() const { return last_ && write_ == EventBlock::entries && !spare_; }
+
+    bool needs_block() const {
+        return last_ && write_ == EventBlock::entries && !spare_;
+    }
+
     void offer_block(EventBlock& block);
     RetiredEvents retired_events();
 

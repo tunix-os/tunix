@@ -1,4 +1,7 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 set -eu
 # Keep generated configuration and compiler diagnostics readable after a failed build.
 trap 'sync . || true' EXIT

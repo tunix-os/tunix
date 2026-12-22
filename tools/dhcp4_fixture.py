@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Isolated short DHCP lease and DNS peer over QEMU's connected Ethernet FD."""
 import contextlib
 import socket

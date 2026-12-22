@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "intel_plane.hpp"
 #include "intel_ddc.hpp"
 #include "intel_tmds.hpp"
@@ -81,7 +84,10 @@ SpinLock ownership;
 
 struct Unlock {
     thread::Mutex& mutex;
-    ~Unlock() { mutex.unlock(); }
+
+    ~Unlock() {
+        mutex.unlock();
+    }
 };
 
 Adapter* lookup(service_instance::DeviceIdentity id) {
@@ -112,13 +118,14 @@ Mapping translate(Adapter& a, Surface& s, bool bind) {
     const auto deadline = clock::now() + 1000000000;
     for (;;) {
         auto& mutex = a.engine->submission_mutex();
-        if (!mutex.lock()) return Mapping::refused;
+        if (!mutex.lock())
+            return Mapping::refused;
         const auto admission = a.engine->admission(3, !bind);
         bool submitted = false;
         if (admission == iommu::QueueSpace::ready)
             submitted = a.engine->update_retained(a.scope, a.iova + s.offset,
-                                                  bind ? s.frames.data : nullptr,
-                                                  s.frames.size, completion);
+                                                  bind ? s.frames.data : nullptr, s.frames.size,
+                                                  completion);
         mutex.unlock();
         if (submitted)
             return a.engine->wait(completion) ? Mapping::complete : Mapping::uncertain;
@@ -181,8 +188,10 @@ bool restore(Lease& lease) {
     auto* front = adapter.front;
     if (!front)
         return true;
-    const bool restored = adapter.tmds.modified() ? adapter.tmds.restore(front->offset)
-        : adapter.plane.arm(adapter.registers, front->offset, adapter.plane.surface);
+    const bool restored =
+        adapter.tmds.modified()
+            ? adapter.tmds.restore(front->offset)
+            : adapter.plane.arm(adapter.registers, front->offset, adapter.plane.surface);
     if (!restored) {
         quarantine(lease, *front);
         return false;
@@ -275,7 +284,8 @@ long arm(Lease& lease, Surface& surface, uint64_t offset, uint64_t bytes) {
         // Either surface could still be referenced. Keep both even when a
         // subsequent close tries to retire another allocation.
         quarantine(lease, surface);
-        if (previous) quarantine(lease, *previous);
+        if (previous)
+            quarantine(lease, *previous);
         return -TU_EIO;
     }
     display::emergency_scanout(emergency_view(a, &surface));
@@ -290,15 +300,18 @@ long arm(Lease& lease, Surface& surface, uint64_t offset, uint64_t bytes) {
         stats.frame_intervals += uint32_t(a.plane.frame_number(a.registers) - frame);
         constexpr auto period = 64;
         if (stats.count % period == 0)
-            KLOG(info, "intel-display", "fixture: %s %ux%u flips=%u flush_bytes=%u flush_ns=%u total_ns=%u late=%u frame_intervals=%u",
-                 full ? "full" : "dirty", uint64_t(a.active_width), uint64_t(a.active_height),
-                 stats.count, stats.writeback_bytes, stats.writeback_ns, stats.total_ns,
-                 stats.late, stats.frame_intervals);
+            KLOG(
+                info, "intel-display",
+                "fixture: %s %ux%u flips=%u flush_bytes=%u flush_ns=%u total_ns=%u late=%u frame_intervals=%u",
+                full ? "full" : "dirty", uint64_t(a.active_width), uint64_t(a.active_height),
+                stats.count, stats.writeback_bytes, stats.writeback_ns, stats.total_ns, stats.late,
+                stats.frame_intervals);
     }
 #endif
     if (!previous)
         KLOG(info, "intel-display", "latched pipe=%u surface=%x width=%u height=%u",
-         uint64_t(a.plane.pipe), surface.offset, uint64_t(a.plane.width), uint64_t(a.plane.height));
+             uint64_t(a.plane.pipe), surface.offset, uint64_t(a.plane.width),
+             uint64_t(a.plane.height));
     return 0;
 }
 
@@ -345,7 +358,8 @@ long modeset(Lease& lease, vfs::Transfer& transfer) {
         surface = surface->next;
     if (!surface)
         return -TU_ENOENT;
-    if (surface == a.front || surface->uncertain || surface->staging || surface->frames.size * page < bytes)
+    if (surface == a.front || surface->uncertain || surface->staging ||
+        surface->frames.size * page < bytes)
         return -TU_EINVAL;
 
     flush_surface(*surface, 0, bytes);
@@ -354,7 +368,8 @@ long modeset(Lease& lease, vfs::Transfer& transfer) {
     const auto width = firmware ? a.plane.width : request.width;
     const auto height = firmware ? a.plane.height : request.height;
     const auto pitch = firmware ? a.plane.pitch : request.pitch;
-    display::emergency_scanout(emergency_view(a, previous), {surface->frames.data, width, height, pitch});
+    display::emergency_scanout(emergency_view(a, previous),
+                               {surface->frames.data, width, height, pitch});
     const auto result = firmware ? a.tmds.activate_firmware(old_offset, surface->offset)
                                  : a.tmds.activate(request, old_offset, surface->offset);
     switch (result) {
@@ -409,8 +424,8 @@ bool retire(Lease& lease, Surface& s) {
 
 long bind(Lease& lease, tunix_intel_display& r, vfs::Transfer& transfer) {
     auto& a = *lease.adapter;
-    if (!r.bytes || (r.bytes & (page - 1)) || r.bytes >= a.bytes ||
-        r.identity || r.address || r.offset)
+    if (!r.bytes || (r.bytes & (page - 1)) || r.bytes >= a.bytes || r.identity || r.address ||
+        r.offset)
         return -TU_EINVAL;
     const auto pages = r.bytes / page;
     const bool staging = r.operation == TU_INTEL_DISPLAY_STAGING;
@@ -553,7 +568,8 @@ long ioctl(vfs::File& file, uint64_t command, vfs::Transfer& transfer, uint64_t)
         tunix_display_surface offer;
         if (!transfer.in(transfer.context, 0, &offer, sizeof(offer)))
             return -TU_EFAULT;
-        if (offer.version != 1 || offer.size != sizeof(offer) || offer.operation != TU_DISPLAY_OFFER)
+        if (offer.version != 1 || offer.size != sizeof(offer) ||
+            offer.operation != TU_DISPLAY_OFFER)
             return -TU_EINVAL;
         for (auto* s = lease.surfaces; s; s = s->next) {
             if (s->identity != offer.offset || !s->staging)
@@ -561,21 +577,23 @@ long ioctl(vfs::File& file, uint64_t command, vfs::Transfer& transfer, uint64_t)
             offer.offset = 0;
             if (offer.bytes != s->frames.size * page)
                 return -TU_EINVAL;
-            return display_surface::offer(s->offers, p, s->frames.data, s->frames.size,
-                                          0, transfer, offer, 0, s->address);
+            return display_surface::offer(s->offers, p, s->frames.data, s->frames.size, 0, transfer,
+                                          offer, 0, s->address);
         }
         return -TU_ENOENT;
     }
     tunix_intel_display r;
     if (!transfer.in(transfer.context, 0, &r, sizeof(r)))
         return -TU_EFAULT;
-    if (r.version != TUNIX_INTEL_DISPLAY_VERSION || r.size != sizeof(r) || r.reserved || r.width || r.height || r.pitch || r.refresh_mhz)
+    if (r.version != TUNIX_INTEL_DISPLAY_VERSION || r.size != sizeof(r) || r.reserved || r.width ||
+        r.height || r.pitch || r.refresh_mhz)
         return -TU_EINVAL;
     if (r.operation == TU_INTEL_DISPLAY_BIND || r.operation == TU_INTEL_DISPLAY_STAGING)
         return bind(lease, r, transfer);
     const bool dirty = r.operation == TU_INTEL_DISPLAY_ARM_DIRTY;
     if (r.address || (dirty ? (r.offset > a.active_bytes || r.bytes > a.active_bytes - r.offset ||
-                                (!r.bytes && r.offset)) : (r.bytes || r.offset)))
+                               (!r.bytes && r.offset))
+                            : (r.bytes || r.offset)))
         return -TU_EINVAL;
     if (r.operation == TU_INTEL_DISPLAY_INFO && !r.identity) {
         r.bytes = a.framebuffer_bytes;
@@ -588,7 +606,8 @@ long ioctl(vfs::File& file, uint64_t command, vfs::Transfer& transfer, uint64_t)
     }
     if (r.operation == TU_INTEL_DISPLAY_RESTORE && !r.identity)
         return restore(lease) ? 0 : -TU_EIO;
-    if ((r.operation != TU_INTEL_DISPLAY_RELEASE && r.operation != TU_INTEL_DISPLAY_ARM && !dirty) ||
+    if ((r.operation != TU_INTEL_DISPLAY_RELEASE && r.operation != TU_INTEL_DISPLAY_ARM &&
+         !dirty) ||
         !r.identity)
         return -TU_EINVAL;
     auto** entry = &lease.surfaces;
@@ -643,11 +662,15 @@ void release(vfs::File& file) {
     memory::deallocate(&lease);
 }
 
-const vfs::Operations operations{.read = nullptr, .write = nullptr, .ioctl = ioctl, .release = release, .mandatory_cloexec = true};
+const vfs::Operations operations{.read = nullptr,
+                                 .write = nullptr,
+                                 .ioctl = ioctl,
+                                 .release = release,
+                                 .mandatory_cloexec = true};
 }
 
 static bool enroll_requester(iommu::Engine& engine, const iommu::Scope& scope, size_t index,
-            const intel_gop::Resources& resources, pci::Config config) {
+                             const intel_gop::Resources& resources, pci::Config config) {
     if (used == adapters.size)
         return false;
     const auto& catalog = pci::platform_catalog();
@@ -670,9 +693,9 @@ static bool enroll_requester(iommu::Engine& engine, const iommu::Scope& scope, s
     a.bytes = bytes;
     a.iova = iova;
     a.framebuffer_bytes = a.active_bytes = frame.bytes;
-    const auto display_registers = memory::map_device(
-        {resources.registers + InheritedPlane::register_begin},
-        (InheritedPlane::register_end - InheritedPlane::register_begin) / page);
+    const auto display_registers =
+        memory::map_device({resources.registers + InheritedPlane::register_begin},
+                           (InheritedPlane::register_end - InheritedPlane::register_begin) / page);
     if (display_registers.base) {
         a.registers = static_cast<volatile uint32_t*>(display_registers.base);
         if (!a.plane.discover(a.registers, frame, resources.aperture))
@@ -684,11 +707,12 @@ static bool enroll_requester(iommu::Engine& engine, const iommu::Scope& scope, s
             constexpr unsigned asls = 0xfc; // PCI OpRegion address, i915_reg.h.
             const auto ddi = a.plane.tmds_ddi(a.registers);
             uint32_t opregion;
-            if (ddi != UINT32_MAX && config.read(config.context, catalog.records[index].address,
-                                                  asls, 4, opregion))
+            if (ddi != UINT32_MAX &&
+                config.read(config.context, catalog.records[index].address, asls, 4, opregion))
                 a.ddc.discover(opregion, resources.registers, ddi);
             if (a.ddc.route.pin) {
-                a.tmds.discover(a.plane, a.registers, resources.registers, a.ddc.route.max_tmds_khz);
+                a.tmds.discover(a.plane, a.registers, resources.registers,
+                                a.ddc.route.max_tmds_khz);
                 a.refresh_mhz = a.tmds.refresh_mhz();
             }
         }
@@ -717,17 +741,24 @@ void enroll(iommu::Engine* engines, const iommu::TakeoverPlan& plan,
                     continue;
                 const auto* graphics = iommu::dmar::retained_graphics(i);
                 if (graphics && !enroll_requester(engines[u], scope, i, *graphics, config))
-                    KLOG(warning, "intel-display", "retained requester unavailable record=%u", uint64_t(i + 1));
+                    KLOG(warning, "intel-display", "retained requester unavailable record=%u",
+                         uint64_t(i + 1));
                 break;
             }
         }
     }
 }
 
-size_t count() { return used; }
-bool contains(service_instance::DeviceIdentity id) { return lookup(id); }
+size_t count() {
+    return used;
+}
 
-long select(service_instance::DeviceIdentity& exact, service_policy::Launch& launch, unsigned ordinal) {
+bool contains(service_instance::DeviceIdentity id) {
+    return lookup(id);
+}
+
+long select(service_instance::DeviceIdentity& exact, service_policy::Launch& launch,
+            unsigned ordinal) {
     LockedIrq guard(ownership);
     if (ordinal > used)
         return -TU_ENODEV;

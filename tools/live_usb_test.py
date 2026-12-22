@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Qualify a normal demo-login live USB with only a USB keyboard and disk."""
 
 import argparse

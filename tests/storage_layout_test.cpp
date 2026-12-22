@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "partition_fixture.hpp"
 #include <kernel/storage_layout.hpp>
 #include <tunix/abi.h>
@@ -10,7 +13,8 @@ static std::unique_ptr<Layout> stage(Disk& original, Disk& proposed, Workspace& 
     assert(!layout->capture(original.reader(), work));
     assert(!layout->write(0, proposed.bytes.data(), layout->head_bytes()));
     const size_t tail = layout->tail_bytes();
-    assert(!layout->write(proposed.bytes.size() - tail, proposed.bytes.data() + proposed.bytes.size() - tail, tail));
+    assert(!layout->write(proposed.bytes.size() - tail,
+                          proposed.bytes.data() + proposed.bytes.size() - tail, tail));
     return layout;
 }
 
@@ -33,7 +37,8 @@ int main(int argc, char** argv) {
     auto result = std::make_unique<Catalog>();
     for (uint32_t sector : {512u, 4096u}) {
         for (bool gpt : {false, true}) {
-            const std::string name = std::string(argv[1]) + (gpt ? "/gpt-" : "/mbr-") + std::to_string(sector) + ".raw";
+            const std::string name =
+                std::string(argv[1]) + (gpt ? "/gpt-" : "/mbr-") + std::to_string(sector) + ".raw";
             std::ifstream file(name, std::ios::binary);
             Disk disk{{std::istreambuf_iterator<char>(file), {}}, sector};
             assert(!disk.bytes.empty());
@@ -114,5 +119,6 @@ int main(int argc, char** argv) {
             }
         }
     }
-    puts("PASS: storage attenuation, captured layouts, protected slots, extents, boot code and revisions");
+    puts(
+        "PASS: storage attenuation, captured layouts, protected slots, extents, boot code and revisions");
 }

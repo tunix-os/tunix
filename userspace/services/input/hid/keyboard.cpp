@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "keyboard.hpp"
 #include <stdlib.h>
 #include <new>
@@ -6,10 +9,10 @@
 namespace input::hid {
 namespace {
 namespace limits = tunix::hid;
+
 // Descriptor length bounds the number of main items. Grow only while parsing;
 // interrupt reports and LED updates never allocate.
-template<class T>
-bool reserve_next(T*& entries, size_t& capacity, size_t used) {
+template <class T> bool reserve_next(T*& entries, size_t& capacity, size_t used) {
     if (used < capacity)
         return true;
     const size_t next = capacity ? 2 * capacity : 1;
@@ -30,7 +33,11 @@ struct Global {
 struct Local {
     uint16_t* usages = nullptr;
     size_t capacity = 0;
-    ~Local() { free(usages); }
+
+    ~Local() {
+        free(usages);
+    }
+
     unsigned count = 0;
     uint32_t minimum = 0, maximum = 0;
     bool range = false, have_maximum = false;
@@ -159,7 +166,8 @@ bool Keyboard::parse(const uint8_t* data, size_t bytes) {
         } else if (type == 0) {
             if (tag == 10) {
                 ++collections; // One increment per item in the validated descriptor extent.
-                if (!mouse && value == 1 && global.page == 1 && local.count == 1 && local.usages[0] == 2)
+                if (!mouse && value == 1 && global.page == 1 && local.count == 1 &&
+                    local.usages[0] == 2)
                     mouse = collections; // Generic Desktop Mouse application collection.
             } else if (tag == 12) {
                 if (!collections || size)
@@ -176,8 +184,8 @@ bool Keyboard::parse(const uint8_t* data, size_t bytes) {
                 if (end > limits::report_bits)
                     return false;
                 if (global.page == 7 && !(value & 1)) {
-                    if ((value & ~3u) || global.size > 16 ||
-                        global.minimum != 0 || global.maximum < 0 || global.maximum > 255 ||
+                    if ((value & ~3u) || global.size > 16 || global.minimum != 0 ||
+                        global.maximum < 0 || global.maximum > 255 ||
                         (local.range != local.have_maximum) ||
                         (local.range && (local.count || local.maximum < local.minimum)))
                         return false;
@@ -190,9 +198,8 @@ bool Keyboard::parse(const uint8_t* data, size_t bytes) {
                     field.id = global.id;
                     field.variable = value & 2;
                     field.maximum = global.maximum;
-                    const unsigned usage_count = local.range
-                                                     ? local.maximum - local.minimum + 1
-                                                     : local.count;
+                    const unsigned usage_count =
+                        local.range ? local.maximum - local.minimum + 1 : local.count;
                     if (!usage_count)
                         return false;
                     field.usage_count = usage_count;
@@ -205,19 +212,19 @@ bool Keyboard::parse(const uint8_t* data, size_t bytes) {
                         local.capacity = 0;
                     }
                 }
-                if (mouse && (value == 2 || value == 6) &&
-                    local.range == local.have_maximum &&
+                if (mouse && (value == 2 || value == 6) && local.range == local.have_maximum &&
                     (!local.range || (!local.count && local.maximum >= local.minimum))) {
                     for (unsigned i = 0; i < global.count; ++i) {
-                        const unsigned usage = local.range ? local.minimum + i :
-                            i < local.count ? local.usages[i] : 0;
+                        const unsigned usage = local.range       ? local.minimum + i
+                                               : i < local.count ? local.usages[i]
+                                                                 : 0;
                         if (local.range && usage > local.maximum)
                             break;
-                        const bool button = global.page == 9 && value == 2 &&
-                            global.size == 1 && global.minimum == 0 && global.maximum == 1 &&
-                            usage >= 1 && usage <= 8;
+                        const bool button = global.page == 9 && value == 2 && global.size == 1 &&
+                                            global.minimum == 0 && global.maximum == 1 &&
+                                            usage >= 1 && usage <= 8;
                         const bool axis = global.page == 1 && (usage == 0x30 || usage == 0x31) &&
-                            global.maximum > global.minimum;
+                                          global.maximum > global.minimum;
                         const bool scroll = value == 6 && global.minimum < 0 && global.maximum > 0;
                         const bool wheel = scroll && global.page == 1 && usage == 0x38;
                         const bool pan = scroll && global.page == 0x0c && usage == 0x238;
@@ -225,13 +232,20 @@ bool Keyboard::parse(const uint8_t* data, size_t bytes) {
                             continue;
                         if (!reserve_next(pointer_, pointer_capacity_, pointer_count_))
                             return false;
-                        const auto kind = button ? PointerUsage::button :
-                            wheel ? PointerUsage::wheel : pan ? PointerUsage::pan :
-                            usage == 0x30 ? (value == 6 ? PointerUsage::x : PointerUsage::absolute_x) :
-                                            (value == 6 ? PointerUsage::y : PointerUsage::absolute_y);
-                        pointer_[pointer_count_++] = {offset + i * global.size, global.minimum,
-                            global.maximum, kind, uint8_t(global.size), global.id,
-                            uint8_t(button ? usage - 1 : 0)};
+                        const auto kind =
+                            button  ? PointerUsage::button
+                            : wheel ? PointerUsage::wheel
+                            : pan   ? PointerUsage::pan
+                            : usage == 0x30
+                                ? (value == 6 ? PointerUsage::x : PointerUsage::absolute_x)
+                                : (value == 6 ? PointerUsage::y : PointerUsage::absolute_y);
+                        pointer_[pointer_count_++] = {offset + i * global.size,
+                                                      global.minimum,
+                                                      global.maximum,
+                                                      kind,
+                                                      uint8_t(global.size),
+                                                      global.id,
+                                                      uint8_t(button ? usage - 1 : 0)};
                     }
                 }
                 offset = end;
@@ -244,9 +258,8 @@ bool Keyboard::parse(const uint8_t* data, size_t bytes) {
                 if (end > limits::report_bits)
                     return false;
                 if (!(value & 1)) {
-                    if (global.page != 8 || value != 2 || global.size != 1 ||
-                        global.minimum != 0 || global.maximum != 1 ||
-                        (local.range != local.have_maximum) ||
+                    if (global.page != 8 || value != 2 || global.size != 1 || global.minimum != 0 ||
+                        global.maximum != 1 || (local.range != local.have_maximum) ||
                         (local.range && (local.count || local.maximum < local.minimum)))
                         opaque_output_[global.id] = true;
                     else
@@ -257,11 +270,9 @@ bool Keyboard::parse(const uint8_t* data, size_t bytes) {
                             // LED-page Generic Indicator (0x4b) is an on/off
                             // lamp without a lock meaning. Keep it off in the
                             // zero-initialized output; do not reinterpret it.
-                            if (usage == 0x4b &&
-                                (!local.range || usage <= local.maximum))
+                            if (usage == 0x4b && (!local.range || usage <= local.maximum))
                                 continue;
-                            if (usage < 1 || usage > 5 ||
-                                (local.range && usage > local.maximum)) {
+                            if (usage < 1 || usage > 5 || (local.range && usage > local.maximum)) {
                                 opaque_output_[global.id] = true;
                                 break;
                             }
@@ -375,10 +386,18 @@ Result Keyboard::pointer(const uint8_t* data, size_t bytes, PointerReport& outpu
         if (value < field.minimum || value > field.maximum)
             return Result::malformed;
         switch (field.usage) {
-        case PointerUsage::x: next.x = add(next.x, value); break;
-        case PointerUsage::y: next.y = add(next.y, value); break;
-        case PointerUsage::wheel: next.wheel = add(next.wheel, value); break;
-        case PointerUsage::pan: next.pan = add(next.pan, value); break;
+        case PointerUsage::x:
+            next.x = add(next.x, value);
+            break;
+        case PointerUsage::y:
+            next.y = add(next.y, value);
+            break;
+        case PointerUsage::wheel:
+            next.wheel = add(next.wheel, value);
+            break;
+        case PointerUsage::pan:
+            next.pan = add(next.pan, value);
+            break;
         case PointerUsage::button:
             if (value)
                 next.buttons |= 1u << field.button;
@@ -388,7 +407,8 @@ Result Keyboard::pointer(const uint8_t* data, size_t bytes, PointerReport& outpu
             // Scale without ever narrowing a signed range or multiplying in 32 bits.
             const auto range = int64_t(field.maximum) - field.minimum;
             const auto position = (int64_t(value) - field.minimum) * INT32_MAX / range;
-            (field.usage == PointerUsage::absolute_x ? next.absolute_x : next.absolute_y) = position;
+            (field.usage == PointerUsage::absolute_x ? next.absolute_x : next.absolute_y) =
+                position;
             break;
         }
         }

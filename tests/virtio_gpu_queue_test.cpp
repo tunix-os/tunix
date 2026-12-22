@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "userspace/services/display/virtio/queue.hpp"
 #include <cassert>
 
@@ -6,6 +9,7 @@ using Ring = tunix::virtio::SplitQueue::Ring;
 
 static bool refuse_allocation;
 extern "C" void* __real_malloc(size_t);
+
 extern "C" void* __wrap_malloc(size_t bytes) {
     return refuse_allocation ? nullptr : __real_malloc(bytes);
 }
@@ -23,7 +27,7 @@ int main() {
     assert(submit(1) && submit(2) && !submit(3) && queue.needs_kick(0));
     auto finish = [&](unsigned position, unsigned head, uint64_t fence, uint32_t type) {
         auto reply = request(type, fence);
-        memcpy(arena + (ring.descriptors[head+1].address - iova), &reply, sizeof(reply));
+        memcpy(arena + (ring.descriptors[head + 1].address - iova), &reply, sizeof(reply));
         ring.completed()[position].id = head;
         ring.completed()[position].length = sizeof(reply);
         ring.used[1] = position + 1;
@@ -47,7 +51,12 @@ int main() {
     ControlQueue staged;
     assert(staged.initialize(extended, iova, sizeof(extended), depth, 4096));
     Ring extended_ring(extended, tunix::virtio::RingLayout::for_depth(depth));
-    struct Command { Header header; uint8_t payload[160]; };
+
+    struct Command {
+        Header header;
+        uint8_t payload[160];
+    };
+
     Command command{request(0x0207, 1), {}};
     command.header.context = 7;
     constexpr unsigned length = sizeof(Header) + 1408;

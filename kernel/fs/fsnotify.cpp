@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 // Event ordering and object/parent distinctions follow Linux v6.12
 // include/linux/fsnotify.h and fs/notify/fsnotify.c. Tunix owns the lifetime
 // model: a weak mark retains cache identity without pinning a mount view.

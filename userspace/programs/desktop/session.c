@@ -1,14 +1,17 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "desktop.h"
 
-static void child_disconnect(struct wl_listener *listener, void *data) {
+static void child_disconnect(struct wl_listener* listener, void* data) {
     (void)data;
-    struct Child *child = wl_container_of(listener, child, destroy);
+    struct Child* child = wl_container_of(listener, child, destroy);
     wl_list_remove(&child->destroy.link);
     child->connection = NULL;
 }
 
-bool launch(struct Desktop *desktop, struct Child *child, const char *path, const char *argument,
-            const sigset_t *restore) {
+bool launch(struct Desktop* desktop, struct Child* child, const char* path, const char* argument,
+            const sigset_t* restore) {
     int socket[2];
     if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, socket))
         return false;
@@ -42,8 +45,8 @@ bool launch(struct Desktop *desktop, struct Child *child, const char *path, cons
     return false;
 }
 
-int restart_panel(void *data) {
-    struct Desktop *desktop = data;
+int restart_panel(void* data) {
+    struct Desktop* desktop = data;
     desktop->panel_mapped = false;
     probe_panel_start(desktop);
     if (launch(desktop, &desktop->panel_child, desktop->panel_path, NULL, &desktop->child_mask))
@@ -53,7 +56,7 @@ int restart_panel(void *data) {
     return 0;
 }
 
-void stop_panel(struct Desktop *desktop) {
+void stop_panel(struct Desktop* desktop) {
     probe_panel_stop(desktop);
     const pid_t pid = desktop->panel_child.pid;
     if (pid <= 0)
@@ -95,15 +98,15 @@ void stop_panel(struct Desktop *desktop) {
     }
 }
 
-int stop(int signal, void *data) {
+int stop(int signal, void* data) {
     (void)signal;
     wl_display_terminate(data);
     return 0;
 }
 
-int reap(int signal, void *data) {
+int reap(int signal, void* data) {
     (void)signal;
-    struct Desktop *desktop = data;
+    struct Desktop* desktop = data;
     int status;
     pid_t pid;
     while ((pid = waitpid(-1, &status, WNOHANG)) > 0) {
@@ -119,9 +122,9 @@ int reap(int signal, void *data) {
             // the terminal and other clients.
             wl_event_source_timer_update(desktop->panel_retry, 1000);
         }
-        struct Output *output;
+        struct Output* output;
         wl_list_for_each(output, &desktop->outputs, link) {
-            struct Child *child = &output->terminal_child;
+            struct Child* child = &output->terminal_child;
             if (pid != child->pid)
                 continue;
             child->pid = -1;
@@ -138,7 +141,7 @@ int reap(int signal, void *data) {
 
 // Launched applications reconnect through the public socket. They never
 // inherit the shell's private registry, even when a panel requested a launch.
-bool spawn_application(struct Desktop *desktop, const char *program, const char *argument) {
+bool spawn_application(struct Desktop* desktop, const char* program, const char* argument) {
     pid_t pid = fork();
     if (!pid) {
         if (sigprocmask(SIG_SETMASK, &desktop->child_mask, NULL) || unsetenv("WAYLAND_SOCKET"))
@@ -152,13 +155,13 @@ bool spawn_application(struct Desktop *desktop, const char *program, const char 
     return pid > 0;
 }
 
-bool terminal_enabled(const struct Desktop *desktop) {
+bool terminal_enabled(const struct Desktop* desktop) {
     return desktop->appearance.big_terminal && !desktop->terminal_disabled;
 }
 
-static int restart_terminal(void *data) {
-    struct Output *output = data;
-    struct Desktop *desktop = output->desktop;
+static int restart_terminal(void* data) {
+    struct Output* output = data;
+    struct Desktop* desktop = output->desktop;
     if (!desktop->running || !output->wlr || !terminal_enabled(desktop) ||
         output->terminal_child.pid > 0)
         return 0;
@@ -171,8 +174,8 @@ static int restart_terminal(void *data) {
     return 0;
 }
 
-void refresh_terminal(struct Output *output) {
-    struct Desktop *desktop = output->desktop;
+void refresh_terminal(struct Output* output) {
+    struct Desktop* desktop = output->desktop;
     const bool enabled = terminal_enabled(desktop);
     wlr_scene_node_set_enabled(&output->background->node, enabled);
     if (!enabled) {

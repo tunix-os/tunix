@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <errno.h>
 #include <grp.h>
 #include <tunix/user_service.h>
@@ -10,19 +13,16 @@
 
 /* Run inside the authenticated session. An ordinary process retains its
  * login provenance across exec, including when there is no controlling PTY. */
-int main(void)
-{
-    struct tunix_login_identity login = {
-        .version = TUNIX_LOGIN_VERSION, .size = sizeof(login)
-    };
-    if (tunix_login_control(TU_LOGIN_GET, &login) || !login.identity ||
-        login.uid != getuid() || geteuid() != getuid() || strcmp(login.name, "sshuser"))
+int main(void) {
+    struct tunix_login_identity login = {.version = TUNIX_LOGIN_VERSION, .size = sizeof(login)};
+    if (tunix_login_control(TU_LOGIN_GET, &login) || !login.identity || login.uid != getuid() ||
+        geteuid() != getuid() || strcmp(login.name, "sshuser"))
         return 1;
-    struct group *extra = getgrnam("sshscale19");
+    struct group* extra = getgrnam("sshscale19");
     int count = getgroups(0, NULL);
     if (!extra || count <= TUNIX_USER_GROUPS)
         return 1;
-    gid_t *groups = malloc((size_t)count * sizeof(*groups));
+    gid_t* groups = malloc((size_t)count * sizeof(*groups));
     if (!groups || getgroups(count, groups) != count)
         return 1;
     int found = 0;

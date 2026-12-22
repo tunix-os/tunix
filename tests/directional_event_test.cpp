@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "userspace/services/directional_event.hpp"
 #include <cassert>
 #include <cstdio>
@@ -17,8 +20,16 @@ extern "C" int futex(uint32_t* address, int operation, uint32_t count, const tim
     assert(address == reinterpret_cast<uint32_t*>(&a.sequence));
     assert(operation == TU_FUTEX_WAKE && count == INT32_MAX);
     ++calls;
-    if (fail) { fail = false; errno = EINTR; return -1; }
-    if (rearm) { rearm = false; right.disarm(); assert(!right.arm()); }
+    if (fail) {
+        fail = false;
+        errno = EINTR;
+        return -1;
+    }
+    if (rearm) {
+        rearm = false;
+        right.disarm();
+        assert(!right.arm());
+    }
     return matched;
 }
 
@@ -44,7 +55,8 @@ int main() {
     assert(left.publish() == EINTR && calls == 4);
     assert(!left.publish() && calls == 5); // Failed wake must not suppress retry.
     right.disarm();
-    for (unsigned i = 0; i < 10000; ++i) assert(!left.publish());
+    for (unsigned i = 0; i < 10000; ++i)
+        assert(!left.publish());
     assert(calls == 5 && left.wakes == 4 && left.publications == 10007);
     assert(!right.arm());
     matched = 0; // The peer armed, but its kernel subscription is still absent.
@@ -53,8 +65,10 @@ int main() {
     assert(!left.publish() && calls == 7); // Last completion must wake this same ticket.
     assert(!left.publish() && calls == 7);
     right.disarm();
-    for (auto value : a.reserved) assert(!value);
-    for (auto value : b.reserved) assert(!value);
+    for (auto value : a.reserved)
+        assert(!value);
+    for (auto value : b.reserved)
+        assert(!value);
     assert(!a.armed && !b.armed && !b.sequence);
     puts("directional events: unarmed publication, ticket coalescing, stale wake and retry passed");
 }

@@ -1,9 +1,13 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "../userspace/services/user/auth.hpp"
 #include <cassert>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
+#include <string>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -31,11 +35,25 @@ int main() {
     assert(fchmod(keys, 0700) == 0);
     write_keys("restrict ssh-ed25519 AAAA\nssh-ed25519 BBBB\n");
     assert(!authorized_ssh_key_at(dir, account, digest));
+    // Slide the read boundary through both fields, the separator and the
+    // line ending. A restrictive option or a comment must stay on its line.
+    const std::string record = "ssh-ed25519 \t AAAA";
+    for (size_t split = 0; split <= record.size() + 2; ++split) {
+        const std::string pad(4096 - split, ' ');
+        write_keys((pad + record + "\r\n").c_str());
+        assert(authorized_ssh_key_at(dir, account, digest));
+        write_keys((pad + "restrict " + record + "\nwrong blob " + record).c_str());
+        assert(!authorized_ssh_key_at(dir, account, digest));
+    }
+    write_keys(("ssh-ed25519 " + std::string(8192, 'B') + "\n" + record).c_str());
+    assert(authorized_ssh_key_at(dir, account, digest));
     write_keys("ssh-ed25519 AAAA\n");
-    assert(fchmodat(keys, "authorized_keys", 0620, 0) == 0 && !authorized_ssh_key_at(dir, account, digest));
+    assert(fchmodat(keys, "authorized_keys", 0620, 0) == 0 &&
+           !authorized_ssh_key_at(dir, account, digest));
     assert(renameat(keys, "authorized_keys", keys, "elsewhere") == 0);
     assert(fchmodat(keys, "elsewhere", 0600, 0) == 0);
-    assert(symlinkat("elsewhere", keys, "authorized_keys") == 0 && !authorized_ssh_key_at(dir, account, digest));
+    assert(symlinkat("elsewhere", keys, "authorized_keys") == 0 &&
+           !authorized_ssh_key_at(dir, account, digest));
     assert(unlinkat(keys, "authorized_keys", 0) == 0 && unlinkat(keys, "elsewhere", 0) == 0);
     close(keys);
     assert(unlinkat(dir, ".ssh", AT_REMOVEDIR) == 0);

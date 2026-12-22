@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <wchar.h>
 #include <stdlib.h>
 #include <string.h>
@@ -14,7 +17,8 @@ extern "C" bool __tunix_locale_utf8(locale_t);
 namespace {
 using namespace tunix::unicode;
 
-template <size_t Count> wint_t unicode_case(wint_t c, const CaseMapping (&table)[Count], bool utf8) {
+template <size_t Count>
+wint_t unicode_case(wint_t c, const CaseMapping (&table)[Count], bool utf8) {
     if (c > 0x10ffff || !utf8)
         return c;
     size_t first = 0, end = Count;
@@ -351,14 +355,14 @@ int wcswidth(const wchar_t* text, size_t n) {
     return width;
 }
 
-#define WIDE_CLASS(name, flags)                                                     \
-    int isw##name(wint_t c) {                                                       \
-        return c < 128 ? is##name(int(c))                                           \
-                       : bool(unicode_properties(c, MB_CUR_MAX == 4) & (flags));   \
-    }                                                                              \
-    int isw##name##_l(wint_t c, locale_t locale) {                                   \
-        return c < 128 ? is##name(int(c))                                           \
-                       : bool(unicode_properties(c, __tunix_locale_utf8(locale)) & (flags)); \
+#define WIDE_CLASS(name, flags)                                                                    \
+    int isw##name(wint_t c) {                                                                      \
+        return c < 128 ? is##name(int(c))                                                          \
+                       : bool(unicode_properties(c, MB_CUR_MAX == 4) & (flags));                   \
+    }                                                                                              \
+    int isw##name##_l(wint_t c, locale_t locale) {                                                 \
+        return c < 128 ? is##name(int(c))                                                          \
+                       : bool(unicode_properties(c, __tunix_locale_utf8(locale)) & (flags));       \
     }
 WIDE_CLASS(alnum, alphabetic)
 WIDE_CLASS(alpha, alphabetic)
@@ -402,7 +406,7 @@ int iswpunct_l(wint_t c, locale_t locale) {
 
 wctype_t wctype(const char* name) {
     constexpr const char* names[] = {"alnum", "alpha", "blank", "cntrl", "digit", "graph",
-                                    "lower", "print", "punct", "space", "upper", "xdigit"};
+                                     "lower", "print", "punct", "space", "upper", "xdigit"};
     for (unsigned i = 0; i < sizeof(names) / sizeof(*names); ++i)
         if (!strcmp(name, names[i]))
             return i + 1;
@@ -410,11 +414,11 @@ wctype_t wctype(const char* name) {
 }
 
 int iswctype(wint_t c, wctype_t property) {
-    constexpr int (*classes[])(wint_t) = {iswalnum, iswalpha, iswblank, iswcntrl, iswdigit,
-                                        iswgraph, iswlower, iswprint, iswpunct, iswspace,
-                                        iswupper, iswxdigit};
-    return property && property <= sizeof(classes) / sizeof(*classes)
-               ? classes[property - 1](c) : 0;
+    constexpr int (*classes[])(wint_t) = {iswalnum, iswalpha, iswblank, iswcntrl,
+                                          iswdigit, iswgraph, iswlower, iswprint,
+                                          iswpunct, iswspace, iswupper, iswxdigit};
+    return property && property <= sizeof(classes) / sizeof(*classes) ? classes[property - 1](c)
+                                                                      : 0;
 }
 
 wctype_t wctype_l(const char* name, locale_t) {
@@ -426,7 +430,8 @@ int iswctype_l(wint_t c, wctype_t property, locale_t locale) {
         iswalnum_l, iswalpha_l, iswblank_l, iswcntrl_l, iswdigit_l, iswgraph_l,
         iswlower_l, iswprint_l, iswpunct_l, iswspace_l, iswupper_l, iswxdigit_l};
     return property && property <= sizeof(classes) / sizeof(*classes)
-               ? classes[property - 1](c, locale) : 0;
+               ? classes[property - 1](c, locale)
+               : 0;
 }
 
 wint_t towlower(wint_t c) {

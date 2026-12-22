@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
@@ -21,10 +24,11 @@ constexpr Limits boot_limits(size_t managed_bytes, size_t thread_cost, size_t sc
     const auto estimated = bytes / thread_cost;
     // Keep at least one user slot in the count budget even on tiny guests.
     const auto automatic = estimated <= kernel_threads ? kernel_threads + 1
-                           : estimated > scheduler_max ? scheduler_max : estimated;
+                           : estimated > scheduler_max ? scheduler_max
+                                                       : estimated;
     const auto threads = overrides.threads ? overrides.threads : automatic;
     const auto processes = overrides.processes ? overrides.processes : threads;
-    return {threads, processes, bytes,
+    return {threads,        processes,        bytes,
             kernel_threads, kernel_processes, bytes / 4 < kernel_bytes ? bytes / 4 : kernel_bytes};
 }
 

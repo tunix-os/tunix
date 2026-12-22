@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <QtWidgets/QtWidgets>
 #include "tvvt_config.h"
 #include "widgettheme.hpp"
@@ -88,9 +90,13 @@ class Settings : public QWidget {
         scroll->setWidgetResizable(true);
         scroll->setFrameShape(QFrame::NoFrame);
         scroll->setWidget(content);
-        static const QStringList symbols{"preferences-desktop-theme", "utilities-terminal",
-                                         "system-search", "input-keyboard", "video-display",
-                                         "preferences-system-time", "system-users"};
+        static const QStringList symbols{"preferences-desktop-theme",
+                                         "utilities-terminal",
+                                         "system-search",
+                                         "input-keyboard",
+                                         "video-display",
+                                         "preferences-system-time",
+                                         "system-users"};
         auto symbol = QIcon::fromTheme(symbols.at(tabs.count()),
                                        style()->standardIcon(QStyle::SP_ComputerIcon));
         auto* item = new QListWidgetItem(symbol, name, &sidebar);
@@ -489,9 +495,8 @@ public:
         auto* actions = new QHBoxLayout(personal);
         actions->setContentsMargins(0, 0, 0, 0);
         main->addWidget(personal);
-        connect(&tabs, &QStackedWidget::currentChanged, personal, [personal, firstProtected](int i) {
-            personal->setVisible(i < firstProtected);
-        });
+        connect(&tabs, &QStackedWidget::currentChanged, personal,
+                [personal, firstProtected](int i) { personal->setVisible(i < firstProtected); });
         auto* reset = new QPushButton("Defaults");
         auto* save = new QPushButton("&Apply");
         save->setDefault(true);
@@ -536,11 +541,13 @@ int main(int argc, char** argv) {
     Settings window;
     const auto args = app.arguments();
     if (args.size() != 1) {
-        const QStringList pages{"desktop", "terminal", "launcher", "shortcuts", "sharing", "datetime", "users"};
+        const QStringList pages{"desktop", "terminal", "launcher", "shortcuts",
+                                "sharing", "datetime", "users"};
         const int page = pages.indexOf(args.value(2));
         if (args.size() != 3 || args[1] != "--page" || page < 0) {
-            fputs("usage: tvvt-settings [--page desktop|terminal|launcher|shortcuts|sharing|datetime|users]\n",
-                  stderr);
+            fputs(
+                "usage: tvvt-settings [--page desktop|terminal|launcher|shortcuts|sharing|datetime|users]\n",
+                stderr);
             return 1;
         }
         window.selectPage(page);

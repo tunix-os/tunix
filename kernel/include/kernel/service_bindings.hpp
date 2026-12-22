@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <kernel/workload_resources.hpp>
 #include <kernel/vfs.hpp>
@@ -56,7 +59,7 @@ struct Backend {
     /// rejection rechecks current file flags on the mediated path.
     FlagMirror*& (*flag_mirrors)(vfs::File&) = nullptr;
     long (*attach_window)(vfs::File&, uint64_t identity, uintptr_t cursor, uintptr_t data,
-                           unsigned pages, bool transmit) = nullptr;
+                          unsigned pages, bool transmit) = nullptr;
 };
 
 using Export = long (*)(user::Process&, uintptr_t output, uint32_t interface, unsigned descriptor,
@@ -104,6 +107,7 @@ class Pool {
         int descriptor = -1;
         unsigned lane = 0;
         FlagMirror mirror;
+
         struct Window {
             user::workload::Controller* payer = nullptr;
             uint64_t physical{};
@@ -111,6 +115,7 @@ class Pool {
             unsigned pages{};
             bool exposed{};
         } rx, tx;
+
         uintptr_t client_address[3]{}, server_address[3]{};
         tunix_service_control_page* control = nullptr;
         bool attached = false, exposed = false, charged = false;
@@ -119,12 +124,15 @@ class Pool {
     ObjectIndex identities_, descriptors_, by_provider_, admitting_groups_;
 
     using Key = unsigned __int128;
+
     static Key key(uint64_t owner, uint64_t member = 0) {
         return (Key{owner} << 64) | member;
     }
+
     static Binding* binding(const ObjectNode* node) {
         return node ? static_cast<Binding*>(node->object) : nullptr;
     }
+
     static ObjectNode* first_for(const ObjectIndex& index, uint64_t owner) {
         auto* node = index.lower_bound(key(owner));
         return node && uint64_t(node->key >> 64) == owner ? node : nullptr;
@@ -203,9 +211,11 @@ public:
     void withdraw_matching(bool (*)(const vfs::File&, const void*), const void*);
     void withdraw_process(user::Process&);
     void withdraw_description(vfs::File&);
+
     FlagMirror** flag_mirrors(vfs::File& file) {
         return backend_.flag_mirrors ? &backend_.flag_mirrors(file) : nullptr;
     }
+
     void retire_process(user::Process&);
     void retire_files(vfs::Files&, int descriptor);
     /// Close matching controls; zero selects all. Broker lock -> short pool index lock, no waits.

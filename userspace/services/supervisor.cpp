@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <tunix/storage_service.h>
 #include <tunix/device_launch.h>
 #include <tunix/internal/device_control.h>
@@ -109,15 +112,18 @@ int Supervisor::start(unsigned timeout_ms, int user_scope, int device_index) {
     const auto deadline = now() + uint64_t(timeout_ms) * 1000000;
     tunix_service_launch next{};
     for (;;) {
-        const tunix_storage_launch storage{TUNIX_STORAGE_SERVICE_VERSION, sizeof(storage), user_scope, launch_.scope};
-        const auto result = role_ == TU_ROLE_STORAGE ? tunix_service_start_storage(&storage, &next)
-            : (role_ == TU_ROLE_COMPATIBILITY || role_ == TU_ROLE_STREAM ||
-               role_ == TU_ROLE_USER || role_ == TU_ROLE_DEVICE)
-            ? (launch_.scope < 0 ? tunix_service_start_provider(role_, &next)
-                                : tunix_service_restart_provider(role_, launch_.scope, &next))
-            : (device_index >= 0 && launch_.scope < 0) ? tunix_service_start_device_at(role_, device_index, &next)
-            : (launch_.scope < 0 ? tunix_service_start_device(role_, &next)
-                                : tunix_service_restart_device(role_, launch_.scope, &next));
+        const tunix_storage_launch storage{TUNIX_STORAGE_SERVICE_VERSION, sizeof(storage),
+                                           user_scope, launch_.scope};
+        const auto result =
+            role_ == TU_ROLE_STORAGE ? tunix_service_start_storage(&storage, &next)
+            : (role_ == TU_ROLE_COMPATIBILITY || role_ == TU_ROLE_STREAM || role_ == TU_ROLE_USER ||
+               role_ == TU_ROLE_DEVICE)
+                ? (launch_.scope < 0 ? tunix_service_start_provider(role_, &next)
+                                     : tunix_service_restart_provider(role_, launch_.scope, &next))
+            : (device_index >= 0 && launch_.scope < 0)
+                ? tunix_service_start_device_at(role_, device_index, &next)
+                : (launch_.scope < 0 ? tunix_service_start_device(role_, &next)
+                                     : tunix_service_restart_device(role_, launch_.scope, &next));
         if (!result) {
             break;
         }

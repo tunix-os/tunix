@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 
 #include "state.hpp"
@@ -50,7 +53,8 @@ struct Config {
     unsigned setup_timeout_ms{2000};
 #if TUNIX_PERF_TESTS
     bool profile_worker_queue{}; ///< Benchmark exact request/claim and last worker wake overlap.
-    uint64_t timing_skip_requests{}; ///< Per-connection request IDs; trusted benchmark configuration.
+    uint64_t
+        timing_skip_requests{}; ///< Per-connection request IDs; trusted benchmark configuration.
 #endif
     // Private worker -> dispatcher event; clients cannot access its state.
     // False selects the coalescing pipe backend explicitly (no auto fallback).

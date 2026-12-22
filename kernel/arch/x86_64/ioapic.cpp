@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/irq.hpp>
 #include <kernel/apic.hpp>
 #include <kernel/clock.hpp>
@@ -127,8 +130,8 @@ bool program(Route& route, uint32_t destination, bool enabled) {
             return false;
     }
     PreparedRoute prepared;
-    if (remap && !remap(remap_context, c - controllers, route.gsi.value - c->base, destination, route.vector,
-                        route.level, prepared)) {
+    if (remap && !remap(remap_context, c - controllers, route.gsi.value - c->base, destination,
+                        route.vector, route.level, prepared)) {
         return false;
     }
     LockedIrq guard(window_lock);
@@ -334,8 +337,8 @@ bool initialize() {
     const auto& platform = acpi::platform();
     if (controllers || !platform.io_apic_count)
         return false;
-    controllers = static_cast<Controller*>(memory::allocate_zeroed(platform.io_apic_count,
-                                                                   sizeof(Controller)));
+    controllers = static_cast<Controller*>(
+        memory::allocate_zeroed(platform.io_apic_count, sizeof(Controller)));
     if (!controllers)
         return false;
     for (size_t i = 0; i < platform.io_apic_count; ++i) {
@@ -358,13 +361,14 @@ bool initialize() {
         for (size_t j = 0; j < controller_count; ++j)
             if (c.base < controllers[j].base + controllers[j].count &&
                 controllers[j].base < c.base + c.count) {
-                KLOG(error, "irq", "overlapping I/O APIC ranges gsi=%u pins=%u peer-gsi=%u peer-pins=%u",
+                KLOG(error, "irq",
+                     "overlapping I/O APIC ranges gsi=%u pins=%u peer-gsi=%u peer-pins=%u",
                      uint64_t(c.base), uint64_t(c.count), uint64_t(controllers[j].base),
                      uint64_t(controllers[j].count));
                 return false;
             }
-        KLOG(debug, "irq", "I/O APIC address=%x GSI base=%u pins=%u firmware ID=%u",
-             source.address, uint64_t(c.base), uint64_t(c.count), uint64_t(source.id));
+        KLOG(debug, "irq", "I/O APIC address=%x GSI base=%u pins=%u firmware ID=%u", source.address,
+             uint64_t(c.base), uint64_t(c.count), uint64_t(source.id));
         for (uint32_t pin = 0; pin < c.count; ++pin)
             write(c, 0x10 + pin * 2, 1u << 16);
         route_capacity += c.count;
@@ -403,8 +407,7 @@ Route* create(acpi::Gsi gsi, bool level, bool low, Handler handler, void* contex
     if (!guard)
         return nullptr;
     auto& cpu = x86::current_cpu();
-    if (cpu.id.value || !handler || !controller(gsi) ||
-        (!remap && cpu.apic_id.value > 255))
+    if (cpu.id.value || !handler || !controller(gsi) || (!remap && cpu.apic_id.value > 255))
         return nullptr;
     for (size_t i = 0; i < route_count; ++i)
         if (routes[i].gsi.value == gsi.value) {

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <cassert>
 #include <cstdio>
 #include <cstdarg>
@@ -17,8 +20,8 @@ extern "C" int native_scan(const char*, const char*, ...) asm("sscanf");
 static int stream_scan(FILE* stream, const char* format, ...) {
     va_list args;
     va_start(args, format);
-    int result = __tunix_scan_stream(stream,
-        [](void* value) { return fgetc(static_cast<FILE*>(value)); },
+    int result = __tunix_scan_stream(
+        stream, [](void* value) { return fgetc(static_cast<FILE*>(value)); },
         [](void* value, int byte) { assert(ungetc(byte, static_cast<FILE*>(value)) == byte); },
         format, args);
     va_end(args);
@@ -41,15 +44,19 @@ struct CountedWideStream {
 static int wide_stream_scan(CountedWideStream& stream, const wchar_t* format, ...) {
     va_list args;
     va_start(args, format);
-    const int result = __tunix_scan_wstream(&stream, [](void* context) {
-        auto& stream = *static_cast<CountedWideStream*>(context);
-        ++stream.reads;
-        return *stream.cursor ? int(*stream.cursor++) : -1;
-    }, [](void* context, int value) {
-        auto& stream = *static_cast<CountedWideStream*>(context);
-        ++stream.restores;
-        assert(*--stream.cursor == value);
-    }, format, 1, args);
+    const int result = __tunix_scan_wstream(
+        &stream,
+        [](void* context) {
+            auto& stream = *static_cast<CountedWideStream*>(context);
+            ++stream.reads;
+            return *stream.cursor ? int(*stream.cursor++) : -1;
+        },
+        [](void* context, int value) {
+            auto& stream = *static_cast<CountedWideStream*>(context);
+            ++stream.restores;
+            assert(*--stream.cursor == value);
+        },
+        format, 1, args);
     va_end(args);
     return result;
 }
@@ -64,7 +71,7 @@ static void wide_tests() {
     assert(!strcmp(bytes, "\xc3\xa9\xf0\x9f\x99\x82"));
     assert(wide_scan(L"\u03bb\u03bc\u03bd X", L"%2l[\u03bb-\u03bd]%n", wide, &position) == 1);
     assert(!wcscmp(wide, L"\u03bb\u03bc") && position == 2);
-    assert(wide_scan(L"]-X", L"%l[]-]%lc", wide, wide+4) == 2);
+    assert(wide_scan(L"]-X", L"%l[]-]%lc", wide, wide + 4) == 2);
     assert(!wcscmp(wide, L"]-") && wide[4] == L'X');
     assert(wide_scan(L"\u03b1X!", L"%l[^X]%*lc%n", wide, &position) == 1);
     assert(wide[0] == L'\u03b1' && wide[1] == 0 && position == 2);
@@ -91,15 +98,16 @@ static void wide_tests() {
     assert(number == 13 && next == 17 && position == 5);
     assert(source.reads == 6 && source.restores == 1 && *source.cursor == L'\u03bb');
 
-    auto* guard = static_cast<wchar_t*>(mmap(nullptr, 8192, PROT_NONE,
-                                            MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+    auto* guard =
+        static_cast<wchar_t*>(mmap(nullptr, 8192, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
     assert(guard != MAP_FAILED && !mprotect(guard, 4096, PROT_READ | PROT_WRITE));
     auto* boundary = guard + 4096 / sizeof(wchar_t);
     uint32_t state = 0x10392043;
     for (int i = 0; i < 2048; ++i) {
         state = state * 1664525u + 1013904223u;
         wchar_t text[64];
-        const int length = std::swprintf(text, 64, L"%08x %.12a\u03bb", state, double(state) / 31.0);
+        const int length =
+            std::swprintf(text, 64, L"%08x %.12a\u03bb", state, double(state) / 31.0);
         auto* input = boundary - length - 1;
         wmemcpy(input, text, length + 1);
         unsigned a, b;
@@ -111,7 +119,7 @@ static void wide_tests() {
     }
     boundary[-2] = L'%';
     boundary[-1] = 0;
-    assert(wide_scan(L"x", boundary-2) == EOF);
+    assert(wide_scan(L"x", boundary - 2) == EOF);
     assert(!munmap(guard, 8192));
 }
 
@@ -124,7 +132,8 @@ int main() {
     int decimal, scanned_bytes;
     unsigned hexadecimal;
     double fraction;
-    assert(stream_scan(file, "%d %x %lf%n", &decimal, &hexadecimal, &fraction, &scanned_bytes) == 3);
+    assert(stream_scan(file, "%d %x %lf%n", &decimal, &hexadecimal, &fraction, &scanned_bytes) ==
+           3);
     assert(decimal == 17 && hexadecimal == 254 && fraction == 1.25 && scanned_bytes == 10);
     assert(fgetc(file) == ',' && fgetc(file) == 0);
     char remaining[8];
@@ -140,7 +149,8 @@ int main() {
     assert(native_scan("", "%d", &integer) == EOF);
     assert(native_scan("x", "%d", &integer) == 0);
     assert(native_scan("x", "x%n", &consumed) == 0 && consumed == 1);
-    assert(native_scan("1234", "%2d%n", &integer, &consumed) == 1 && integer == 12 && consumed == 2);
+    assert(native_scan("1234", "%2d%n", &integer, &consumed) == 1 && integer == 12 &&
+           consumed == 2);
     char* allocated = nullptr;
     assert(native_scan("owned tail", "%ms", &allocated) == 1 && !strcmp(allocated, "owned"));
     free(allocated);
@@ -150,7 +160,8 @@ int main() {
     assert(native_scan("ab", "%3c", bytes) == 0);
 
     const char* cases[] = {"", "-", "0", "+12.5x", "1e+", "0x1.8p2!", "nan", "inf", ".3"};
-    auto* guard = static_cast<char*>(mmap(nullptr, 8192, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+    auto* guard =
+        static_cast<char*>(mmap(nullptr, 8192, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
     assert(guard != MAP_FAILED && !mprotect(guard, 4096, PROT_READ | PROT_WRITE));
     for (auto* text : cases) {
         const auto length = strlen(text) + 1;

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "runtime.hpp"
 #include "policy.hpp"
 #include "protocol.hpp"
@@ -33,7 +36,7 @@ struct Conversation {
     Phase phase = Phase::reading;
     Conversation* next_client = nullptr; ///< Owned by the dispatch thread.
     Conversation** job_link = nullptr;
-    Conversation* next_job = nullptr;    ///< Protected by the job queue lock.
+    Conversation* next_job = nullptr; ///< Protected by the job queue lock.
     tunix_login_peer peer{};
     tunix_service_peer service{};
     tunix_storage_service_request request{};
@@ -397,8 +400,7 @@ bool dispatch(Runtime& runtime, Conversation& client, short event) {
             control::receive(client.fd, &client.request, sizeof(client.request), received);
         if (bytes < 0 && (errno == EAGAIN || errno == EINTR))
             return true;
-        if (bytes != sizeof(client.request) ||
-            !valid(client.request, client.next, received.count))
+        if (bytes != sizeof(client.request) || !valid(client.request, client.next, received.count))
             return false;
         ++client.next;
         if (client.request.operation == TU_STORAGE_BROKER_BOOTSTRAP ||
@@ -416,7 +418,8 @@ bool dispatch(Runtime& runtime, Conversation& client, short event) {
             pthread_mutex_unlock(&runtime.lock);
         }
     } else if (phase == Phase::replying && (event & POLLOUT)) {
-        const auto sent = control::send(client.fd, &client.reply, sizeof(client.reply), client.result);
+        const auto sent =
+            control::send(client.fd, &client.reply, sizeof(client.reply), client.result);
         if (sent < 0 && (errno == EAGAIN || errno == EINTR))
             return true;
         if (sent != sizeof(client.reply))

@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 set(CMAKE_SYSTEM_NAME Tunix)
 set(CMAKE_SYSTEM_PROCESSOR x86_64)
 get_filename_component(_tunix_sdk "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)

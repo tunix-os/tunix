@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <netdb.h>
 #include <tunix/dns_text.hpp>
@@ -29,7 +32,11 @@ public:
     Addresses() = default;
     Addresses(const Addresses&) = delete;
     Addresses& operator=(const Addresses&) = delete;
-    ~Addresses() { if (values != small_) free(values); }
+
+    ~Addresses() {
+        if (values != small_)
+            free(values);
+    }
 
     void clear() {
         count = 0;
@@ -83,8 +90,8 @@ class TextFile {
         size_t grown = capacity_ <= SIZE_MAX / 2 ? capacity_ * 2 : needed;
         if (grown < needed)
             grown = needed;
-        auto* replacement = static_cast<char*>(
-            line_ == small_ ? malloc(grown) : realloc(line_, grown));
+        auto* replacement =
+            static_cast<char*>(line_ == small_ ? malloc(grown) : realloc(line_, grown));
         if (!replacement) {
             error = ENOMEM;
             return false;
@@ -418,7 +425,10 @@ inline int forward(const char* name, int family, int flags, Addresses& out) {
     }
     const bool v4 = family != AF_INET6 || (flags & AI_V4MAPPED), v6 = family != AF_INET;
     Request request;
-    request.start(name, v4 && v6 ? TU_RESOLVE_ADDRESSES : v4 ? TU_RESOLVE_A : TU_RESOLVE_AAAA,
+    request.start(name,
+                  v4 && v6 ? TU_RESOLVE_ADDRESSES
+                  : v4     ? TU_RESOLVE_A
+                           : TU_RESOLVE_AAAA,
                   true);
     return request.finish(out);
 }

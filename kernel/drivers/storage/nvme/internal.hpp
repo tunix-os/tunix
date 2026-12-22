@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <kernel/scratch.hpp>
 #include <kernel/block_order.hpp>
@@ -21,6 +24,7 @@ namespace kernel::nvme::detail {
 constexpr uint64_t command_timeout = 5000000000ull;
 // Per-CPU DMA target. Larger MDTS windows need room for two ring entries.
 constexpr unsigned target_dma_pages = 2 + 32 * (1 + 256 * 1024 / page_bytes);
+
 constexpr unsigned queue_budget_pages(unsigned slot) {
     return target_dma_pages > 2 + 2 * slot ? target_dma_pages : 2 + 2 * slot;
 }
@@ -34,7 +38,7 @@ struct Pending {
     uint64_t generation = 0;
     uint64_t profile_queued = 0;
     unsigned profile_bank = 0;
-    block::Order::Stamp order; ///< Charged until known completion or queued cancellation.
+    block::Order::Stamp order;   ///< Charged until known completion or queued cancellation.
     const void* image = nullptr; ///< CPU-only payload retained by block::Io through ticket release.
 };
 
@@ -82,8 +86,8 @@ struct Queue {
     thread::WaitQueue event;
     uint64_t sequence = 0;
     uint32_t table_offset = 0;
-    uint64_t interrupts = 0;     ///< IRQ evidence, independent of software wakeups.
-    bool misrouted = false; ///< Sticky evidence of delivery outside this queue’s target CPU.
+    uint64_t interrupts = 0; ///< IRQ evidence, independent of software wakeups.
+    bool misrouted = false;  ///< Sticky evidence of delivery outside this queue’s target CPU.
     unsigned remap_slot = 0;
     unsigned cpu = 0; ///< Worker and MSI-X destination use the same logical CPU.
     OwnedArray<Flight> flights;

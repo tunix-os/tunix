@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Run a pinned, qualified whole-service baseline and retain raw evidence."""
 import argparse
 import collections

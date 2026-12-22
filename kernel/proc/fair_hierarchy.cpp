@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/fair_hierarchy.hpp>
 #include <new>
 
@@ -70,8 +73,9 @@ void FairHierarchy::reconcile(FairPolicy* queue, uint64_t now) {
         if (proxy.state() == FairState::running) {
             if (queue->current())
                 break;
-            const auto disposition = !queue->owned() ? FairStop::retired
-                                   : queue->ready() ? FairStop::ready : FairStop::blocked;
+            const auto disposition = !queue->owned()  ? FairStop::retired
+                                     : queue->ready() ? FairStop::ready
+                                                      : FairStop::blocked;
             require(parent->stop(now, disposition));
         } else if (queue->ready()) {
             if (proxy.state() == FairState::ready)
@@ -105,7 +109,8 @@ bool FairHierarchy::relocate(FairTask& task, uint64_t now, const WorkloadPath& p
     if (matches(task, path))
         return true;
     int64_t lag;
-    return task.state() == FairState::ready && extract(task, now, lag) && admit(task, now, lag, path);
+    return task.state() == FairState::ready && extract(task, now, lag) &&
+           admit(task, now, lag, path);
 }
 
 bool FairHierarchy::wake(FairTask& task, uint64_t now) {
@@ -131,7 +136,8 @@ bool FairHierarchy::begin(uint64_t now, FairTask*& selected, uint64_t protection
         --ready_;
         if (selected == preferred_ && now < preferred_until_) {
             next_preference_ = now > UINT64_MAX - FairPolicy::expedited_interval_ns
-                             ? UINT64_MAX : now + FairPolicy::expedited_interval_ns;
+                                   ? UINT64_MAX
+                                   : now + FairPolicy::expedited_interval_ns;
         }
         clear_preference(*selected);
     }
@@ -202,8 +208,8 @@ bool FairHierarchy::observe(uint64_t now, FairDecision& decision) {
 bool FairHierarchy::expedite(FairTask& task, WakeTicket ticket) {
     // At most one CPU-wide ticket. It can change leaf order but cannot jump
     // ahead of an eligible sibling workload or make a parent eligible.
-    if (!owns(task) || now_ < next_preference_ ||
-        (preferred_ && now_ < preferred_until_) || !task.owner_->expedite(task, ticket))
+    if (!owns(task) || now_ < next_preference_ || (preferred_ && now_ < preferred_until_) ||
+        !task.owner_->expedite(task, ticket))
         return false;
     preferred_ = &task;
     preferred_until_ = ticket.expires;

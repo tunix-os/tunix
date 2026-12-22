@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Exercise native Vim through keyboard IRQs and the userspace terminal services."""
 import json
 import re

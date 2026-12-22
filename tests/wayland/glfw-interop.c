@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #define GLFW_INCLUDE_ES2
 #include <GLFW/glfw3.h>
 #include <stdbool.h>
@@ -14,12 +17,12 @@ static bool resized;
 static bool platform_error;
 static int expected_width, expected_height;
 
-static void report_error(int code, const char *description) {
+static void report_error(int code, const char* description) {
     platform_error |= code == GLFW_PLATFORM_ERROR;
     fprintf(stderr, "GLFW error %#x: %s\n", code, description);
 }
 
-static void key(struct GLFWwindow *window, int code, int scan, int action, int mods) {
+static void key(struct GLFWwindow* window, int code, int scan, int action, int mods) {
     (void)window;
     (void)scan;
     (void)mods;
@@ -29,17 +32,17 @@ static void key(struct GLFWwindow *window, int code, int scan, int action, int m
     }
 }
 
-static void character(struct GLFWwindow *window, unsigned codepoint) {
+static void character(struct GLFWwindow* window, unsigned codepoint) {
     (void)window;
     typed_a += codepoint == 'a';
 }
 
-static void framebuffer(struct GLFWwindow *window, int width, int height) {
+static void framebuffer(struct GLFWwindow* window, int width, int height) {
     (void)window;
     resized |= width == expected_width && height == expected_height;
 }
 
-static void require(bool passed, const char *message) {
+static void require(bool passed, const char* message) {
     if (!passed) {
         fprintf(stderr, "GLFW interoperability: %s\n", message);
         exit(1);
@@ -47,11 +50,11 @@ static void require(bool passed, const char *message) {
 }
 
 static void require_virgl(void) {
-    const char *renderer = (const char *)glGetString(GL_RENDERER);
+    const char* renderer = (const char*)glGetString(GL_RENDERER);
     require(renderer && strstr(renderer, "virgl"), "VirGL renderer");
 }
 
-static void present(struct GLFWwindow *window, int width, int height, float r, float g, float b) {
+static void present(struct GLFWwindow* window, int width, int height, float r, float g, float b) {
     glViewport(0, 0, width, height);
     glClearColor(r, g, b, 1);
     glClear(GL_COLOR_BUFFER_BIT);
@@ -70,16 +73,16 @@ struct GameInput {
 };
 
 struct Game {
-    struct GameInput *rows;
+    struct GameInput* rows;
     unsigned count, posted;
     bool quit;
 };
 
-static void game_key(GLFWwindow *window, int code, int scan, int action, int mods) {
+static void game_key(GLFWwindow* window, int code, int scan, int action, int mods) {
     const uint64_t arrived = clock_ns(CLOCK_MONOTONIC);
     (void)scan;
     (void)mods;
-    struct Game *game = glfwGetWindowUserPointer(window);
+    struct Game* game = glfwGetWindowUserPointer(window);
     if (action != GLFW_PRESS)
         return;
     if (code == GLFW_KEY_Q)
@@ -88,8 +91,8 @@ static void game_key(GLFWwindow *window, int code, int scan, int action, int mod
         game->rows[game->posted++].callback = arrived;
 }
 
-static void game_loop(const char *rate, const char *samples, const GLFWvidmode *mode) {
-    char *end;
+static void game_loop(const char* rate, const char* samples, const GLFWvidmode* mode) {
+    char* end;
     unsigned long hz = strtoul(rate, &end, 10);
     require(!*end && *rate && (hz == 0 || hz == 60 || hz == 120), "simulation rate");
     unsigned long count = strtoul(samples, &end, 10);
@@ -97,7 +100,7 @@ static void game_loop(const char *rate, const char *samples, const GLFWvidmode *
     struct Game game = {.rows = calloc(count, sizeof(*game.rows)), .count = count};
     require(game.rows != NULL, "game samples");
     glfwWindowHintString(GLFW_WAYLAND_APP_ID, "org.tunix.GameLatency");
-    GLFWwindow *window = glfwCreateWindow(192, 128, "Game input latency", NULL, NULL);
+    GLFWwindow* window = glfwCreateWindow(192, 128, "Game input latency", NULL, NULL);
     require(window != NULL, "game Wayland window");
     glfwMakeContextCurrent(window);
     require_virgl();
@@ -128,7 +131,7 @@ static void game_loop(const char *rate, const char *samples, const GLFWvidmode *
         missed += due - tick;
         tick = due + 1;
         while (consumed < game.posted) {
-            struct GameInput *sample = &game.rows[consumed++];
+            struct GameInput* sample = &game.rows[consumed++];
             sample->consumed = now;
             sample->tick = due;
             glfwGetFramebufferSize(window, &width, &height);
@@ -136,15 +139,15 @@ static void game_loop(const char *rate, const char *samples, const GLFWvidmode *
         }
     }
     require(consumed == count && !platform_error, "all game inputs consumed");
-    const char *destination = getenv("LATENCY_REPORT");
-    FILE *report = destination ? fopen(destination, "a") : stdout;
+    const char* destination = getenv("LATENCY_REPORT");
+    FILE* report = destination ? fopen(destination, "a") : stdout;
     require(report != NULL, "open game trace");
-    fprintf(report, "P0GAME %lu %d %llu %llu\n", hz, mode->refreshRate,
-            (unsigned long long)epoch, (unsigned long long)missed);
+    fprintf(report, "P0GAME %lu %d %llu %llu\n", hz, mode->refreshRate, (unsigned long long)epoch,
+            (unsigned long long)missed);
     for (unsigned i = 0; i < consumed; ++i)
         fprintf(report, "P0INPUT %u %llu %llu %llu\n", i + 1,
-                (unsigned long long)game.rows[i].callback, (unsigned long long)game.rows[i].consumed,
-                (unsigned long long)game.rows[i].tick);
+                (unsigned long long)game.rows[i].callback,
+                (unsigned long long)game.rows[i].consumed, (unsigned long long)game.rows[i].tick);
     require(!fflush(report) && (!destination || !fclose(report)), "write game trace");
     glfwDestroyWindow(window);
     free(game.rows);
@@ -159,7 +162,7 @@ static void stop_redraw(int signum) {
 
 static void redraw(void) {
     require(signal(SIGTERM, stop_redraw) != SIG_ERR, "register redraw stop");
-    GLFWwindow *window = glfwCreateWindow(420, 280, "Background redraw", NULL, NULL);
+    GLFWwindow* window = glfwCreateWindow(420, 280, "Background redraw", NULL, NULL);
     require(window != NULL, "background Wayland window");
     glfwMakeContextCurrent(window);
     require_virgl();
@@ -173,32 +176,36 @@ static void redraw(void) {
         present(window, width, height, .7f, .6f, (frames % 2) / 2.f);
         ++frames;
     }
-    printf("P0REDRAW %u %llu\n", frames,
-           (unsigned long long)(clock_ns(CLOCK_MONOTONIC) - start));
+    printf("P0REDRAW %u %llu\n", frames, (unsigned long long)(clock_ns(CLOCK_MONOTONIC) - start));
     require(frames > 1 && !platform_error, "background display made progress");
     glfwDestroyWindow(window);
 }
 
-static void animate(GLFWmonitor *monitor, const GLFWvidmode *mode, const char *shape, const char *frames) {
+static void animate(GLFWmonitor* monitor, const GLFWvidmode* mode, const char* shape,
+                    const char* frames) {
     const bool full = !strcmp(shape, "fullscreen");
     const bool fixed = !strcmp(shape, "fixed");
     require(full || fixed || !strcmp(shape, "window"), "animation shape");
-    char *end;
+    char* end;
     const unsigned long count = strtoul(frames, &end, 10);
     require(count && !*end && count <= SIZE_MAX / sizeof(uint64_t), "animation sample count");
-    uint64_t *duration = calloc(count, sizeof(*duration));
+    uint64_t* duration = calloc(count, sizeof(*duration));
     require(duration != NULL, "animation samples");
     // The compositor's suggested floating size depends on panel height. Send
     // min=max in the *initial* xdg_toplevel commit, before the first configure.
     // A later size request can race that configure and change the workload.
-    const int requested_width = full ? mode->width : fixed ? mode->width * 2 / 3 : mode->width * 3 / 4;
-    const int requested_height = full ? mode->height : fixed ? mode->height * 2 / 3 : mode->height * 3 / 4;
+    const int requested_width = full    ? mode->width
+                                : fixed ? mode->width * 2 / 3
+                                        : mode->width * 3 / 4;
+    const int requested_height = full    ? mode->height
+                                 : fixed ? mode->height * 2 / 3
+                                         : mode->height * 3 / 4;
     if (fixed) {
         glfwWindowHint(GLFW_RESIZABLE, GLFW_FALSE);
         shape = "window";
     }
-    GLFWwindow *window = glfwCreateWindow(requested_width, requested_height,
-                                          "W9 animation", full ? monitor : NULL, NULL);
+    GLFWwindow* window = glfwCreateWindow(requested_width, requested_height, "W9 animation",
+                                          full ? monitor : NULL, NULL);
     require(window != NULL, "animation Wayland window");
     glfwMakeContextCurrent(window);
     require_virgl();
@@ -214,8 +221,8 @@ static void animate(GLFWmonitor *monitor, const GLFWvidmode *mode, const char *s
     }
     require(!full || (width == mode->width && height == mode->height), "animation fullscreen mode");
     if (fixed && (width != requested_width || height != requested_height)) {
-        fprintf(stderr, "GLFW paired animation requested %dx%d, received %dx%d\n",
-                requested_width, requested_height, width, height);
+        fprintf(stderr, "GLFW paired animation requested %dx%d, received %dx%d\n", requested_width,
+                requested_height, width, height);
         exit(1);
     }
     const uint64_t cpu = clock_ns(CLOCK_PROCESS_CPUTIME_ID);
@@ -243,16 +250,16 @@ static void animate(GLFWmonitor *monitor, const GLFWvidmode *mode, const char *s
     free(duration);
 }
 
-int main(int argc, char **argv) {
+int main(int argc, char** argv) {
     const bool managed_window = argc == 2 && !strcmp(argv[1], "--desktop");
     glfwSetErrorCallback(report_error);
     glfwInitHint(GLFW_PLATFORM, GLFW_PLATFORM_WAYLAND);
     require(glfwInit() && glfwGetPlatform() == GLFW_PLATFORM_WAYLAND, "native Wayland platform");
-    GLFWmonitor *monitor = glfwGetPrimaryMonitor();
-    const GLFWvidmode *mode = monitor ? glfwGetVideoMode(monitor) : NULL;
-    const char *name = monitor ? glfwGetMonitorName(monitor) : NULL;
-    require(mode && mode->width > 0 && mode->height > 0 && mode->refreshRate >= 0 &&
-            name && *name, "named output with a current mode");
+    GLFWmonitor* monitor = glfwGetPrimaryMonitor();
+    const GLFWvidmode* mode = monitor ? glfwGetVideoMode(monitor) : NULL;
+    const char* name = monitor ? glfwGetMonitorName(monitor) : NULL;
+    require(mode && mode->width > 0 && mode->height > 0 && mode->refreshRate >= 0 && name && *name,
+            "named output with a current mode");
     glfwWindowHint(GLFW_CONTEXT_CREATION_API, GLFW_EGL_CONTEXT_API);
     glfwWindowHint(GLFW_CLIENT_API, GLFW_OPENGL_ES_API);
     glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 2);
@@ -280,7 +287,7 @@ int main(int argc, char **argv) {
         glfwTerminate();
         return 0;
     }
-    GLFWwindow *window = glfwCreateWindow(128, 96, "Tunix GLFW", NULL, NULL);
+    GLFWwindow* window = glfwCreateWindow(128, 96, "Tunix GLFW", NULL, NULL);
     require(window != NULL, "GLES window through EGL");
     glfwMakeContextCurrent(window);
     require_virgl();

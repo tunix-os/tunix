@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 # Run from Tunix as an administrator. The peer serves /bulk (128 MiB) and /probe.
 set -eu
 peer=${1:?usage: network_placement_trial.sh http://wired-host:port}

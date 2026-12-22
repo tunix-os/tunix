@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <tunix/clock_page.hpp>
 #include <tunix/checked_copy.h>
 #include <tunix.h>
@@ -38,9 +41,7 @@ extern "C" long __tunix_online_cpus() {
             continue;
         // Topology metadata is valid even with an unqualified TSC/reference
         // clock. It grants no placement authority and requires no timestamp.
-        return version == 1 && bytes == sizeof(*p) && count
-                   ? long(count)
-                   : -1;
+        return version == 1 && bytes == sizeof(*p) && count ? long(count) : -1;
     }
     return -1;
 }

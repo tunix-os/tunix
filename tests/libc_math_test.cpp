@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <cassert>
 #include <cmath>
 #include <cstdint>
@@ -14,9 +17,12 @@ extern "C" double native_scalbn(double, int) asm("scalbn");
 extern "C" double native_ldexp(double, int) asm("ldexp");
 extern "C" double native_frexp(double, int*) asm("frexp");
 
-#define UNARY_MATH(X) \
-    X(acos) X(asin) X(atan) X(cos) X(cosh) X(sin) X(sinh) X(tan) X(tanh) \
-    X(exp) X(expm1) X(log) X(log10) X(log1p) X(ceil) X(floor) X(round) X(trunc) X(sqrt)
+// clang-format off
+#define UNARY_MATH(X)                                                \
+    X(acos) X(asin) X(atan) X(cos) X(cosh) X(sin) X(sinh) X(tan)      \
+    X(tanh) X(exp) X(expm1) X(log) X(log10) X(log1p) X(ceil) X(floor) \
+    X(round) X(trunc) X(sqrt)
+// clang-format on
 #define DECLARE(name) extern "C" double native_##name(double) asm(#name);
 UNARY_MATH(DECLARE)
 #undef DECLARE
@@ -36,11 +42,14 @@ int main() {
     auto remainder = reinterpret_cast<double (*)(double, double)>(dlsym(reference, "fmod"));
     assert(power && remainder);
     unsigned checks = 0;
-    for (double x : {-2.0, -0.0, 0.0, .5, 1.0, 2.0, double(INFINITY), -double(INFINITY), double(NAN)})
-        for (double y : {-double(INFINITY), -3.0, -2.0, -.5, 0.0, .5, 2.0, 3.0, double(INFINITY), double(NAN)}) {
+    for (double x :
+         {-2.0, -0.0, 0.0, .5, 1.0, 2.0, double(INFINITY), -double(INFINITY), double(NAN)})
+        for (double y : {-double(INFINITY), -3.0, -2.0, -.5, 0.0, .5, 2.0, 3.0, double(INFINITY),
+                         double(NAN)}) {
             double a = native_pow(x, y), b = power(x, y);
             assert((std::isnan(a) && std::isnan(b)) || bits(a) == bits(b));
-            a = native_fmod(x, y); b = remainder(x, y);
+            a = native_fmod(x, y);
+            b = remainder(x, y);
             assert((std::isnan(a) && std::isnan(b)) || bits(a) == bits(b));
             checks += 2;
         }
@@ -54,13 +63,18 @@ int main() {
         assert(bits(native_fmod(x, y)) == bits(remainder(x, y)));
         checks += 2;
     }
-    struct Unary { const char* name; double (*native)(double); } functions[] = {
+
+    struct Unary {
+        const char* name;
+        double (*native)(double);
+    } functions[] = {
+
 #define ENTRY(name) {#name, native_##name},
         UNARY_MATH(ENTRY)
 #undef ENTRY
     };
-    const double edges[] = {-INFINITY, -1e300, -1000, -1, -0.5, -0.0, 0.0,
-                            0x1p-1074, 0x1p-1022, 0.5, 1, 1000, 1e300, INFINITY, NAN};
+    const double edges[] = {-INFINITY, -1e300, -1000, -1,   -0.5,  -0.0,     0.0, 0x1p-1074,
+                            0x1p-1022, 0.5,    1,     1000, 1e300, INFINITY, NAN};
     for (const auto& function : functions) {
         auto host = reinterpret_cast<double (*)(double)>(dlsym(reference, function.name));
         assert(host);
@@ -71,15 +85,17 @@ int main() {
                 const uint64_t aa = bits(a), bb = bits(b);
                 const uint64_t distance = aa > bb ? aa - bb : bb - aa;
                 if (distance > 4) {
-                    fprintf(stderr, "%s(%a): native=%a host=%a ulps=%llu\n",
-                            function.name, x, a, b, (unsigned long long)distance);
+                    fprintf(stderr, "%s(%a): native=%a host=%a ulps=%llu\n", function.name, x, a, b,
+                            (unsigned long long)distance);
                     assert(false);
                 }
-                if (distance > maximum) maximum = distance;
+                if (distance > maximum)
+                    maximum = distance;
             }
             ++checks;
         };
-        for (double x : edges) compare(x);
+        for (double x : edges)
+            compare(x);
         for (unsigned i = 0; i < 5000; ++i) {
             seed = seed * 6364136223846793005ull + 1;
             double x;
@@ -98,7 +114,8 @@ int main() {
             const double a = native_atan2(x, y), b = angle(x, y);
             const uint64_t aa = bits(a), bb = bits(b);
             assert((std::isnan(a) && std::isnan(b)) || (aa > bb ? aa - bb : bb - aa) <= 4);
-            assert(bits(native_copysign(x, y)) == ((bits(x) & ~(1ull << 63)) | (bits(y) & (1ull << 63))));
+            assert(bits(native_copysign(x, y)) ==
+                   ((bits(x) & ~(1ull << 63)) | (bits(y) & (1ull << 63))));
             checks += 2;
         }
         for (int exponent : {-2200, -1075, -1022, -1, 0, 1, 1023, 2200}) {

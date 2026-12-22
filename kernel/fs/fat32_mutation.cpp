@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/fat32_mutation.hpp>
 #include <tunix/abi.h>
 
@@ -698,8 +701,7 @@ long Mutator::truncate(Entry& original, uint32_t size, uint64_t now, bool reside
     node.attributes |= 0x20;
     if (auto e = store(node, now))
         return e;
-    if (auto e = commit_resize(original, node,
-                               resident_boundary && begin / 4096 == boundary))
+    if (auto e = commit_resize(original, node, resident_boundary && begin / 4096 == boundary))
         return e;
     edit.published = true;
     original = node;

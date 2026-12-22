@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <kernel/iommu_survey.hpp>
 #include <kernel/iommu_scope.hpp>
@@ -12,19 +15,33 @@ constexpr bool adln_gpu_id(uint32_t id) {
 }
 
 constexpr bool adln_host_id(uint32_t id) {
-    if ((id & 0xffff) != 0x8086) return false;
+    if ((id & 0xffff) != 0x8086)
+        return false;
     // Alder Lake-N system-agent IDs from coreboot's PCI device catalog.
     switch (id >> 16) {
-    case 0x4617: case 0x461b: case 0x461c: case 0x4614: case 0x4618:
-    case 0x4678: case 0x4679: case 0x467c: case 0x4677: return true;
-    default: return false;
+    case 0x4617:
+    case 0x461b:
+    case 0x461c:
+    case 0x4614:
+    case 0x4618:
+    case 0x4678:
+    case 0x4679:
+    case 0x467c:
+    case 0x4677:
+        return true;
+    default:
+        return false;
     }
 }
+
 inline bool matches_gpu(const pci::Function& f) {
-    return adln_gpu_id(uint32_t(f.device_id) << 16 | f.vendor) && (f.class_revision >> 8) == 0x030000;
+    return adln_gpu_id(uint32_t(f.device_id) << 16 | f.vendor) &&
+           (f.class_revision >> 8) == 0x030000;
 }
+
 inline bool matches_host(const pci::Function& f) {
-    return adln_host_id(uint32_t(f.device_id) << 16 | f.vendor) && (f.class_revision >> 8) == 0x060000;
+    return adln_host_id(uint32_t(f.device_id) << 16 | f.vendor) &&
+           (f.class_revision >> 8) == 0x060000;
 }
 
 /// Decoded PCI resources for one requester. GTTMMADR is a fixed-function
@@ -70,15 +87,20 @@ bool survey_adln_graphics_translations(RegisterReader, unsigned table_bytes,
                                        uint64_t reserved_begin, uint64_t reserved_end,
                                        uint64_t framebuffer_offset, uint64_t framebuffer_bytes,
                                        GraphicsTranslationSnapshot&);
+
 /** The integrated GPU and companion host must share a root bus. */
-inline const pci::Function* companion_host(const pci::Inventory& inventory, const pci::Function& gpu) {
-    if (!matches_gpu(gpu) || gpu.parent != SIZE_MAX) return nullptr;
+inline const pci::Function* companion_host(const pci::Inventory& inventory,
+                                           const pci::Function& gpu) {
+    if (!matches_gpu(gpu) || gpu.parent != SIZE_MAX)
+        return nullptr;
     const pci::Function* result = nullptr;
     for (size_t i = 0; i < inventory.count; ++i) {
         const auto& f = inventory.functions[i];
         if (!matches_host(f) || f.parent != SIZE_MAX || f.address.segment != gpu.address.segment ||
-            f.address.bus != gpu.address.bus) continue;
-        if (result) return nullptr; // Ambiguous within this root.
+            f.address.bus != gpu.address.bus)
+            continue;
+        if (result)
+            return nullptr; // Ambiguous within this root.
         result = &f;
     }
     return result;
@@ -87,18 +109,21 @@ inline const pci::Function* companion_host(const pci::Inventory& inventory, cons
 struct ConfigReader {
     pci::Config config;
     pci::Address address;
+
     RegisterReader reader() {
         return {this, [](void* opaque, unsigned offset, unsigned width, uint64_t& value) {
-            auto& c = *static_cast<ConfigReader*>(opaque);
-            uint32_t raw;
-            if (!c.config.read(c.config.context, c.address, offset, width, raw)) return false;
-            value = raw;
-            return true;
-        }};
+                    auto& c = *static_cast<ConfigReader*>(opaque);
+                    uint32_t raw;
+                    if (!c.config.read(c.config.context, c.address, offset, width, raw))
+                        return false;
+                    value = raw;
+                    return true;
+                }};
     }
 };
 #if TUNIX_DIAGNOSTIC_BOOT
-void report_configuration(const pci::Inventory&, size_t, pci::Config, const iommu::ReservedMemory*, size_t);
+void report_configuration(const pci::Inventory&, size_t, pci::Config, const iommu::ReservedMemory*,
+                          size_t);
 #endif
 /** Describe a locked contiguous stolen region split into disjoint RMRRs.
  * Reject gaps, overlap and additional unrelated memory. DMAR order is immaterial. */
@@ -107,6 +132,7 @@ bool reserved_span(const iommu::ReservedMemory*, size_t, iommu::ReservedMemory&)
 inline bool supports_preservation(const pci::Function& f, size_t ranges, uint32_t command) {
     return matches_gpu(f) && ranges && (command & 6) == 6;
 }
+
 /// Validate the live BAR assignments against enumeration before the IOMMU
 /// owner reserves them. An unassigned legacy I/O window has base zero.
 bool discover_resources(pci::Config, const pci::Function&, GraphicsSnapshot&, Resources&);

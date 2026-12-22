@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <kernel/file_layout.hpp>
 #include <kernel/file_extents.hpp>
@@ -13,12 +16,18 @@ namespace kernel::ext2 {
 /// On-disk EXT2_FT_* values shared by linear and indexed directory records.
 constexpr unsigned file_type(uint16_t mode) {
     switch (mode & TU_S_IFMT) {
-    case TU_S_IFREG: return 1;
-    case TU_S_IFDIR: return 2;
-    case TU_S_IFIFO: return 5;
-    case TU_S_IFSOCK: return 6;
-    case TU_S_IFLNK: return 7;
-    default: return 0;
+    case TU_S_IFREG:
+        return 1;
+    case TU_S_IFDIR:
+        return 2;
+    case TU_S_IFIFO:
+        return 5;
+    case TU_S_IFSOCK:
+        return 6;
+    case TU_S_IFLNK:
+        return 7;
+    default:
+        return 0;
     }
 }
 
@@ -314,7 +323,8 @@ public:
         if (inode.flags & ext4::extent_inode)
             return uint64_t(UINT32_MAX) * block_bytes_;
         const uint64_t pointers = block_bytes_ / 4;
-        const uint64_t blocks = 12 + pointers + pointers * pointers + pointers * pointers * pointers;
+        const uint64_t blocks =
+            12 + pointers + pointers * pointers + pointers * pointers * pointers;
         return blocks * block_bytes_;
     }
 
@@ -343,7 +353,11 @@ public:
     uint64_t blocks() const {
         return blocks_;
     }
-    uint32_t inodes() const { return inodes_; }
+
+    uint32_t inodes() const {
+        return inodes_;
+    }
+
     unsigned descriptor_blocks() const {
         return (uint64_t(group_count_) * checksums_.descriptor_bytes + block_bytes_ - 1) /
                block_bytes_;
@@ -402,6 +416,7 @@ private:
     // Read-side windows live for one admitted walk. Mutable edits instead borrow
     // their private staged metadata, never publishing those references to readers.
     long attribute_extent(const Inode&, vfs::FileExtents&) const;
+
     struct MappingScratch {
         struct Window {
             uint64_t offset = UINT64_MAX;
@@ -450,6 +465,7 @@ private:
     unsigned leaf_bytes() const {
         return block_bytes_ - (checksums_.enabled ? ext4::leaf_tail : 0);
     }
+
     long resize_layout();
     void invalidate_indexes();
     void invalidate_directory(uint32_t inode);

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 
 #include <stddef.h>
@@ -16,13 +19,17 @@ constexpr unsigned virgl_color_bytes(unsigned format) {
     switch (format) {
     case 9:  // L8_UNORM
     case 10: // A8_UNORM
-    case 64: return 1; // R8_UNORM
-    case 12: // L8A8_UNORM
-    case 65: return 2; // R8G8_UNORM
-    case 1:  // B8G8R8A8_UNORM
-    case 2:  // B8G8R8X8_UNORM
-    case 67: return 4; // R8G8B8A8_UNORM
-    default: return 0;
+    case 64:
+        return 1; // R8_UNORM
+    case 12:      // L8A8_UNORM
+    case 65:
+        return 2; // R8G8_UNORM
+    case 1:       // B8G8R8A8_UNORM
+    case 2:       // B8G8R8X8_UNORM
+    case 67:
+        return 4; // R8G8B8A8_UNORM
+    default:
+        return 0;
     }
 }
 
@@ -30,15 +37,19 @@ constexpr unsigned virgl_color_bytes(unsigned format) {
 // These resources are private framebuffer attachments.
 constexpr unsigned virgl_depth_bytes(unsigned format) {
     switch (format) {
-    case 16: return 2; // Z16_UNORM
-    case 17: // Z32_UNORM
-    case 18: // Z32_FLOAT
-    case 19: // Z24_UNORM_S8_UINT
-    case 20: // S8_UINT_Z24_UNORM
-    case 21: // Z24X8_UNORM
-    case 22: return 4; // X8Z24_UNORM
-    case 23: return 1; // S8_UINT
-    default: return 0;
+    case 16:
+        return 2; // Z16_UNORM
+    case 17:      // Z32_UNORM
+    case 18:      // Z32_FLOAT
+    case 19:      // Z24_UNORM_S8_UINT
+    case 20:      // S8_UINT_Z24_UNORM
+    case 21:      // Z24X8_UNORM
+    case 22:
+        return 4; // X8Z24_UNORM
+    case 23:
+        return 1; // S8_UINT
+    default:
+        return 0;
     }
 }
 
@@ -53,7 +64,8 @@ bool translate_virgl(uint32_t* words, size_t count, Resolve resolve, uint32_t* i
         if (length >= count || (opcode != 1 && opcode != 2 && opcode != 3 && object))
             return false;
 
-        auto resource = [&](unsigned offset, VirglUse use, bool nullable = false, uint32_t format = 0) {
+        auto resource = [&](unsigned offset, VirglUse use, bool nullable = false,
+                            uint32_t format = 0) {
             return words[offset] ? resolve(words[offset], use, format) : nullable;
         };
 

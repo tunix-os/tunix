@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include "nic_mappings.hpp"
 #include "profile.hpp"
@@ -22,6 +25,7 @@ namespace network::nic {
 static_assert(!TUNIX_NIC_QUEUE_ENTRIES ||
               (TUNIX_NIC_QUEUE_ENTRIES >= min_entries && TUNIX_NIC_QUEUE_ENTRIES <= max_entries &&
                !(TUNIX_NIC_QUEUE_ENTRIES & (TUNIX_NIC_QUEUE_ENTRIES - 1))));
+
 /** One owner per connection. Control RPCs use absolute deadlines and never replay
  * submitted operations on timeout. Data/CQ cursors remain caller-owned; a lost
  * connection means unknown outcomes until whole-queue retirement is established.
@@ -147,7 +151,9 @@ public:
             return false;
         }
         uint8_t wire[raw_nic::header_size + 24]{};
-        const auto opening = entries ? raw_nic::queue_open : discover ? raw_nic::queue_capabilities : raw_nic::queue_geometry;
+        const auto opening = entries    ? raw_nic::queue_open
+                             : discover ? raw_nic::queue_capabilities
+                                        : raw_nic::queue_geometry;
         raw_nic::Header query{opening, provider.instance, 1, 4, 0};
         raw_nic::encode(wire, query);
         raw_nic::put(wire + raw_nic::header_size, group, 4);
@@ -160,7 +166,8 @@ public:
         if (bytes == 0 && opening == raw_nic::queue_capabilities) {
             // Legacy peer closed an unknown opening command. No mapping or
             // queue operation has been published on this connection.
-            close(fd); fd = -1;
+            close(fd);
+            fd = -1;
             return open(scope, tokens, index, group, entries, false, shared);
         }
         if (bytes <= 0 || !raw_nic::decode(wire, size_t(bytes), query) || query.error ||
@@ -186,10 +193,13 @@ public:
                 dprintf(2, "network-srv: create queue %u errno=%d\n", i, errno);
                 return false;
             }
-            Setup setup{
-                depth, i + 1, 1514, depth, (!i && shared ? shared_notifications : 0) |
-                (!i && tso ? tcp4_segmentation : 0),
-                0};
+            Setup setup{depth,
+                        i + 1,
+                        1514,
+                        depth,
+                        (!i && shared ? shared_notifications : 0) |
+                            (!i && tso ? tcp4_segmentation : 0),
+                        0};
             if (tokens && !i) {
                 const auto own = lanes[i].value.identity;
                 __atomic_store_n(&tokens[index], own, __ATOMIC_RELEASE);
@@ -220,7 +230,9 @@ public:
         return true;
     }
 
-    tunix::service::DirectionalEvent& notification() { return notification_; }
+    tunix::service::DirectionalEvent& notification() {
+        return notification_;
+    }
 
     bool kick() {
         if (profile::active)
@@ -251,16 +263,23 @@ public:
                     last_notice_ = notification_.predicate().expected;
                     return true;
                 }
-                if (notification_.arm()) return false;
+                if (notification_.arm())
+                    return false;
                 auto spec = notification_.predicate();
                 pollfd control{fd, POLLIN, 0};
-                tunix_event_wait_many request{2, sizeof(request), uintptr_t(&spec), 1,
-                                              uintptr_t(&control), 1, 0, deadline, 0, 0};
+                tunix_event_wait_many request{
+                    2, sizeof(request), uintptr_t(&spec), 1, uintptr_t(&control), 1, 0, deadline, 0,
+                    0};
                 const int result = tunix_wait_events_many(&request);
                 notification_.disarm();
-                if (result < 0 && errno == EINTR) continue;
-                if (result < 0 || control.revents) return false;
-                if (!request.event_ready) { errno = ETIMEDOUT; return false; }
+                if (result < 0 && errno == EINTR)
+                    continue;
+                if (result < 0 || control.revents)
+                    return false;
+                if (!request.event_ready) {
+                    errno = ETIMEDOUT;
+                    return false;
+                }
             }
         }
         char byte;
@@ -291,7 +310,8 @@ public:
             if (rpc(i, ControlOperation::close))
                 return false;
             lanes[i].release();
-            if (!i) notification_.bind(nullptr, nullptr);
+            if (!i)
+                notification_.bind(nullptr, nullptr);
         }
         if (shutdown(fd, SHUT_WR))
             return false;

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/pci_allocation.hpp>
 
 namespace kernel::pci {
@@ -32,8 +35,8 @@ bool plan_allocation(uint16_t segment, uint8_t root_bus, uint8_t first_bus, uint
                      AllocationPlan& output) {
     output.count = 0;
     if (!nodes || !count || count == SIZE_MAX || !apertures || !aperture_count ||
-        aperture_count > SIZE_MAX - excluded || (excluded && !exclusions) || excluded >= SIZE_MAX - spaces ||
-        first_bus <= root_bus || last_bus < first_bus)
+        aperture_count > SIZE_MAX - excluded || (excluded && !exclusions) ||
+        excluded >= SIZE_MAX - spaces || first_bus <= root_bus || last_bus < first_bus)
         return false;
     for (size_t i = 0; i < aperture_count + excluded; ++i) {
         const auto& a = i < aperture_count ? apertures[i] : exclusions[i - aperture_count];
@@ -43,17 +46,21 @@ bool plan_allocation(uint16_t segment, uint8_t root_bus, uint8_t first_bus, uint
     OwnedArray<Layout> layout; // The final entry represents the supplied root apertures.
     if (!layout.allocate(count + 1) || !output.nodes.ensure(count))
         return false;
+
     // Each allocated bus has its own 8-bit device/function address space.
     // Fund a bitmap when the first function on that bus is encountered.
-    struct OccupiedFunctions { uint64_t words[4]{}; };
+    struct OccupiedFunctions {
+        uint64_t words[4]{};
+    };
+
     OwnedArray<OccupiedFunctions> functions;
     uint16_t next_bus = first_bus;
     for (size_t i = 0; i < count; ++i) {
         const auto& n = nodes[i];
         auto& p = output.nodes[i];
         p = {};
-        if ((n.parent != SIZE_MAX && (n.parent >= i || !nodes[n.parent].bridge)) ||
-            n.device > 31 || n.function > 7 || n.count > 6 || (n.bridge && n.count))
+        if ((n.parent != SIZE_MAX && (n.parent >= i || !nodes[n.parent].bridge)) || n.device > 31 ||
+            n.function > 7 || n.count > 6 || (n.bridge && n.count))
             return false;
         p.address = {segment, n.parent == SIZE_MAX ? root_bus : output.nodes[n.parent].secondary,
                      n.device, n.function};
@@ -178,7 +185,8 @@ bool plan_allocation(uint16_t segment, uint8_t root_bus, uint8_t first_bus, uint
                 continue;
             layout[i].base[s] = layout[parent].base[s] + layout[i].child_offset[s];
             if (n.bridge)
-                output.nodes[i].windows[s] = {layout[i].base[s], layout[i].base[s] + layout[i].bytes[s]};
+                output.nodes[i].windows[s] = {layout[i].base[s],
+                                              layout[i].base[s] + layout[i].bytes[s]};
         }
         for (size_t b = 0; b < n.count; ++b) {
             const auto& bar = n.bars[b];

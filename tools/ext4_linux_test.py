@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Bidirectional recovery with the Linux ext4 driver on disposable KVM media."""
 import argparse
 import hashlib

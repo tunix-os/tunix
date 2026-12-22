@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Qualify and measure packaged application workloads in a disposable Tunix guest."""
 import argparse
 import os

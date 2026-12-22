@@ -1,3 +1,6 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* Copyright (c) 2026 Tunix contributors */
+
 .text
 /* One bounded attempt, with the acquire recheck after arming. x86 loads provide
  * acquire ordering; the C++ caller supplies the compiler boundary. A context

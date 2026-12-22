@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "funded.hpp"
 #include <tunix/network_receive.hpp>
 #include <kernel/cap_profile.hpp>
@@ -39,16 +42,27 @@ void signal_provider() {
     events.wake_all();
 }
 
-constexpr bool ipv6(unsigned kind) { return kind == 5 || kind == 6; }
-constexpr bool stream(unsigned kind) { return kind == 1 || kind == 5; }
+constexpr bool ipv6(unsigned kind) {
+    return kind == 5 || kind == 6;
+}
+
+constexpr bool stream(unsigned kind) {
+    return kind == 1 || kind == 5;
+}
 
 /** Canonical private address, never copied as a native wire envelope. */
 struct AddressValue : wire::Address6 {
     bool ipv6{};
 };
 
-size_t address_bytes(unsigned kind) { return ipv6(kind) ? sizeof(wire::Address6) : sizeof(wire::Address); }
-size_t datagram_bytes(unsigned kind) { return ipv6(kind) ? sizeof(wire::Datagram6) : sizeof(wire::Datagram); }
+size_t address_bytes(unsigned kind) {
+    return ipv6(kind) ? sizeof(wire::Address6) : sizeof(wire::Address);
+}
+
+size_t datagram_bytes(unsigned kind) {
+    return ipv6(kind) ? sizeof(wire::Datagram6) : sizeof(wire::Datagram);
+}
+
 size_t maximum_data(unsigned kind) {
     if (!stream(kind))
         return ipv6(kind) ? wire::ipv6_udp_payload : wire::ipv4_udp_payload;
@@ -95,10 +109,12 @@ struct Provider {
     Endpoint *release_head{}, *release_tail{}, *release_unfetched{};
     bool prefer_release = false; // Bounded alternation against continuous RPC admission.
     unsigned families = 0;
+
     struct Lane {
         unsigned next = 0;
         bool queued = false;
     };
+
     OwnedArray<Lane> direct_lanes;
     unsigned direct_head = 0, direct_tail = 0; // One-based indices.
     size_t queued_commands = 0;
@@ -254,9 +270,15 @@ void remove_release(Provider& p, Endpoint& e) {
 struct BulkDatagram {
     size_t size;
     unsigned refs;
-    uint8_t* data() { return reinterpret_cast<uint8_t*>(this + 1); }
 
-    void retain() { __atomic_add_fetch(&refs, 1, __ATOMIC_RELAXED); }
+    uint8_t* data() {
+        return reinterpret_cast<uint8_t*>(this + 1);
+    }
+
+    void retain() {
+        __atomic_add_fetch(&refs, 1, __ATOMIC_RELAXED);
+    }
+
     void put() {
         if (!__atomic_sub_fetch(&refs, 1, __ATOMIC_ACQ_REL)) {
             const auto charge = sizeof(*this) + size;
@@ -271,7 +293,11 @@ struct DatagramLease {
     DatagramLease() = default;
     DatagramLease(const DatagramLease&) = delete;
     DatagramLease& operator=(const DatagramLease&) = delete;
-    ~DatagramLease() { if (data) data->put(); }
+
+    ~DatagramLease() {
+        if (data)
+            data->put();
+    }
 
     long allocate(size_t bytes) {
         const auto charge = sizeof(BulkDatagram) + bytes;
@@ -364,7 +390,9 @@ struct ProviderRetirement {
         }
     }
 
-    ~ProviderRetirement() { fail_requests(); }
+    ~ProviderRetirement() {
+        fail_requests();
+    }
 };
 
 struct Buffer {
@@ -469,7 +497,9 @@ long call_once(Endpoint& endpoint, wire::Message& message, DatagramLease* datagr
     if (!preempt::can_block())
         return -TU_EINVAL;
     const auto prefix = message.request.operation == wire::Operation::receive &&
-                        receive_limit > wire::maximum_payload ? datagram_bytes(endpoint.type) : 0;
+                                receive_limit > wire::maximum_payload
+                            ? datagram_bytes(endpoint.type)
+                            : 0;
     Rpc rpc(message, datagram, receive_limit, prefix);
     {
         LockedIrq guard(lock);
@@ -494,13 +524,13 @@ long call_once(Endpoint& endpoint, wire::Message& message, DatagramLease* datagr
         LockedIrq guard(lock);
         if (rpc.done) {
             return message.reply.outcome == wire::Outcome::unknown ? -TU_EIO
-                 : message.reply.error                           ? -long(message.reply.error)
-                                                                 : 0;
+                   : message.reply.error                           ? -long(message.reply.error)
+                                                                   : 0;
         }
 #if TUNIX_PERF_TESTS
         KLOG(warning, "network", "RPC timeout op=%u request=%u endpoint=%u cookie=%u fetched=%u",
-             uint64_t(message.request.operation), message.request.request,
-             message.request.endpoint, message.request.cookie, uint64_t(rpc.fetched));
+             uint64_t(message.request.operation), message.request.request, message.request.endpoint,
+             message.request.cookie, uint64_t(rpc.fetched));
 #endif
         disconnect(endpoint.provider, retired);
     }
@@ -701,7 +731,8 @@ long transfer(vfs::File& file, vfs::Transfer& bytes, size_t capacity, unsigned f
                 return -TU_EFAULT;
             }
         } else {
-            m.request.argument[0] = capacity < maximum_data(e.type) ? capacity : maximum_data(e.type);
+            m.request.argument[0] =
+                capacity < maximum_data(e.type) ? capacity : maximum_data(e.type);
             if (!stream(e.type))
                 receive_limit = datagram_bytes(e.type) + m.request.argument[0];
             if (receive_limit > wire::maximum_payload) {
@@ -747,8 +778,8 @@ long transfer(vfs::File& file, vfs::Transfer& bytes, size_t capacity, unsigned f
         AddressValue peer{};
         uint32_t original{}, received_flags{};
         const auto prefix = datagram_bytes(e.type);
-        const auto* payload = m.reply.payload_bytes > wire::maximum_payload
-            ? datagram.data->data() : m.data;
+        const auto* payload =
+            m.reply.payload_bytes > wire::maximum_payload ? datagram.data->data() : m.data;
         bool valid = m.reply.outcome == wire::Outcome::offered && m.reply.token &&
                      m.reply.payload_bytes >= prefix;
         if (valid) {
@@ -769,8 +800,7 @@ long transfer(vfs::File& file, vfs::Transfer& bytes, size_t capacity, unsigned f
         const auto delivered = long(m.reply.result);
         const bool copied =
             (!count || bytes.out(bytes.context, 0, payload + prefix, count)) &&
-            (!metadata ||
-             metadata(metadata_context, peer, received_flags ? TU_MSG_TRUNC : 0));
+            (!metadata || metadata(metadata_context, peer, received_flags ? TU_MSG_TRUNC : 0));
         if (source && copied)
             *source = peer;
         const auto ack = finish(e, m, copied);
@@ -790,8 +820,10 @@ long write(vfs::File& f, vfs::Transfer& t, size_t n) {
 long resolver_read(vfs::File& f, vfs::Transfer& t, size_t n) {
     const auto& e = *static_cast<Endpoint*>(f.context);
     const auto bytes = e.type == wire::resolver_paged_kind ? sizeof(tunix_resolve_address_page)
-                     : e.type == wire::resolver_target_pages_kind ? sizeof(tunix_resolve_target_page)
-                     : e.type == 4 ? sizeof(tunix_resolve_addresses_result) : sizeof(tunix_resolve_result);
+                       : e.type == wire::resolver_target_pages_kind
+                           ? sizeof(tunix_resolve_target_page)
+                       : e.type == 4 ? sizeof(tunix_resolve_addresses_result)
+                                     : sizeof(tunix_resolve_result);
     if (n < bytes)
         return -TU_EMSGSIZE;
     return transfer(f, t, bytes, 0, false);
@@ -831,6 +863,7 @@ struct Sockaddr {
     uint16_t family;
     uint8_t port[2], address[4], zero[8];
 };
+
 struct Sockaddr6 {
     uint16_t family;
     uint8_t port[2];
@@ -838,29 +871,38 @@ struct Sockaddr6 {
     uint8_t address[16];
     uint32_t scope;
 };
+
 static_assert(sizeof(Sockaddr6) == 28);
 
 long decode_address(unsigned kind, uintptr_t address, size_t length, AddressValue& value,
                     bool disconnect = false) {
     auto& p = *user::current_task()->process;
     uint16_t family;
-    if (length < sizeof(family)) return -TU_EINVAL;
-    if (!user::copy_from(*p.space, &family, address, sizeof(family))) return -TU_EFAULT;
+    if (length < sizeof(family))
+        return -TU_EINVAL;
+    if (!user::copy_from(*p.space, &family, address, sizeof(family)))
+        return -TU_EFAULT;
     value = {};
     value.ipv6 = ipv6(kind);
-    if (disconnect && family == 0) return 0;
-    if (family != (value.ipv6 ? 10 : 2)) return -TU_EAFNOSUPPORT;
+    if (disconnect && family == 0)
+        return 0;
+    if (family != (value.ipv6 ? 10 : 2))
+        return -TU_EAFNOSUPPORT;
     if (value.ipv6) {
         Sockaddr6 in{};
-        if (length < sizeof(in)) return -TU_EINVAL;
-        if (!user::copy_from(*p.space, &in, address, sizeof(in))) return -TU_EFAULT;
+        if (length < sizeof(in))
+            return -TU_EINVAL;
+        if (!user::copy_from(*p.space, &in, address, sizeof(in)))
+            return -TU_EFAULT;
         x86::copy_ram(value.address, in.address, 16);
         x86::copy_ram(value.port, in.port, 2);
         value.scope = in.scope;
     } else {
         Sockaddr in{};
-        if (length < sizeof(in)) return -TU_EINVAL;
-        if (!user::copy_from(*p.space, &in, address, sizeof(in))) return -TU_EFAULT;
+        if (length < sizeof(in))
+            return -TU_EINVAL;
+        if (!user::copy_from(*p.space, &in, address, sizeof(in)))
+            return -TU_EFAULT;
         x86::copy_ram(value.address, in.address, 4);
         x86::copy_ram(value.port, in.port, 2);
     }
@@ -1022,7 +1064,9 @@ const service_binding::Backend binding_backend{
         lane = unsigned(e.remote & (p->owners - 1));
         return p->owners;
     },
-    nullptr, nullptr, nullptr,
+    nullptr,
+    nullptr,
+    nullptr,
     [](uint64_t incarnation, unsigned lane) {
         {
             LockedIrq guard(lock);
@@ -1035,18 +1079,23 @@ const service_binding::Backend binding_backend{
     [](vfs::File& file) -> service_binding::FlagMirror*& {
         return static_cast<Endpoint*>(file.context)->mirrors;
     },
-    [](vfs::File& file, uint64_t id, uintptr_t cursor, uintptr_t data, unsigned pages, bool transmit) -> long {
+    [](vfs::File& file, uint64_t id, uintptr_t cursor, uintptr_t data, unsigned pages,
+       bool transmit) -> long {
         auto& e = *static_cast<Endpoint*>(file.context);
         binding_message = {};
-        binding_message.request.operation = transmit ? wire::Operation::attach_transmit_window : wire::Operation::attach_receive_window;
+        binding_message.request.operation = transmit ? wire::Operation::attach_transmit_window
+                                                     : wire::Operation::attach_receive_window;
         const ::network::receive::Attachment attachment{id, cursor, data, pages, 0};
         x86::copy_ram(binding_message.data, &attachment, sizeof(attachment));
         binding_message.request.payload_bytes = sizeof(attachment);
         const long result = call(e, binding_message);
-        if (result) return result;
+        if (result)
+            return result;
         const auto& reply = binding_message.reply;
         return reply.outcome == wire::Outcome::completed && !reply.token && !reply.result &&
-               !reply.payload_bytes ? 0 : -TU_EIO;
+                       !reply.payload_bytes
+                   ? 0
+                   : -TU_EIO;
     }};
 
 struct Management {
@@ -1176,12 +1225,15 @@ long management_vector(int descriptor, uintptr_t address) {
     if (input.version != TUNIX_NET_VERSION || input.size != sizeof(input) || input.reserved ||
         !input.generation ||
         (ipv4 || dns ? (!input.count || input.interface_id || input.attachment || input.mode)
-              : (input.kind != TU_NET_VECTOR_IPV6 || input.interface_id <= 1 ||
-                 !input.attachment || input.mode > TU_NET_DHCP6_ADDRESSES)) ||
+                     : (input.kind != TU_NET_VECTOR_IPV6 || input.interface_id <= 1 ||
+                        !input.attachment || input.mode > TU_NET_DHCP6_ADDRESSES)) ||
         (input.count ? input.records_fd < 0 : input.records_fd != -1))
         return -TU_EINVAL;
-    const auto record_bytes = ipv4 ? sizeof(tunix_net_record) : dns ? 1 : sizeof(tunix_net_ipv6_record);
-    constexpr size_t maximum_dns_bytes = sizeof(tunix_dns_policy_header) +
+    const auto record_bytes = ipv4  ? sizeof(tunix_net_record)
+                              : dns ? 1
+                                    : sizeof(tunix_net_ipv6_record);
+    constexpr size_t maximum_dns_bytes =
+        sizeof(tunix_dns_policy_header) +
         TUNIX_DNS_STATIC_SERVERS_MAX * sizeof(tunix_dns_upstream) +
         TUNIX_DNS_STATIC_ROUTES_MAX * sizeof(tunix_dns_suffix) +
         TUNIX_DNS_STATIC_SERVERS_MAX * TUNIX_DNS_STATIC_ROUTES_MAX * sizeof(uint32_t);
@@ -1225,7 +1277,8 @@ long management_vector(int descriptor, uintptr_t address) {
         user::retain_space(*target);
     }
     uint64_t identity = 0;
-    const long mapped = bytes ? ipc::map_sealed_shared(input.records_fd, *target, bytes, identity) : 0;
+    const long mapped =
+        bytes ? ipc::map_sealed_shared(input.records_fd, *target, bytes, identity) : 0;
     if (mapped < 0) {
         user::release_space(*target);
         return mapped;
@@ -1234,7 +1287,8 @@ long management_vector(int descriptor, uintptr_t address) {
     envelope.request.operation = wire::Operation::management_vector;
     envelope.request.payload_bytes = sizeof(wire::ManagementVector);
     const wire::ManagementVector command{uint64_t(mapped), input.generation, input.interface_id,
-                                         input.attachment, input.count, input.kind, input.mode};
+                                         input.attachment, input.count,      input.kind,
+                                         input.mode};
     x86::copy_ram(envelope.data, &command, sizeof(command));
     result = call_once(endpoint, envelope);
     // An uncertain reply retires the provider. It might still hold the pointer
@@ -1303,8 +1357,7 @@ long control(unsigned command, uintptr_t address, uint64_t scope) {
             return -TU_EFAULT;
         if (q.version != TUNIX_RESOLVE_VERSION || q.size != sizeof(q) ||
             (q.flags & ~(TUNIX_RESOLVE_NONBLOCK | TUNIX_RESOLVE_SEARCH | TUNIX_RESOLVE_PAGED)) ||
-            !q.name_bytes ||
-            q.name_bytes > 255 ||
+            !q.name_bytes || q.name_bytes > 255 ||
             (q.type != 1 && q.type != 5 && q.type != 12 && q.type != 28 &&
              q.type != TU_RESOLVE_ADDRESSES) ||
             q.deadline_ns == UINT64_MAX)
@@ -1328,11 +1381,13 @@ long control(unsigned command, uintptr_t address, uint64_t scope) {
             TU_O_CLOEXEC | ((q.flags & TUNIX_RESOLVE_NONBLOCK) ? TU_O_NONBLOCK : 0), &q);
     }
     if (command == unsigned(wire::Control::management_open)) {
-        if (address || scope > UINT32_MAX) return -TU_EINVAL;
+        if (address || scope > UINT32_MAX)
+            return -TU_EINVAL;
         return open_management(unsigned(scope));
     }
     if (command == unsigned(wire::Control::management_request)) {
-        if (scope >= vfs::max_descriptors) return -TU_EBADF;
+        if (scope >= vfs::max_descriptors)
+            return -TU_EBADF;
         return management_request(int(scope), address);
     }
     if (command == unsigned(wire::Control::management_vector)) {
@@ -1426,23 +1481,26 @@ long control(unsigned command, uintptr_t address, uint64_t scope) {
             if (!rpc || !rpc->fetched || !rpc->datagram || !rpc->datagram->data)
                 return -TU_ENOENT;
             const auto& request = rpc->message.request;
-            if (request.operation != wire::Operation::send || given.operation != request.operation ||
-                given.endpoint != request.endpoint || given.cookie != request.cookie ||
-                given.incarnation != request.incarnation || given.payload_bytes != request.payload_bytes ||
+            if (request.operation != wire::Operation::send ||
+                given.operation != request.operation || given.endpoint != request.endpoint ||
+                given.cookie != request.cookie || given.incarnation != request.incarnation ||
+                given.payload_bytes != request.payload_bytes ||
                 request.payload_bytes <= wire::maximum_payload)
                 return -TU_EINVAL;
             lease.data = rpc->datagram->data;
             lease.data->retain();
         }
         return user::copy_to(*process.space, scope, lease.data->data(), lease.data->size)
-            ? 0 : -TU_EFAULT;
+                   ? 0
+                   : -TU_EFAULT;
     }
     if (scope && command != unsigned(wire::Control::bind_provider) &&
         command != unsigned(wire::Control::reply))
         return -TU_EINVAL;
     if (command == unsigned(wire::Control::bind_provider)) {
         const unsigned owners = scope ? unsigned(scope) : 2;
-        if (address || scope > wire::ipv4_identification_values || !owners || (owners & (owners - 1)))
+        if (address || scope > wire::ipv4_identification_values || !owners ||
+            (owners & (owners - 1)))
             return -TU_EINVAL;
         auto* storage = memory::allocate(sizeof(Provider), alignof(Provider));
         if (!storage)
@@ -1472,10 +1530,12 @@ long control(unsigned command, uintptr_t address, uint64_t scope) {
         return 0;
     }
     if (command == unsigned(wire::Control::take_work)) {
-        if (address) return -TU_EINVAL;
+        if (address)
+            return -TU_EINVAL;
         LockedIrq guard(lock);
         auto* p = provider(process.incarnation);
-        if (!p) return -TU_EIO;
+        if (!p)
+            return -TU_EIO;
         if (p->owners > wire::legacy_owners)
             return -TU_EINVAL;
         p->takes_work = true;
@@ -1515,25 +1575,31 @@ long control(unsigned command, uintptr_t address, uint64_t scope) {
         return 0;
     }
     if (command == unsigned(wire::Control::direct_complete)) {
-        if (address) return -TU_EINVAL;
+        if (address)
+            return -TU_EINVAL;
         bindings.wake();
         return 0;
     }
     if (command == unsigned(wire::Control::readiness)) {
         // No datagram is transferred. Snapshot only the contiguous state fields
         // of the v1 envelope and preserve sequence-only wakeups for RPC retries.
-        struct State { uint64_t ready, endpoint, sequence, reserved; } state;
+        struct State {
+            uint64_t ready, endpoint, sequence, reserved;
+        } state;
+
         constexpr auto offset = offsetof(wire::Message, readiness);
         static_assert(offset + sizeof(State) == offsetof(wire::Message, data));
         if (address > UINTPTR_MAX - offset ||
             !user::copy_from(*process.space, &state, address + offset, sizeof(state)))
             return -TU_EFAULT;
-        if (state.reserved || state.ready & ~uint64_t(TU_POLLIN | TU_POLLOUT | TU_POLLERR | TU_POLLHUP))
+        if (state.reserved ||
+            state.ready & ~uint64_t(TU_POLLIN | TU_POLLOUT | TU_POLLERR | TU_POLLHUP))
             return -TU_EINVAL;
         Endpoint* changed = nullptr;
         {
             LockedIrq guard(lock);
-            if (!provider(process.incarnation)) return -TU_EIO;
+            if (!provider(process.incarnation))
+                return -TU_EIO;
             auto* e = lookup_endpoint(remote_endpoints, process.incarnation, state.endpoint);
             if (!e)
                 return -TU_ENOENT;
@@ -1573,8 +1639,8 @@ long control(unsigned command, uintptr_t address, uint64_t scope) {
                 if (!rpc || !rpc->fetched || rpc->copying || !rpc->datagram ||
                     !rpc->datagram->data || !rpc->receive_prefix || !matches_reply(*rpc, m.reply) ||
                     m.reply.operation != wire::Operation::receive ||
-                    m.reply.outcome != wire::Outcome::offered || m.reply.error ||
-                    !m.reply.token || bytes > rpc->datagram->data->size)
+                    m.reply.outcome != wire::Outcome::offered || m.reply.error || !m.reply.token ||
+                    bytes > rpc->datagram->data->size)
                     return -TU_EINVAL;
                 rpc->copying = true;
                 prefix = rpc->receive_prefix;
@@ -1622,8 +1688,8 @@ long control(unsigned command, uintptr_t address, uint64_t scope) {
             }
             if (!have_message && found) {
                 const auto bytes = found->message.request.payload_bytes;
-                if (bytes > wire::maximum_payload &&
-                    (!found->datagram || !found->datagram->data || found->datagram->data->size != bytes))
+                if (bytes > wire::maximum_payload && (!found->datagram || !found->datagram->data ||
+                                                      found->datagram->data->size != bytes))
                     debug::panic("network", "copied RPC request exceeds message backing");
                 x86::copy_ram(&m, &found->message,
                               header_bytes + (bytes <= wire::maximum_payload ? bytes : 0));
@@ -1665,8 +1731,8 @@ long control(unsigned command, uintptr_t address, uint64_t scope) {
                 e->remote == m.reply.endpoint && m.reply.operation == wire::Operation::release &&
                 !m.reply.error && m.reply.abi_version == wire::version &&
                 m.reply.incarnation == process.incarnation &&
-                m.reply.outcome == wire::Outcome::completed && !m.reply.token &&
-                !m.reply.result && !m.reply.payload_bytes) {
+                m.reply.outcome == wire::Outcome::completed && !m.reply.token && !m.reply.result &&
+                !m.reply.payload_bytes) {
                 remove_release(*current, *e);
                 retired.endpoints.add(*e);
             } else {
@@ -1675,8 +1741,8 @@ long control(unsigned command, uintptr_t address, uint64_t scope) {
         } else {
             const auto& r = found->message.request;
             const bool large = m.reply.payload_bytes > wire::maximum_payload;
-            if (!matches_reply(*found, m.reply) ||
-                large != bool(copied_datagram.data) || found->copying != large) {
+            if (!matches_reply(*found, m.reply) || large != bool(copied_datagram.data) ||
+                found->copying != large) {
                 disconnect(process.incarnation, retired);
                 result = -TU_EIO;
             } else {
@@ -1802,8 +1868,7 @@ long accept(int descriptor, uintptr_t address, uintptr_t length, unsigned flags)
         return -TU_ENOTSUP;
     auto& process = *user::current_task()->process;
     Endpoint* child = nullptr;
-    auto result =
-        allocate_endpoint(listener.provider, listener.type, child);
+    auto result = allocate_endpoint(listener.provider, listener.type, child);
     if (result)
         return result;
     Buffer storage;
@@ -1901,9 +1966,10 @@ long address(int descriptor, unsigned operation, uintptr_t address, uintptr_t le
             const auto& process = *user::current_task()->process;
             const auto* grant = process.space->cap_generation;
             const unsigned port = unsigned(value.port[0]) * 256 + value.port[1];
-            if (grant && grant->admits(m.uid) && process.space->cap_network == e.provider &&
-                port && port < 1024 &&
-                (grant->spec.tcp_bind[value.ipv6 ? 1 : 0][port / 64] & (UINT64_C(1) << (port % 64))))
+            if (grant && grant->admits(m.uid) && process.space->cap_network == e.provider && port &&
+                port < 1024 &&
+                (grant->spec.tcp_bind[value.ipv6 ? 1 : 0][port / 64] &
+                 (UINT64_C(1) << (port % 64))))
                 // Only the copied broker constructs BIND requests. Reuse the
                 // operation-specific argument without changing the v1 envelope.
                 m.request.argument[1] = port;
@@ -1972,17 +2038,23 @@ long option(int descriptor, int level, int option, uintptr_t value, uintptr_t le
     if (level == 41 && option == 26 && ipv6(static_cast<Endpoint*>(pin.file->context)->type)) {
         auto& process = *user::current_task()->process;
         if (set) {
-            if (length != 4) return -TU_EINVAL;
+            if (length != 4)
+                return -TU_EINVAL;
             uint32_t enabled;
-            if (!user::copy_from(*process.space, &enabled, value, 4)) return -TU_EFAULT;
-            return enabled == 1 ? 0 : -TU_ENOTSUP; // Mapped dual-stack endpoints are not implemented.
+            if (!user::copy_from(*process.space, &enabled, value, 4))
+                return -TU_EFAULT;
+            return enabled == 1 ? 0
+                                : -TU_ENOTSUP; // Mapped dual-stack endpoints are not implemented.
         }
         uint32_t capacity;
-        if (!user::copy_from(*process.space, &capacity, length, 4)) return -TU_EFAULT;
+        if (!user::copy_from(*process.space, &capacity, length, 4))
+            return -TU_EFAULT;
         const uint32_t enabled = 1, actual = 4;
         const auto copied = capacity < actual ? capacity : actual;
         return (!copied || user::copy_to(*process.space, value, &enabled, copied)) &&
-               user::copy_to(*process.space, length, &actual, 4) ? 0 : -TU_EFAULT;
+                       user::copy_to(*process.space, length, &actual, 4)
+                   ? 0
+                   : -TU_EFAULT;
     }
     const bool tcp_nodelay =
         level == 6 && option == 1 && stream(static_cast<Endpoint*>(pin.file->context)->type);
@@ -2062,8 +2134,9 @@ long option(int descriptor, int level, int option, uintptr_t value, uintptr_t le
             return -TU_EFAULT;
         if (supplied < 0 && !udp_buffer)
             return -TU_EINVAL;
-        const uint64_t v = !udp_buffer ? unsigned(supplied) : mapped == 2
-            ? ipc::socket_receive_buffer(supplied) : ipc::socket_send_buffer(supplied);
+        const uint64_t v = !udp_buffer   ? unsigned(supplied)
+                           : mapped == 2 ? ipc::socket_receive_buffer(supplied)
+                                         : ipc::socket_send_buffer(supplied);
         m.request.payload_bytes = (mapped >= 4 && mapped <= 6) ? 4 : 8;
         x86::copy_ram(m.data, &v, m.request.payload_bytes);
     }
@@ -2120,7 +2193,8 @@ long buffer(int fd, uintptr_t address, size_t bytes, unsigned flags, bool sendin
                            }};
     AddressValue destination{};
     if (sending && peer) {
-        auto error = decode_address(static_cast<Endpoint*>(pin.file->context)->type, peer, peer_length, destination);
+        auto error = decode_address(static_cast<Endpoint*>(pin.file->context)->type, peer,
+                                    peer_length, destination);
         if (error)
             return error;
     }
@@ -2197,7 +2271,8 @@ long message(int fd, uintptr_t address, unsigned flags, bool sending) {
                     }};
     AddressValue destination{};
     if (sending && v.header.name) {
-        auto error = decode_address(static_cast<Endpoint*>(pin.file->context)->type, v.header.name, v.header.namelen, destination);
+        auto error = decode_address(static_cast<Endpoint*>(pin.file->context)->type, v.header.name,
+                                    v.header.namelen, destination);
         if (error)
             return error;
     }

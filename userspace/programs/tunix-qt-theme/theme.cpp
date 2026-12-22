@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <QCoreApplication>
 #include <QDir>
 #include <QFileSystemWatcher>
@@ -57,8 +59,8 @@ class TunixTheme final : public QObject, public QPlatformTheme {
         const auto fixed = desktopFont(layout, true, panel.value("fixedFamily").toString(),
                                        panel.value("fixedPixels").toInt());
         if (iconTheme_ == icons && cursorTheme_ == cursor && layout_ == layout &&
-            accent_ == accent && reduced_ == bool(settings.reduced_motion) &&
-            ui_ == ui && fixed_ == fixed)
+            accent_ == accent && reduced_ == bool(settings.reduced_motion) && ui_ == ui &&
+            fixed_ == fixed)
             return;
 
         const bool changedIcons = icons != iconTheme_;

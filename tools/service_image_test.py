@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Boot real kernel service-image verification, including altered embedded images."""
 from qemu_platform import GUEST_MEMORY_MIB, native_wait_args, native_wait_profile
 import argparse

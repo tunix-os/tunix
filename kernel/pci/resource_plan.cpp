@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/pci_resource_plan.hpp>
 
 namespace kernel::pci {
@@ -171,9 +174,9 @@ bool ResourcePlan::bridge_windows(Config io, const Function& f, size_t index, si
 
 bool ResourcePlan::initialize(const acpi::NamespaceRoots& roots, const Inventory& inventory,
                               Config config, const Resource* exclusions, size_t count) {
-    if (used_ || ready_ || !config.read || !roots.count ||
-        roots.count > roots.roots.size || inventory.count > inventory.functions.size ||
-        (count && !exclusions) || (inventory.count && !roots_.allocate(inventory.count)))
+    if (used_ || ready_ || !config.read || !roots.count || roots.count > roots.roots.size ||
+        inventory.count > inventory.functions.size || (count && !exclusions) ||
+        (inventory.count && !roots_.allocate(inventory.count)))
         return false;
     inventory_ = &inventory;
     for (size_t n = 0; n < roots.count; ++n) {

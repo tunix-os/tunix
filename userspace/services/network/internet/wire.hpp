@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
@@ -76,7 +79,8 @@ public:
             uint64_t high[4], low[4];
             _mm256_storeu_si256(reinterpret_cast<__m256i*>(high), even);
             _mm256_storeu_si256(reinterpret_cast<__m256i*>(low), odd);
-            for (unsigned i = 0; i < 4; ++i) sum_ += uint32_t((high[i] << 8) + low[i]);
+            for (unsigned i = 0; i < 4; ++i)
+                sum_ += uint32_t((high[i] << 8) + low[i]);
             fold();
             p += block;
             count -= block;

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <kernel/memory.hpp>
 #include <kernel/io_firmware.hpp>
@@ -50,7 +53,7 @@ struct Hpet {
 
 // Published ACPI records are immutable after discovery. Growth is confined
 // to the parser, before any AP or device driver can retain a record address.
-template<class T> class FirmwareRecords {
+template <class T> class FirmwareRecords {
     T* data_ = nullptr;
     size_t capacity_ = 0;
 
@@ -58,7 +61,10 @@ public:
     FirmwareRecords() = default;
     FirmwareRecords(const FirmwareRecords&) = delete;
     FirmwareRecords& operator=(const FirmwareRecords&) = delete;
-    ~FirmwareRecords() { reset(); }
+
+    ~FirmwareRecords() {
+        reset();
+    }
 
     void reset() {
         memory::deallocate(data_);
@@ -84,7 +90,9 @@ public:
         return true;
     }
 
-    const T& operator[](size_t index) const { return data_[index]; }
+    const T& operator[](size_t index) const {
+        return data_[index];
+    }
 };
 
 struct PlatformData {

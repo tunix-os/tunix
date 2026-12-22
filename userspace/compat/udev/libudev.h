@@ -1,4 +1,6 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 /** @file
  * Source-compatible discovery subset of libudev. The native device tree is
  * the sole data source. Syspaths are opaque lookup keys, not a mounted sysfs.
@@ -25,7 +27,7 @@ struct udev* udev_unref(struct udev*);
 void* udev_get_userdata(struct udev*);
 void udev_set_userdata(struct udev*, void*);
 
-#define udev_list_entry_foreach(it, first) \
+#define udev_list_entry_foreach(it, first)                                                         \
     for ((it) = (first); (it); (it) = udev_list_entry_get_next(it))
 struct udev_list_entry* udev_list_entry_get_next(struct udev_list_entry*);
 struct udev_list_entry* udev_list_entry_get_by_name(struct udev_list_entry*, const char*);
@@ -43,7 +45,7 @@ struct udev_device* udev_device_unref(struct udev_device*);
 struct udev* udev_device_get_udev(struct udev_device*);
 struct udev_device* udev_device_get_parent(struct udev_device*);
 struct udev_device* udev_device_get_parent_with_subsystem_devtype(struct udev_device*, const char*,
-                                                                const char*);
+                                                                  const char*);
 const char* udev_device_get_syspath(struct udev_device*);
 const char* udev_device_get_devpath(struct udev_device*);
 const char* udev_device_get_subsystem(struct udev_device*);

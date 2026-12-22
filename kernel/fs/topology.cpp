@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/fsnotify.hpp>
 #include <kernel/vfs_topology.hpp>
 #include <kernel/debug.hpp>
@@ -133,8 +136,8 @@ long MountTopology::insert(MountView& view) {
         auto* parent = view.covered.view();
         if (!covers_.insert(view.cover_index, key(uintptr_t(parent), uintptr_t(view.covered.get())),
                             &view) ||
-            !covered_inodes_.insert(view.inode_index,
-                                    key(view.covered->node->inode, view.identity), &view))
+            !covered_inodes_.insert(view.inode_index, key(view.covered->node->inode, view.identity),
+                                    &view))
             debug::panic("vfs", "duplicate mount cover publication");
         ++parent->published_children;
         ++view.covered->mount_views;
@@ -278,8 +281,10 @@ Path cross_published(const Path& path) {
 }
 
 Path parent_published(const Path& path) {
-    if (!path || !path.view()) return {};
-    if (const auto* table = path.view()->publication) return table->parent(path);
+    if (!path || !path.view())
+        return {};
+    if (const auto* table = path.view()->publication)
+        return table->parent(path);
     return path.get() == path.view()->root ? path : path.within(path->parent);
 }
 

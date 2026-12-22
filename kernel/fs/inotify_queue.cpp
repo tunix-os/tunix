@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 // Linux v6.12 fs/notify/inotify/{inotify_user,inotify_fsnotify}.c is the
 // reference for event padding, overflow signaling and tail coalescing.
 #include "inotify_queue.hpp"

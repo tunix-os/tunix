@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "internal.hpp"
 #include <kernel/boot_cpu_array.hpp>
 #include <kernel/clock.hpp>
@@ -26,8 +29,9 @@ struct alignas(memory::page_size) ProfileRow {
     alignas(64) WakeSample wakes[2];
     CpuTrace trace;
 };
-static_assert(sizeof(ProfileRow) == 3 * memory::page_size &&
-              offsetof(ProfileRow, wakes) == 64 && offsetof(ProfileRow, trace) == 128);
+
+static_assert(sizeof(ProfileRow) == 3 * memory::page_size && offsetof(ProfileRow, wakes) == 64 &&
+              offsetof(ProfileRow, trace) == 128);
 
 static BootCpuArray<ProfileRow> rows;
 extern "C" {
@@ -93,28 +97,40 @@ void event(uint64_t sequence, Phase phase, uint64_t observed_ns) {
 #if TUNIX_SCHED_EEVDF && TUNIX_KEY_LATENCY_PROFILE
     // Associate the first fair-policy decision with the report consumed by
     // this dispatch. A running consumer or idle direct pick may lack a check.
-    if (phase == input_fetch && t && t->profile_placed &&
-        t->profile_wake <= t->profile_placed && t->profile_placed <= t->profile_dispatch) {
+    if (phase == input_fetch && t && t->profile_placed && t->profile_wake <= t->profile_placed &&
+        t->profile_placed <= t->profile_dispatch) {
         trace.recent[trace.written++ % 256] = {
-            sequence, t->profile_placed, t->identity.value,
-            (uint64_t(t->profile_dispatch_cpu) << 32) | t->profile_destination, input_placement, cpu};
+            sequence,          t->profile_placed,
+            t->identity.value, (uint64_t(t->profile_dispatch_cpu) << 32) | t->profile_destination,
+            input_placement,   cpu};
         if (t->profile_unsafe_return >= t->profile_placed &&
             t->profile_unsafe_return <= t->profile_dispatch)
-            trace.recent[trace.written++ % 256] = {
-                sequence, t->profile_unsafe_return, t->profile_wake,
-                t->profile_dispatch, input_unsafe_return, cpu};
+            trace.recent[trace.written++ % 256] = {sequence,
+                                                   t->profile_unsafe_return,
+                                                   t->profile_wake,
+                                                   t->profile_dispatch,
+                                                   input_unsafe_return,
+                                                   cpu};
         const auto decision = t->fair.wake_decision_ns;
         if (decision >= t->profile_placed && decision <= t->profile_dispatch) {
-            const Phase reasons[] = {input_selected, input_deferred, input_idle, input_protected,
-                                     input_ineligible, input_deadline, input_realtime};
-            trace.recent[trace.written++ % 256] = {
-                sequence, decision, t->profile_wake, t->profile_dispatch,
-                reasons[unsigned(t->fair.wake_decision)], cpu};
+            const Phase reasons[] = {input_selected,  input_deferred,   input_idle,
+                                     input_protected, input_ineligible, input_deadline,
+                                     input_realtime};
+            trace.recent[trace.written++ % 256] = {sequence,
+                                                   decision,
+                                                   t->profile_wake,
+                                                   t->profile_dispatch,
+                                                   reasons[unsigned(t->fair.wake_decision)],
+                                                   cpu};
         }
     }
 #endif
-    trace.recent[trace.written++ % 256] = {
-        sequence, observed_ns ? observed_ns : clock::now(), t ? t->profile_wake : 0, t ? t->profile_dispatch : 0, phase, cpu};
+    trace.recent[trace.written++ % 256] = {sequence,
+                                           observed_ns ? observed_ns : clock::now(),
+                                           t ? t->profile_wake : 0,
+                                           t ? t->profile_dispatch : 0,
+                                           phase,
+                                           cpu};
 }
 
 void latency(Delay delay, uint64_t ns) {

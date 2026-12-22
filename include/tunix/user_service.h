@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 /** @file
  * Native account-service control records. Setup uses a private connection
  * directory and kernel-stamped peer/login identity. Request fields never grant

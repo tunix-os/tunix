@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/usb/input_link.hpp>
 #include <kernel/usb/runtime.hpp>
 #include <kernel/terminal_service.hpp>
@@ -32,9 +35,10 @@ void close() {
         for (unsigned i = 0; i < 3; ++i) {
             if (!peer.address[i])
                 continue;
-            const bool closed = peer.exposed && peer.prepared[i]
-                                    ? user::close_service_mapping(*peer.space, peer.address[i], &peer)
-                                    : user::revoke_service_mapping(*peer.space, peer.address[i], &peer);
+            const bool closed =
+                peer.exposed && peer.prepared[i]
+                    ? user::close_service_mapping(*peer.space, peer.address[i], &peer)
+                    : user::revoke_service_mapping(*peer.space, peer.address[i], &peer);
             if (!closed)
                 debug::panic("input-link", "lost private mapping");
         }
@@ -103,7 +107,8 @@ long enroll(user::Process& process, uintptr_t output) {
     peer.space = process.space;
     user::retain_space(*peer.space);
     for (unsigned i = 0; i < 3; ++i) {
-        peer.address[i] = user::reserve_service_mapping(*peer.space, physical + i * 4096, 4096, &peer);
+        peer.address[i] =
+            user::reserve_service_mapping(*peer.space, physical + i * 4096, 4096, &peer);
         if (!peer.address[i]) {
             close();
             return -TU_ENOMEM;
@@ -112,7 +117,7 @@ long enroll(user::Process& process, uintptr_t output) {
         const bool writable = i == (role == service_image::Role::input ? 1u : 2u);
         if (!peer.prepared[i] ||
             !user::activate_service_mapping(*peer.space, peer.address[i], &peer,
-                                     user::read | (writable ? unsigned(user::write) : 0))) {
+                                            user::read | (writable ? unsigned(user::write) : 0))) {
             close();
             return -TU_ENOMEM;
         }

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -108,9 +111,8 @@ struct Parser {
         rule = {};
         if (take('M')) {
             rule.kind = RuleKind::week;
-            if (!number(rule.month, 12) || !rule.month || !take('.') ||
-                !number(rule.week, 5) || !rule.week || !take('.') ||
-                !number(rule.day, 6))
+            if (!number(rule.month, 12) || !rule.month || !take('.') || !number(rule.week, 5) ||
+                !rule.week || !take('.') || !number(rule.day, 6))
                 return false;
         } else {
             const bool julian = take('J');
@@ -151,7 +153,8 @@ int parse(const char* input, Zone& zone) {
         return 0; // Implementation-defined recurring US rules when no dates are given.
     return parser.take(',') && parser.rule(zone.start) && parser.take(',') &&
                    parser.rule(zone.finish) && !*parser.at
-               ? 0 : EINVAL;
+               ? 0
+               : EINVAL;
 }
 
 struct Transition {
@@ -257,8 +260,8 @@ time_t transition(long long year, const Rule& rule, int previous_offset) {
         const auto month = __tunix_month_to_secs(rule.month - 1, leap);
         const auto start = jan + month;
         int day = (rule.day - weekday(start) + 7) % 7 + (rule.week - 1) * 7;
-        const auto next = rule.month == 12 ? (365 + leap) * day_seconds
-                                          : __tunix_month_to_secs(rule.month, leap);
+        const auto next =
+            rule.month == 12 ? (365 + leap) * day_seconds : __tunix_month_to_secs(rule.month, leap);
         if (month + day * day_seconds >= next)
             day -= 7;
         days = month / day_seconds + day;
@@ -363,8 +366,7 @@ int zone_path(const char* source, char (&path)[PATH_MAX]) {
     }
     for (const char* p = source; *p;) {
         const auto bytes = strcspn(p, "/");
-        if (!bytes || (bytes == 1 && p[0] == '.') ||
-            (bytes == 2 && p[0] == '.' && p[1] == '.'))
+        if (!bytes || (bytes == 1 && p[0] == '.') || (bytes == 2 && p[0] == '.' && p[1] == '.'))
             return EINVAL;
         p += bytes;
         if (*p && !*++p)
@@ -507,8 +509,9 @@ bool invert_file(time_t wall, int is_dst, time_t& chosen) {
     const unsigned footer_count = cached.file.footer_bytes() ? 1 + cached.footer.daylight : 0;
     int best = 0;
     for (unsigned i = 0; i < count + footer_count; ++i) {
-        const auto type = i < count ? cached.file.type(i) : tunix::timezone::LocalType{
-            cached.footer.offsets[i - count], i != count, nullptr};
+        const auto type = i < count ? cached.file.type(i)
+                                    : tunix::timezone::LocalType{cached.footer.offsets[i - count],
+                                                                 i != count, nullptr};
         const time_t utc = wall - type.offset;
         const auto actual = lookup_type(utc);
         if (!actual.name)

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <stdlib.h>
 #include <ctype.h>
 #include <limits.h>
@@ -15,7 +18,10 @@ int toascii(int c) {
 
 // C and C.UTF-8 classify individual bytes identically. Wide classification
 // uses the explicit locale after converting a multibyte character.
-#define TUNIX_CTYPE_LOCALE(function) int function##_l(int c, locale_t) { return function(c); }
+#define TUNIX_CTYPE_LOCALE(function)                                                               \
+    int function##_l(int c, locale_t) {                                                            \
+        return function(c);                                                                        \
+    }
 TUNIX_CTYPE_LOCALE(isalnum)
 TUNIX_CTYPE_LOCALE(isalpha)
 TUNIX_CTYPE_LOCALE(isblank)

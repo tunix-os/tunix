@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "funded.hpp"
 #include <kernel/ipc.hpp>
 #include <kernel/heap.hpp>
@@ -15,7 +18,9 @@ struct Name {
     uint32_t uid, gid, mode;
     user::SharedObject* object;
 
-    char* text() { return reinterpret_cast<char*>(this + 1); }
+    char* text() {
+        return reinterpret_cast<char*>(this + 1);
+    }
 };
 
 // Names retain storage; open files/mappings retain the backing independently.
@@ -54,7 +59,8 @@ long named_memory_open(uintptr_t address, unsigned flags, unsigned mode, bool se
     if ((flags & TU_O_TRUNC) && (flags & TU_O_ACCMODE) != TU_O_RDWR)
         return -TU_EACCES;
     char text[ipc_name_bytes];
-    const auto length = read_ipc_name(*process.space, address, text, semaphore ? semaphore_prefix_bytes : 0);
+    const auto length =
+        read_ipc_name(*process.space, address, text, semaphore ? semaphore_prefix_bytes : 0);
     if (length < 0)
         return length;
     auto& names = current_namespace().shared;
@@ -83,8 +89,8 @@ long named_memory_open(uintptr_t address, unsigned flags, unsigned mode, bool se
             return -TU_ENOMEM;
         name = new (storage) Name{};
         long error;
-        name->object = user::create_shared(semaphore ? memory::page_size : 0,
-                                           credentials.user.real, error, true);
+        name->object = user::create_shared(semaphore ? memory::page_size : 0, credentials.user.real,
+                                           error, true);
         if (!name->object) {
             ipc::funded::deallocate(name);
             return error;
@@ -156,7 +162,8 @@ long named_memory_unlink(uintptr_t address, bool semaphore) {
     if (user::capability_mode(process))
         return -TU_EPERM;
     char text[ipc_name_bytes];
-    const auto length = read_ipc_name(*process.space, address, text, semaphore ? semaphore_prefix_bytes : 0);
+    const auto length =
+        read_ipc_name(*process.space, address, text, semaphore ? semaphore_prefix_bytes : 0);
     if (length < 0)
         return length;
     auto& names = current_namespace().shared;

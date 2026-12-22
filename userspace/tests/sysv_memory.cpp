@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <sys/shm.h>
 #include <tunix/sysctl.h>
 #include <string.h>
@@ -36,8 +39,7 @@ void segment_quotas() {
     const auto count = change_limit("kern.sysv.shmmni", 1);
     const auto pages = change_limit("kern.sysv.shmall", 2);
     const auto size = change_limit("kern.sysv.shmmax", 8192);
-    check(shmget(IPC_PRIVATE, 8193, 0600) == -1 && errno == EINVAL,
-          "segment byte ceiling");
+    check(shmget(IPC_PRIVATE, 8193, 0600) == -1 && errno == EINVAL, "segment byte ceiling");
     const int first = shmget(IPC_PRIVATE, 4096, 0600);
     check(first >= 0 && shmget(IPC_PRIVATE, 4096, 0600) == -1 && errno == ENOSPC,
           "System V segment count ceiling");
@@ -47,7 +49,8 @@ void segment_quotas() {
     const int second = shmget(IPC_PRIVATE, 4096, 0600);
     void* attachment = shmat(first, nullptr, 0);
     check(second >= 0 && attachment != reinterpret_cast<void*>(-1) &&
-              !shmctl(first, IPC_RMID, nullptr), "retain removed segment while attached");
+              !shmctl(first, IPC_RMID, nullptr),
+          "retain removed segment while attached");
     check(shmget(IPC_PRIVATE, 4096, 0600) == -1 && errno == ENOSPC,
           "removed attached segment still consumes credit");
     check(!shmdt(attachment), "return segment credit on final detach");

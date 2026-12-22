@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "account_launch.hpp"
 #include <kernel/cap_profile.hpp>
 #include <kernel/clock.hpp>
@@ -311,8 +314,7 @@ long account_control(x86::InterruptFrame& frame, uint64_t operation, uintptr_t a
     if (operation == TU_LOGIN_EXEC)
         return address ? -TU_EINVAL : execute_image(frame, 0, 0, 0, ExecSource::account);
     if (operation != TU_LOGIN_PREPARE && operation != TU_LOGIN_USERS &&
-        operation != TU_LOGIN_DESKTOP_USERS &&
-        operation != TU_LOGIN_DISCARD)
+        operation != TU_LOGIN_DESKTOP_USERS && operation != TU_LOGIN_DISCARD)
         return -TU_EINVAL;
     if (!p.image_lock.try_lock())
         return -TU_EBUSY;

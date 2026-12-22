@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 # Tunix ELF uses GNU binutils; dynamic loading and pthreads are in libc.
 set(UNIX 1)
 set(CMAKE_DL_LIBS "")

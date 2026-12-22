@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 // Deliberately drive the native endpoint below libfuse. Each phase runs on
 // a private, disposable mount. The provider never observes a host path.
 #include <errno.h>

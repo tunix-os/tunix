@@ -51,6 +51,10 @@ cannot enter an ordinary production user image.
 
 ## Acceleration and validation
 
+Fortuna pool updates and reseeds use the shared
+[SHA-256 implementation](crypto-provenance.md#sha-256-execution-paths).
+The size threshold below applies only to ChaCha output.
+
 Ordinary kernel and IRQ code remains GPR-only. Explicit AVX2/AVX-512 ChaCha
 routines require admitted common CPU/xstate capabilities. A bounded scope saves
 full extended state in a per-CPU slot sized during initialization, disables

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -11,14 +14,18 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-#define CHECK(expr) do { if (!(expr)) { \
-    printf("SDK failure at exec.c:%d errno=%d\n", __LINE__, errno); return 1; \
-} } while (0)
+#define CHECK(expr)                                                                                \
+    do {                                                                                           \
+        if (!(expr)) {                                                                             \
+            printf("SDK failure at exec.c:%d errno=%d\n", __LINE__, errno);                        \
+            return 1;                                                                              \
+        }                                                                                          \
+    } while (0)
 
 static int script(const char* path, const char* text, mode_t mode) {
     int fd = open(path, O_CREAT | O_EXCL | O_WRONLY, 0700);
-    return fd >= 0 && write(fd, text, strlen(text)) == (ssize_t)strlen(text) &&
-           !close(fd) && !chmod(path, mode);
+    return fd >= 0 && write(fd, text, strlen(text)) == (ssize_t)strlen(text) && !close(fd) &&
+           !chmod(path, mode);
 }
 
 /* Real executable contents with a sparse debug tail. The file size stresses
@@ -106,8 +113,8 @@ int main(int argc, char** argv, char** envp) {
     if (!child) {
         /* Exercise the async-signal-safe libc variadic path past its inline vector. */
 #define TEN "", "", "", "", "", "", "", "", "", ""
-        execl("./compiler", "compiler", "variadic", TEN, TEN, TEN, TEN, TEN, TEN, TEN, TEN,
-              "last", (char*)NULL);
+        execl("./compiler", "compiler", "variadic", TEN, TEN, TEN, TEN, TEN, TEN, TEN, TEN, "last",
+              (char*)NULL);
 #undef TEN
         _exit(2);
     }

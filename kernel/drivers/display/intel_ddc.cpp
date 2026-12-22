@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "intel_ddc.hpp"
 #include "intel_gmbus.hpp"
 
@@ -11,9 +13,17 @@
 namespace kernel::device::intel_display {
 namespace {
 
-uint32_t le16(const uint8_t* p) { return uint32_t(p[0]) | (uint32_t(p[1]) << 8); }
-uint32_t le32(const uint8_t* p) { return le16(p) | (le16(p + 2) << 16); }
-uint64_t le64(const uint8_t* p) { return le32(p) | (uint64_t(le32(p + 4)) << 32); }
+uint32_t le16(const uint8_t* p) {
+    return uint32_t(p[0]) | (uint32_t(p[1]) << 8);
+}
+
+uint32_t le32(const uint8_t* p) {
+    return le16(p) | (le16(p + 2) << 16);
+}
+
+uint64_t le64(const uint8_t* p) {
+    return le32(p) | (uint64_t(le32(p + 4)) << 32);
+}
 
 bool firmware(uint64_t address, uint8_t* destination, size_t size) {
     if (!address || size > UINT64_MAX - address)
@@ -83,7 +93,6 @@ Transfer wait(volatile uint32_t* regs, uint32_t mask, uint32_t wanted, bool chec
     } while (clock::now() < deadline);
     return Transfer::timeout;
 }
-
 
 }
 
@@ -157,8 +166,8 @@ void Ddc::discover(uint32_t opregion, uint64_t bar, unsigned ddi) {
         return;
     const size_t bytes = le16(header + 24);
     OwnedArray<uint8_t> vbt;
-    if (bytes < sizeof(header) || bytes > available ||
-        !vbt.allocate(bytes) || !firmware(address, vbt.data, bytes))
+    if (bytes < sizeof(header) || bytes > available || !vbt.allocate(bytes) ||
+        !firmware(address, vbt.data, bytes))
         return;
     const auto detected = adln_ddc_route(vbt.data, bytes, ddi);
     if (!detected.pin)
@@ -168,8 +177,8 @@ void Ddc::discover(uint32_t opregion, uint64_t bar, unsigned ddi) {
         return;
     registers = static_cast<volatile uint32_t*>(map.base);
     route = detected;
-    KLOG(info, "intel-display", "inherited TMDS DDI=%u VBT GMBUS pin=%u max-TMDS=%u",
-         uint64_t(ddi), uint64_t(route.pin), uint64_t(route.max_tmds_khz));
+    KLOG(info, "intel-display", "inherited TMDS DDI=%u VBT GMBUS pin=%u max-TMDS=%u", uint64_t(ddi),
+         uint64_t(route.pin), uint64_t(route.max_tmds_khz));
 }
 
 bool Ddc::read(unsigned block, uint8_t* result) const {

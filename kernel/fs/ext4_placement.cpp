@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 // Directory-locality policy informed by Linux v6.12 fs/ext4/ialloc.c
 // find_group_orlov(). Only the initial candidate changes. Allocation still
 // revalidates the descriptor, free bit and group lease and can wrap once.

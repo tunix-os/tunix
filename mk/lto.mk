@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 # Full GCC LTO is an execution-profile choice, independent for the two domains.
 # Explicit 0/1 overrides also allow instrumented LTO qualification builds.
 LTO_DEFAULT ?= $(if $(and $(filter 1,$(PERF_TESTS)),$(filter 0,$(SELF_TESTS)),$(filter 0,$(SCHED_DEBUG)),$(if $(filter debug debug-uefi,$(MAKECMDGOALS)),,yes)),1,0)

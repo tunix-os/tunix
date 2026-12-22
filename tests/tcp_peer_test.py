@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Qualify the independent loss/reorder fixture before relying on its evidence."""
 from pathlib import Path
 import struct

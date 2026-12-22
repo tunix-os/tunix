@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <tunix/kernel_log.h>
 #include <tunix/log_style.hpp>
 #include <stdio.h>
@@ -74,8 +77,8 @@ struct HumanTime {
     uint64_t previous{};
 
     explicit HumanTime(bool enabled) {
-        if (enabled && (clock_gettime(CLOCK_REALTIME, &wall) ||
-                        clock_gettime(CLOCK_MONOTONIC, &monotonic)))
+        if (enabled &&
+            (clock_gettime(CLOCK_REALTIME, &wall) || clock_gettime(CLOCK_MONOTONIC, &monotonic)))
             wall = {};
     }
 
@@ -83,8 +86,7 @@ struct HumanTime {
         if (!wall.tv_sec)
             return false;
         time_t absolute = wall.tv_sec - monotonic.tv_sec + time_t(timestamp / 1000000000);
-        const auto fraction = wall.tv_nsec - monotonic.tv_nsec +
-                              long(timestamp % 1000000000);
+        const auto fraction = wall.tv_nsec - monotonic.tv_nsec + long(timestamp % 1000000000);
         if (fraction < 0)
             --absolute;
         else if (fraction >= 1000000000)
@@ -175,7 +177,8 @@ struct Pager {
     }
 };
 
-bool emit(Entry* entries, size_t count, uint64_t& watermark, FILE* output, bool recording, bool color, HumanTime* human) {
+bool emit(Entry* entries, size_t count, uint64_t& watermark, FILE* output, bool recording,
+          bool color, HumanTime* human) {
     qsort(entries, count, sizeof(*entries), compare);
     for (size_t i = 0; i < count; ++i) {
         // The worst escaped native record fits within 2048 bytes. Stop before
@@ -193,8 +196,8 @@ bool emit(Entry* entries, size_t count, uint64_t& watermark, FILE* output, bool 
         }
         const auto& r = entries[i].record;
         if (r.flags & TU_LOG_LOSS) {
-            fprintf(output, "[lost %llu records ring=%u next-sequence=%llu]\n", (unsigned long long)r.lost,
-                   r.ring, (unsigned long long)r.sequence);
+            fprintf(output, "[lost %llu records ring=%u next-sequence=%llu]\n",
+                    (unsigned long long)r.lost, r.ring, (unsigned long long)r.sequence);
             continue;
         }
         if (r.flags & TU_LOG_TIMESTAMP) {
@@ -206,7 +209,8 @@ bool emit(Entry* entries, size_t count, uint64_t& watermark, FILE* output, bool 
             if (r.timestamp_ns > watermark)
                 watermark = r.timestamp_ns;
         } else if (r.flags & TU_LOG_EARLY)
-            fputs("[0.000000] ", output); // Display convention; timestamp validity/order stay unchanged.
+            fputs("[0.000000] ",
+                  output); // Display convention; timestamp validity/order stay unchanged.
         else
             fputs("[time unknown] ", output);
         const auto& style = tunix::log_style::levels[r.level];
@@ -225,6 +229,7 @@ bool emit(Entry* entries, size_t count, uint64_t& watermark, FILE* output, bool 
     // Persist every emitted batch, including a final USB-containment record.
     return !recording || !count || fsync(fileno(output)) == 0;
 }
+
 int dump(bool follow, const char* destination, FILE* output, bool color, HumanTime* human) {
     const int fd = tunix_log_open(follow ? TU_LOG_FOLLOW | TU_LOG_NONBLOCK : 0);
     if (fd < 0) {
@@ -232,7 +237,8 @@ int dump(bool follow, const char* destination, FILE* output, bool color, HumanTi
         return 1;
     }
     if (destination) {
-        const int disk = open(destination, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);
+        const int disk =
+            open(destination, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);
         if (disk < 0) {
             close(fd);
             perror("dmesg record open");
@@ -246,11 +252,17 @@ int dump(bool follow, const char* destination, FILE* output, bool color, HumanTi
             return 1;
         }
     }
+
     struct OutputCleanup {
         FILE* stream;
         bool owned;
-        ~OutputCleanup() { if (owned) fclose(stream); }
+
+        ~OutputCleanup() {
+            if (owned)
+                fclose(stream);
+        }
     } output_cleanup{output, destination != nullptr};
+
     size_t capacity = 256;
     auto* entries = static_cast<Entry*>(malloc(capacity * sizeof(Entry)));
     if (!entries) {
@@ -276,7 +288,9 @@ int dump(bool follow, const char* destination, FILE* output, bool color, HumanTi
         tunix_log_record record{};
         const auto size = read(fd, &record, sizeof(record));
         if (size == 0) {
-            return emit(entries, count, watermark, output, destination != nullptr, color, human) ? 0 : 1;
+            return emit(entries, count, watermark, output, destination != nullptr, color, human)
+                       ? 0
+                       : 1;
         }
         if (size > 0) {
             if (size != sizeof(record) || !valid(record)) {
@@ -285,12 +299,15 @@ int dump(bool follow, const char* destination, FILE* output, bool color, HumanTi
             }
             if (count == capacity) {
                 if (follow) {
-                    if (!emit(entries, count, watermark, output, destination != nullptr, color, human))
+                    if (!emit(entries, count, watermark, output, destination != nullptr, color,
+                              human))
                         return 1;
                     count = 0;
                 } else {
-                    auto* larger = capacity <= SIZE_MAX / sizeof(Entry) / 2 ?
-                        static_cast<Entry*>(realloc(entries, 2 * capacity * sizeof(Entry))) : nullptr;
+                    auto* larger =
+                        capacity <= SIZE_MAX / sizeof(Entry) / 2
+                            ? static_cast<Entry*>(realloc(entries, 2 * capacity * sizeof(Entry)))
+                            : nullptr;
                     if (!larger) {
                         fputs("dmesg: insufficient memory for snapshot\n", stderr);
                         return 1;
@@ -303,7 +320,8 @@ int dump(bool follow, const char* destination, FILE* output, bool color, HumanTi
                 started = now();
             entries[count++] = {record, ordinal++};
             if (follow && (count == capacity || now() - started >= reorder_ns)) {
-                if (!emit(entries, count, watermark, output, destination != nullptr, color, human)) {
+                if (!emit(entries, count, watermark, output, destination != nullptr, color,
+                          human)) {
                     fputs("dmesg: recording/output stopped (limit or I/O error)\n", stderr);
                     return 1;
                 }
@@ -323,7 +341,8 @@ int dump(bool follow, const char* destination, FILE* output, bool color, HumanTi
         if (count) {
             const auto elapsed = now() - started;
             if (elapsed >= reorder_ns) {
-                if (!emit(entries, count, watermark, output, destination != nullptr, color, human)) {
+                if (!emit(entries, count, watermark, output, destination != nullptr, color,
+                          human)) {
                     fputs("dmesg: recording/output stopped (limit or I/O error)\n", stderr);
                     return 1;
                 }
@@ -352,24 +371,27 @@ int kernel_log_main(int argc, char** argv) {
     enum class Color { automatic, always, never };
     Color coloring = Color::automatic;
     constexpr int record_option = 256, color_option = 257;
-    constexpr option options[] = {
-        {"human", no_argument, nullptr, 'H'},
-        {"nopager", no_argument, nullptr, 'P'},
-        {"follow", no_argument, nullptr, 'w'},
-        {"record", required_argument, nullptr, record_option},
-        {"color", optional_argument, nullptr, color_option},
-        {}
-    };
+    constexpr option options[] = {{"human", no_argument, nullptr, 'H'},
+                                  {"nopager", no_argument, nullptr, 'P'},
+                                  {"follow", no_argument, nullptr, 'w'},
+                                  {"record", required_argument, nullptr, record_option},
+                                  {"color", optional_argument, nullptr, color_option},
+                                  {}};
     const auto usage = [] {
         fputs("usage: dmesg [-w|--follow | --record FILE] [-H|--human] "
-              "[-P|--nopager] [--color=auto|always|never]\n", stderr);
+              "[-P|--nopager] [--color=auto|always|never]\n",
+              stderr);
         return 2;
     };
     optind = 0;
     for (int flag; (flag = getopt_long(argc, argv, "HPw", options, nullptr)) != -1;) {
         switch (flag) {
-        case 'H': human = true; break;
-        case 'P': no_pager = true; break;
+        case 'H':
+            human = true;
+            break;
+        case 'P':
+            no_pager = true;
+            break;
         case 'w':
         case record_option:
             if (follow)
@@ -397,17 +419,17 @@ int kernel_log_main(int argc, char** argv) {
     // Persisted diagnostics remain plain text. Pipelines may request SGR tags
     // explicitly (e.g. dmesg --color=always | less -R); ordinary redirection is plain.
     bool color = !destination && (coloring == Color::always ||
-                                       (coloring == Color::automatic && isatty(STDOUT_FILENO)));
+                                  (coloring == Color::automatic && isatty(STDOUT_FILENO)));
     if (human && destination) {
         fputs("dmesg: --record uses stable monotonic timestamps\n", stderr);
         return 2;
     }
     Pager pager;
-    if (human && !follow && !no_pager && isatty(STDOUT_FILENO) &&
-        pager.open(color) && !pager.color_supported)
+    if (human && !follow && !no_pager && isatty(STDOUT_FILENO) && pager.open(color) &&
+        !pager.color_supported)
         color = false; // BusyBox less escapes terminal control bytes.
     HumanTime format(human);
-    const int result = dump(follow, destination, pager.output ? pager.output : stdout,
-                            color, human ? &format : nullptr);
+    const int result = dump(follow, destination, pager.output ? pager.output : stdout, color,
+                            human ? &format : nullptr);
     return pager.finish(result, errno);
 }

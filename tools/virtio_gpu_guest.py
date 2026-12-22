@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Check the signed Tunix GPU driver's final scanout through QMP."""
 import argparse
 import json

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/cap_profile.hpp>
 #include <kernel/clock.hpp>
 #include <kernel/heap.hpp>
@@ -70,7 +73,8 @@ long prepare_remote_fork(user::Process& parent, user::Process& child, unsigned o
             return -TU_ENOMEM;
         }
         __atomic_add_fetch(&generation->references, 1u, __ATOMIC_RELAXED);
-        child.space->remote_session = new (storage) RemoteSession{.listener = generation, .monitor = monitor, .approved = {}};
+        child.space->remote_session =
+            new (storage) RemoteSession{.listener = generation, .monitor = monitor, .approved = {}};
         return 0;
     }
     auto* state = parent.space->remote_session;
@@ -104,7 +108,8 @@ long admit_remote(user::Process& issuer, uintptr_t address, bool vector) {
     } else {
         if (!user::copy_from(*issuer.space, &inline_id, address, sizeof(inline_id)))
             return -TU_EFAULT;
-        static_assert(sizeof(inline_id.groups) / sizeof(*inline_id.groups) <= security::inline_groups);
+        static_assert(sizeof(inline_id.groups) / sizeof(*inline_id.groups) <=
+                      security::inline_groups);
         if (inline_id.group_count > sizeof(inline_id.groups) / sizeof(*inline_id.groups))
             return -TU_EINVAL;
         id.process = inline_id.process;

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 // Native-host qualification/measurement of the production assembly helpers.
 // The small host lock harness is not a tunix kernel or libc compatibility test.
 #include <algorithm>

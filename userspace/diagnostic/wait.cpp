@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <tunix.h>
 #include <tunix/sync.h>
 #include <pthread.h>
@@ -16,13 +19,15 @@ unsigned writer_before, writer_after, writer_final;
 
 uint64_t stamp(unsigned& cpu) {
     uint32_t a, d;
-    asm volatile("rdtscp; lfence" : "=a"(a), "=d"(d), "=c"(cpu) :: "memory");
+    asm volatile("rdtscp; lfence" : "=a"(a), "=d"(d), "=c"(cpu)::"memory");
     return uint64_t(a) | uint64_t(d) << 32;
 }
+
 uint64_t ticks() {
     unsigned cpu;
     return stamp(cpu);
 }
+
 uint64_t median(uint64_t* data, unsigned count) {
     for (unsigned i = 1; i < count; ++i) {
         const auto value = data[i];
@@ -35,28 +40,35 @@ uint64_t median(uint64_t* data, unsigned count) {
     }
     return count ? data[count / 2] : 0;
 }
+
 void report(const char* mode, unsigned count, uint64_t value, unsigned capped) {
     char line[192];
-    const int n = snprintf(line, sizeof(line),
-        "waitpkg: %s samples=%u median-ticks=%llu os-cap=%u\r\n", mode, count,
-        (unsigned long long)value, capped);
+    const int n =
+        snprintf(line, sizeof(line), "waitpkg: %s samples=%u median-ticks=%llu os-cap=%u\r\n", mode,
+                 count, (unsigned long long)value, capped);
     if (n > 0 && size_t(n) < sizeof(line))
         write(1, line, size_t(n));
 }
 
 // This probe retains CF, unlike the production helper. CF reports an OS-limit
 // expiration, not store delivery; a zero CF alone proves neither sleep nor wake.
-struct Sample { uint64_t start, end; unsigned before, after; bool entered, capped; };
+struct Sample {
+    uint64_t start, end;
+    unsigned before, after;
+    bool entered, capped;
+};
+
 Sample attempt(unsigned budget, bool expired, unsigned sequence = 0) {
     Sample s{};
-    asm volatile("umonitor %0" :: "r"(&word) : "memory");
+    asm volatile("umonitor %0" ::"r"(&word) : "memory");
     s.start = stamp(s.before);
     if (sequence)
         __atomic_store_n(&request, sequence, __ATOMIC_RELEASE);
     if (__atomic_load_n(&word, __ATOMIC_ACQUIRE) == 0) {
         const auto deadline = expired ? s.start - 1 : s.start + budget;
         unsigned char carry;
-        asm volatile("umwait %%ecx; setc %0" : "=qm"(carry)
+        asm volatile("umwait %%ecx; setc %0"
+                     : "=qm"(carry)
                      : "a"(uint32_t(deadline)), "d"(uint32_t(deadline >> 32)), "c"(0)
                      : "cc", "memory");
         s.capped = carry;
@@ -151,7 +163,8 @@ extern "C" void diagnostic_waitpkg() {
                 if (s.entered && s.before == s.after && writer_before == writer_after &&
                     writer_after == writer_final && s.before != writer_after && s.end >= s.start) {
                     ++accepted;
-                    if (changed && writer_stamp >= s.start && writer_finished <= s.end && writer_finished >= writer_stamp && !s.capped) {
+                    if (changed && writer_stamp >= s.start && writer_finished <= s.end &&
+                        writer_finished >= writer_stamp && !s.capped) {
                         data[observed++] = s.end - s.start;
                         early += s.end - s.start < medians[2];
                     }
@@ -165,9 +178,8 @@ extern "C" void diagnostic_waitpkg() {
     printf("waitpkg: cross-core=%u early=%u joined=%u\r\n", accepted, early, unsigned(joined));
     // Spurious returns are architectural. Require aggregate evidence, never
     // pretend a single return proves physical C-state residency or power saving.
-    const bool timer = counts[0] >= 96 && counts[1] >= 96 && counts[2] >= 96 &&
-                       counts[3] >= 96 && medians[1] > medians[0] &&
-                       medians[2] > medians[1] && caps[3] >= 64 &&
+    const bool timer = counts[0] >= 96 && counts[1] >= 96 && counts[2] >= 96 && counts[3] >= 96 &&
+                       medians[1] > medians[0] && medians[2] > medians[1] && caps[3] >= 64 &&
                        medians[3] < 16384 && prechanged >= 96;
     const bool store = joined && accepted >= 64 && observed >= 32 && early >= 32;
     printf("waitpkg: timing=%s store-wake=%s result=%s\r\n", timer ? "passed" : "inconclusive",

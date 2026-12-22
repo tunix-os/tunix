@@ -1,8 +1,13 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <kernel/device_resources.hpp>
 #include <kernel/stable_index.hpp>
 
-namespace kernel { class SpinLock; }
+namespace kernel {
+class SpinLock;
+}
 
 namespace kernel::device {
 // Firmware reservations and device ownership share this control-plane index.
@@ -12,8 +17,14 @@ namespace kernel::device {
 class OwnershipLedger {
 public:
     // Preallocate the next provenance record outside all ownership/PCI gates.
-    bool prepare(size_t index) { return entries_.prepare(index); }
-    bool has_room() const { return entries_.find(count_); }
+    bool prepare(size_t index) {
+        return entries_.prepare(index);
+    }
+
+    bool has_room() const {
+        return entries_.find(count_);
+    }
+
     bool reserve(Space, Range, uint64_t owner);
     bool owns(Space, Range, uint64_t owner) const;
 

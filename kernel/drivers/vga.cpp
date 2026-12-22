@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/vga.hpp>
 #include <kernel/memory.hpp>
 #include <kernel/display_cells.hpp>
@@ -11,7 +14,8 @@ namespace {
 constexpr size_t width = 80;
 constexpr size_t height = TUNIX_DIAGNOSTIC_BOOT ? 20 : 25;
 constexpr uint16_t default_attribute = 0x0700; // light grey on black
-auto* const screen = reinterpret_cast<volatile uint16_t*>(kernel::memory::kernel_link_base + 0xb8000);
+auto* const screen =
+    reinterpret_cast<volatile uint16_t*>(kernel::memory::kernel_link_base + 0xb8000);
 size_t row = 0;
 size_t column = 0;
 bool writing = false;
@@ -127,8 +131,8 @@ bool update_cells(unsigned first, const uint16_t* cells, unsigned count, unsigne
     x86::IrqGuard guard;
     if (__atomic_exchange_n(&writing, true, __ATOMIC_ACQUIRE))
         return false;
-    display::detail::update_cells(base, width * height, previous_cursor, previous_shape, first, cells, count,
-                                  cursor, shape, paint);
+    display::detail::update_cells(base, width * height, previous_cursor, previous_shape, first,
+                                  cells, count, cursor, shape, paint);
     if (cursor < width * height) {
         row = cursor / width;
         column = cursor % width;

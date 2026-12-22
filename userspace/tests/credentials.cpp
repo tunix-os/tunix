@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <pthread.h>
 #include <stdio.h>
 #include <poll.h>
@@ -15,6 +18,7 @@
 #include <tunix/credential_limits.h>
 #if TUNIX_SELF_TESTS
 #include "worker.hpp"
+
 namespace {
 void check(bool ok, const char* message) {
     if (!ok) {
@@ -383,11 +387,12 @@ extern "C" void credential_tests() {
         for (unsigned i = 0; i < TU_NGROUPS_MAX; ++i)
             large[i] = 10000 + TU_NGROUPS_MAX - 1 - i;
         check(!setgroups(TU_NGROUPS_MAX, large) &&
-                  getgroups(TU_NGROUPS_MAX, large) == TU_NGROUPS_MAX, "large group list");
+                  getgroups(TU_NGROUPS_MAX, large) == TU_NGROUPS_MAX,
+              "large group list");
         for (unsigned i = 0; i < TU_NGROUPS_MAX; ++i)
             check(large[i] == 10000 + i, "sorted group snapshot");
-        check(setgroups(TU_NGROUPS_MAX, reinterpret_cast<gid_t*>(1)) == -1 &&
-                  errno == EFAULT && getgroups(0, nullptr) == TU_NGROUPS_MAX,
+        check(setgroups(TU_NGROUPS_MAX, reinterpret_cast<gid_t*>(1)) == -1 && errno == EFAULT &&
+                  getgroups(0, nullptr) == TU_NGROUPS_MAX,
               "faulted large replacement leaves old credentials");
         const auto inherited = fork();
         check(inherited >= 0, "fork with large credential set");

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <kernel/heap.hpp>
 #include <stddef.h>
@@ -32,7 +35,10 @@ struct IoTable {
     IoTable() = default;
     IoTable(const IoTable&) = delete;
     IoTable& operator=(const IoTable&) = delete;
-    ~IoTable() { reset(); }
+
+    ~IoTable() {
+        reset();
+    }
 
     void reset() {
         memory::deallocate(bytes);
@@ -48,7 +54,11 @@ struct IoFirmware {
     Ecam* ecam = nullptr;
     size_t ecam_count = 0;
     IoTable mcfg, dmar, ivrs;
-    ~IoFirmware() { memory::deallocate(ecam); }
+
+    ~IoFirmware() {
+        memory::deallocate(ecam);
+    }
+
     void reset() {
         memory::deallocate(ecam);
         ecam = nullptr;

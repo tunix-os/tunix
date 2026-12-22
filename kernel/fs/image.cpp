@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/vfs_image.hpp>
 #include <kernel/fortuna.hpp>
 #include <kernel/ram_copy.hpp>
@@ -22,7 +25,8 @@ struct ImageStorage {
     task_resource::Ticket charge;
     uint8_t* data = nullptr;
     size_t bytes = 0;
-    size_t copied_bytes = 0; ///< Real snapshot allocation. Leased files charge only their owner metadata.
+    size_t copied_bytes =
+        0; ///< Real snapshot allocation. Leased files charge only their owner metadata.
     uint32_t uid = 0;
     ImageStorage* next = nullptr;
     ImageStorage* active_next = nullptr;
@@ -351,8 +355,8 @@ cache::Object* Image::page_cache() const {
     entry->size = bytes_;
     entry->cache.context = entry;
     entry->cache.reclaim_page = [](void* pointer, uint64_t page, bool age) {
-        return !user::reclaim_immutable_page(static_cast<EmbeddedPages*>(pointer)->cache,
-                                             page, age);
+        return !user::reclaim_immutable_page(static_cast<EmbeddedPages*>(pointer)->cache, page,
+                                             age);
     };
     cache::Object* selected;
     {
@@ -370,7 +374,8 @@ cache::Object* Image::page_cache() const {
 }
 
 long snapshot(const Path& source, uint32_t uid, Image& output,
-              const security::Credentials* authority, unsigned access, bool leased, bool force_copy) {
+              const security::Credentials* authority, unsigned access, bool leased,
+              bool force_copy) {
     if (!images_ready || !source || !source->node->mount->filesystem->image_read)
         return -TU_EACCES;
     if ((access & 1) && (mount_restrictions(source) & mount_noexec))
@@ -433,7 +438,8 @@ long snapshot(const Path& source, uint32_t uid, Image& output,
         ImageStorage* reused = nullptr;
         {
             LockedIrq lock(image_lock);
-            for (auto* existing = source_bucket(source); existing; existing = existing->active_next) {
+            for (auto* existing = source_bucket(source); existing;
+                 existing = existing->active_next) {
                 if (existing->uid != uid || existing->source->node != source->node ||
                     existing->source.view() != source.view() || existing->nosuid != metadata.nosuid)
                     continue;

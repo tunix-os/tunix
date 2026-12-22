@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "user_internal.hpp"
 #include <kernel/log.hpp>
 #include <kernel/log_ring.hpp>
@@ -12,6 +15,7 @@
 #include <new>
 #if TUNIX_HARDWARE_SURVEY
 #include <kernel/diagnostic_log.hpp>
+
 namespace kernel::diagnostic {
 extern BootLog transcript;
 }
@@ -25,7 +29,11 @@ constinit Ring early_ring{early_records, default_records};
 constinit OwnedArray<Ring> cpu_rings;
 constinit OwnedArray<tunix_log_record> cpu_records;
 unsigned ring_count = 1;
-Ring& ring(unsigned index) { return index ? cpu_rings[index - 1] : early_ring; }
+
+Ring& ring(unsigned index) {
+    return index ? cpu_rings[index - 1] : early_ring;
+}
+
 constinit OwnedArray<End> worker_ends;
 constinit ipc::PollSource events;
 constinit thread::WaitQueue changed, observers;
@@ -101,13 +109,15 @@ void worker(void*) {
     unsigned ticks = 0;
 #endif
     for (;;) {
-        observers.wait([](void*) {
+        observers.wait(
+            [](void*) {
 #if TUNIX_LOG_MIRROR
-            if (__atomic_load_n(&console_pending, __ATOMIC_ACQUIRE))
-                return true;
+                if (__atomic_load_n(&console_pending, __ATOMIC_ACQUIRE))
+                    return true;
 #endif
-            return __atomic_load_n(&followers, __ATOMIC_ACQUIRE) != 0;
-        }, nullptr);
+                return __atomic_load_n(&followers, __ATOMIC_ACQUIRE) != 0;
+            },
+            nullptr);
 #if TUNIX_LOG_MIRROR
         if (__atomic_exchange_n(&console_pending, false, __ATOMIC_ACQ_REL) && mirror_deferred())
             __atomic_store_n(&console_pending, true, __ATOMIC_RELEASE);
@@ -294,16 +304,15 @@ long boot_read(vfs::File& file, vfs::Transfer& transfer, size_t bytes) {
 }
 
 const vfs::Operations boot_operations{
-    boot_read, nullptr, nullptr,
-    [](vfs::File& file) { memory::deallocate(file.context); },
-    nullptr, nullptr, stat};
+    boot_read, nullptr, nullptr, [](vfs::File& file) { memory::deallocate(file.context); },
+    nullptr,   nullptr, stat};
 
 long open_boot(user::Process& process) {
     if (user::active_service_role(process) != service_image::Role::init)
         return -TU_EPERM;
     auto* file = memory::allocate(sizeof(vfs::File), alignof(vfs::File));
-    auto* context = memory::allocate(sizeof(diagnostic::BootLog::Window),
-                                     alignof(diagnostic::BootLog::Window));
+    auto* context =
+        memory::allocate(sizeof(diagnostic::BootLog::Window), alignof(diagnostic::BootLog::Window));
     if (!file || !context) {
         memory::deallocate(file);
         memory::deallocate(context);

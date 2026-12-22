@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 // Host-only nonblocking transport adapter for the production transaction engine.
 // This is qualification infrastructure, not the network-srv socket implementation.
 #include "userspace/services/network/resolver/transaction.hpp"
@@ -304,9 +307,9 @@ int main(int argc, char** argv) {
     assert(argc == 3);
     const Server servers[]{{0x7f000001, uint16_t(atoi(argv[1])), 0, 0},
                            {0x7f000001, uint16_t(atoi(argv[2])), 0, 0}};
-    const char* cases[]{"plain.example",     "tc.example",    "edns.example", "failover.example",
-                        "malformed.example", "eof.example",   "nx.example",   "referral.example",
-                       "poison.example",    "alias.example", "large.example", "drop.example"};
+    const char* cases[]{"plain.example",     "tc.example",    "edns.example",  "failover.example",
+                        "malformed.example", "eof.example",   "nx.example",    "referral.example",
+                        "poison.example",    "alias.example", "large.example", "drop.example"};
     uint64_t request = 1;
     for (const auto* text : cases) {
         Name name;

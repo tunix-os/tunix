@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 // Run unchanged on Tunix and Linux. This is the wakeup primitive GLib
 // selects at configure time for main contexts and GCancellable descriptors.
 #include <errno.h>
@@ -28,8 +30,8 @@ static void state(int fd, short expected) {
     CHECK(poll(&p, 1, 0) == 1 && p.revents == expected);
 }
 
-static void *producer(void *data) {
-    int fd = *(int *)data;
+static void* producer(void* data) {
+    int fd = *(int*)data;
     for (unsigned i = 0; i < 1000; ++i)
         CHECK(!eventfd_write(fd, 1));
     return NULL;

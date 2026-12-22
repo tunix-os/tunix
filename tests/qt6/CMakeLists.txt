@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 cmake_minimum_required(VERSION 3.22)
 project(tunix_qt_probe LANGUAGES CXX)
 find_package(Qt6 6.11 REQUIRED COMPONENTS Widgets Concurrent Network)

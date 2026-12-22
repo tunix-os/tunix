@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <netinet/in.h>
 #include <netinet/tcp.h>
@@ -21,7 +24,8 @@ static void tcp_backlog_live() {
     for (unsigned i = 0; i < depth; ++i) {
         const int fd = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
         check(fd >= 0 && (connect(fd, reinterpret_cast<sockaddr*>(&local), size) == 0 ||
-                          errno == EINPROGRESS), "TCP enqueue large backlog peer");
+                          errno == EINPROGRESS),
+              "TCP enqueue large backlog peer");
         pollfd event{fd, POLLOUT, 0};
         int error = -1;
         socklen_t bytes = sizeof(error);
@@ -30,7 +34,8 @@ static void tcp_backlog_live() {
         check(poll(&event, 1, 5000) == 1 && (event.revents & POLLOUT) &&
                   !getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &bytes) && !error &&
                   !getsockname(fd, reinterpret_cast<sockaddr*>(&address), &address_bytes) &&
-                  address.sin_port, "TCP queued peer connected");
+                  address.sin_port,
+              "TCP queued peer connected");
         clients[i] = fd;
         ports[i] = address.sin_port;
     }
@@ -38,8 +43,7 @@ static void tcp_backlog_live() {
         pollfd event{listener, POLLIN, 0};
         sockaddr_in peer{};
         socklen_t bytes = sizeof(peer);
-        check(poll(&event, 1, 5000) == 1 && (event.revents & POLLIN),
-              "TCP queued peer ready");
+        check(poll(&event, 1, 5000) == 1 && (event.revents & POLLIN), "TCP queued peer ready");
         const int fd = accept(listener, reinterpret_cast<sockaddr*>(&peer), &bytes);
         check(fd >= 0 && peer.sin_port, "TCP accept large backlog peer");
         unsigned i = 0;
@@ -172,9 +176,11 @@ static void tcp_live(unsigned interfaces) {
     }
     check(full && pressure_sent >= 32768, "TCP retained send window filled");
     auto* reader = network_enroll(accepted);
-    tunix_service_binding window{1, sizeof(window), TU_INTERFACE_NETWORK, 0, -1, 0,
-                                 reader->identity, 0, sizeof(pressure), 0};
-    check(!tunix_service_binding_control(TU_BINDING_RECEIVE_WINDOW, &window) && reader->receive_data,
+    tunix_service_binding window{
+        1, sizeof(window), TU_INTERFACE_NETWORK, 0, -1, 0, reader->identity, 0, sizeof(pressure),
+        0};
+    check(!tunix_service_binding_control(TU_BINDING_RECEIVE_WINDOW, &window) &&
+              reader->receive_data,
           "TCP receive window funded for enrolled reader");
     auto* cursor = reinterpret_cast<const network::receive::Cursor*>(reader->receive_cursor);
     const auto start = clock();
@@ -182,8 +188,7 @@ static void tcp_live(unsigned interfaces) {
            clock() - start < CLOCKS_PER_SEC)
         sched_yield();
     const auto pos = __atomic_load_n(&cursor->position, __ATOMIC_ACQUIRE);
-    check(pos != network::receive::closed &&
-              recv(accepted, bad, 1, 0) == -1 && errno == EFAULT &&
+    check(pos != network::receive::closed && recv(accepted, bad, 1, 0) == -1 && errno == EFAULT &&
               recv(accepted, pressure, 1, MSG_PEEK) == 1 && pressure[0] == 0x5a &&
               __atomic_load_n(&cursor->position, __ATOMIC_ACQUIRE) == pos &&
               recv(accepted, pressure, 1, 0) == 1 &&
@@ -199,8 +204,8 @@ static void tcp_live(unsigned interfaces) {
         _exit(inert && n == 1 && pressure[0] == 0x5a ? 0 : 1);
     }
     int competing_status = 0;
-    check(waitpid(competing, &competing_status, 0) == competing &&
-              WIFEXITED(competing_status) && !WEXITSTATUS(competing_status),
+    check(waitpid(competing, &competing_status, 0) == competing && WIFEXITED(competing_status) &&
+              !WEXITSTATUS(competing_status),
           "TCP competing fork reader reconciles committed prefix");
     size_t pressure_read = 2;
     while (pressure_read < pressure_sent) {

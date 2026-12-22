@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <kernel/block.hpp>
 
@@ -20,7 +23,7 @@ constexpr unsigned port_span(uint32_t implemented, size_t mapped_bytes) {
 struct Identity {
     block::Geometry geometry{};
     bool flush_ext = false;
-    char model[41]{}; ///< ATA word-swapped model, trimmed and NUL-terminated.
+    char model[41]{};  ///< ATA word-swapped model, trimmed and NUL-terminated.
     char serial[21]{}; ///< ATA word-swapped serial, descriptive rather than authority.
 };
 
@@ -44,6 +47,7 @@ static_assert(sizeof(Prdt) == 16);
 // table aligned to 128 bytes. Its 168 PRDs match Linux AHCI_MAX_SG.
 constexpr size_t table_offset = 1024 + 256;
 constexpr size_t max_segments = (4096 - table_offset - 128) / sizeof(Prdt);
+
 struct Command {
     uint8_t fis[64]{};
     const Prdt* prdt = nullptr; ///< Borrowed until synchronous issue returns.

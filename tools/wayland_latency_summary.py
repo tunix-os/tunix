@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Summarize host samples and optional sequence-joined W4 guest timings."""
 import argparse
 import json

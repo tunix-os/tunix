@@ -1,4 +1,10 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/owned_array.hpp>
+#ifdef TUNIX_SHA256_BENCHMARK
+#include <tunix/crypto/sha256.hpp>
+#endif
 #include <kernel/performance.hpp>
 #include <kernel/clock.hpp>
 #include <kernel/thread.hpp>
@@ -17,7 +23,6 @@ namespace {
 struct alignas(64) Result {
     uint64_t cycles = 0;
 };
-
 
 thread::Completion start;
 bool success;
@@ -112,7 +117,76 @@ void vm_cost() {
     user::release_space(*space);
 }
 
+#ifdef TUNIX_SHA256_BENCHMARK
+// Measure complete messages including padding, erasure and preservation of live
+// state. Keep the data resident and serial output outside each timed interval.
+void sha256_cost() {
+    KLOG(info, "sha256", "placement checkpoint");
+    if (!thread::sleep_until(clock::now() + 200000000))
+        debug::panic("perf", "SHA-256 placement wait failed");
+    KLOG(info, "sha256", "measurement start");
+    constexpr size_t large = 1024 * 1024;
+    OwnedArray<uint8_t> input;
+    if (!input.allocate(large))
+        debug::panic("perf", "SHA-256 input allocation failed");
+    for (size_t i = 0; i < large; ++i)
+        input.data[i] = uint8_t(i * 37);
+
+    struct Case {
+        size_t bytes, chunk;
+        uint32_t prefix;
+    };
+
+    // Compare whole-image input with the page-sized reads of a disk image lease.
+    constexpr Case cases[] = {{32, 32, 0xd8d04ea6},      {64, 64, 0x17ff3615},
+                              {256, 256, 0xa7f0ce8c},    {4096, 4096, 0xc1c10a74},
+                              {large, 4096, 0x4d986380}, {large, large, 0x4d986380}};
+    for (auto test : cases) {
+        const size_t count = test.bytes < 512 ? 8192 : 4 * large / test.bytes;
+        uint8_t digest[32];
+        constexpr unsigned samples = 7;
+        uint64_t sorted[samples];
+        for (unsigned sample = 0; sample <= samples; ++sample) {
+            const auto start = clock::now();
+            for (size_t i = 0; i < count; ++i) {
+                tunix::crypto::Sha256 hash;
+                hash.init();
+                for (size_t at = 0; at < test.bytes; at += test.chunk)
+                    hash.update(input.data + at, test.chunk);
+                hash.finish(digest);
+                asm volatile("" : : "m"(digest) : "memory");
+            }
+            const auto elapsed = clock::now() - start;
+            uint32_t prefix;
+            __builtin_memcpy(&prefix, digest, sizeof(prefix));
+            if (__builtin_bswap32(prefix) != test.prefix)
+                debug::panic("perf", "SHA-256 digest mismatch");
+            if (!sample)
+                continue; // Warm up code and input before recording samples.
+            KLOG(info, "sha256", "bytes=%u chunk=%u count=%u ns=%u", test.bytes, test.chunk, count,
+                 elapsed);
+            unsigned at = sample - 1;
+            while (at && sorted[at - 1] > elapsed) {
+                sorted[at] = sorted[at - 1];
+                --at;
+            }
+            sorted[at] = elapsed;
+        }
+        const auto median = sorted[samples / 2];
+        KLOG(info, "sha256", "median bytes=%u chunk=%u ns/message=%u MiB/s=%u", test.bytes,
+             test.chunk, (median + count / 2) / count,
+             count * test.bytes * 1000000000 / large / median);
+    }
+    KLOG(info, "sha256", "benchmark complete");
+}
+#endif
+
 void run(void*) {
+#ifdef TUNIX_SHA256_BENCHMARK
+    sha256_cost();
+    success = true;
+    return;
+#endif
     region_cost();
     vm_cost();
     auto fast = irq_cost(false);

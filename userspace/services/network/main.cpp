@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "../build_version.hpp"
 #include "../benchmark_wait.hpp"
 #include "control.hpp"
@@ -20,6 +23,7 @@
 
 namespace {
 network::Runtime* network_runtime{};
+
 void check(bool okay, const char* why) {
     if (!okay) {
         dprintf(2, "network-srv: FAILED %s errno=%d\n", why, errno);
@@ -212,15 +216,15 @@ extern "C" int main(int argc, char** argv, char** env) {
         for (auto& lane : lanes)
             lane.release();
         network::nic::Mappings fresh;
-        check(!fresh.create(6, 1) && fresh.value.identity > retired_id, "fresh NIC bundle identity");
+        check(!fresh.create(6, 1) && fresh.value.identity > retired_id,
+              "fresh NIC bundle identity");
         check(tunix_nic_queue_control(TU_NIC_QUEUE_RELEASE, &stale) == -1 && errno == ENOENT,
               "old NIC bundle identity stays retired");
         fresh.release();
         dprintf(2, "network-srv: 144 live bundles and stale identity recovery passed\n");
 
         using namespace network::nic;
-        check(fresh.create(6, 1, max_entries * 2) == -1 && errno == EINVAL &&
-                  !fresh.value.identity,
+        check(fresh.create(6, 1, max_entries * 2) == -1 && errno == EINVAL && !fresh.value.identity,
               "NIC depth beyond the v1 wire format refused");
         Client shallow;
         check(shallow.open(6, nullptr, 0, 0, min_entries) && shallow.close_clean(),

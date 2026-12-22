@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <kernel/iommu_scope.hpp>
 #include <kernel/pci_catalog.hpp>
@@ -12,14 +15,14 @@ struct TakeoverProvider {
     bool (*platform)(void*, const Scope&);
     bool (*function)(void*, size_t index, const pci::Function&, const Scope&);
 };
+
 // Trusted physical provider contract, separate from the strict virtual default.
 // Review must prove platform identity, complete ownership, disabled requester
 // extensions and every supplied reservation. It is read-only and is repeated
 // before activation; returning true is authority, not a diagnostic observation.
 struct PhysicalTakeoverPolicy {
     void* context;
-    bool (*review)(void*, const pci::Function&, const Scope&,
-                   const ReservedMemory*, size_t count);
+    bool (*review)(void*, const pci::Function&, const Scope&, const ReservedMemory*, size_t count);
     // Reviewed configuration-only host functions and bridge forwarding. No DMA context is
     // granted; live review still runs. Never use this for an active DMA engine.
     bool (*fixed_bus_master)(void*, const pci::Function&) = nullptr;
@@ -29,6 +32,7 @@ struct PhysicalTakeoverPolicy {
     bool (*special_source)(const Scope&, uint8_t id, uint16_t requester, uint8_t flags) = nullptr;
     bool (*block_requester)(const pci::Function&) = nullptr;
 };
+
 struct PreservedDma {
     uint16_t requester = 0;
     size_t count = 0;
@@ -56,8 +60,8 @@ public:
     // close their entire segment and group-connected units, never just a member.
     // Unknown routing/firmware closure still fails the complete plan.
     bool prepare(const acpi::IoFirmware&, const pci::Discovery&, const pci::Catalog&, pci::Config);
-    bool prepare_physical(const acpi::IoFirmware&, const pci::Discovery&,
-                          const pci::Catalog&, pci::Config, PhysicalTakeoverPolicy);
+    bool prepare_physical(const acpi::IoFirmware&, const pci::Discovery&, const pci::Catalog&,
+                          pci::Config, PhysicalTakeoverPolicy);
     /** Each retained requester has an independent kernel-owned identity domain. */
     const PreservedDma* preserved(size_t unit, size_t ordinal = 0) const;
     bool quiesce(size_t unit, TakeoverProvider);
@@ -65,10 +69,13 @@ public:
     bool covers(size_t unit, uint16_t requester) const;
     const TakeoverUnit* unit(size_t index) const;
 
-    bool has_special_sources() const { return physical_.special_source != nullptr; }
+    bool has_special_sources() const {
+        return physical_.special_source != nullptr;
+    }
 
     bool accepts_ioapic(const Scope& unit, uint8_t id, uint16_t rid, uint8_t flags) const {
-        return !flags || (physical_.special_source && physical_.special_source(unit, id, rid, flags));
+        return !flags ||
+               (physical_.special_source && physical_.special_source(unit, id, rid, flags));
     }
 
     size_t count() const {
@@ -88,13 +95,15 @@ public:
     }
 
 private:
-    bool prepare_impl(const acpi::IoFirmware&, const pci::Discovery&,
-                      const pci::Catalog&, pci::Config);
+    bool prepare_impl(const acpi::IoFirmware&, const pci::Discovery&, const pci::Catalog&,
+                      pci::Config);
     PhysicalTakeoverPolicy physical_{};
+
     struct UnitReservations {
         OwnedArray<PreservedDma> requesters;
         size_t count = 0;
     };
+
     OwnedArray<UnitReservations> preserved_;
     OwnedArray<bool> platform_only_;
     OwnedArray<size_t> retained_dma_;

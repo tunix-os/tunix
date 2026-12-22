@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/nvme.hpp>
 #include <kernel/nvme_write_window.hpp>
 #include <kernel/ext2_vfs.hpp>
@@ -48,7 +51,8 @@ void persistence_boot() {
     require(identity_matches(scratch->super + 104, TUNIX_NVME_PERSIST_FSUUID), "filesystem UUID");
     const char label[] = "TUNIX";
     for (unsigned i = 0; i < 16; ++i)
-        require(scratch->super[120 + i] == (i < sizeof(label) ? uint8_t(label[i]) : 0), "filesystem label");
+        require(scratch->super[120 + i] == (i < sizeof(label) ? uint8_t(label[i]) : 0),
+                "filesystem label");
     ext2::Volume volume;
     const auto format = ext2::format_hint(ext2::htree::u32(scratch->super + 96));
     const auto* name = ext2::format_name(format);
@@ -67,11 +71,12 @@ void persistence_boot() {
     // The ordinary disk-root owner mounts after this identity gate. Require its
     // selector to name precisely the device and partition just authorized.
     require(TUNIX_ROOT_NVME && TUNIX_ROOT_UNIT == disk->metadata.unit &&
-            TUNIX_ROOT_PARTITION == entry.number &&
-            (TUNIX_ROOT_BUS < 0 ||
-             (disk->metadata.segment == TUNIX_ROOT_SEGMENT &&
-              disk->metadata.bus == uint8_t(TUNIX_ROOT_BUS) && disk->metadata.slot == TUNIX_ROOT_SLOT &&
-              disk->metadata.function == TUNIX_ROOT_FUNCTION)), "root selector");
+                TUNIX_ROOT_PARTITION == entry.number &&
+                (TUNIX_ROOT_BUS < 0 || (disk->metadata.segment == TUNIX_ROOT_SEGMENT &&
+                                        disk->metadata.bus == uint8_t(TUNIX_ROOT_BUS) &&
+                                        disk->metadata.slot == TUNIX_ROOT_SLOT &&
+                                        disk->metadata.function == TUNIX_ROOT_FUNCTION)),
+            "root selector");
 #endif
     // Retire frozen-reader leases before admitting the single filesystem writer.
     slice.reset();

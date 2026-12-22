@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 /* Run on a disposable Tunix demo as root. Each monitor executes as UID 1000. */
 #define _XOPEN_SOURCE_EXTENDED 1
 #include <errno.h>
@@ -18,7 +21,7 @@
 
 static const char process_name[] = "htop-\xe7\x95\x8c-e\xcc\x81";
 
-static void check(int ok, const char *what) {
+static void check(int ok, const char* what) {
     if (!ok) {
         perror(what);
         exit(1);
@@ -34,8 +37,8 @@ static long long milliseconds(void) {
 static long long child_us(void) {
     struct rusage r;
     check(getrusage(RUSAGE_CHILDREN, &r) == 0, "getrusage");
-    return (r.ru_utime.tv_sec + r.ru_stime.tv_sec) * 1000000LL +
-           r.ru_utime.tv_usec + r.ru_stime.tv_usec;
+    return (r.ru_utime.tv_sec + r.ru_stime.tv_sec) * 1000000LL + r.ru_utime.tv_usec +
+           r.ru_stime.tv_usec;
 }
 
 static void wide_terminal(void) {
@@ -45,10 +48,11 @@ static void wide_terminal(void) {
     check(child >= 0, "wide forkpty");
     if (!child) {
         check(setlocale(LC_CTYPE, "C.UTF-8") != NULL, "UTF-8 locale");
-        SCREEN *screen = newterm("tunix", stdout, stdin);
+        SCREEN* screen = newterm("tunix", stdout, stdin);
         check(screen && cbreak() != ERR && noecho() != ERR, "wide curses startup");
         check(waddwstr(stdscr, L"e\u0301\u754cX") != ERR && getcurx(stdscr) == 4 &&
-              wrefresh(stdscr) != ERR, "combining and wide character columns");
+                  wrefresh(stdscr) != ERR,
+              "combining and wide character columns");
         wint_t key;
         wtimeout(stdscr, 2000);
         check(wget_wch(stdscr, &key) == OK && key == L'\u754c', "UTF-8 PTY input");
@@ -131,7 +135,8 @@ static void monitor(int htop, pid_t sample) {
         }
         pid_t done = waitpid(pid, &status, WNOHANG);
         check(done >= 0, "waitpid");
-        if (done == pid) break;
+        if (done == pid)
+            break;
         long long now = milliseconds();
         if (interact && now >= next) {
             saw_header |= strstr(text, "PID") != NULL;
@@ -158,8 +163,10 @@ static void monitor(int htop, pid_t sample) {
         if (now - start > 20000) {
             kill(pid, SIGKILL);
             waitpid(pid, NULL, 0);
-            fprintf(stderr, "monitor timed out at step %d (header=%d wide=%d combining=%d)\n"
-                    "initial screen: %s\n", step, saw_header, saw_wide, saw_combining, first_screen);
+            fprintf(stderr,
+                    "monitor timed out at step %d (header=%d wide=%d combining=%d)\n"
+                    "initial screen: %s\n",
+                    step, saw_header, saw_wide, saw_combining, first_screen);
             exit(1);
         }
     }
@@ -167,7 +174,8 @@ static void monitor(int htop, pid_t sample) {
     check(WIFEXITED(status) && WEXITSTATUS(status) == 0, "monitor exit");
     check(!interact || step == 4, "interactive steps");
     printf("%s %s elapsed_ms=%lld child_cpu_us=%lld\n", htop ? "htop" : "top",
-           interact ? "interactive" : "five refreshes", milliseconds()-start, child_us()-before);
+           interact ? "interactive" : "five refreshes", milliseconds() - start,
+           child_us() - before);
 }
 
 static struct tunix_system_info_v4 memory_sample(void) {
@@ -179,6 +187,7 @@ static struct tunix_system_info_v4 memory_sample(void) {
 
 static void cache_meter(void) {
     enum { blocks = 512, block_bytes = 65536 };
+
     static char data[block_bytes];
     struct tunix_system_info_v4 before = memory_sample();
     char name[] = "/tmp/htop-cache.XXXXXX";
@@ -187,18 +196,21 @@ static void cache_meter(void) {
     for (unsigned i = 0; i < blocks; ++i)
         check(write(fd, data, sizeof(data)) == sizeof(data), "populate file cache");
     struct tunix_system_info_v4 after = memory_sample();
-    check(after.file_cache_pages >= before.file_cache_pages +
-          blocks * block_bytes / (2 * after.page_bytes), "file cache accounted separately");
+    check(after.file_cache_pages >=
+              before.file_cache_pages + blocks * block_bytes / (2 * after.page_bytes),
+          "file cache accounted separately");
     check(after.available_pages <= after.managed_pages &&
-          after.available_pages >= after.file_cache_pages, "cache contributes to available pages");
+              after.available_pages >= after.file_cache_pages,
+          "cache contributes to available pages");
     check(close(fd) == 0 && unlink(name) == 0, "remove cache fixture");
 }
 
-int main(int argc, char **argv) {
+int main(int argc, char** argv) {
     if (argc == 3 && !strcmp(argv[1], "--idle")) {
         const int ready_fd = atoi(argv[2]);
         check(write(ready_fd, "r", 1) == 1 && close(ready_fd) == 0, "signal sample exec");
-        for (;;) pause();
+        for (;;)
+            pause();
     }
     check(!setgroups(0, NULL) && !setgid(1000) && !setuid(1000), "drop credentials");
     cache_meter();
@@ -215,8 +227,9 @@ int main(int argc, char **argv) {
         _exit(91);
     }
     char ack;
-    check(close(ready[1]) == 0 && read(ready[0], &ack, 1) == 1 &&
-          ack == 'r' && close(ready[0]) == 0, "wait for sample exec");
+    check(close(ready[1]) == 0 && read(ready[0], &ack, 1) == 1 && ack == 'r' &&
+              close(ready[0]) == 0,
+          "wait for sample exec");
     monitor(1, sample);
     check(kill(sample, SIGTERM) == 0 && waitpid(sample, NULL, 0) == sample,
           "retire Unicode observation fixture");

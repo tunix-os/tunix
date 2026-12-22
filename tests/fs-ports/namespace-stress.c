@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 // Model atomic-save editors and package upgrades. Independent workers share
 // the two directories, so they contend on HTree leaves and inode table blocks.
 // Every old descriptor must continue to select the original, unlinked inode.

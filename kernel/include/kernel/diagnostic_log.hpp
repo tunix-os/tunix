@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
@@ -64,7 +67,9 @@ public:
 
     // An existing writer may finish. Later writers cannot change the window.
     // A reader that observes that writer still receives the ordinary busy result.
-    void seal() { __atomic_store_n(&sealed_, true, __ATOMIC_RELEASE); }
+    void seal() {
+        __atomic_store_n(&sealed_, true, __ATOMIC_RELEASE);
+    }
 
     bool window(Window& output) {
         if (__atomic_exchange_n(&busy_, true, __ATOMIC_ACQUIRE))
@@ -95,6 +100,7 @@ private:
         const auto wrapped = end_ > capacity_ ? end_ - capacity_ : 0;
         return wrapped > retained_ ? wrapped : retained_;
     }
+
     char early_[early_capacity]{};
     char* data_ = early_;
     size_t capacity_ = early_capacity;

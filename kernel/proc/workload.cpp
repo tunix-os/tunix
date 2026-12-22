@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "user_internal.hpp"
 #include <kernel/clock.hpp>
 #include <kernel/debug.hpp>
@@ -56,8 +59,7 @@ void revise(Workload& group) {
 }
 
 account::Usage since(const account::Usage& total, const account::Usage& start) {
-    if (total.overflow || start.overflow || total.user < start.user ||
-        total.kernel < start.kernel)
+    if (total.overflow || start.overflow || total.user < start.user || total.kernel < start.kernel)
         return {0, 0, true};
     return {total.user - start.user, total.kernel - start.kernel};
 }
@@ -123,7 +125,10 @@ long sample(Process& caller, uintptr_t address) {
 
     struct Pin {
         Workload* group;
-        ~Pin() { put(group); }
+
+        ~Pin() {
+            put(group);
+        }
     } pin{group};
 
     const auto uid = credentials(caller).user.effective;
@@ -139,6 +144,7 @@ long sample(Process& caller, uintptr_t address) {
         Process* process;
         account::Usage start;
     } batch[16];
+
     unsigned count = 0;
     account::Usage total;
     {
@@ -188,13 +194,14 @@ long sample(Process& caller, uintptr_t address) {
 }
 }
 
-Workload& system() { return boot; }
+Workload& system() {
+    return boot;
+}
 
 Workload* create(tunix_workload_kind kind, Workload& parent, uint32_t uid, unsigned role) {
     task_resource::Ticket ticket;
-    if (task_resource::reserve(ticket, task_resource::Kind::metadata,
-                               task_resource::Origin::user, sizeof(DynamicWorkload)) !=
-        task_resource::Error::none)
+    if (task_resource::reserve(ticket, task_resource::Kind::metadata, task_resource::Origin::user,
+                               sizeof(DynamicWorkload)) != task_resource::Error::none)
         return nullptr;
     auto* storage = memory::allocate(sizeof(DynamicWorkload), alignof(DynamicWorkload));
     if (!storage)
@@ -349,8 +356,7 @@ bool allocation_self_test() {
     auto* separate = login(1001);
     auto* app = first ? create_app(*first, 1000) : nullptr;
     auto* job = app ? create_job(*app) : nullptr;
-    const bool valid = first && second && separate && job &&
-                       first->identity != second->identity &&
+    const bool valid = first && second && separate && job && first->identity != second->identity &&
                        first->parent == second->parent && first->parent != separate->parent;
     const auto first_user = first ? first->parent->identity : 0;
     put(first);

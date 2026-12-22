@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "intel_tmds.hpp"
 #include "intel_plane.hpp"
 
@@ -70,8 +72,8 @@ void avi(uint32_t (&words)[8]) {
     for (const auto byte : bytes)
         bytes[4] -= byte;
     for (unsigned i = 0; i < 8; ++i)
-        words[i] = uint32_t(bytes[4*i]) | uint32_t(bytes[4*i+1]) << 8 |
-                   uint32_t(bytes[4*i+2]) << 16 | uint32_t(bytes[4*i+3]) << 24;
+        words[i] = uint32_t(bytes[4 * i]) | uint32_t(bytes[4 * i + 1]) << 8 |
+                   uint32_t(bytes[4 * i + 2]) << 16 | uint32_t(bytes[4 * i + 3]) << 24;
 }
 
 }
@@ -85,7 +87,8 @@ volatile uint32_t& ComboTmds::core_reg(unsigned address) const {
 }
 
 volatile uint32_t& ComboTmds::scaler_reg(unsigned address, unsigned index) const {
-    return pipe_regs_[(address + pipe_ * 0x800 + index * 0x100 - InheritedPlane::register_begin) / 4];
+    return pipe_regs_[(address + pipe_ * 0x800 + index * 0x100 - InheritedPlane::register_begin) /
+                      4];
 }
 
 volatile uint32_t& ComboTmds::pll_reg(unsigned address) const {
@@ -147,7 +150,8 @@ ComboTmds::State ComboTmds::read_state() const {
     image.cursor = pipe_reg(cursor_ctl);
     image.cursor_base = pipe_reg(cursor_base);
     for (unsigned i = 0; i < sizeof(image.scaler) / sizeof(*image.scaler); ++i)
-        image.scaler[i] = {scaler_reg(scaler_ctl, i), scaler_reg(scaler_position, i), scaler_reg(scaler_extent, i)};
+        image.scaler[i] = {scaler_reg(scaler_ctl, i), scaler_reg(scaler_position, i),
+                           scaler_reg(scaler_extent, i)};
     for (unsigned i = 0; i < 8; ++i)
         image.avi[i] = pipe_reg(avi_data + i * 4);
     for (unsigned i = 0; i < watermark_levels; ++i)
@@ -163,7 +167,8 @@ unsigned ComboTmds::live_surface() const {
     return pipe_reg(primary_live) & address_mask;
 }
 
-void ComboTmds::discover(const InheritedPlane& plane, volatile uint32_t* regs, uint64_t bar, unsigned max_tmds) {
+void ComboTmds::discover(const InheritedPlane& plane, volatile uint32_t* regs, uint64_t bar,
+                         unsigned max_tmds) {
     const auto ddi = plane.tmds_ddi(regs);
     if (ddi == UINT32_MAX)
         return;
@@ -171,16 +176,18 @@ void ComboTmds::discover(const InheritedPlane& plane, volatile uint32_t* regs, u
     ddi_ = ddi;
     pipe_regs_ = regs;
     crystal_ = crystal_khz(regs[1]); // SKL_DSSM, following SKL_DFSM.
-    const auto fused = regs[0]; // SKL_DFSM
+    const auto fused = regs[0];      // SKL_DFSM
     const auto other_pipe = [regs, fused, this](unsigned index) {
         constexpr uint32_t disabled[]{1u << 30, 1u << 21, 1u << 28};
         return index != pipe_ && !(fused & disabled[index]) &&
-            (regs[(conf_reg + index * 0x1000 - InheritedPlane::register_begin) / 4] & (enable | state_enabled));
+               (regs[(conf_reg + index * 0x1000 - InheritedPlane::register_begin) / 4] &
+                (enable | state_enabled));
     };
     if (!crystal_ || other_pipe(0) || other_pipe(1) || other_pipe(2) ||
         (pipe_reg(misc_reg) & ((1u << 27) | (1u << 11))) || pipe_reg(0x6002c) ||
         (pipe_reg(conf_reg) & (7u << 21))) {
-        KLOG(info, "intel-display", "modeset unavailable: pipe sharing, reference clock or pixel format");
+        KLOG(info, "intel-display",
+             "modeset unavailable: pipe sharing, reference clock or pixel format");
         return;
     }
     const auto func = pipe_reg(func_reg);
@@ -195,7 +202,8 @@ void ComboTmds::discover(const InheritedPlane& plane, volatile uint32_t* regs, u
     // Keep native modesetting disabled while the firmware uses another sprite.
     for (unsigned index = 1; index <= 4; ++index)
         if (pipe_reg(primary_ctl + index * 0x100) & enable) {
-            KLOG(info, "intel-display", "modeset unavailable: inherited plane=%u active", uint64_t(index + 1));
+            KLOG(info, "intel-display", "modeset unavailable: inherited plane=%u active",
+                 uint64_t(index + 1));
             return;
         }
     core_ = memory::map_device({bar + core_page}, 2);
@@ -244,7 +252,8 @@ void ComboTmds::discover(const InheritedPlane& plane, volatile uint32_t* regs, u
     if (!initial_clock_ || initial_clock_ > 340000 || cdclk_ < initial_clock_ ||
         firmware_.surface != plane.surface || (firmware_.timing[0] & 65535) + 1 != plane.width ||
         (firmware_.timing[3] & 65535) + 1 != plane.height) {
-        KLOG(info, "intel-display", "modeset unavailable: clock=%u CDCLK=%u HTOTAL=%x VTOTAL=%x plane=%x",
+        KLOG(info, "intel-display",
+             "modeset unavailable: clock=%u CDCLK=%u HTOTAL=%x VTOTAL=%x plane=%x",
              uint64_t(initial_clock_), uint64_t(cdclk_), uint64_t(firmware_.timing[0]),
              uint64_t(firmware_.timing[3]), uint64_t(firmware_.surface));
         return;
@@ -254,13 +263,15 @@ void ComboTmds::discover(const InheritedPlane& plane, volatile uint32_t* regs, u
         return;
     }
     ready_ = true;
-    KLOG(info, "intel-display", "TMDS pipe=%u DDI=%u PLL=%u clock=%u CDCLK=%u DDB=%u latency=%u SAGV=%u",
-         uint64_t(pipe_), uint64_t(ddi_), uint64_t(pll_index_), uint64_t(initial_clock_),
-         uint64_t(cdclk_), uint64_t(ddb_blocks_), uint64_t(latency_.level[0]), uint64_t(latency_.sagv));
+    KLOG(info, "intel-display",
+         "TMDS pipe=%u DDI=%u PLL=%u clock=%u CDCLK=%u DDB=%u latency=%u SAGV=%u", uint64_t(pipe_),
+         uint64_t(ddi_), uint64_t(pll_index_), uint64_t(initial_clock_), uint64_t(cdclk_),
+         uint64_t(ddb_blocks_), uint64_t(latency_.level[0]), uint64_t(latency_.sagv));
 }
 
 unsigned ComboTmds::refresh_mhz() const {
-    const auto total = uint64_t((firmware_.timing[0] >> 16) + 1) * ((firmware_.timing[3] >> 16) + 1);
+    const auto total =
+        uint64_t((firmware_.timing[0] >> 16) + 1) * ((firmware_.timing[3] >> 16) + 1);
     return (uint64_t(initial_clock_) * 1000000 + total / 2) / total;
 }
 
@@ -285,11 +296,11 @@ bool ComboTmds::firmware_timing(tunix_intel_mode& mode) const {
 
 bool ComboTmds::check(tunix_intel_mode& t) const {
     if (!ready_ || t.flags & ~(TU_INTEL_MODE_PHSYNC | TU_INTEL_MODE_PVSYNC) ||
-        t.clock_khz < 25000 || t.clock_khz > cdclk_ || t.clock_khz > link_limit_ ||
-        t.width < 64 || t.width > 5120 || !t.height || t.height > 4320 ||
-        t.hsync_start <= t.width || t.hsync_end <= t.hsync_start || t.htotal < t.hsync_end ||
-        t.vsync_start < t.height || t.vsync_end <= t.vsync_start || t.vtotal < t.vsync_end ||
-        t.htotal > 16384 || t.vtotal > 8192 || t.htotal - t.width < 32 || t.vtotal - t.height < 5)
+        t.clock_khz < 25000 || t.clock_khz > cdclk_ || t.clock_khz > link_limit_ || t.width < 64 ||
+        t.width > 5120 || !t.height || t.height > 4320 || t.hsync_start <= t.width ||
+        t.hsync_end <= t.hsync_start || t.htotal < t.hsync_end || t.vsync_start < t.height ||
+        t.vsync_end <= t.vsync_start || t.vtotal < t.vsync_end || t.htotal > 16384 ||
+        t.vtotal > 8192 || t.htotal - t.width < 32 || t.vtotal - t.height < 5)
         return false;
     ComboDpll clock;
     PlaneWatermarks wm;
@@ -407,13 +418,13 @@ bool ComboTmds::attached(const State& expected) const {
     if ((pll_control & running) != running || (!other_off && other_pll == pll_index_) ||
         ((mux >> (2 * ddi_)) & 3) != pll_index_ || (mux & (1u << (10 + ddi_))) ||
         (core_reg(dc_state_reg) & dc_enable_mask) ||
-        ((core_reg(cdclk_reg) & 0x7ff) + 2) * 500 != cdclk_ ||
-        pipe_reg(primary_ddb) != ddb_ ||
+        ((core_reg(cdclk_reg) & 0x7ff) + 2) * 500 != cdclk_ || pipe_reg(primary_ddb) != ddb_ ||
         core_reg(trans_clk_sel + pipe_ * 4) != ((ddi_ + 1) << 28) ||
-        pipe_reg(func_reg) != expected.func || pipe_reg(conf_reg) != (expected.conf | state_enabled) ||
-        pipe_reg(primary_ctl) != plane_control_ ||
-        pipe_reg(primary_stride) != expected.stride || pipe_reg(primary_size) != expected.size ||
-        pipe_reg(primary_surface) != expected.surface || live_surface() != expected.surface ||
+        pipe_reg(func_reg) != expected.func ||
+        pipe_reg(conf_reg) != (expected.conf | state_enabled) ||
+        pipe_reg(primary_ctl) != plane_control_ || pipe_reg(primary_stride) != expected.stride ||
+        pipe_reg(primary_size) != expected.size || pipe_reg(primary_surface) != expected.surface ||
+        live_surface() != expected.surface ||
         !same_pll({pll_reg(cfg), pll_reg(cfg + 4)}, expected.pll))
         return false;
     for (unsigned i = 0; i < sizeof(timing_regs) / sizeof(*timing_regs); ++i)
@@ -424,8 +435,8 @@ bool ComboTmds::attached(const State& expected) const {
 
 bool ComboTmds::program(const State& old, const State& next) {
     if (!disable_pipe(old)) {
-        KLOG(warning, "intel-display", "TMDS pipe=%u did not quiesce conf=%x",
-             uint64_t(pipe_), uint64_t(pipe_reg(conf_reg)));
+        KLOG(warning, "intel-display", "TMDS pipe=%u did not quiesce conf=%x", uint64_t(pipe_),
+             uint64_t(pipe_reg(conf_reg)));
         return false;
     }
     if (!same_pll(old.pll, next.pll) && !port_clock(next.pll)) {
@@ -435,9 +446,10 @@ bool ComboTmds::program(const State& old, const State& next) {
     }
     if (!enable_pipe(next) || !attached(next)) {
         const auto port = pipe_regs_[(ddi_buf + ddi_ * 0x100 - InheritedPlane::register_begin) / 4];
-        KLOG(warning, "intel-display", "TMDS pipe=%u did not latch conf=%x DDI=%x live=%x wanted=%x",
-             uint64_t(pipe_), uint64_t(pipe_reg(conf_reg)), uint64_t(port),
-             uint64_t(live_surface()), uint64_t(next.surface));
+        KLOG(warning, "intel-display",
+             "TMDS pipe=%u did not latch conf=%x DDI=%x live=%x wanted=%x", uint64_t(pipe_),
+             uint64_t(pipe_reg(conf_reg)), uint64_t(port), uint64_t(live_surface()),
+             uint64_t(next.surface));
         return false;
     }
     return true;
@@ -448,10 +460,12 @@ bool ComboTmds::recover(const State& target) {
     // port have stopped. Reprogram the known PLL if its lock is uncertain.
     auto partial = read_state();
     partial.surface = live_surface();
-    return disable_pipe(partial) && port_clock(target.pll) && enable_pipe(target) && attached(target);
+    return disable_pipe(partial) && port_clock(target.pll) && enable_pipe(target) &&
+           attached(target);
 }
 
-ComboTmds::Switch ComboTmds::activate(const tunix_intel_mode& mode, uint32_t old_surface, uint32_t new_surface) {
+ComboTmds::Switch ComboTmds::activate(const tunix_intel_mode& mode, uint32_t old_surface,
+                                      uint32_t new_surface) {
     auto validated = mode;
     if (new_surface & ~address_mask || !check(validated) || validated.pitch != mode.pitch)
         return Switch::refused;
@@ -488,8 +502,9 @@ ComboTmds::Switch ComboTmds::activate(const tunix_intel_mode& mode, uint32_t old
     }
     if (!program(old, next)) {
         const auto restored = recover(old);
-        KLOG(warning, "intel-display", "timing %ux%u clock=%u refused; previous scanout restored=%u",
-             uint64_t(mode.width), uint64_t(mode.height), uint64_t(mode.clock_khz), uint64_t(restored));
+        KLOG(warning, "intel-display",
+             "timing %ux%u clock=%u refused; previous scanout restored=%u", uint64_t(mode.width),
+             uint64_t(mode.height), uint64_t(mode.clock_khz), uint64_t(restored));
         return restored ? Switch::refused : Switch::uncertain;
     }
     current_ = next;

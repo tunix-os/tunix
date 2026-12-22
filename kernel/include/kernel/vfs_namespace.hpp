@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <kernel/vfs.hpp>
 #include <kernel/vfs_nodes.hpp>
@@ -31,8 +34,11 @@ private:
 class NamespaceRead {
 public:
     explicit NamespaceRead(MountNamespace* space = nullptr, const Path& first = {},
-                           const Path& second = {}) : lease_(false, space, first, second) {}
+                           const Path& second = {})
+        : lease_(false, space, first, second) {}
+
     NamespaceRead(const NamespaceRead&) = delete;
+
 private:
     NamespaceLease lease_;
 };
@@ -40,8 +46,11 @@ private:
 class NamespaceWrite {
 public:
     explicit NamespaceWrite(MountNamespace* space = nullptr, const Path& first = {},
-                            const Path& second = {}) : lease_(true, space, first, second) {}
+                            const Path& second = {})
+        : lease_(true, space, first, second) {}
+
     NamespaceWrite(const NamespaceWrite&) = delete;
+
 private:
     NamespaceLease lease_;
 };

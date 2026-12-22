@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/pager.hpp>
 #include <kernel/compression.hpp>
 #include <kernel/clock.hpp>
@@ -318,8 +321,7 @@ long publish_queued(Process& process, Task* target, QueuedSignal* entry) {
     {
         LockedIrq publication(process.actions->publication);
         LockedIrq tasks(process.tasks_lock);
-        if (process.dying ||
-            __atomic_load_n(&process.state, __ATOMIC_ACQUIRE) != State::live ||
+        if (process.dying || __atomic_load_n(&process.state, __ATOMIC_ACQUIRE) != State::live ||
             (target && (target->exiting || target->retiring))) {
             result = -TU_ESRCH;
         } else if (process.actions->entries[signo].handler != 1) {
@@ -723,8 +725,10 @@ long signal_altstack(uintptr_t sp, uintptr_t input, uintptr_t output) {
     }
     if (output) {
         const tunix_sigstack previous{task.alternate_stack,
-            !task.alternate_stack_size ? TU_SS_DISABLE : active ? TU_SS_ONSTACK : 0,
-            0, task.alternate_stack_size};
+                                      !task.alternate_stack_size ? TU_SS_DISABLE
+                                      : active                   ? TU_SS_ONSTACK
+                                                                 : 0,
+                                      0, task.alternate_stack_size};
         if (!copy_to(vm, output, &previous, sizeof(previous)))
             return -TU_EFAULT;
     }
@@ -757,7 +761,8 @@ long signal_accept(uintptr_t mask, uintptr_t output, uintptr_t timeout, size_t i
         const auto available = UINT64_MAX - 1 - clock::now();
         const auto seconds = uint64_t(time.tv_sec), ns = uint64_t(time.tv_nsec);
         deadline = seconds > available / 1000000000 || ns > available - seconds * 1000000000
-                       ? UINT64_MAX - 1 : UINT64_MAX - 1 - available + seconds * 1000000000 + ns;
+                       ? UINT64_MAX - 1
+                       : UINT64_MAX - 1 - available + seconds * 1000000000 + ns;
     }
 
     thread::WaitQueue queue;
@@ -794,12 +799,14 @@ long signal_accept(uintptr_t mask, uintptr_t output, uintptr_t timeout, size_t i
             [](void* raw) {
                 const auto& task = *static_cast<Task*>(raw);
                 return __atomic_load_n(&task.signal_wait_notified, __ATOMIC_ACQUIRE);
-            }, &task, deadline, true);
+            },
+            &task, deadline, true);
     }
     finish_signal(retired, &info);
     if (waited != thread::WaitResult::ready)
-        return waited == thread::WaitResult::timed_out ? -TU_EAGAIN
-             : waited == thread::WaitResult::interrupted ? -TU_EINTR : -TU_EINVAL;
+        return waited == thread::WaitResult::timed_out     ? -TU_EAGAIN
+               : waited == thread::WaitResult::interrupted ? -TU_EINTR
+                                                           : -TU_EINVAL;
     const auto bytes = info_bytes ? sizeof(info) : sizeof(info.base);
     if (output && !copy_to(*process.space, output, &info, bytes))
         return -TU_EFAULT;
@@ -1057,8 +1064,8 @@ long thread_cancel(uintptr_t address) {
         return -TU_EFAULT;
     if (identity.pid != process.pid)
         return -TU_EPERM;
-    if (identity.process_generation != process.identity.generation ||
-        identity.tid <= 0 || !identity.thread_incarnation)
+    if (identity.process_generation != process.identity.generation || identity.tid <= 0 ||
+        !identity.thread_incarnation)
         return -TU_ESRCH;
     auto* task = lookup_task(identity.pid, identity.tid, identity.thread_incarnation);
     if (!task)
@@ -1068,8 +1075,9 @@ long thread_cancel(uintptr_t address) {
         LockedIrq guard(process.tasks_lock);
         live = !task->exiting && !task->retiring;
         constexpr auto interruptible = Task::cancel_active | Task::cancel_async;
-        if (live && (__atomic_fetch_or(&task->cancellation, Task::cancel_pending,
-                                       __ATOMIC_ACQ_REL) & interruptible)) {
+        if (live &&
+            (__atomic_fetch_or(&task->cancellation, Task::cancel_pending, __ATOMIC_ACQ_REL) &
+             interruptible)) {
             interrupted = true;
             __atomic_store_n(&task->thread->interrupt_requested, true, __ATOMIC_RELEASE);
             if (task->interrupt_wait)
@@ -1120,8 +1128,7 @@ long jump_restore(x86::InterruptFrame& frame, uintptr_t address, int value) {
         ((target.flags & TU_JUMP_MASK) && (target.mask & ~supported)) ||
         !valid_shadow_stack(task.shadow_base, current_ssp) ||
         !valid_shadow_stack(task.shadow_base, target.ssp) || target.ssp < current_ssp ||
-        !valid_range(target.rsp, 1) ||
-        !executable(*p.space, target.rip)) {
+        !valid_range(target.rsp, 1) || !executable(*p.space, target.rip)) {
         return -TU_EINVAL;
     }
     uintptr_t stack_floor = frame.rsp;
@@ -1310,8 +1317,8 @@ void deliver_signals(x86::InterruptFrame& frame) {
               frame.rsi == TU_BINDING_WAIT) ||
              task.syscall_number == TU_SERVICE_ACCEPT ||
              task.syscall_number == TU_SERVICE_CONNECT)) {
-            frame.rax = task.syscall_number |
-                        (task.syscall_cancel_point ? TU_SYSCALL_CANCEL_POINT : 0);
+            frame.rax =
+                task.syscall_number | (task.syscall_cancel_point ? TU_SYSCALL_CANCEL_POINT : 0);
             frame.rip -= 2; // Retry the two-byte SYSCALL after sigreturn.
         }
         auto* allocated = allocate_signal_frame(task);
@@ -1334,10 +1341,10 @@ void deliver_signals(x86::InterruptFrame& frame) {
         x86_xstate_save_full(save.image());
         // Preserve the red zone even when nesting, and make handler RSP % 16 == 8.
         const bool on_alternate = on_alternate_stack(task, frame.rsp);
-        const bool start_alternate = !on_alternate && task.alternate_stack_size &&
-                                     (a.flags & TU_SA_ONSTACK);
-        const auto top = start_alternate ? task.alternate_stack + task.alternate_stack_size
-                                         : frame.rsp;
+        const bool start_alternate =
+            !on_alternate && task.alternate_stack_size && (a.flags & TU_SA_ONSTACK);
+        const auto top =
+            start_alternate ? task.alternate_stack + task.alternate_stack_size : frame.rsp;
         const auto base = on_alternate || start_alternate ? task.alternate_stack : bottom;
         const bool extended = a.flags & TU_SA_INFO_V2;
         const auto bytes = extended ? sizeof(SignalDeliveryFrame) : sizeof(tunix_signal_frame);
@@ -1375,7 +1382,7 @@ void deliver_signals(x86::InterruptFrame& frame) {
         frame.rip = a.handler;
         frame.rdi = signo;
         frame.rsi = save.address + (extended ? offsetof(SignalDeliveryFrame, extended)
-                                            : offsetof(tunix_signal_frame, info));
+                                             : offsetof(tunix_signal_frame, info));
         frame.rdx = save.address + offsetof(tunix_signal_frame, context);
         frame.rflags &= ~((1ull << 8) | (1ull << 10)); // TF/DF are restored by sigreturn.
         return;
@@ -1396,9 +1403,9 @@ bool fault(x86::InterruptFrame& frame) {
             return true;
         }
     }
-    const auto memory_fault = frame.vector == 14
-        ? resolve_fault_result(*task->process->space, frame.cr2, frame.error)
-        : FaultResult::protection;
+    const auto memory_fault =
+        frame.vector == 14 ? resolve_fault_result(*task->process->space, frame.cr2, frame.error)
+                           : FaultResult::protection;
     if (memory_fault == FaultResult::resolved) {
         x86::disable_interrupts();
         return true;
@@ -1410,14 +1417,17 @@ bool fault(x86::InterruptFrame& frame) {
     if (memory_fault == FaultResult::allocation) {
         // Bounded reclaim has failed. Terminate the faulting process rather than
         // inventing an address-protection error or selecting an unrelated victim.
-        KLOG(error, "vm", "out of memory pid=%u address=%x free-pages=%u; terminating faulting process",
+        KLOG(error, "vm",
+             "out of memory pid=%u address=%x free-pages=%u; terminating faulting process",
              uint64_t(task->process->pid), frame.cr2, uint64_t(memory::pages.free_pages()));
         const auto pool = vm::compressed::stats();
         const auto pager = vm::pager::stats();
-        KLOG(error, "pager", "pool=%u cap=%u entries=%u savings-reject=%u cap-reject=%u alloc-fail=%u scans=%u direct=%u progress=%u",
-             pool.charged_bytes, vm::compressed::limit(), pool.entries, pool.rejected_savings,
-             pool.rejected_capacity, pool.allocation_failures, pager.scans,
-             pager.direct_attempts, pager.direct_progress);
+        KLOG(
+            error, "pager",
+            "pool=%u cap=%u entries=%u savings-reject=%u cap-reject=%u alloc-fail=%u scans=%u direct=%u progress=%u",
+            pool.charged_bytes, vm::compressed::limit(), pool.entries, pool.rejected_savings,
+            pool.rejected_capacity, pool.allocation_failures, pager.scans, pager.direct_attempts,
+            pager.direct_progress);
         terminate(*task->process, TU_SIGKILL);
         x86::disable_interrupts();
         return true;
@@ -1426,25 +1436,27 @@ bool fault(x86::InterruptFrame& frame) {
                       : frame.vector == 6                                           ? TU_SIGILL
                       : frame.vector == 3 || frame.vector == 1                      ? TU_SIGTRAP
                       : frame.vector == 17 || memory_fault == FaultResult::backing_eof ||
-                            memory_fault == FaultResult::backing_allocation          ? TU_SIGBUS
-                                                                                    : TU_SIGSEGV;
+                              memory_fault == FaultResult::backing_allocation
+                          ? TU_SIGBUS
+                          : TU_SIGSEGV;
     if (signo == TU_SIGBUS)
-        KLOG(error, "pager", "backed fault pid=%u vector=%u reason=%u address=%x rip=%x free-pages=%u pool-cap=%u",
-             uint64_t(task->process->pid), frame.vector, uint64_t(memory_fault), frame.cr2, frame.rip,
-             uint64_t(memory::pages.free_pages()), vm::compressed::limit());
+        KLOG(error, "pager",
+             "backed fault pid=%u vector=%u reason=%u address=%x rip=%x free-pages=%u pool-cap=%u",
+             uint64_t(task->process->pid), frame.vector, uint64_t(memory_fault), frame.cr2,
+             frame.rip, uint64_t(memory::pages.free_pages()), vm::compressed::limit());
     const auto a = action(*task->process, signo);
     if ((task->mask & bit(signo)) || a.handler <= 1)
         terminate(*task->process, signo);
     else
         post_signal(*task->process, signo,
                     {signo,
-                     memory_fault == FaultResult::backing_eof ? int(TU_BUS_ADRERR)
+                     memory_fault == FaultResult::backing_eof          ? int(TU_BUS_ADRERR)
                      : memory_fault == FaultResult::backing_allocation ? int(TU_BUS_OBJERR)
-                     : frame.vector == 17 ? int(TU_BUS_ADRALN)
-                     : frame.vector == 21                         ? TU_SEGV_CPERR
-                     : frame.vector == 14 && (frame.error & 32) ? TU_SEGV_PKERR
-                     : frame.vector == 14 && (frame.error & 1)  ? TU_SEGV_ACCERR
-                                                                : TU_SEGV_MAPERR,
+                     : frame.vector == 17                              ? int(TU_BUS_ADRALN)
+                     : frame.vector == 21                              ? TU_SEGV_CPERR
+                     : frame.vector == 14 && (frame.error & 32)        ? TU_SEGV_PKERR
+                     : frame.vector == 14 && (frame.error & 1)         ? TU_SEGV_ACCERR
+                                                                       : TU_SEGV_MAPERR,
                      task->process->pid, 0, frame.vector == 14 ? frame.cr2 : frame.rip},
                     task);
     x86::disable_interrupts();

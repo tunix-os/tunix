@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <kernel/block.hpp>
 #include <kernel/owned_array.hpp>
@@ -6,11 +9,13 @@ namespace kernel::block {
 /// Software backlog for serial disk transports. The owning mutex serializes
 /// growth and ticket access. Workers may retain a staging buffer across I/O,
 /// but must release all references to the movable per-ticket metadata first.
-template<class Pending> class GrowingQueue : public InlineQueue {
+template <class Pending> class GrowingQueue : public InlineQueue {
 public:
     explicit GrowingQueue(Geometry geometry) : InlineQueue(geometry) {}
 
-    Pending& operator[](unsigned slot) { return pending_[slot]; }
+    Pending& operator[](unsigned slot) {
+        return pending_[slot];
+    }
 
     bool grow_ordinary() {
         const unsigned old = slots();

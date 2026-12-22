@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/device_runtime.hpp>
 #include <kernel/pci_intx_test.hpp>
 #include <kernel/device_provider.hpp>
@@ -174,7 +177,8 @@ bool run(Work& work) {
                 return false;
             }
             uint64_t physical;
-            if (!provider->register_address(*functions[i], physical)) return false;
+            if (!provider->register_address(*functions[i], physical))
+                return false;
             devices[i] = memory::map_device({physical}, provider->kernel_pages);
             if (!devices[i].base || !units[i]->attach(domains[i], scopes[i]) ||
                 !units[i]->block(domains[i])) {

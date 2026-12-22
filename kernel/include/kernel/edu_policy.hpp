@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <kernel/device_admission.hpp>
 
@@ -19,5 +22,6 @@ inline constexpr DevicePolicy policy{
     regions,
     1,
     "EDU computation, device-buffer DMA, interrupt generation and acknowledgment",
-    {8192, {0x1000, 0x3000}, 1, 1, device_read | device_write}, "edu"};
+    {8192, {0x1000, 0x3000}, 1, 1, device_read | device_write},
+    "edu"};
 }

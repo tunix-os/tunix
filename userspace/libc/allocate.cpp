@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <sys/random.h>
 #include <stdlib.h>
 #include <string.h>
@@ -47,7 +50,8 @@ extern "C" void __tunix_malloc_postfork(long result) {
 extern "C" uint64_t __tunix_malloc_secret() {
     uint64_t value;
     // The random syscall needs no allocator or userspace cache/lock.
-    if (getentropy(&value, sizeof(value))) abort();
+    if (getentropy(&value, sizeof(value)))
+        abort();
     return value;
 }
 

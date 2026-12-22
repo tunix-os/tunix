@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include "user_internal.hpp"
 #include <kernel/futex_wait.hpp>
@@ -5,6 +8,7 @@
 namespace kernel::user::inheritance {
 
 struct Mutex;
+
 struct Waiter {
     Task& task;
     FutexWaiter futex;
@@ -13,8 +17,8 @@ struct Waiter {
     uint64_t arrival = 0;
     bool ready = false; ///< Selection predicate published before queue wake.
 
-    Waiter(Task& owner, const FutexKey& key) : task(owner), futex{
-        &key, 0, false, false, nullptr, nullptr, owner.thread, {}} {}
+    Waiter(Task& owner, const FutexKey& key)
+        : task(owner), futex{&key, 0, false, false, nullptr, nullptr, owner.thread, {}} {}
 };
 
 struct Mutex {

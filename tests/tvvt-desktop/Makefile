@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 XDG := $(shell $(PKG_CONFIG) --variable=pkgdatadir wayland-protocols)/stable/xdg-shell/xdg-shell.xml
 XDG_UNSTABLE := $(shell $(PKG_CONFIG) --variable=pkgdatadir wayland-protocols)/unstable
 DECORATION := $(XDG_UNSTABLE)/xdg-decoration/xdg-decoration-unstable-v1.xml

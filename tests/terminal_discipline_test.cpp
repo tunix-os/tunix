@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "../userspace/services/terminal/discipline.hpp"
 #include <assert.h>
 #include <stdio.h>
@@ -161,8 +164,10 @@ int main() {
     size_t at = 0;
     while (const auto count = d.output(bytes, 999)) {
         for (size_t i = 0; i < count; ++i, ++at) {
-            const auto expected = at == 0 ? 'X' : at <= erase_bytes ? "\b \b"[(at - 1) % 3]
-                                          : at == erase_bytes + 1 ? '\r' : '\n';
+            const auto expected = at == 0                 ? 'X'
+                                  : at <= erase_bytes     ? "\b \b"[(at - 1) % 3]
+                                  : at == erase_bytes + 1 ? '\r'
+                                                          : '\n';
             assert(bytes[i] == expected);
         }
         assert(d.consume_output(count));

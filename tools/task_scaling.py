@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Pinned guest task-population, lifecycle, timer and process/pipe qualification."""
 import argparse
 import hashlib

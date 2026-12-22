@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "../services/network/configuration/interfaces.hpp"
 #include <stdio.h>
 #include <arpa/inet.h>
@@ -29,9 +32,11 @@ const char* error_name(Error error) {
 void address(uint32_t value) {
     printf("%u.%u.%u.%u", value >> 24, (value >> 16) & 255, (value >> 8) & 255, value & 255);
 }
+
 void address(network::ipv6::Address value) {
     char text[INET6_ADDRSTRLEN];
-    if (inet_ntop(AF_INET6, value.bytes, text, sizeof(text))) fputs(text, stdout);
+    if (inet_ntop(AF_INET6, value.bytes, text, sizeof(text)))
+        fputs(text, stdout);
 }
 
 }
@@ -95,25 +100,38 @@ int network_config_main(int argc, char** argv) {
             continue;
         bool prior_auto = false;
         for (size_t n = 0; n < i; ++n)
-            prior_auto |= configuration.entries[n].automatic && !strcmp(configuration.entries[n].name, entry.name);
+            prior_auto |= configuration.entries[n].automatic &&
+                          !strcmp(configuration.entries[n].name, entry.name);
         // Names have already passed the strict ASCII interface-name grammar.
         if (list) {
-            if (!prior_auto) puts(entry.name);
-        }
-        else if (json) {
-            printf("%s{\"name\":\"%s\",\"family\":\"%s\",\"auto\":%s,\"method\":\"%s\",\"addresses\":[",
-                   first ? "" : ",", entry.name, entry.ipv6 ? "inet6" : "inet", entry.automatic ? "true" : "false",
-                   entry.loopback ? "loopback" : entry.dhcp ? "dhcp" : entry.autoconf6 ? "auto" : entry.information6 ? "dhcp-info" : "static");
+            if (!prior_auto)
+                puts(entry.name);
+        } else if (json) {
+            printf(
+                "%s{\"name\":\"%s\",\"family\":\"%s\",\"auto\":%s,\"method\":\"%s\",\"addresses\":[",
+                first ? "" : ",", entry.name, entry.ipv6 ? "inet6" : "inet",
+                entry.automatic ? "true" : "false",
+                entry.loopback       ? "loopback"
+                : entry.dhcp         ? "dhcp"
+                : entry.autoconf6    ? "auto"
+                : entry.information6 ? "dhcp-info"
+                                     : "static");
             for (size_t n = 0; n < (entry.ipv6 ? entry.address6_count : entry.address_count); ++n) {
                 printf("%s\"", n ? "," : "");
-                if (entry.ipv6) address(entry.addresses6[n].address);
-                else address(entry.addresses[n].address);
-                printf("/%u\"", entry.ipv6 ? entry.addresses6[n].prefix : entry.addresses[n].prefix);
+                if (entry.ipv6)
+                    address(entry.addresses6[n].address);
+                else
+                    address(entry.addresses[n].address);
+                printf("/%u\"",
+                       entry.ipv6 ? entry.addresses6[n].prefix : entry.addresses[n].prefix);
             }
             printf("],\"gateway\":");
             if (entry.gateway || !entry.gateway6.unspecified()) {
                 putchar('"');
-                if (entry.ipv6) address(entry.gateway6); else address(entry.gateway);
+                if (entry.ipv6)
+                    address(entry.gateway6);
+                else
+                    address(entry.gateway);
                 putchar('"');
             } else
                 printf("null");
@@ -122,16 +140,28 @@ int network_config_main(int argc, char** argv) {
             if (entry.automatic && !prior_auto)
                 printf("auto %s\n", entry.name);
             printf("iface %s %s %s\n", entry.name, entry.ipv6 ? "inet6" : "inet",
-                   entry.loopback ? "loopback" : entry.dhcp ? "dhcp" : entry.autoconf6 ? "auto" : entry.information6 ? "dhcp-info" : "static");
+                   entry.loopback       ? "loopback"
+                   : entry.dhcp         ? "dhcp"
+                   : entry.autoconf6    ? "auto"
+                   : entry.information6 ? "dhcp-info"
+                                        : "static");
             if (!entry.loopback) {
-                for (size_t n = 0; n < (entry.ipv6 ? entry.address6_count : entry.address_count); ++n) {
+                for (size_t n = 0; n < (entry.ipv6 ? entry.address6_count : entry.address_count);
+                     ++n) {
                     printf("    address ");
-                    if (entry.ipv6) address(entry.addresses6[n].address); else address(entry.addresses[n].address);
-                    printf("/%u\n", entry.ipv6 ? entry.addresses6[n].prefix : entry.addresses[n].prefix);
+                    if (entry.ipv6)
+                        address(entry.addresses6[n].address);
+                    else
+                        address(entry.addresses[n].address);
+                    printf("/%u\n",
+                           entry.ipv6 ? entry.addresses6[n].prefix : entry.addresses[n].prefix);
                 }
                 if (entry.gateway || !entry.gateway6.unspecified()) {
                     printf("    gateway ");
-                    if (entry.ipv6) address(entry.gateway6); else address(entry.gateway);
+                    if (entry.ipv6)
+                        address(entry.gateway6);
+                    else
+                        address(entry.gateway);
                     putchar('\n');
                 }
             }

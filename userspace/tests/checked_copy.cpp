@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <tunix.h>
 #include <tunix/checked_copy.h>
 #include <sys/auxv.h>
@@ -30,6 +33,7 @@ void reap(pid_t pid, int expected = 0) {
 
 volatile sig_atomic_t caught, interrupted_copy;
 uintptr_t helper_address;
+
 void nested(int, siginfo_t*, void* raw) {
     const auto& context = *static_cast<ucontext_t*>(raw);
     if (context.rip >= helper_address && context.rip + 1 < helper_address + 4096) {
@@ -186,7 +190,8 @@ extern "C" void checked_copy_tests() {
     check(!munmap(from, large) && !munmap(to, large), "large release");
     check(!sigaction(SIGUSR1, &previous, nullptr), "restore signal");
     check(!munmap(source + 4096, 4096) && !munmap(destination, 8192), "release");
-    constexpr char marker[] = "userspace: checked copies/boundaries/COW/fork/exec/signals/protection passed\n";
+    constexpr char marker[] =
+        "userspace: checked copies/boundaries/COW/fork/exec/signals/protection passed\n";
     write(1, marker, sizeof(marker) - 1);
 }
 #endif

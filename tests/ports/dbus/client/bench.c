@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 // Build unchanged against the host and target libdbus. The wire workload is
 // identical on every transport. Only the observations below are OS-specific.
 #define _GNU_SOURCE
@@ -24,13 +26,17 @@
 #define NAME "org.tunix.Latency"
 #define PATH "/org/tunix/Latency"
 #define RULE "type='signal',interface='" NAME "',member='Sample'"
-#define CHECK(expr) do { if (!(expr)) { \
-    fprintf(stderr, "dbus-bench:%d %s failed (%s)\n", __LINE__, #expr, strerror(errno)); \
-    exit(1); } } while (0)
+#define CHECK(expr)                                                                                \
+    do {                                                                                           \
+        if (!(expr)) {                                                                             \
+            fprintf(stderr, "dbus-bench:%d %s failed (%s)\n", __LINE__, #expr, strerror(errno));   \
+            exit(1);                                                                               \
+        }                                                                                          \
+    } while (0)
 
 static pid_t daemon_pid, echo_pid;
-static const char *mode;
-static DBusConnection *client;
+static const char* mode;
+static DBusConnection* client;
 
 static uint64_t now(void) {
     struct timespec t;
@@ -53,14 +59,14 @@ struct sample {
 #endif
 };
 
-static int connection_fd(DBusConnection *c) {
+static int connection_fd(DBusConnection* c) {
     int fd = -1;
     CHECK(dbus_connection_get_unix_fd(c, &fd));
     return fd;
 }
 
 #ifdef SO_TUNIX_STREAM_INFO
-static struct tunix_unix_stream_info info(DBusConnection *c) {
+static struct tunix_unix_stream_info info(DBusConnection* c) {
     struct tunix_unix_stream_info stats;
     socklen_t n = sizeof(stats);
     CHECK(!getsockopt(connection_fd(c), SOL_SOCKET, SO_TUNIX_STREAM_INFO, &stats, &n));
@@ -70,17 +76,17 @@ static struct tunix_unix_stream_info info(DBusConnection *c) {
 
 static int profiled;
 
-static void counters(pid_t pid, struct usage *u) {
-    if (!profiled) return;
+static void counters(pid_t pid, struct usage* u) {
+    if (!profiled)
+        return;
     CHECK(!tunix_syscall6(TU_ARCH_PRCTL, TU_ARCH_IPC_STATS, (uintptr_t)&u->ipc, pid, 0, 0, 0));
 }
 
-static void observe(pid_t pid, struct usage *u) {
+static void observe(pid_t pid, struct usage* u) {
     struct tunix_process_query_v2 query = {
-        .version = TU_PROCESS_INFO_VERSION_2, .bytes = sizeof(query), .pid = pid
-    };
+        .version = TU_PROCESS_INFO_VERSION_2, .bytes = sizeof(query), .pid = pid};
     CHECK(!tunix_process_query_v2(&query) && query.count == 1);
-    const struct tunix_process_info_v2 *p = query.records;
+    const struct tunix_process_info_v2* p = query.records;
     CHECK((p->base.valid & TU_PROCESS_TIME_VALID) != 0);
     u->cpu_ns = p->base.scheduled_ns;
     u->resident = p->resident_bytes;
@@ -88,14 +94,14 @@ static void observe(pid_t pid, struct usage *u) {
 #else
 // Linux is measured natively. Voluntary context switches and guest wake
 // dispatches are different counters and are deliberately reported separately.
-static void observe(pid_t pid, struct usage *u) {
+static void observe(pid_t pid, struct usage* u) {
     clockid_t clock;
     struct timespec time;
     char path[96], line[256];
     CHECK(!clock_getcpuclockid(pid, &clock) && !clock_gettime(clock, &time));
     u->cpu_ns = (uint64_t)time.tv_sec * 1000000000 + time.tv_nsec;
     snprintf(path, sizeof(path), "/proc/%d/status", (int)pid);
-    FILE *file = fopen(path, "r");
+    FILE* file = fopen(path, "r");
     CHECK(file);
     while (fgets(line, sizeof(line), file)) {
         if (sscanf(line, "VmRSS: %" SCNu64, &u->resident) == 1)
@@ -107,7 +113,7 @@ static void observe(pid_t pid, struct usage *u) {
 }
 #endif
 
-static void sample(struct sample *out, int end) {
+static void sample(struct sample* out, int end) {
     if (end) {
         out->duration = now();
 #ifdef SO_TUNIX_STREAM_INFO
@@ -124,33 +130,34 @@ static void sample(struct sample *out, int end) {
     if (!end)
         counters(0, &out->app);
 #endif
-    if (!end) out->start = now();
+    if (!end)
+        out->start = now();
 }
 
-static int compare(const void *a, const void *b) {
-    uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
+static int compare(const void* a, const void* b) {
+    uint64_t x = *(const uint64_t*)a, y = *(const uint64_t*)b;
     return (x > y) - (x < y);
 }
 
-static void report(const char *name, const struct sample *start, unsigned n, uint64_t *times) {
+static void report(const char* name, const struct sample* start, unsigned n, uint64_t* times) {
     struct sample end = {0};
     sample(&end, 1);
     if (times)
         qsort(times, n, sizeof(*times), compare);
     printf("dbus-perf %s %s n=%u ns=%" PRIu64, mode, name, n, end.duration - start->start);
     if (times)
-        printf(" p50=%" PRIu64 " p95=%" PRIu64 " p99=%" PRIu64 " max=%" PRIu64,
-               times[(n - 1) / 2], times[(n * 95 - 1) / 100], times[(n * 99 - 1) / 100], times[n - 1]);
+        printf(" p50=%" PRIu64 " p95=%" PRIu64 " p99=%" PRIu64 " max=%" PRIu64, times[(n - 1) / 2],
+               times[(n * 95 - 1) / 100], times[(n * 99 - 1) / 100], times[n - 1]);
 #define DELTA(field) (end.field - start->field)
     printf(" app=%" PRIu64 " echo=%" PRIu64 " broker=%" PRIu64 " rss=%" PRIu64 " app_rss=%" PRIu64,
            DELTA(app.cpu_ns), DELTA(echo.cpu_ns), DELTA(broker.cpu_ns), end.broker.resident,
            end.app.resident);
 #ifdef SO_TUNIX_STREAM_INFO
-    printf(" tx=%" PRIu64 " rx=%" PRIu64 " kicks=%" PRIu64 " window=%" PRIu64,
-           DELTA(stream.sent), DELTA(stream.received), DELTA(stream.kicks), end.stream.send_window);
+    printf(" tx=%" PRIu64 " rx=%" PRIu64 " kicks=%" PRIu64 " window=%" PRIu64, DELTA(stream.sent),
+           DELTA(stream.received), DELTA(stream.kicks), end.stream.send_window);
     if (profiled) {
         // Sampling the calling thread takes one extra syscall in the interval.
-        static const char *names[] = {"sys", "waits", "parks", "wakes", "io", "copied", "ctrl"};
+        static const char* names[] = {"sys", "waits", "parks", "wakes", "io", "copied", "ctrl"};
         for (int i = 0; i < TU_IPC_COUNTERS; ++i)
             printf(" %s=%" PRIu64 " b_%s=%" PRIu64 " e_%s=%" PRIu64, names[i],
                    DELTA(app.ipc.value[i]) - (i == TU_IPC_ENTRIES), names[i],
@@ -164,16 +171,16 @@ static void report(const char *name, const struct sample *start, unsigned n, uin
     fflush(stdout);
 }
 
-static void error_check(DBusError *error) {
+static void error_check(DBusError* error) {
     if (dbus_error_is_set(error)) {
         fprintf(stderr, "%s %s\n", error->name, error->message);
         exit(1);
     }
 }
 
-static DBusConnection *connect_bus(int subscribe) {
+static DBusConnection* connect_bus(int subscribe) {
     DBusError error = DBUS_ERROR_INIT;
-    DBusConnection *c = dbus_bus_get_private(DBUS_BUS_SESSION, &error);
+    DBusConnection* c = dbus_bus_get_private(DBUS_BUS_SESSION, &error);
     error_check(&error);
     CHECK(c && dbus_connection_get_is_authenticated(c));
     dbus_connection_set_exit_on_disconnect(c, FALSE);
@@ -184,13 +191,13 @@ static DBusConnection *connect_bus(int subscribe) {
     return c;
 }
 
-static void disconnect_bus(DBusConnection *c) {
+static void disconnect_bus(DBusConnection* c) {
     dbus_connection_close(c);
     dbus_connection_unref(c);
 }
 
-static DBusMessage *next_message(DBusConnection *c) {
-    DBusMessage *m;
+static DBusMessage* next_message(DBusConnection* c) {
+    DBusMessage* m;
     while (!(m = dbus_connection_pop_message(c)))
         CHECK(dbus_connection_read_write(c, 10000) && dbus_connection_get_is_connected(c));
     if (dbus_message_get_type(m) == DBUS_MESSAGE_TYPE_ERROR) {
@@ -202,7 +209,7 @@ static DBusMessage *next_message(DBusConnection *c) {
 }
 
 static void echo_service(int ready) {
-    DBusConnection *c = connect_bus(0);
+    DBusConnection* c = connect_bus(0);
     DBusError error = DBUS_ERROR_INIT;
     int status = dbus_bus_request_name(c, NAME, DBUS_NAME_FLAG_DO_NOT_QUEUE, &error);
     error_check(&error);
@@ -210,15 +217,15 @@ static void echo_service(int ready) {
     CHECK(write(ready, "!", 1) == 1);
     close(ready);
     for (;;) {
-        DBusMessage *m = next_message(c);
+        DBusMessage* m = next_message(c);
         if (dbus_message_is_method_call(m, NAME, "Exit")) {
             dbus_message_unref(m);
             break;
         }
         if (dbus_message_is_method_call(m, NAME, "Echo")) {
-            const unsigned char *data;
+            const unsigned char* data;
             int n;
-            DBusMessage *reply = dbus_message_new_method_return(m);
+            DBusMessage* reply = dbus_message_new_method_return(m);
             CHECK(reply);
             if (dbus_message_contains_unix_fds(m)) {
                 int fd;
@@ -241,34 +248,36 @@ static void echo_service(int ready) {
     _exit(0);
 }
 
-static dbus_uint32_t send_message(DBusMessage *m) {
+static dbus_uint32_t send_message(DBusMessage* m) {
     dbus_uint32_t serial;
     CHECK(dbus_connection_send(client, m, &serial));
     dbus_message_unref(m);
     return serial;
 }
 
-static void bytes(DBusMessage *m, const unsigned char *data, int n) {
+static void bytes(DBusMessage* m, const unsigned char* data, int n) {
     CHECK(m && dbus_message_append_args(m, DBUS_TYPE_ARRAY, DBUS_TYPE_BYTE, &data, n,
                                         DBUS_TYPE_INVALID));
 }
 
 // The window is a workload parameter. Track every outstanding serial and
 // verify every byte of each reply, including across ring wrap and growth.
-static void calls(const char *name, unsigned count, unsigned depth, unsigned size, int rights) {
-    uint64_t *times = calloc(count, sizeof(*times));
-    dbus_uint32_t *serials = calloc(depth, sizeof(*serials));
-    unsigned char *data = malloc(size);
+static void calls(const char* name, unsigned count, unsigned depth, unsigned size, int rights) {
+    uint64_t* times = calloc(count, sizeof(*times));
+    dbus_uint32_t* serials = calloc(depth, sizeof(*serials));
+    unsigned char* data = malloc(size);
     CHECK(times && serials && data && !(count % depth));
-    for (unsigned i = 0; i < size; ++i) data[i] = (i * 31) ^ (i >> 8);
+    for (unsigned i = 0; i < size; ++i)
+        data[i] = (i * 31) ^ (i >> 8);
     int fds[2] = {-1, -1};
-    if (rights) CHECK(!pipe(fds));
+    if (rights)
+        CHECK(!pipe(fds));
     struct sample start = {0};
     sample(&start, 0);
     for (unsigned base = 0; base < count; base += depth) {
         for (unsigned i = 0; i < depth; ++i) {
             times[base + i] = now();
-            DBusMessage *m = dbus_message_new_method_call(NAME, PATH, NAME, "Echo");
+            DBusMessage* m = dbus_message_new_method_call(NAME, PATH, NAME, "Echo");
             CHECK(m);
             if (rights)
                 CHECK(dbus_message_append_args(m, DBUS_TYPE_UNIX_FD, &fds[1], DBUS_TYPE_INVALID));
@@ -278,7 +287,7 @@ static void calls(const char *name, unsigned count, unsigned depth, unsigned siz
         }
         dbus_connection_flush(client);
         for (unsigned i = 0; i < depth; ++i) {
-            DBusMessage *m;
+            DBusMessage* m;
             while (dbus_message_get_type(m = next_message(client)) == DBUS_MESSAGE_TYPE_SIGNAL)
                 dbus_message_unref(m);
             CHECK(dbus_message_get_reply_serial(m) == serials[i]);
@@ -290,38 +299,42 @@ static void calls(const char *name, unsigned count, unsigned depth, unsigned siz
                 CHECK(write(fd, "p", 1) == 1 && read(fds[0], &ch, 1) == 1 && ch == 'p');
                 close(fd);
             } else {
-                unsigned char *out;
+                unsigned char* out;
                 int n;
-                CHECK(dbus_message_get_args(m, &error, DBUS_TYPE_ARRAY, DBUS_TYPE_BYTE, &out,
-                                            &n, DBUS_TYPE_INVALID));
+                CHECK(dbus_message_get_args(m, &error, DBUS_TYPE_ARRAY, DBUS_TYPE_BYTE, &out, &n,
+                                            DBUS_TYPE_INVALID));
                 CHECK(n == (int)size && !memcmp(out, data, size));
             }
             dbus_message_unref(m);
             times[base + i] = now() - times[base + i];
         }
     }
-    if (name) report(name, &start, count, times);
+    if (name)
+        report(name, &start, count, times);
     free(times);
     free(serials);
     free(data);
-    if (rights) { close(fds[0]); close(fds[1]); }
+    if (rights) {
+        close(fds[0]);
+        close(fds[1]);
+    }
 }
 
 static void broadcast(unsigned i, unsigned size) {
     static unsigned char block[4096];
     CHECK(size <= sizeof(block) && size >= sizeof(i));
     memcpy(block, &i, sizeof(i));
-    DBusMessage *m = dbus_message_new_signal(PATH, NAME, "Sample");
+    DBusMessage* m = dbus_message_new_signal(PATH, NAME, "Sample");
     bytes(m, block, size);
     send_message(m);
 }
 
-static void receive_broadcast(DBusConnection *c, unsigned i, unsigned size) {
-    DBusMessage *m;
+static void receive_broadcast(DBusConnection* c, unsigned i, unsigned size) {
+    DBusMessage* m;
     while (!dbus_message_is_signal(m = next_message(c), NAME, "Sample"))
         dbus_message_unref(m);
     DBusError error = DBUS_ERROR_INIT;
-    unsigned char *data;
+    unsigned char* data;
     int n;
     CHECK(dbus_message_get_args(m, &error, DBUS_TYPE_ARRAY, DBUS_TYPE_BYTE, &data, &n,
                                 DBUS_TYPE_INVALID));
@@ -334,26 +347,26 @@ static void receive_broadcast(DBusConnection *c, unsigned i, unsigned size) {
 // every receive is immediately ready. This deliberately excludes scheduling
 // and routing. The other measurements exercise the complete broker path.
 struct peer {
-    DBusWatch *listener;
-    DBusConnection *accepted;
+    DBusWatch* listener;
+    DBusConnection* accepted;
 };
 
-static dbus_bool_t watch_listener(DBusWatch *watch, void *data) {
-    struct peer *p = data;
+static dbus_bool_t watch_listener(DBusWatch* watch, void* data) {
+    struct peer* p = data;
     CHECK(!p->listener);
     p->listener = watch;
     return TRUE;
 }
 
-static void remove_listener(DBusWatch *watch, void *data) {
-    struct peer *p = data;
+static void remove_listener(DBusWatch* watch, void* data) {
+    struct peer* p = data;
     CHECK(watch == p->listener);
     p->listener = NULL;
 }
 
-static void new_peer(DBusServer *server, DBusConnection *c, void *data) {
+static void new_peer(DBusServer* server, DBusConnection* c, void* data) {
     (void)server;
-    struct peer *p = data;
+    struct peer* p = data;
     CHECK(!p->accepted);
     p->accepted = dbus_connection_ref(c);
 }
@@ -362,14 +375,14 @@ static void active_peers(void) {
     struct peer p = {0};
     DBusError error = DBUS_ERROR_INIT;
     char name[] = "unix:dir=/tmp/tunix-peer-XXXXXX";
-    char *directory = name + sizeof("unix:dir=") - 1;
+    char* directory = name + sizeof("unix:dir=") - 1;
     CHECK(mkdtemp(directory));
-    DBusServer *listener = dbus_server_listen(name, &error);
+    DBusServer* listener = dbus_server_listen(name, &error);
     error_check(&error);
     CHECK(listener && dbus_server_set_watch_functions(listener, watch_listener, remove_listener,
-                                                     NULL, &p, NULL));
+                                                      NULL, &p, NULL));
     dbus_server_set_new_connection_function(listener, new_peer, &p, NULL);
-    char *address = dbus_server_get_address(listener);
+    char* address = dbus_server_get_address(listener);
     CHECK(address);
     client = dbus_connection_open_private(address, &error);
     dbus_free(address);
@@ -418,8 +431,8 @@ static void active_peers(void) {
     CHECK(sent == received && (!tx.active || sent >= count * 64));
     printf(" tx=%" PRIu64 " rx=%" PRIu64, sent, received);
     if (profiled)
-        printf(" sys=%" PRIu64, after.ipc.value[TU_IPC_ENTRIES] -
-                                  before.ipc.value[TU_IPC_ENTRIES] - 1);
+        printf(" sys=%" PRIu64,
+               after.ipc.value[TU_IPC_ENTRIES] - before.ipc.value[TU_IPC_ENTRIES] - 1);
 #endif
     puts("");
     disconnect_bus(p.accepted);
@@ -427,10 +440,11 @@ static void active_peers(void) {
 }
 
 static void fanout(unsigned peers, unsigned count) {
-    DBusConnection **watch = calloc(peers, sizeof(*watch));
-    uint64_t *times = calloc(count, sizeof(*times));
+    DBusConnection** watch = calloc(peers, sizeof(*watch));
+    uint64_t* times = calloc(count, sizeof(*times));
     CHECK(watch && times);
-    for (unsigned i = 0; i < peers; ++i) watch[i] = connect_bus(1);
+    for (unsigned i = 0; i < peers; ++i)
+        watch[i] = connect_bus(1);
     struct sample start = {0};
     sample(&start, 0);
     for (unsigned i = 0; i < count; ++i) {
@@ -444,24 +458,27 @@ static void fanout(unsigned peers, unsigned count) {
     char label[64];
     snprintf(label, sizeof(label), "fanout%u", peers);
     report(label, &start, count, times);
-    for (unsigned i = 0; i < peers; ++i) disconnect_bus(watch[i]);
+    for (unsigned i = 0; i < peers; ++i)
+        disconnect_bus(watch[i]);
     free(times);
     free(watch);
 }
 
 static void pressure(void) {
-    DBusConnection *slow = connect_bus(1);
+    DBusConnection* slow = connect_bus(1);
     // One MiB is well above the socket buffer. The broker must make progress
     // on other links, then deliver all queued messages exactly once.
-    for (unsigned i = 0; i < 256; ++i) broadcast(i, 4096);
+    for (unsigned i = 0; i < 256; ++i)
+        broadcast(i, 4096);
     dbus_connection_flush(client);
     calls("backlog", 256, 1, 64, 0);
-    for (unsigned i = 0; i < 256; ++i) receive_broadcast(slow, i, 4096);
+    for (unsigned i = 0; i < 256; ++i)
+        receive_broadcast(slow, i, 4096);
     disconnect_bus(slow);
 }
 
 static void idle(unsigned peers) {
-    DBusConnection **links = calloc(peers, sizeof(*links));
+    DBusConnection** links = calloc(peers, sizeof(*links));
     CHECK(links);
     struct sample start = {0};
     sample(&start, 0);
@@ -470,7 +487,8 @@ static void idle(unsigned peers) {
     report("connect", &start, peers, NULL);
     unsigned active = 0;
 #ifdef SO_TUNIX_STREAM_INFO
-    for (unsigned i = 0; i < peers; ++i) active += info(links[i]).active;
+    for (unsigned i = 0; i < peers; ++i)
+        active += info(links[i]).active;
 #endif
     printf("dbus-links %s n=%u active=%u\n", mode, peers, active);
     // Let the NameAcquired queue drain before observing the idle bus.
@@ -480,7 +498,8 @@ static void idle(unsigned peers) {
     report("idle", &start, peers, NULL);
     calls("loaded", 256, 1, 64, 0);
     sample(&start, 0);
-    for (unsigned i = 0; i < peers; ++i) disconnect_bus(links[i]);
+    for (unsigned i = 0; i < peers; ++i)
+        disconnect_bus(links[i]);
     // A request fences our own connection. Other retirements can still be
     // pending, so sample the settled broker again after an idle interval.
     calls(NULL, 1, 1, 64, 0);
@@ -501,7 +520,7 @@ static void sweep(void) {
     }
 }
 
-int main(int argc, char **argv) {
+int main(int argc, char** argv) {
     CHECK(argc == 2 && getenv("DBUS_SESSION_BUS_ADDRESS"));
     mode = argv[1];
     struct rlimit nofile;
@@ -559,7 +578,8 @@ int main(int argc, char **argv) {
     int status;
     CHECK(waitpid(echo_pid, &status, 0) == echo_pid && WIFEXITED(status) && !WEXITSTATUS(status));
     disconnect_bus(client);
-    if (!payload_sweep) active_peers();
+    if (!payload_sweep)
+        active_peers();
     puts("dbus-bench passed");
     return 0;
 }

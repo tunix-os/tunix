@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <tunix/network_direct.hpp>
 #include <sched.h>
@@ -39,11 +42,11 @@ static void network_group_fixture() {
               !getsockname(receiver, reinterpret_cast<sockaddr*>(&address), &length),
           "group receiver");
     // Old libc must fall back before mapping or publishing the retired layout.
-    tunix_service_binding legacy{1, sizeof(legacy), TU_INTERFACE_NETWORK_V1, 0,
-                                 receiver, 0, 0, 0, 0, 0};
+    tunix_service_binding legacy{
+        1, sizeof(legacy), TU_INTERFACE_NETWORK_V1, 0, receiver, 0, 0, 0, 0, 0};
     errno = 0;
-    check(tunix_service_binding_control(TU_BINDING_ENROLL, &legacy) == -1 &&
-              errno == ENOTSUP && !legacy.identity && !legacy.control,
+    check(tunix_service_binding_control(TU_BINDING_ENROLL, &legacy) == -1 && errno == ENOTSUP &&
+              !legacy.identity && !legacy.control,
           "legacy network wire refused before publication");
     unsigned lanes = 0;
     for (unsigned i = 0; i < count; ++i) {
@@ -69,9 +72,9 @@ static void network_group_fixture() {
     const int watched = sockets[0];
     uint64_t rights = 0;
     check(dup2(watched, watched) == watched && close(-1) == -1 && errno == EBADF &&
-              dup2(-1, watched) == -1 && errno == EBADF &&
-              !tunix_fd_rights_get(watched, &rights) && !tunix_fd_rights_limit(watched, rights) &&
-              controls[0]->open && network_enroll(watched) == controls[0],
+              dup2(-1, watched) == -1 && errno == EBADF && !tunix_fd_rights_get(watched, &rights) &&
+              !tunix_fd_rights_limit(watched, rights) && controls[0]->open &&
+              network_enroll(watched) == controls[0],
           "descriptor probes preserve the original direct membership");
     const int alias = dup(sockets[0]);
     check(alias >= 0, "duplicate socket for flags");
@@ -142,7 +145,8 @@ static void network_group_growth() {
         check(read(ready[0], &byte, 1) == 1, "all direct groups enrolled");
     close(ready[0]);
     char tokens[sizeof(children) / sizeof(*children)]{};
-    check(write(release[1], tokens, sizeof(tokens)) == sizeof(tokens), "release direct group tenants");
+    check(write(release[1], tokens, sizeof(tokens)) == sizeof(tokens),
+          "release direct group tenants");
     close(release[1]);
     for (const auto child : children) {
         int status;
@@ -182,7 +186,8 @@ static void network_group_growth() {
     check(lanes == 5, "fresh cohorts after full control mappings");
     const unsigned endpoints[]{0, count - 1};
     for (unsigned i : endpoints) {
-        auto* response = reinterpret_cast<const network::direct::Response*>(members[i]->response_address);
+        auto* response =
+            reinterpret_cast<const network::direct::Response*>(members[i]->response_address);
         const auto before = response->sequence;
         pollfd readable{receiver, POLLIN, 0};
         check(send(aliases[i], "d", 1, 0) == 1 && response->sequence > before &&
@@ -191,7 +196,8 @@ static void network_group_growth() {
               "old and new cohorts both carry direct data");
     }
     for (unsigned i = 0; i < count; ++i)
-        check(!close(aliases[i]) && !members[i]->open, "individual retirement in large direct ledger");
+        check(!close(aliases[i]) && !members[i]->open,
+              "individual retirement in large direct ledger");
     close(socket_fd);
     close(receiver);
     check(!setrlimit(RLIMIT_NOFILE, &original), "restore direct fixture descriptor limit");
@@ -479,8 +485,9 @@ static void network_direct_live(int scope, pid_t provider) {
             check(result == 0 || (result < 0 && errno == EINTR), "stop wait status");
             timespec current{};
             check(!clock_gettime(CLOCK_MONOTONIC, &current) &&
-                      (current.tv_sec - start.tv_sec) * 1000000000ll +
-                          current.tv_nsec - start.tv_nsec < 5000000000ll,
+                      (current.tv_sec - start.tv_sec) * 1000000000ll + current.tv_nsec -
+                              start.tv_nsec <
+                          5000000000ll,
                   "bounded whole-provider stop");
             const timespec settle{0, 1000000};
             nanosleep(&settle, nullptr);
@@ -496,8 +503,7 @@ static void network_direct_live(int scope, pid_t provider) {
     }
     puts("network direct: repeated whole-provider stop/resume passed");
     stopped_provider();
-    check(write(stopped[0], &stopped_request, 1) == 1,
-          "acknowledged provider task quiescence");
+    check(write(stopped[0], &stopped_request, 1) == 1, "acknowledged provider task quiescence");
     close(stopped[0]);
     check(waitpid(child, &status, 0) == child && WIFEXITED(status) && !WEXITSTATUS(status),
           "direct fixture child status");

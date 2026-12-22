@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include "wire.hpp"
 #include <new>
@@ -24,8 +27,13 @@ struct EgressDatagram {
     uint32_t fragment_id{};
     uint8_t protocol, hop_limit;
 
-    uint8_t* data() { return reinterpret_cast<uint8_t*>(this + 1); }
-    size_t charge() const { return sizeof(*this) + length; }
+    uint8_t* data() {
+        return reinterpret_cast<uint8_t*>(this + 1);
+    }
+
+    size_t charge() const {
+        return sizeof(*this) + length;
+    }
 };
 
 /** The Ethernet TX limit funds one owner/queue. Unresolved neighbors also
@@ -34,6 +42,7 @@ struct EgressSettings {
     size_t queue_bytes = 1000 * 1514;
     size_t unresolved_bytes = 212992;
 };
+
 inline constexpr EgressSettings default_egress_settings;
 
 /** Intrusive indices permit constant-time retirement by age and ready-peer
@@ -57,7 +66,10 @@ public:
     Egress() = default;
     Egress(const Egress&) = delete;
     Egress& operator=(const Egress&) = delete;
-    ~Egress() { clear(); }
+
+    ~Egress() {
+        clear();
+    }
 
     void ready(EgressPeer& peer) {
         if (!peer.head || peer.listed)
@@ -75,8 +87,13 @@ public:
         }
     }
 
-    EgressDatagram* front() const { return head_ ? head_->head : nullptr; }
-    uint64_t deadline() const { return oldest_ ? oldest_->expires : UINT64_MAX; }
+    EgressDatagram* front() const {
+        return head_ ? head_->head : nullptr;
+    }
+
+    uint64_t deadline() const {
+        return oldest_ ? oldest_->expires : UINT64_MAX;
+    }
 
     void retire(EgressDatagram& packet) {
         auto& peer = *packet.peer;
@@ -111,9 +128,10 @@ public:
         auto* storage = malloc(charge);
         if (!storage)
             return nullptr;
-        auto* packet = new (storage) EgressDatagram{
-            &peer, nullptr, nullptr, nullptr, nullptr, source, destination, next_hop,
-            expires, unsigned(payload.size), 0, 0, 0, protocol, hop_limit};
+        auto* packet = new (storage)
+            EgressDatagram{&peer,  nullptr,     nullptr,  nullptr,  nullptr,
+                           source, destination, next_hop, expires,  unsigned(payload.size),
+                           0,      0,           0,        protocol, hop_limit};
         if (payload.size)
             memcpy(packet->data(), payload.data, payload.size);
         while (peer.head != keep)

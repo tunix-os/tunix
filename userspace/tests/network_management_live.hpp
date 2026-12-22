@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <tunix/nic_queue.h>
 
 static void network_management_live(int scope) {
@@ -93,8 +96,8 @@ static void network_management_live(int scope) {
               "window update policy checkpoint");
     }
     const char* credit_names[]{"net.nic.rx_credits", "net.nic.tx_credits"};
-    const unsigned credit_values[]{0, 17, 64, TU_NIC_QUEUE_MAX_ENTRIES,
-                                   TU_NIC_QUEUE_MAX_ENTRIES + 1, 1};
+    const unsigned credit_values[]{
+        0, 17, 64, TU_NIC_QUEUE_MAX_ENTRIES, TU_NIC_QUEUE_MAX_ENTRIES + 1, 1};
     for (const auto* name : credit_names) {
         for (unsigned value : credit_values) {
             prepare_tune(TU_SYSCTL_WRITE, value);
@@ -142,7 +145,8 @@ static void network_management_live(int scope) {
     prepare_tune(TU_SYSCTL_READ);
     strcpy(tune.tuning.name, "net.tcp.recv_window_max");
     check(!tunix_network_management(reader, &tune) && tune.tuning.value == (32u << 20) &&
-              tune.tuning.maximum == (65535u << 14), "TCP receive autotune limits");
+              tune.tuning.maximum == (65535u << 14),
+          "TCP receive autotune limits");
     const auto maximum = unsigned(tune.tuning.value);
     const unsigned receive_values[]{32767, maximum + 1, 32768, maximum, 65535};
     for (auto value : receive_values) {
@@ -166,11 +170,11 @@ static void network_management_live(int scope) {
         strcpy(tune.tuning.name, "net.tcp.recv_autotune");
         check(!tunix_network_management(writer, &tune), "TCP autosizing publication");
     }
-    const char* pool_stats[]{"net.tcp.rx_pool_charged", "net.tcp.rx_pool_cached",
-                             "net.tcp.rx_pool_borrowed", "net.tcp.recv_growth",
+    const char* pool_stats[]{"net.tcp.rx_pool_charged",    "net.tcp.rx_pool_cached",
+                             "net.tcp.rx_pool_borrowed",   "net.tcp.recv_growth",
                              "net.tcp.recv_growth_denied", "net.tcp.rx_budget_denied",
-                             "net.tcp.recv_queued", "net.tcp.zero_windows",
-                             "net.tcp.rx_refill_work_ns", "net.tcp.rx_refill_max_delay_ns",
+                             "net.tcp.recv_queued",        "net.tcp.zero_windows",
+                             "net.tcp.rx_refill_work_ns",  "net.tcp.rx_refill_max_delay_ns",
                              "net.tcp.rx_pool_reclaimed"};
     for (const auto* name : pool_stats) {
         prepare_tune(TU_SYSCTL_READ);
@@ -191,7 +195,8 @@ static void network_management_live(int scope) {
     const auto high_pages = (pressure_pages < 128 ? 128 : pressure_pages) / 4 * 6;
     const auto high_bytes = high_pages * uint64_t(page_bytes);
     check(!tunix_network_management(reader, &tune) && tune.tuning.value == tune.tuning.initial &&
-              tune.tuning.value == (high_bytes < tune.tuning.minimum ? tune.tuning.minimum : high_bytes),
+              tune.tuning.value ==
+                  (high_bytes < tune.tuning.minimum ? tune.tuning.minimum : high_bytes),
           "TCP service pool scales with RAM");
     const auto original_budget = tune.tuning.value;
     prepare_tune(TU_SYSCTL_WRITE, 1);
@@ -384,8 +389,17 @@ static void network_management_live(int scope) {
         extra.address = 0x0a000b40 + i;
         check(expanded.append(extra), "allocate IPv4 alias fixture");
     }
-    tunix_net_vector vector{TUNIX_NET_VERSION, sizeof(vector), TU_NET_VECTOR_IPV4, 0,
-                            dump.provider, dump.generation, 0, 0, 0, -1, 0};
+    tunix_net_vector vector{TUNIX_NET_VERSION,
+                            sizeof(vector),
+                            TU_NET_VECTOR_IPV4,
+                            0,
+                            dump.provider,
+                            dump.generation,
+                            0,
+                            0,
+                            0,
+                            -1,
+                            0};
     check(!network_admin::replace(reader, vector, expanded) && errno == EPERM,
           "IPv4 vector requires configure rights");
     const int object = tunix_shm_create(4096, 0);

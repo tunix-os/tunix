@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/dmar_handoff.hpp>
 #include "../kernel/firmware/pci_inventory.hpp"
 #include <cassert>
@@ -7,19 +10,23 @@ using namespace kernel;
 
 int main() {
     pci::Inventory inventory{};
+
     // Captured placement is fixture input only. A standard controller's
     // class selects its retirement protocol even when its vendor changes.
-    struct Sample { unsigned rid, vendor, product, class_code; };
+    struct Sample {
+        unsigned rid, vendor, product, class_code;
+    };
+
     constexpr Sample samples[] = {
         {0x000, 0x8086, 0x461c, 0x060000}, {0x010, 0x8086, 0x46d1, 0x030000},
         {0x068, 0x8086, 0x464e, 0x0c0330}, {0x0a0, 0x8086, 0x54ed, 0x0c0330},
-        {0x0a2, 0x8086, 0x54ef, 0}, {0x0a3, 0x8086, 0x54f0, 0},
-        {0x0a8, 0x8086, 0x54e8, 0}, {0x0a9, 0x8086, 0x54e9, 0},
+        {0x0a2, 0x8086, 0x54ef, 0},        {0x0a3, 0x8086, 0x54f0, 0},
+        {0x0a8, 0x8086, 0x54e8, 0},        {0x0a9, 0x8086, 0x54e9, 0},
         {0x0e0, 0x8086, 0x54ba, 0x060400}, {0x0e6, 0x8086, 0x54be, 0x060400},
         {0x0e8, 0x8086, 0x54b0, 0x060400}, {0x0f0, 0x8086, 0x54a8, 0},
-        {0x0f3, 0x8086, 0x54ab, 0}, {0x0f8, 0x8086, 0x5481, 0x060100},
-        {0x0fb, 0x8086, 0x54c8, 0}, {0x0fc, 0x8086, 0x54a3, 0},
-        {0x0fd, 0x8086, 0x54a4, 0}, {0x100, 0x10ec, 0x8168, 0x020000},
+        {0x0f3, 0x8086, 0x54ab, 0},        {0x0f8, 0x8086, 0x5481, 0x060100},
+        {0x0fb, 0x8086, 0x54c8, 0},        {0x0fc, 0x8086, 0x54a3, 0},
+        {0x0fd, 0x8086, 0x54a4, 0},        {0x100, 0x10ec, 0x8168, 0x020000},
         {0x200, 0x1987, 0x5015, 0x010802}, {0x300, 0x1fe9, 0x0100, 0}};
     assert(inventory.functions.ensure(sizeof(samples) / sizeof(*samples) + 1));
     for (const auto& d : samples) {
@@ -90,8 +97,7 @@ int main() {
     assert(iommu::dmar::nic_decode_command(rtl, 6, 8, decoded) && decoded == 6);
     for (unsigned command : {4u, 0xffffu, 0x10000u}) {
         decoded = 0x55aa;
-        assert(!iommu::dmar::nic_decode_command(rtl, command, 8, decoded) &&
-               decoded == 0x55aa);
+        assert(!iommu::dmar::nic_decode_command(rtl, command, 8, decoded) && decoded == 0x55aa);
     }
     for (unsigned power : {1u, 2u, 3u, 0xffffu})
         assert(!iommu::dmar::nic_decode_command(rtl, 0, power, decoded));

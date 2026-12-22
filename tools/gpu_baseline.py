@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Shared Q35 single-display fixture for firmware scanout qualification."""
 
 # Suppress Q35's implicit VGA. Use software 2D and advertise one 1080p output.

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "planner.h"
 
 #include <fcntl.h>
@@ -5,19 +8,19 @@
 #include <string.h>
 #include <unistd.h>
 
-static int display(sqlite3 *db, const char *operation, const char *arg)
-{
+static int display(sqlite3* db, const char* operation, const char* arg) {
     int files = !strcmp(operation, "files");
     int owner = !strcmp(operation, "owner");
     if (owner && *arg == '/')
         ++arg;
-    sqlite3_stmt *results = statement(db, files
-        ? "SELECT '/'||path FROM owned WHERE name=? ORDER BY path"
-        : owner ? "SELECT name FROM owned WHERE path=?"
-        : "SELECT name||' '||json_extract(manifest,'$.package_version')||"
-          "'-'||json_extract(manifest,'$.package_revision')||"
-          " CASE WHEN held THEN ' [held]' WHEN NOT manual THEN ' [automatic]' ELSE '' END"
-          " FROM packages WHERE ?1 IS NULL OR name=?1 ORDER BY name");
+    sqlite3_stmt* results = statement(
+        db, files ? "SELECT '/'||path FROM owned WHERE name=? ORDER BY path"
+            : owner
+                ? "SELECT name FROM owned WHERE path=?"
+                : "SELECT name||' '||json_extract(manifest,'$.package_version')||"
+                  "'-'||json_extract(manifest,'$.package_revision')||"
+                  " CASE WHEN held THEN ' [held]' WHEN NOT manual THEN ' [automatic]' ELSE '' END"
+                  " FROM packages WHERE ?1 IS NULL OR name=?1 ORDER BY name");
     if (arg)
         bind_text(results, 1, arg);
     int any = 0;
@@ -29,17 +32,18 @@ static int display(sqlite3 *db, const char *operation, const char *arg)
     return arg && !any;
 }
 
-int main(int argc, char **argv)
-{
+int main(int argc, char** argv) {
     if (argc < 2) {
-        fprintf(stderr, "Usage: tpkg init-db | add [--replace] ARCHIVE... | remove NAME | purge NAME\n"
-                        "       tpkg info [NAME] | files NAME | owner PATH | repair | register SEED | migrate-base SEED\n"
-                        "       tpkg install [--dry-run] REPOSITORY PUBKEY NAME...\n"
-                        "       tpkg upgrade [--dry-run] REPOSITORY PUBKEY\n"
-                        "       tpkg hold NAME | unhold NAME | autoremove [--dry-run]\n");
+        fprintf(
+            stderr,
+            "Usage: tpkg init-db | add [--replace] ARCHIVE... | remove NAME | purge NAME\n"
+            "       tpkg info [NAME] | files NAME | owner PATH | repair | register SEED | migrate-base SEED\n"
+            "       tpkg install [--dry-run] REPOSITORY PUBKEY NAME...\n"
+            "       tpkg upgrade [--dry-run] REPOSITORY PUBKEY\n"
+            "       tpkg hold NAME | unhold NAME | autoremove [--dry-run]\n");
         return 2;
     }
-    const char *operation = argv[1];
+    const char* operation = argv[1];
     int preview = argc > 2 && !strcmp(argv[2], "--dry-run") &&
                   (!strcmp(operation, "install") || !strcmp(operation, "upgrade") ||
                    !strcmp(operation, "autoremove"));
@@ -48,9 +52,12 @@ int main(int argc, char **argv)
     if (mutate && geteuid())
         fail("package database mutation requires root");
     umask(0077);
-    sqlite3 *db = NULL;
-    int result = sqlite3_open_v2(TPKG_DATABASE_PATH, &db, SQLITE_OPEN_NOFOLLOW |
-        (mutate ? SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE : SQLITE_OPEN_READONLY), NULL);
+    sqlite3* db = NULL;
+    int result =
+        sqlite3_open_v2(TPKG_DATABASE_PATH, &db,
+                        SQLITE_OPEN_NOFOLLOW | (mutate ? SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE
+                                                       : SQLITE_OPEN_READONLY),
+                        NULL);
     if (result != SQLITE_OK)
         fail(db ? sqlite3_errmsg(db) : sqlite3_errstr(result));
     if (!mutate && !preview && (argc == 3 || (!strcmp(operation, "info") && argc == 2))) {
@@ -75,7 +82,8 @@ int main(int argc, char **argv)
             for (int i = 2 + replace; i < argc; ++i) {
                 int fd = open(argv[i], O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
                 struct stat status;
-                io_check(fd >= 0 && !fstat(fd, &status) && S_ISREG(status.st_mode), "open local archive");
+                io_check(fd >= 0 && !fstat(fd, &status) && S_ISREG(status.st_mode),
+                         "open local archive");
                 transaction_add(&tx, fd, 1, replace, NULL, NULL);
                 close(fd);
             }
@@ -98,7 +106,9 @@ int main(int argc, char **argv)
         } else if ((!strcmp(operation, "hold") || !strcmp(operation, "unhold")) && argc == 3) {
             if (image_managed_package(argv[2]))
                 fail("the package is managed by the boot image");
-            sqlite3_stmt *hold = statement(db, "UPDATE packages SET held=? WHERE name=?"
+            sqlite3_stmt* hold = statement(
+                db,
+                "UPDATE packages SET held=? WHERE name=?"
                 " AND (name!='tunix-base' OR json_array_length(manifest,'$.runtime_dependencies')>0)");
             sqlite3_bind_int(hold, 1, !strcmp(operation, "hold"));
             bind_text(hold, 2, argv[2]);

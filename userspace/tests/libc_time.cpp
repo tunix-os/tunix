@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <time.h>
 #include <stdlib.h>
 #include <string.h>
@@ -87,20 +90,21 @@ extern "C" void libc_time_tests() {
     check(!setenv("TZ", "<+0545>-5:45", 1), "fixed fractional offset");
     const time_t epoch = 0;
     check(localtime_r(&epoch, &value) && value.tm_hour == 5 && value.tm_min == 45 &&
-              value.tm_gmtoff == 20700 && !strcmp(value.tm_zone, "+0545") &&
-              mktime(&value) == 0, "quoted offset and round trip");
+              value.tm_gmtoff == 20700 && !strcmp(value.tm_zone, "+0545") && mktime(&value) == 0,
+          "quoted offset and round trip");
     check(timezone == -20700 && !daylight && !strcmp(tzname[0], "+0545"),
           "mktime publishes timezone globals");
     check(!setenv("TZ", "EST5EDT,M3.2.0,M11.1.0", 1), "recurring US time zone");
     tzset();
-    check(timezone == 18000 && daylight && !strcmp(tzname[0], "EST") &&
-              !strcmp(tzname[1], "EDT"), "tzset publishes standard and daylight names");
+    check(timezone == 18000 && daylight && !strcmp(tzname[0], "EST") && !strcmp(tzname[1], "EDT"),
+          "tzset publishes standard and daylight names");
     const time_t before_spring = 1710053999, spring = before_spring + 1;
     check(localtime_r(&before_spring, &value) && value.tm_hour == 1 && value.tm_min == 59 &&
               !value.tm_isdst && value.tm_gmtoff == -18000 && !strcmp(value.tm_zone, "EST"),
           "before DST begins");
     check(localtime_r(&spring, &value) && value.tm_hour == 3 && value.tm_isdst == 1 &&
-              value.tm_gmtoff == -14400 && !strcmp(value.tm_zone, "EDT"), "DST begins");
+              value.tm_gmtoff == -14400 && !strcmp(value.tm_zone, "EDT"),
+          "DST begins");
     value.tm_hour = 2;
     value.tm_min = 30;
     value.tm_isdst = -1;
@@ -108,7 +112,8 @@ extern "C" void libc_time_tests() {
           "normalize spring gap forwards");
     const time_t overlap = 1730611800;
     check(localtime_r(&overlap, &value) && value.tm_hour == 1 && value.tm_min == 30 &&
-              value.tm_isdst == 1 && mktime(&value) == overlap, "first occurrence in fall overlap");
+              value.tm_isdst == 1 && mktime(&value) == overlap,
+          "first occurrence in fall overlap");
     value.tm_isdst = 0;
     check(mktime(&value) == overlap + 3600 && !value.tm_isdst && value.tm_hour == 1,
           "select second occurrence in fall overlap");
@@ -119,8 +124,9 @@ extern "C" void libc_time_tests() {
           "DST season crosses New Year");
     check(!setenv("TZ", "AAA0BBB,J60/0,J61/0", 1), "Julian recurring dates");
     const time_t march = 1709251200, last_february = march - 1;
-    check(localtime_r(&last_february, &value) && !value.tm_isdst &&
-              localtime_r(&march, &value) && value.tm_isdst == 1, "Julian rule skips leap day");
+    check(localtime_r(&last_february, &value) && !value.tm_isdst && localtime_r(&march, &value) &&
+              value.tm_isdst == 1,
+          "Julian rule skips leap day");
     check(!unsetenv("TZ"), "reset timezone after recurring rules");
     check(difftime(INT64_MAX, INT64_MAX - 1) == 1 && difftime(INT64_MIN, INT64_MIN + 1) == -1 &&
               difftime(INT64_MAX, INT64_MIN) > 1.8e19,
@@ -131,12 +137,12 @@ extern "C" void libc_time_tests() {
     const char* tail = strptime("2026-11-17 21:45:03 UTC!", "%F %T %Z", &parsed);
     check(tail && !strcmp(tail, "!") && parsed.tm_year == 126 && parsed.tm_mon == 10 &&
               parsed.tm_mday == 17 && parsed.tm_hour == 21 && parsed.tm_min == 45 &&
-              parsed.tm_sec == 3 && parsed.tm_gmtoff == 0, "strptime numeric UTC");
-    check(!strptime("2026-13-01", "%F", &parsed) &&
-              !strptime("PST", "%Z", &parsed), "strptime invalid ranges and named zones");
+              parsed.tm_sec == 3 && parsed.tm_gmtoff == 0,
+          "strptime numeric UTC");
+    check(!strptime("2026-13-01", "%F", &parsed) && !strptime("PST", "%Z", &parsed),
+          "strptime invalid ranges and named zones");
     tail = strptime("Tuesday November 17 2026", "%A %B %d %Y", &parsed);
-    check(tail && !*tail && parsed.tm_mon == 10 && parsed.tm_wday == 2,
-          "strptime C-locale names");
+    check(tail && !*tail && parsed.tm_mon == 10 && parsed.tm_wday == 2, "strptime C-locale names");
     constexpr char marker[] = "userspace: libc UTC calendar/formatting passed\n";
     write(1, marker, sizeof(marker) - 1);
 }

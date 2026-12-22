@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "transaction.h"
 
 #include <dirent.h>
@@ -10,14 +13,12 @@
 
 #include "schema.h"
 
-void transaction_lock(struct transaction *tx, int acquire)
-{
+void transaction_lock(struct transaction* tx, int acquire) {
     struct flock exclusive = {.l_type = acquire ? F_WRLCK : F_UNLCK, .l_whence = SEEK_SET};
     io_check(!fcntl(tx->lock, F_SETLKW, &exclusive), "change package transaction lock");
 }
 
-void transaction_open(struct transaction *tx, sqlite3 *db)
-{
+void transaction_open(struct transaction* tx, sqlite3* db) {
     if (geteuid() != 0)
         fail("package database mutation requires root");
     tx->db = db;
@@ -42,45 +43,42 @@ void transaction_open(struct transaction *tx, sqlite3 *db)
     transaction_recover(tx);
 }
 
-void transaction_clear(struct transaction *tx)
-{
+void transaction_clear(struct transaction* tx) {
     int fd = openat(tx->stage, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     io_check(fd >= 0, "open staging directory contents");
-    DIR *files = fdopendir(fd);
+    DIR* files = fdopendir(fd);
     io_check(files != NULL, "enumerate staging directory");
-    for (struct dirent *item; (item = readdir(files));) {
+    for (struct dirent* item; (item = readdir(files));) {
         if (strcmp(item->d_name, ".") && strcmp(item->d_name, ".."))
             io_check(!unlinkat(tx->stage, item->d_name, 0), "retire staged file");
     }
     io_check(!closedir(files), "close staging directory");
 }
 
-void transaction_begin(struct transaction *tx)
-{
+void transaction_begin(struct transaction* tx) {
     transaction_clear(tx);
     query(tx->db, "BEGIN IMMEDIATE");
 }
 
-void transaction_remove(struct transaction *tx, const char *name, int purge)
-{
-    sqlite3_stmt *find = statement(tx->db, "SELECT 1 FROM packages WHERE name=? AND NOT held"
-        " UNION ALL SELECT 1 FROM owned WHERE name=?2 AND config AND ?3"
-        " AND NOT EXISTS(SELECT 1 FROM packages WHERE name=?1) LIMIT 1");
+void transaction_remove(struct transaction* tx, const char* name, int purge) {
+    sqlite3_stmt* find =
+        statement(tx->db, "SELECT 1 FROM packages WHERE name=? AND NOT held"
+                          " UNION ALL SELECT 1 FROM owned WHERE name=?2 AND config AND ?3"
+                          " AND NOT EXISTS(SELECT 1 FROM packages WHERE name=?1) LIMIT 1");
     bind_text(find, 1, name);
     bind_text(find, 2, name);
     sqlite3_bind_int(find, 3, purge);
     if (!row(find))
         fail("package is not installed or is held");
     finish(find);
-    sqlite3_stmt *add = statement(tx->db, "INSERT INTO outgoing VALUES(?,?)");
+    sqlite3_stmt* add = statement(tx->db, "INSERT INTO outgoing VALUES(?,?)");
     bind_text(add, 1, name);
     sqlite3_bind_int(add, 2, purge);
     row(add);
     finish(add);
 }
 
-static int changed_config(int root, const char *path, const char *hash, int present)
-{
+static int changed_config(int root, const char* path, const char* hash, int present) {
     if (!present)
         return 1;
     char leaf[256];
@@ -102,20 +100,19 @@ static int changed_config(int root, const char *path, const char *hash, int pres
     return strcmp(actual, hash) != 0;
 }
 
-static void plan_files(struct transaction *tx)
-{
-    sqlite3 *db = tx->db;
+static void plan_files(struct transaction* tx) {
+    sqlite3* db = tx->db;
     transaction_prepare_transfers(db);
-    sqlite3_stmt *files = statement(db,
-        "SELECT p.path,p.name,p.kind,p.hash,p.target,p.slot,p.mode,p.config,"
-        " o.name,o.hash,o.config,EXISTS(SELECT 1 FROM outgoing WHERE name=o.name),"
-        " EXISTS(SELECT 1 FROM incoming WHERE name=o.name),"
-        " EXISTS(SELECT 1 FROM file_transfers WHERE recipient=p.name AND donor=o.name)"
-        " FROM planned p LEFT JOIN owned o USING(path)"
-        " ORDER BY p.path");
-    sqlite3_stmt *action = statement(db,"INSERT OR REPLACE INTO actions VALUES(?,?,?,?,?,?,?,?)");
-    sqlite3_stmt *prior = statement(db, "SELECT name,kind FROM actions WHERE path=?");
-    sqlite3_stmt *existing = statement(db, "SELECT name,hash FROM owned WHERE path=?");
+    sqlite3_stmt* files = statement(
+        db, "SELECT p.path,p.name,p.kind,p.hash,p.target,p.slot,p.mode,p.config,"
+            " o.name,o.hash,o.config,EXISTS(SELECT 1 FROM outgoing WHERE name=o.name),"
+            " EXISTS(SELECT 1 FROM incoming WHERE name=o.name),"
+            " EXISTS(SELECT 1 FROM file_transfers WHERE recipient=p.name AND donor=o.name)"
+            " FROM planned p LEFT JOIN owned o USING(path)"
+            " ORDER BY p.path");
+    sqlite3_stmt* action = statement(db, "INSERT OR REPLACE INTO actions VALUES(?,?,?,?,?,?,?,?)");
+    sqlite3_stmt* prior = statement(db, "SELECT name,kind FROM actions WHERE path=?");
+    sqlite3_stmt* existing = statement(db, "SELECT name,hash FROM owned WHERE path=?");
     struct stat stage;
     io_check(!fstat(tx->stage, &stage), "check staging device");
     while (row(files)) {
@@ -129,8 +126,8 @@ static void plan_files(struct transaction *tx)
         if (present && status.st_dev != stage.st_dev)
             fail("package payload destination crosses a filesystem boundary");
         if (directory) {
-            if (owned || (present && (!S_ISDIR(status.st_mode) || status.st_uid ||
-                                     (status.st_mode & 0022))))
+            if (owned ||
+                (present && (!S_ISDIR(status.st_mode) || status.st_uid || (status.st_mode & 0022))))
                 fail("package directory conflicts with existing path");
         } else if (owned && strcmp(name, column(files, 8))) {
             // The donor must leave this version of the transaction. If it
@@ -141,10 +138,9 @@ static void plan_files(struct transaction *tx)
                 fail("package path is owned by another package");
         }
         char review[4096];
-        if (config && (
-                (!owned && present) ||
-                (owned && sqlite3_column_int(files, 10) &&
-                 changed_config(tx->root, path, column(files, 9), present)))) {
+        if (config &&
+            ((!owned && present) || (owned && sqlite3_column_int(files, 10) &&
+                                     changed_config(tx->root, path, column(files, 9), present)))) {
             if (owned && !strcmp(hash, column(files, 9)))
                 continue;
             if (snprintf(review, sizeof(review), "%s.tpkg-new", path) >= (int)sizeof(review) ||
@@ -203,8 +199,7 @@ static void plan_files(struct transaction *tx)
               " WHERE (NOT o.config OR x.purge) AND o.path NOT IN (SELECT path FROM actions)");
 }
 
-static int same_inode(const struct stat *a, const struct stat *b)
-{
+static int same_inode(const struct stat* a, const struct stat* b) {
     return a->st_dev == b->st_dev && a->st_ino == b->st_ino;
 }
 
@@ -212,12 +207,16 @@ static int same_inode(const struct stat *a, const struct stat *b)
  * lookup could reach a different directory after a rename. A full batch is
  * safe to flush early because the WAL intent and staging links are still live. */
 struct directory_batch {
-    struct { dev_t dev; ino_t ino; int fd; } parents[8];
+    struct {
+        dev_t dev;
+        ino_t ino;
+        int fd;
+    } parents[8];
+
     unsigned count;
 };
 
-static void flush_directories(struct directory_batch *batch)
-{
+static void flush_directories(struct directory_batch* batch) {
     for (unsigned i = 0; i < batch->count; ++i) {
         io_check(!fsync(batch->parents[i].fd), "sync package destination directory");
         io_check(!close(batch->parents[i].fd), "close synced package directory");
@@ -225,8 +224,7 @@ static void flush_directories(struct directory_batch *batch)
     batch->count = 0;
 }
 
-static void retain_directory(struct directory_batch *batch, int fd)
-{
+static void retain_directory(struct directory_batch* batch, int fd) {
     struct stat status;
     io_check(!fstat(fd, &status), "identify package destination parent");
     for (unsigned i = 0; i < batch->count; ++i) {
@@ -243,12 +241,10 @@ static void retain_directory(struct directory_batch *batch, int fd)
     batch->parents[slot].fd = fd;
 }
 
-static void publish_file(struct transaction *tx, int dir, const char *leaf, const char *slot)
-{
+static void publish_file(struct transaction* tx, int dir, const char* leaf, const char* slot) {
     struct stat source, destination, temp;
     io_check(!fstatat(tx->stage, slot, &source, AT_SYMLINK_NOFOLLOW), "inspect staged file");
-    if (!fstatat(dir, leaf, &destination, AT_SYMLINK_NOFOLLOW) &&
-        same_inode(&source, &destination))
+    if (!fstatat(dir, leaf, &destination, AT_SYMLINK_NOFOLLOW) && same_inode(&source, &destination))
         return;
     char temporary[48];
     snprintf(temporary, sizeof(temporary), ".tpkg-%s", slot);
@@ -260,10 +256,9 @@ static void publish_file(struct transaction *tx, int dir, const char *leaf, cons
     io_check(!renameat(dir, temporary, dir, leaf), "publish replacement inode");
 }
 
-void transaction_recover(struct transaction *tx)
-{
-    sqlite3 *db = tx->db;
-    sqlite3_stmt *pending = statement(db, "SELECT 1 FROM pending");
+void transaction_recover(struct transaction* tx) {
+    sqlite3* db = tx->db;
+    sqlite3_stmt* pending = statement(db, "SELECT 1 FROM pending");
     int active = row(pending);
     finish(pending);
     if (!active) {
@@ -271,7 +266,7 @@ void transaction_recover(struct transaction *tx)
         return;
     }
     cap_prepare_updates(db);
-    sqlite3_stmt *work = statement(db, "SELECT path,kind,slot,mode FROM actions ORDER BY path");
+    sqlite3_stmt* work = statement(db, "SELECT path,kind,slot,mode FROM actions ORDER BY path");
     struct directory_batch batch = {0};
     while (row(work)) {
         const char *path = column(work, 0), *kind = column(work, 1);
@@ -292,8 +287,8 @@ void transaction_recover(struct transaction *tx)
             if (!created && errno != EEXIST)
                 io_check(0, "create package directory");
             struct stat status;
-            io_check(!fstatat(dir, leaf, &status, AT_SYMLINK_NOFOLLOW) &&
-                     S_ISDIR(status.st_mode) && !status.st_uid && !(status.st_mode & 0022),
+            io_check(!fstatat(dir, leaf, &status, AT_SYMLINK_NOFOLLOW) && S_ISDIR(status.st_mode) &&
+                         !status.st_uid && !(status.st_mode & 0022),
                      "validate package directory");
         } else if (!strcmp(kind, "delete")) {
             if (unlinkat(dir, leaf, 0) && errno != ENOENT)
@@ -305,28 +300,29 @@ void transaction_recover(struct transaction *tx)
     }
     flush_directories(&batch);
     finish(work);
-    query(db, "BEGIN IMMEDIATE;"
-              "DELETE FROM owned WHERE path IN (SELECT path FROM actions);"
-              "INSERT INTO owned SELECT path,name,CASE kind WHEN 'keep-config' THEN 'file' ELSE kind END,hash,target,mode,config"
-              " FROM actions WHERE kind NOT IN ('directory','delete');"
-              "DELETE FROM packages WHERE name IN (SELECT name FROM outgoing)"
-              " AND name NOT IN (SELECT name FROM incoming);"
-              "INSERT INTO packages(name,manifest,manual) SELECT name,manifest,manual"
-              " FROM incoming WHERE true ON CONFLICT(name) DO UPDATE SET"
-              " manifest=excluded.manifest,manual=excluded.manual;"
-              // A local replacement (even at the same version) loses the previous
-              // publisher. Recovery commits provenance together with file ownership.
-              "DELETE FROM package_origin WHERE name IN (SELECT name FROM outgoing UNION SELECT name FROM incoming);"
-              "INSERT INTO package_origin SELECT * FROM incoming_origin;"
-              "DELETE FROM incoming_origin;"
-              "DELETE FROM actions;DELETE FROM planned;DELETE FROM incoming;"
-              "DELETE FROM outgoing;DELETE FROM pending;COMMIT;");
+    query(
+        db,
+        "BEGIN IMMEDIATE;"
+        "DELETE FROM owned WHERE path IN (SELECT path FROM actions);"
+        "INSERT INTO owned SELECT path,name,CASE kind WHEN 'keep-config' THEN 'file' ELSE kind END,hash,target,mode,config"
+        " FROM actions WHERE kind NOT IN ('directory','delete');"
+        "DELETE FROM packages WHERE name IN (SELECT name FROM outgoing)"
+        " AND name NOT IN (SELECT name FROM incoming);"
+        "INSERT INTO packages(name,manifest,manual) SELECT name,manifest,manual"
+        " FROM incoming WHERE true ON CONFLICT(name) DO UPDATE SET"
+        " manifest=excluded.manifest,manual=excluded.manual;"
+        // A local replacement (even at the same version) loses the previous
+        // publisher. Recovery commits provenance together with file ownership.
+        "DELETE FROM package_origin WHERE name IN (SELECT name FROM outgoing UNION SELECT name FROM incoming);"
+        "INSERT INTO package_origin SELECT * FROM incoming_origin;"
+        "DELETE FROM incoming_origin;"
+        "DELETE FROM actions;DELETE FROM planned;DELETE FROM incoming;"
+        "DELETE FROM outgoing;DELETE FROM pending;COMMIT;");
     cap_finish_updates(db);
     transaction_clear(tx);
 }
 
-void transaction_commit(struct transaction *tx)
-{
+void transaction_commit(struct transaction* tx) {
     transaction_dependencies(tx);
     plan_files(tx);
     io_check(!fsync(tx->stage), "sync prepared package inode names");

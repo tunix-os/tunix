@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <kernel/io_firmware.hpp>
 #include <kernel/owned_array.hpp>
@@ -60,7 +63,8 @@ struct Inventory {
 
 /// Check a decoded memory range against other assigned PCI BAR starts. The
 /// enclosing resource window and global firmware reservations are checked separately.
-bool exclusive_bar_start(const Inventory&, size_t index, unsigned bar, uint64_t base, uint64_t bytes);
+bool exclusive_bar_start(const Inventory&, size_t index, unsigned bar, uint64_t base,
+                         uint64_t bytes);
 
 /** Match a GOP subrange when an owning adapter has established the complete
  * BAR extent without disrupting active scanout. Aperture alignment alone
@@ -108,8 +112,8 @@ bool valid_ecam_layout(const acpi::Ecam*, size_t);
 // Classify an AML SystemMemory extent without touching hardware. Only one
 // complete function may be routed; partial overlaps never fall back to RAM.
 enum class EcamRegion { memory, configuration, invalid };
-EcamRegion decode_ecam_region(const acpi::Ecam*, size_t, uint64_t physical,
-                             uint64_t bytes, Address&, uint16_t& offset);
+EcamRegion decode_ecam_region(const acpi::Ecam*, size_t, uint64_t physical, uint64_t bytes,
+                              Address&, uint16_t& offset);
 // Explicit root providers only; MCFG is not a root provider. One caller owns
 // output throughout discovery. On failure count=0; no partial inventory publishes.
 Error discover(Config config, const Root* roots, size_t count, Inventory& output);

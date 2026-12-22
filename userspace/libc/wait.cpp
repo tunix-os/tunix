@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "wait_internal.hpp"
 #include "thread_internal.hpp"
 #include <tunix/sync.h>
@@ -164,16 +167,17 @@ static int park_word(void* word, uint64_t expected, const timespec* timeout, boo
 
 int park(uint32_t* word, uint32_t expected, const timespec* timeout, bool shared, clockid_t clock,
          Cancellation cancellation) {
-    const int operation = !timeout ? TU_FUTEX_WAIT :
-                          clock == CLOCK_REALTIME ? TU_FUTEX_WAIT_REALTIME : TU_FUTEX_WAIT_MONOTONIC;
+    const int operation = !timeout                  ? TU_FUTEX_WAIT
+                          : clock == CLOCK_REALTIME ? TU_FUTEX_WAIT_REALTIME
+                                                    : TU_FUTEX_WAIT_MONOTONIC;
     return park_word(word, expected, timeout, shared, operation, cancellation);
 }
 
-int park64(uint64_t* word, uint64_t expected, const timespec* timeout, bool shared,
-           clockid_t clock, Cancellation cancellation) {
-    const int operation = !timeout ? TU_FUTEX_WAIT64 :
-                          clock == CLOCK_REALTIME ? TU_FUTEX_WAIT64_REALTIME :
-                                                   TU_FUTEX_WAIT64_MONOTONIC;
+int park64(uint64_t* word, uint64_t expected, const timespec* timeout, bool shared, clockid_t clock,
+           Cancellation cancellation) {
+    const int operation = !timeout                  ? TU_FUTEX_WAIT64
+                          : clock == CLOCK_REALTIME ? TU_FUTEX_WAIT64_REALTIME
+                                                    : TU_FUTEX_WAIT64_MONOTONIC;
     return park_word(word, expected, timeout, shared, operation, cancellation);
 }
 

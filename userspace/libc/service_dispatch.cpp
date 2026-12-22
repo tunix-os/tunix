@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "service_dispatch.hpp"
 #include "socket_direct.hpp"
 #include <tunix/service_io.h>

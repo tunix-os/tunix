@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <kernel/fat32.hpp>
 
@@ -30,7 +33,11 @@ class Mutator {
 public:
     long open(partition::Writer, MutationWorkspace&);
     long sync();
-    uint32_t free_clusters() const { return free_; }
+
+    uint32_t free_clusters() const {
+        return free_;
+    }
+
     long close();
 
     const Volume& volume() const {

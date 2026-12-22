@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 /* Runs against the installed shared libraries inside Tunix. Interactive modes
  * are driven by real emulated keyboard reports, not synthetic libc input. */
 #include <unistd.h>
@@ -16,9 +19,15 @@
 #include <readline/history.h>
 
 static unsigned checks;
-#define CHECK(c) do { ++checks; if (!(c)) { \
-    printf("Wave4 failure line=%u errno=%d: %s\n", __LINE__, errno, #c); \
-    fflush(stdout); exit(73); } } while (0)
+#define CHECK(c)                                                                                   \
+    do {                                                                                           \
+        ++checks;                                                                                  \
+        if (!(c)) {                                                                                \
+            printf("Wave4 failure line=%u errno=%d: %s\n", __LINE__, errno, #c);                   \
+            fflush(stdout);                                                                        \
+            exit(73);                                                                              \
+        }                                                                                          \
+    } while (0)
 
 static char output[8192];
 
@@ -31,7 +40,8 @@ static int execute_status(const char* program, const char* option, const char* s
     CHECK(child >= 0);
     if (!child) {
         close(channel[0]);
-        if (dup2(channel[1], 1) < 0 || dup2(channel[1], 2) < 0) _exit(125);
+        if (dup2(channel[1], 1) < 0 || dup2(channel[1], 2) < 0)
+            _exit(125);
         close(channel[1]);
         execl(program, program, option, script, (char*)0);
         _exit(126);
@@ -41,9 +51,11 @@ static int execute_status(const char* program, const char* option, const char* s
     for (;;) {
         char chunk[1024];
         ssize_t n = read(channel[0], chunk, sizeof(chunk));
-        if (n < 0 && errno == EINTR) continue;
+        if (n < 0 && errno == EINTR)
+            continue;
         CHECK(n >= 0);
-        if (!n) break;
+        if (!n)
+            break;
         CHECK((size_t)n < sizeof(output) - used);
         memcpy(output + used, chunk, (size_t)n);
         used += (size_t)n;
@@ -52,7 +64,8 @@ static int execute_status(const char* program, const char* option, const char* s
     output[used] = 0;
     int status;
     CHECK(waitpid(child, &status, 0) == child);
-    if (!WIFEXITED(status) || (expected < 0 ? !WEXITSTATUS(status) : WEXITSTATUS(status) != expected)) {
+    if (!WIFEXITED(status) ||
+        (expected < 0 ? !WEXITSTATUS(status) : WEXITSTATUS(status) != expected)) {
         printf("Wave4 child status=%d output=%s\n", status, output);
         return -1;
     }
@@ -64,9 +77,13 @@ static int execute(const char* program, const char* option, const char* script) 
 }
 
 static volatile int running;
+
 static void* rng_worker(void* unused) {
     (void)unused;
-    while (__atomic_load_n(&running, __ATOMIC_ACQUIRE)) { random(); rand(); }
+    while (__atomic_load_n(&running, __ATOMIC_ACQUIRE)) {
+        random();
+        rand();
+    }
     return NULL;
 }
 
@@ -100,7 +117,11 @@ static void basic(void) {
     CHECK(!pthread_create(&worker, NULL, rng_worker, NULL));
     pid_t child = fork();
     CHECK(child >= 0);
-    if (!child) { random(); rand(); _exit(0); }
+    if (!child) {
+        random();
+        rand();
+        _exit(0);
+    }
     int status;
     CHECK(waitpid(child, &status, 0) == child && WIFEXITED(status) && !WEXITSTATUS(status));
     __atomic_store_n(&running, 0, __ATOMIC_RELEASE);
@@ -124,7 +145,8 @@ static void basic(void) {
     struct termios saved, raw;
     CHECK(!tcgetattr(0, &saved));
     raw = saved;
-    CHECK(!cfsetspeed(&raw, B115200) && cfgetispeed(&raw) == B115200 && cfgetospeed(&raw) == B115200);
+    CHECK(!cfsetspeed(&raw, B115200) && cfgetispeed(&raw) == B115200 &&
+          cfgetospeed(&raw) == B115200);
     CHECK(cfsetospeed(&raw, 12345) == -1 && errno == EINVAL && cfgetospeed(&raw) == B115200);
     cfmakeraw(&raw);
     CHECK(!(raw.c_lflag & (ISIG | ICANON | ECHO)) && raw.c_cc[VMIN] == 1 && !raw.c_cc[VTIME]);
@@ -154,16 +176,25 @@ static void basic(void) {
     clear_history();
     CHECK(!strcmp(rl_library_version, "8.3"));
 
-    CHECK(!execute("/usr/bin/zsh", "-fc", "source /etc/zsh/zshrc; print -P -- \"$PROMPT\"; alias ls; alias u; "
-                   "[[ $COLORTERM == tunix ]] || exit 1; cd /home; eval u; [[ $PWD == / ]] || exit 2"));
+    CHECK(!execute(
+        "/usr/bin/zsh", "-fc",
+        "source /etc/zsh/zshrc; print -P -- \"$PROMPT\"; alias ls; alias u; "
+        "[[ $COLORTERM == tunix ]] || exit 1; cd /home; eval u; [[ $PWD == / ]] || exit 2"));
     CHECK(strstr(output, "root@tunix") && strstr(output, "\033[32m") && strstr(output, "\033[36m"));
     CHECK(strstr(output, "ls='ls --color=auto'") && strstr(output, "u='cd ..'"));
 
-    CHECK(!execute("/usr/bin/zsh", "-fc", "a=(one two three); [[ ${#a} == 3 ]] && print -r -- ${a[2]}; print $((2.0 ** 10)); print $((17 % 5)); print pipeline | /bin/cat; sleep 0 & wait"));
-    CHECK(strstr(output, "two\n") && strstr(output, "1024") && strstr(output, "2\n") && strstr(output, "pipeline\n"));
-    CHECK(!execute("/usr/bin/zsh", "-fc", "zmodload zsh/parameter; zmodload zsh/stat; zmodload zsh/datetime; print -r -- modules-ok; ulimit -s"));
+    CHECK(!execute(
+        "/usr/bin/zsh", "-fc",
+        "a=(one two three); [[ ${#a} == 3 ]] && print -r -- ${a[2]}; print $((2.0 ** 10)); print $((17 % 5)); print pipeline | /bin/cat; sleep 0 & wait"));
+    CHECK(strstr(output, "two\n") && strstr(output, "1024") && strstr(output, "2\n") &&
+          strstr(output, "pipeline\n"));
+    CHECK(!execute(
+        "/usr/bin/zsh", "-fc",
+        "zmodload zsh/parameter; zmodload zsh/stat; zmodload zsh/datetime; print -r -- modules-ok; ulimit -s"));
     CHECK(strstr(output, "modules-ok") && !strstr(output, "failed"));
-    CHECK(!execute("/usr/bin/zsh", "-fc", "t=$(print command-substitution); print -r -- $t; /bin/cat =(print temporary-substitution); print stored > /home/wave4-a > /home/wave4-b; [[ $(</home/wave4-a) == stored && $(</home/wave4-b) == stored ]]"));
+    CHECK(!execute(
+        "/usr/bin/zsh", "-fc",
+        "t=$(print command-substitution); print -r -- $t; /bin/cat =(print temporary-substitution); print stored > /home/wave4-a > /home/wave4-b; [[ $(</home/wave4-a) == stored && $(</home/wave4-b) == stored ]]"));
     CHECK(strstr(output, "command-substitution") && strstr(output, "temporary-substitution"));
     CHECK(!execute("/usr/bin/zsh", "-fc", "/bin/cat <(print zsh-stream)"));
     CHECK(strstr(output, "zsh-stream"));
@@ -171,7 +202,8 @@ static void basic(void) {
                    "mkfifo /tmp/zsh-fifo && [[ -p /tmp/zsh-fifo ]] || exit 1; "
                    "print token > /tmp/zsh-fifo & read token < /tmp/zsh-fifo; "
                    "wait; rm /tmp/zsh-fifo; [[ $token == token ]]"));
-    CHECK(!execute("/usr/bin/zsh", "-fc", "zmodload zsh/system; [[ $errnos[22] == EINVAL ]] || exit 1; "
+    CHECK(!execute("/usr/bin/zsh", "-fc",
+                   "zmodload zsh/system; [[ $errnos[22] == EINVAL ]] || exit 1; "
                    "zsystem supports flock && : >/tmp/wave4-lock && "
                    "zsystem flock -f lockfd /tmp/wave4-lock && zsystem flock -u $lockfd || exit 2; "
                    "syserror EINVAL"));
@@ -180,9 +212,11 @@ static void basic(void) {
     FILE* script = fopen("/home/wave4.bc", "w");
     CHECK(script && fputs("scale=40\n1/7\n2^256\nsqrt(2)\nquit\n", script) >= 0 && !fclose(script));
     CHECK(!execute("/usr/bin/bc", "-q", "/home/wave4.bc"));
-    CHECK(strstr(output, ".1428571428571428571428571428571428571428") &&
-          strstr(output, "115792089237316195423570985008687907853269984665640564039457584007913129639936") &&
-          strstr(output, "1.4142135623730950488016887242096980785696"));
+    CHECK(
+        strstr(output, ".1428571428571428571428571428571428571428") &&
+        strstr(output,
+               "115792089237316195423570985008687907853269984665640564039457584007913129639936") &&
+        strstr(output, "1.4142135623730950488016887242096980785696"));
     printf("Wave4 native terminal/library/shell suite passed: checks=%u\n", checks);
 }
 
@@ -197,9 +231,10 @@ static void interactive(const char* mode) {
         free(line);
         struct tunix_terminal_direct_stats stats;
         tunix_terminal_direct_statistics(&stats);
-        printf("Wave4 terminal path: requests=%llu completed=%llu waits=%llu read_deliveries=%llu\n",
-               (unsigned long long)stats.requests, (unsigned long long)stats.completed,
-               (unsigned long long)stats.waits, (unsigned long long)stats.read_deliveries);
+        printf(
+            "Wave4 terminal path: requests=%llu completed=%llu waits=%llu read_deliveries=%llu\n",
+            (unsigned long long)stats.requests, (unsigned long long)stats.completed,
+            (unsigned long long)stats.waits, (unsigned long long)stats.read_deliveries);
         puts("Wave4 Readline editing/history passed");
     } else if (!strcmp(mode, "suspend")) {
         char* line = readline("wave4-suspend> ");
@@ -214,11 +249,12 @@ static void interactive(const char* mode) {
         struct timespec started, finished;
         CHECK(!clock_gettime(CLOCK_MONOTONIC, &started));
         CHECK(getch() == ERR && !clock_gettime(CLOCK_MONOTONIC, &finished));
-        const int64_t elapsed = (finished.tv_sec - started.tv_sec) * 1000000000 +
-                                finished.tv_nsec - started.tv_nsec;
+        const int64_t elapsed =
+            (finished.tv_sec - started.tv_sec) * 1000000000 + finished.tv_nsec - started.tv_nsec;
         CHECK(elapsed >= 80000000 && elapsed < 2000000000 && raw() == OK);
         CHECK(start_color() == OK && init_pair(1, COLOR_CYAN, COLOR_BLACK) == OK);
-        CHECK(attron(COLOR_PAIR(1)) == OK && mvaddstr(2, 3, "Wave4 curses: press Right then q") == OK);
+        CHECK(attron(COLOR_PAIR(1)) == OK &&
+              mvaddstr(2, 3, "Wave4 curses: press Right then q") == OK);
         CHECK(refresh() == OK);
         CHECK(getch() == KEY_RIGHT && getch() == 'q');
         CHECK(endwin() == OK && !tcgetattr(0, &restored));
@@ -229,7 +265,9 @@ static void interactive(const char* mode) {
 }
 
 int main(int argc, char** argv) {
-    if (argc == 2) interactive(argv[1]);
-    else basic();
+    if (argc == 2)
+        interactive(argv[1]);
+    else
+        basic();
     return 0;
 }

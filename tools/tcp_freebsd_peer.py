@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Pinned FreeBSD VM peer on two private socket-backed Ethernet links."""
 import json
 from pathlib import Path

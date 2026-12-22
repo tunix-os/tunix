@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 // Native ext4 disk-format support. See Linux v6.12 fs/ext4/{super,extents,orphan}.c
 // for the feature checks, extent length encoding and checksum domains.
 #include <kernel/ext2.hpp>

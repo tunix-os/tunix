@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 // Exercise the same APIs a QML service model uses, without a display server.
 #include <QtCore/QCoreApplication>
 #include <QtCore/QDeadlineTimer>

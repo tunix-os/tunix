@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 // Exercise real high block addresses without mapping a multi-terabyte file into
 // the sanitizer address space. Only ever operate on the sparse test fixture.
 #include <kernel/ext2_mutation.hpp>

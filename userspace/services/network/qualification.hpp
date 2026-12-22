@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include "nic_client.hpp"
 #include <stdio.h>
@@ -22,19 +25,26 @@ inline void qualify_group(int scope, unsigned group) {
     for (unsigned lane = 0; lane < 2; ++lane) {
         const int object = tunix_shm_create(4096, O_CLOEXEC);
         require(object >= 0, "group data backing");
-        data[lane] = static_cast<uint8_t*>(mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, object, 0));
-        require(data[lane] != MAP_FAILED && !tunix_fd_rights_limit(object,
-                    TU_RIGHT_MAP_READ | TU_RIGHT_STAT | TU_RIGHT_TRANSFER | (lane ? TU_RIGHT_MAP_WRITE : 0)),
+        data[lane] = static_cast<uint8_t*>(
+            mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, object, 0));
+        require(data[lane] != MAP_FAILED &&
+                    !tunix_fd_rights_limit(object, TU_RIGHT_MAP_READ | TU_RIGHT_STAT |
+                                                       TU_RIGHT_TRANSFER |
+                                                       (lane ? TU_RIGHT_MAP_WRITE : 0)),
                 "group buffer rights");
         const RegisterBuffer buffer{1, lane + 1, 0, 2048, 0};
-        require(!client.rpc(lane, ControlOperation::register_buffer, &buffer, sizeof(buffer), object),
-                "group buffer registration");
+        require(
+            !client.rpc(lane, ControlOperation::register_buffer, &buffer, sizeof(buffer), object),
+            "group buffer registration");
         close(object);
     }
     raw_nic::put(data[0], 0x020000000002ull, 6);
     raw_nic::put(data[0] + 6, client.mac, 6);
-    data[0][12] = 0x88; data[0][13] = 0xb8; data[0][14] = group;
-    for (unsigned i = 15; i < 128; ++i) data[0][i] = uint8_t(i + group);
+    data[0][12] = 0x88;
+    data[0][13] = 0xb8;
+    data[0][14] = group;
+    for (unsigned i = 15; i < 128; ++i)
+        data[0][i] = uint8_t(i + group);
     for (unsigned lane = 0; lane < 2; ++lane) {
         auto& map = client.lanes[lane];
         map.submissions()[0] = {1, 17, 1, 1, 0, lane ? 1514u : 128u, Operation(lane + 1), 0, {}};
@@ -47,17 +57,20 @@ inline void qualify_group(int scope, unsigned group) {
         while (!__atomic_load_n(&map.cursor(4)->sequence, __ATOMIC_ACQUIRE))
             require(client.notified(deadline), "group completion deadline");
         const auto completion = map.completions()[0];
-        require(map.cursor(4)->sequence == 1 && completion.request == 1 && completion.cookie == 17 &&
-                    completion.lease == 1 && completion.buffer == 1 && completion.length == 128 &&
-                    !completion.error && !completion.flags && !completion.reserved[0] &&
-                    !completion.reserved[1] && !completion.reserved[2], "group completion identity");
+        require(map.cursor(4)->sequence == 1 && completion.request == 1 &&
+                    completion.cookie == 17 && completion.lease == 1 && completion.buffer == 1 &&
+                    completion.length == 128 && !completion.error && !completion.flags &&
+                    !completion.reserved[0] && !completion.reserved[1] && !completion.reserved[2],
+                "group completion identity");
         __atomic_store_n(&map.cursor(5)->sequence, uint64_t(1), __ATOMIC_RELEASE);
     }
     require(raw_nic::get(data[1], 6) == client.mac &&
                 raw_nic::get(data[1] + 6, 6) == 0x020000000002ull &&
-                !memcmp(data[0] + 12, data[1] + 12, 116), "group RX bytes");
+                !memcmp(data[0] + 12, data[1] + 12, 116),
+            "group RX bytes");
     require(client.kick() && client.close_clean(), "group queue retirement");
-    for (auto* bytes : data) require(!munmap(bytes, 4096), "group data retirement");
+    for (auto* bytes : data)
+        require(!munmap(bytes, 4096), "group data retirement");
     dprintf(2, "network-srv: hardware group=%u TX/RX/retirement passed\n", group);
 }
 
@@ -101,7 +114,8 @@ inline void qualify(Client& client) {
                                             0,
                                             {}};
         ++submitted[lane];
-        if (publish) __atomic_store_n(&map.cursor(1)->sequence, submitted[lane], __ATOMIC_RELEASE);
+        if (publish)
+            __atomic_store_n(&map.cursor(1)->sequence, submitted[lane], __ATOMIC_RELEASE);
     };
     const auto collect = [&](unsigned lane, unsigned count, bool cancelled) {
         auto& map = client.lanes[lane];
@@ -157,8 +171,8 @@ inline void qualify(Client& client) {
     for (unsigned i = 0; i < 4; ++i) {
         const auto* frame = data[1] + i * 2048;
         require(raw_nic::get(frame, 6) == client.mac &&
-                    raw_nic::get(frame + 6, 6) == 0x020000000002ull &&
-                    frame[12] == 0x88 && frame[13] == 0xb7,
+                    raw_nic::get(frame + 6, 6) == 0x020000000002ull && frame[12] == 0x88 &&
+                    frame[13] == 0xb7,
                 "retained RX addresses");
         for (unsigned j = 14; j < 128; ++j)
             require(frame[j] == 0x55, "retained RX payload");
@@ -169,7 +183,8 @@ inline void qualify(Client& client) {
         submit(1, i + 1, 1514);
     require(client.kick(), "RX post wake");
     const auto deadline = Client::now() + 5000000000;
-    while (__atomic_load_n(&client.lanes[1].cursor(2)->sequence, __ATOMIC_ACQUIRE) != submitted[1]) {
+    while (__atomic_load_n(&client.lanes[1].cursor(2)->sequence, __ATOMIC_ACQUIRE) !=
+           submitted[1]) {
         require(Client::now() < deadline, "RX admission deadline");
         const timespec delay{0, 1000000};
         nanosleep(&delay, nullptr);
@@ -181,7 +196,8 @@ inline void qualify(Client& client) {
         require(client.rpc(1, ControlOperation::cancel, &cancel, sizeof(cancel)) == EALREADY,
                 "duplicate cancellation is not buffer return");
     }
-    require(__atomic_load_n(&client.lanes[1].cursor(4)->sequence, __ATOMIC_ACQUIRE) == cancelled_base + 16,
+    require(__atomic_load_n(&client.lanes[1].cursor(4)->sequence, __ATOMIC_ACQUIRE) ==
+                cancelled_base + 16,
             "full CQ retained without overwrite");
     collect(1, 16, true);
     // Four outstanding TX descriptors and preposted RX; repeat through ring wrap.
@@ -203,7 +219,8 @@ inline void qualify(Client& client) {
         // admission before asserting committed cancellation; socket FIFO used
         // to provide this ordering accidentally through the copied kick byte.
         const auto admitted = Client::now() + 5000000000;
-        while (__atomic_load_n(&client.lanes[0].cursor(2)->sequence, __ATOMIC_ACQUIRE) != submitted[0]) {
+        while (__atomic_load_n(&client.lanes[0].cursor(2)->sequence, __ATOMIC_ACQUIRE) !=
+               submitted[0]) {
             require(Client::now() < admitted, "committed TX admission fence");
             const timespec pause{0, 1000000};
             nanosleep(&pause, nullptr);

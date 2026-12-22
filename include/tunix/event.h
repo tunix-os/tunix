@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 /** @file
  * Combined shared-event and descriptor waiting for native dispatch loops.
  * Event wakeups may be spurious: recheck authoritative queues after every return.

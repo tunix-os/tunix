@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <tunix/display_console.h>
 #include <tunix/display_metadata.h>
 #include <errno.h>
@@ -17,19 +20,24 @@ bool dimension(const char*& text, uint32_t& value) {
     }
     return value != 0;
 }
+
 int timings(int fd, bool set, uint32_t index) {
     tunix_display_timing_control control{TU_DISPLAY_TIMING_QUERY, index, {}};
     do {
-        if (ioctl(fd, TU_DISPLAY_TIMING_IOCTL, &control)) return -1;
+        if (ioctl(fd, TU_DISPLAY_TIMING_IOCTL, &control))
+            return -1;
         const auto& mode = control.record;
         if (set) {
             control.operation = TU_DISPLAY_TIMING_SET;
             return ioctl(fd, TU_DISPLAY_TIMING_IOCTL, &control);
         }
         printf("%u: %ux%u", control.mode, mode.width, mode.height);
-        if (mode.refresh_mhz) printf(" %u.%03u Hz", mode.refresh_mhz / 1000, mode.refresh_mhz % 1000);
-        if (mode.flags & TU_DISPLAY_CURRENT_MODE) printf(" current");
-        if (mode.flags & TU_DISPLAY_PREFERRED_MODE) printf(" preferred");
+        if (mode.refresh_mhz)
+            printf(" %u.%03u Hz", mode.refresh_mhz / 1000, mode.refresh_mhz % 1000);
+        if (mode.flags & TU_DISPLAY_CURRENT_MODE)
+            printf(" current");
+        if (mode.flags & TU_DISPLAY_PREFERRED_MODE)
+            printf(" preferred");
         putchar('\n');
     } while (++control.mode < control.record.modes);
     return 0;
@@ -50,8 +58,8 @@ int displayctl_main(int argc, char** argv) {
         }
     } else if (argc == 3 && !strcmp(argv[1], "set")) {
         const char* size = argv[2];
-        if (!dimension(size, request.width) || *size++ != 'x' ||
-            !dimension(size, request.height) || *size) {
+        if (!dimension(size, request.width) || *size++ != 'x' || !dimension(size, request.height) ||
+            *size) {
             fprintf(stderr, "displayctl: expected WIDTHxHEIGHT\n");
             return 2;
         }
@@ -66,8 +74,8 @@ int displayctl_main(int argc, char** argv) {
         perror("displayctl: /dev/tty0");
         return 1;
     }
-    const int status = list_modes || set_mode ? timings(fd, set_mode, index) :
-        ioctl(fd, TU_DISPLAY_CONSOLE_IOCTL, &request);
+    const int status = list_modes || set_mode ? timings(fd, set_mode, index)
+                                              : ioctl(fd, TU_DISPLAY_CONSOLE_IOCTL, &request);
     const int error = errno;
     close(fd);
     if (status < 0) {
@@ -76,8 +84,8 @@ int displayctl_main(int argc, char** argv) {
         return 1;
     }
     if (!list_modes && !set_mode && request.operation == TU_DISPLAY_CONSOLE_QUERY) {
-        printf("scanout %u: %ux%u (%u columns x %u rows)\n",
-               request.connector, request.width, request.height, request.column, request.row);
+        printf("scanout %u: %ux%u (%u columns x %u rows)\n", request.connector, request.width,
+               request.height, request.column, request.row);
         if (request.flexible)
             puts("Pixel dimensions are validated by the driver when requested.");
     }

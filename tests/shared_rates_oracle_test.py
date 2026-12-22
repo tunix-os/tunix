@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Production fixed-point flow allocator versus independent exact CPU-cut oracle."""
 from fractions import Fraction as F
 from pathlib import Path

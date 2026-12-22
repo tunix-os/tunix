@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/usb/configuration.hpp>
 #include <cassert>
 #include <cstdio>
@@ -6,9 +9,16 @@
 #include <kernel/heap.hpp>
 
 namespace kernel::memory {
-void* allocate(size_t bytes, size_t) { return std::malloc(bytes); }
-bool deallocate(void* p) { std::free(p); return true; }
+void* allocate(size_t bytes, size_t) {
+    return std::malloc(bytes);
 }
+
+bool deallocate(void* p) {
+    std::free(p);
+    return true;
+}
+}
+
 using namespace kernel::usb;
 
 std::vector<uint8_t> keyboard() {
@@ -33,8 +43,9 @@ int main(int argc, char** argv) {
             bytes.resize(total);
             assert(std::fread(bytes.data() + 9, 1, total - 9, file) == total - 9);
             assert(configuration(bytes.data(), total, out));
-            std::printf("PASS: captured USB configuration index=%u bytes=%u interfaces=%u alternates=%zu\n",
-                        index, total, out.interfaces, out.alternate_count);
+            std::printf(
+                "PASS: captured USB configuration index=%u bytes=%u interfaces=%u alternates=%zu\n",
+                index, total, out.interfaces, out.alternate_count);
         }
         std::fclose(file);
     }
@@ -49,8 +60,8 @@ int main(int argc, char** argv) {
         assert(!out.alternates[i].endpoints);
     many[many.size() - 6] = 254; // Duplicate near the wire length limit.
     assert(!configuration(many.data(), many.size(), out) && !out.alternates);
-    uint8_t storage[]{9,2,39,0,1,1,0,128,50, 9,4,0,0,3,8,6,0x50,0,
-                      7,5,0x83,3,8,0,4, 7,5,0x81,2,64,0,0, 7,5,2,2,64,0,0};
+    uint8_t storage[]{9,    2, 39, 0, 1, 1, 0, 128,  50, 9,  4, 0, 0, 3, 8, 6, 0x50, 0, 7, 5,
+                      0x83, 3, 8,  0, 4, 7, 5, 0x81, 2,  64, 0, 0, 7, 5, 2, 2, 64,   0, 0};
     assert(configuration(storage, sizeof(storage), out));
     const EndpointDescription *bulk_out, *bulk_in;
     assert(out.alternates[0].bulk_only_pipes(bulk_out, bulk_in));
@@ -112,7 +123,8 @@ int main(int argc, char** argv) {
         all_interfaces.insert(all_interfaces.end(), {9, 4, uint8_t(id), 0, 0, 255, 0, 0, 0});
     all_interfaces[2] = all_interfaces.size() & 255;
     all_interfaces[3] = all_interfaces.size() >> 8;
-    assert(configuration(all_interfaces.data(), all_interfaces.size(), out) && out.interfaces == 256);
+    assert(configuration(all_interfaces.data(), all_interfaces.size(), out) &&
+           out.interfaces == 256);
     auto duplicate = b;
     duplicate.insert(duplicate.end(), b.begin() + 9, b.end());
     duplicate[2] = duplicate.size();
@@ -162,7 +174,8 @@ int main(int argc, char** argv) {
     assert(!configuration(duplicate.data(), duplicate.size(), out));
     auto iso = keyboard();
     iso[14] = 0xe0; // Unclaimed Bluetooth-style interface, no HID contract.
-    iso[30] = 1; iso[31] = 0; // Zero-bandwidth alternate-zero isochronous EP.
+    iso[30] = 1;
+    iso[31] = 0; // Zero-bandwidth alternate-zero isochronous EP.
     assert(configuration(iso.data(), iso.size(), out));
     iso[30] = 2; // Zero-sized bulk endpoint remains invalid.
     assert(!configuration(iso.data(), iso.size(), out));

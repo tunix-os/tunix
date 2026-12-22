@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "pty.hpp"
 #include "line.hpp"
 #include "pty_status.hpp"

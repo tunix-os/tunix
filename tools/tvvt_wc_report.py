@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Pool matching WC keyboard, visible-response and frame pacing runs by clock."""
 import argparse
 from collections import defaultdict

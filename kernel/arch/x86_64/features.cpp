@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/x86_features.hpp>
 #include <kernel/ram_copy.hpp>
 #include <kernel/cpu.hpp>

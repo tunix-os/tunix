@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/usb/outputs.hpp>
 
 namespace kernel::usb::runtime {
@@ -12,7 +15,9 @@ bool Outputs::submit(uint64_t owner, Slot& slot, uint64_t& ticket) {
     slot.output.ticket = id;
     tickets_.insert(slot.ticket_node, id, &slot);
     // FIFO within a controller. An unrelated controller never scans this queue.
-    queued_.insert(slot.queue_node, (static_cast<unsigned __int128>(slot.output.route.controller) << 64) | id, &slot);
+    queued_.insert(slot.queue_node,
+                   (static_cast<unsigned __int128>(slot.output.route.controller) << 64) | id,
+                   &slot);
     ticket = id;
     return true;
 }

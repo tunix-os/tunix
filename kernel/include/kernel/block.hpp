@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
@@ -33,11 +36,12 @@ enum class WritePersistence : uint8_t { flush, fua, nonvolatile };
 
 /** Device-published bounds used before any request reaches DMA preparation. */
 struct Geometry {
-    uint64_t sectors;      ///< Addressable logical sectors, not bytes.
-    uint32_t sector_bytes; ///< Supported logical block size: power of two from 512 through 4096 bytes.
-    uint32_t max_sectors;  ///< Maximum sectors in one admitted request.
-    bool writable;         ///< Whether mutation is admitted for this device.
-    bool flush;            ///< Whether the transport implements an explicit flush.
+    uint64_t sectors; ///< Addressable logical sectors, not bytes.
+    uint32_t
+        sector_bytes; ///< Supported logical block size: power of two from 512 through 4096 bytes.
+    uint32_t max_sectors; ///< Maximum sectors in one admitted request.
+    bool writable;        ///< Whether mutation is admitted for this device.
+    bool flush;           ///< Whether the transport implements an explicit flush.
     WritePersistence persistence = WritePersistence::flush;
     /// Ordinary tickets per hardware submission queue. Zero lets a serial
     /// transport overlap staging and completion using the small inline list.
@@ -134,6 +138,7 @@ public:
 
 private:
     friend class Queue;
+
     // Only the ledger may relocate this state while excluding ticket operations.
     void relocate_to(Lifecycle& other) {
         other.state_ = state_;
@@ -141,6 +146,7 @@ private:
         other.result_ = result_;
         state_ = State::idle;
     }
+
     bool live(uint64_t generation) const;
     uint64_t generation_ = 0;
     State state_ = State::idle;
@@ -181,20 +187,35 @@ public:
 
     /// Slot storage belongs to the transport and outlives all its tickets.
     constexpr Queue(Geometry geometry, unsigned depth, Slot* slots, unsigned count)
-        : geometry_(geometry), depth_(depth), slots_(slots), count_(count), reserved_base_(count >= reserve ? count - reserve : 0) {}
-    unsigned slots() const { return count_; }
-    unsigned ordinary_slots() const { return count_ >= reserve ? count_ - reserve : 0; }
+        : geometry_(geometry), depth_(depth), slots_(slots), count_(count),
+          reserved_base_(count >= reserve ? count - reserve : 0) {}
 
-    unsigned reserve_index(unsigned slot) const { return slot - reserved_base_; }
-    bool reserved(unsigned slot) const { return reserve_index(slot) < reserve; }
+    unsigned slots() const {
+        return count_;
+    }
+
+    unsigned ordinary_slots() const {
+        return count_ >= reserve ? count_ - reserve : 0;
+    }
+
+    unsigned reserve_index(unsigned slot) const {
+        return slot - reserved_base_;
+    }
+
+    bool reserved(unsigned slot) const {
+        return reserve_index(slot) < reserve;
+    }
+
     /// Caller serializes relocation. Existing slot numbers, generations and FIFO links survive.
     bool grow(Slot* replacement, unsigned count);
+
     /// Called by a retired transport after the final ticket release.
     void detach_storage() {
         stopped_ = true;
         slots_ = nullptr;
         count_ = 0;
     }
+
     bool needs_ordinary_slot() const {
         return !stopped_ && recycled_[0] == UINT32_MAX && fresh_[0] == ordinary_slots();
     }
@@ -236,8 +257,10 @@ private:
 class InlineQueue : public Queue {
 public:
     static constexpr unsigned ordinary_capacity = 32, capacity = ordinary_capacity + reserve;
+
     explicit constexpr InlineQueue(Geometry geometry, unsigned depth = 1)
         : Queue(geometry, depth, storage_, capacity) {}
+
 private:
     Slot storage_[capacity]{};
 };

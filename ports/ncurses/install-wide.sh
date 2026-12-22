@@ -1,4 +1,7 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 # Build the compatible wide variant alongside the narrow variant. Their
 # distinct install paths let libncurses-dev ship both header and linker sets.
 set -eu

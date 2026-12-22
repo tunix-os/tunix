@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include "owner.hpp"
 #include "../autoconf/dhcp6_client.hpp"
@@ -69,8 +72,8 @@ template <class Output> class Controller {
                                old.valid_until, now_);
             }
         staging_ = false;
-        if (!client_.complete(accepted,
-                static_cast<network::configuration::Buffer<Address>&&>(duplicates), now_))
+        if (!client_.complete(
+                accepted, static_cast<network::configuration::Buffer<Address>&&>(duplicates), now_))
             output_.fatal();
         pending_ = {};
         changed();
@@ -277,7 +280,9 @@ public:
             // The lease only removes addresses. Keep the existing admitted
             // configuration and finish withdrawal without a replacement array.
             configuration().remove_if(Configuration::Origin::dhcp,
-                [&](const Configuration::Local& local) { return !contains(pending_, local.address); });
+                                      [&](const Configuration::Local& local) {
+                                          return !contains(pending_, local.address);
+                                      });
             refused_ = false;
             staging_ = true;
             changed();

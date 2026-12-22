@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <stdint.h>
 
@@ -63,7 +66,16 @@ public:
  * allowance; cross-owner credit is a separate total, independent of lane count.
  */
 struct WorkSettings {
-    enum Key { cross_items, cross_us, timer_items, direct_batch, hint_batch, tcp_queue_placement, tcp_consume_batch, count };
+    enum Key {
+        cross_items,
+        cross_us,
+        timer_items,
+        direct_batch,
+        hint_batch,
+        tcp_queue_placement,
+        tcp_consume_batch,
+        count
+    };
 
     struct Description {
         const char* name;

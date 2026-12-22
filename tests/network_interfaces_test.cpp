@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "userspace/services/network/configuration/interfaces.hpp"
 #include <assert.h>
 #include <stdio.h>
@@ -20,7 +23,8 @@ static void reject(const char* text, Error expected) {
     assert(!parse_interfaces(text, strlen(text), result, diagnostic));
     if (diagnostic.error != expected)
         fprintf(stderr, "unexpected error %u for %s\n", unsigned(diagnostic.error), text);
-    assert(diagnostic.error == expected && diagnostic.line && result.count == 1 && !strcmp(result.entries[0].name, "prior"));
+    assert(diagnostic.error == expected && diagnostic.line && result.count == 1 &&
+           !strcmp(result.entries[0].name, "prior"));
 }
 
 int main() {
@@ -62,24 +66,26 @@ int main() {
     reject("iface lo inet dhcp\n", Error::unsupported);
     reject("iface eth0 inet6 static\n", Error::incomplete);
     result = parse("auto eth0\niface eth0 inet dhcp\niface eth0 inet6 auto\n");
-    assert(result.count == 2 && result.entries[1].ipv6 && result.entries[1].autoconf6 && result.entries[1].automatic);
+    assert(result.count == 2 && result.entries[1].ipv6 && result.entries[1].autoconf6 &&
+           result.entries[1].automatic);
     result = parse("iface eth0 inet6 static\naddress 2001:db8::1/64\ngateway fe80::2\n");
-    assert(result.entries[0].address6_count == 1 && result.entries[0].addresses6[0].prefix == 64 && result.entries[0].gateway6.link_local());
+    assert(result.entries[0].address6_count == 1 && result.entries[0].addresses6[0].prefix == 64 &&
+           result.entries[0].gateway6.link_local());
     result = parse("iface eth0 inet6 static\nnetmask 64\naddress 2001:db8::1\n");
     assert(result.entries[0].addresses6[0].prefix == 64);
     aliases = "iface eth0 inet6 static\nnetmask 64\naddress 2001:db8::1\n";
     for (unsigned n = 2; n <= 64; ++n)
         aliases += "address 2001:db8::" + std::to_string(n) + "/64\n";
     result = parse(aliases.c_str());
-    assert(result.entries[0].address6_count == 64 &&
-           result.entries[0].addresses6[0].prefix == 64 &&
+    assert(result.entries[0].address6_count == 64 && result.entries[0].addresses6[0].prefix == 64 &&
            result.entries[0].addresses6[63].address.bytes[15] == 0x64);
     assert(parse("iface eth0 inet6 dhcp-info\n").entries[0].information6);
     reject("iface eth0 inet6 auto\naddress 2001:db8::1\n", Error::incomplete);
     reject("iface eth0 inet6 static\naddress 2001:db8::1/129\n", Error::address);
     reject("iface eth0 inet6 static\naddress ::1/128\n", Error::address);
     reject("iface eth0 inet6 static\naddress ff02::1/64\n", Error::address);
-    reject("iface eth0 inet6 static\naddress 2001:db8::1/64\ngateway 2001:db8:1::1\n", Error::incomplete);
+    reject("iface eth0 inet6 static\naddress 2001:db8::1/64\ngateway 2001:db8:1::1\n",
+           Error::incomplete);
     reject("iface eth0 inet loopback\n", Error::unsupported);
     reject("iface lo inet static\n", Error::unsupported);
     reject("iface eth0 inet static\naddress 10.0.0.1\n", Error::incomplete);
@@ -132,8 +138,10 @@ int main() {
     Diagnostic diagnostic{};
     const char nul[] = "iface lo inet loopback\n\0auto lo";
     assert(!parse_interfaces(nul, sizeof(nul) - 1, output, diagnostic));
-    assert(output.count == 1 && !strcmp(output.entries[0].name, "prior") && diagnostic.error == Error::syntax && diagnostic.line == 2);
-    assert(!parse_interfaces(nullptr, 16385, output, diagnostic) && output.count == 1 && !strcmp(output.entries[0].name, "prior"));
+    assert(output.count == 1 && !strcmp(output.entries[0].name, "prior") &&
+           diagnostic.error == Error::syntax && diagnostic.line == 2);
+    assert(!parse_interfaces(nullptr, 16385, output, diagnostic) && output.count == 1 &&
+           !strcmp(output.entries[0].name, "prior"));
     // Exercise every truncated prefix: no reads beyond the supplied span, and
     // no output changes on failure, even when truncation leaves a valid file.
     const char sample[] =

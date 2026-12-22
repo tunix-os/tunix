@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/ext_bitmap.hpp>
 #include <kernel/ext4.hpp>
 #include <cassert>

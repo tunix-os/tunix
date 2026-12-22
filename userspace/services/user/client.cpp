@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "client.hpp"
 #include "protocol.hpp"
 #include "../control_packet.hpp"
@@ -153,7 +156,8 @@ int Client::call(tunix_user_request& request, tunix_user_reply& reply, unsigned 
                 padding |= byte != 0;
             if (!padding && extended) {
                 const int fd = received.descriptors[0];
-                const auto size = (uint64_t(reply.group_count) * sizeof(uint32_t) + 4095) & ~4095ull;
+                const auto size =
+                    (uint64_t(reply.group_count) * sizeof(uint32_t) + 4095) & ~4095ull;
                 struct stat st{};
                 padding = tunix_shm_get_seals(fd) != (TU_SHM_SEAL_WRITE | TU_SHM_SEAL_SEAL) ||
                           fstat(fd, &st) || st.st_size < 0 || uint64_t(st.st_size) != size;

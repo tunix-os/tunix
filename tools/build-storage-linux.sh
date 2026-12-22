@@ -1,4 +1,7 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 # Disposable comparison guest, not a host kernel installation.
 set -eu
 version=7.2.13

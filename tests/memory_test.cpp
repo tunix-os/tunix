@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/memory.hpp>
 #include <kernel/folio.hpp>
 #include <assert.h>
@@ -349,8 +352,8 @@ void reserved_dma_tests() {
 
 void parser_tests() {
     BootInfo info;
-    for (const char* command : {"quiet root=tunix:disk1p2 log_buf_len=4M",
-                                "root=", "root=a root=b", "log_buf_len=1M log_buf_len=4M"}) {
+    for (const char* command : {"quiet root=tunix:disk1p2 log_buf_len=4M", "root=", "root=a root=b",
+                                "log_buf_len=1M log_buf_len=4M"}) {
         Fixture image;
         image.map({{0x100000, 0x10000, 1}});
         const auto start = image.bytes.size();

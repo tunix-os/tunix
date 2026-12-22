@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Ext4 cross-implementation tests. Only operate on disposable regular files."""
 import argparse
 from pathlib import Path

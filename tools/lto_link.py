@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Run an existing native ld command through GCC's full-LTO linker plugin.
 
 Keep linker arguments separate with -Xlinker; never add host startup objects or

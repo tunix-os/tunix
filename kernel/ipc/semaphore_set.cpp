@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "funded.hpp"
 #include <kernel/ipc_namespace.hpp>
 #include <kernel/ipc.hpp>
@@ -38,7 +41,9 @@ struct SemaphoreSet {
     thread::WaitQueue changed;
     ObjectIndex undo;
 
-    Semaphore* semaphores() { return reinterpret_cast<Semaphore*>(this + 1); }
+    Semaphore* semaphores() {
+        return reinterpret_cast<Semaphore*>(this + 1);
+    }
 };
 
 namespace {
@@ -68,8 +73,7 @@ size_t registered_semaphores;
 template <class T> T* allocate_undo(long& error) {
     error = -TU_ENOSPC;
     task_resource::Ticket charge;
-    if (task_resource::reserve(charge, task_resource::Kind::metadata,
-                               task_resource::Origin::user,
+    if (task_resource::reserve(charge, task_resource::Kind::metadata, task_resource::Origin::user,
                                sizeof(T)) != task_resource::Error::none)
         return nullptr;
     error = -TU_ENOMEM;
@@ -266,7 +270,8 @@ long semaphore_get(int key, int count, unsigned flags) {
     auto& process = *user::current_task()->process;
     if (user::capability_mode(process))
         return -TU_EPERM;
-    if (count < 0 || uint64_t(count) > tuning::get(tuning::sysv_semmsl) || (flags & ~(0777u | TU_IPC_CREAT | TU_IPC_EXCL)))
+    if (count < 0 || uint64_t(count) > tuning::get(tuning::sysv_semmsl) ||
+        (flags & ~(0777u | TU_IPC_CREAT | TU_IPC_EXCL)))
         return -TU_EINVAL;
     const auto credentials = user::credentials(process);
     Set* existing;
@@ -455,11 +460,13 @@ long semaphore_operate(int id, uintptr_t address, size_t count) {
         return -TU_EINVAL;
     if (count > tuning::get(tuning::sysv_semopm))
         return -TU_E2BIG;
+
     struct Change {
         int value, adjustment;
         UndoEntry* entry;
         bool inserted;
     };
+
     Scratch<tunix_sembuf> input;
     if (!input.reserve(count))
         return -TU_ENOMEM;
@@ -651,8 +658,9 @@ void semaphore_exit(user::Process& process) {
                             continue;
                         auto& semaphore = set->semaphores()[size_t(entry->key)];
                         const int value = semaphore.value + adjustment;
-                        semaphore.value =
-                            value < 0 ? 0 : value > maximum_value ? maximum_value : value;
+                        semaphore.value = value < 0               ? 0
+                                          : value > maximum_value ? maximum_value
+                                                                  : value;
                         semaphore.pid = process.pid;
                         changed = true;
                     }

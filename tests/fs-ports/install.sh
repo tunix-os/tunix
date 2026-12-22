@@ -1,4 +1,7 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 # Install from the live source into the second, initially empty NVMe namespace.
 set -eu
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin

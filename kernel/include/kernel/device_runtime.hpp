@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <kernel/iommu.hpp>
 #include <kernel/service_device_identity.hpp>
@@ -17,7 +20,8 @@ bool bootstrap(user::Process&);
 // Trusted controlled-launch adapter. Publishes only an operating FD into an
 // unpublished authorized process; no manager or transferable claim ticket.
 long service_device_count(const service_policy::Profile&);
-long select_driver(const service_policy::Profile&, service_instance::DeviceIdentity&, service_policy::Launch&, unsigned ordinal = 0);
+long select_driver(const service_policy::Profile&, service_instance::DeviceIdentity&,
+                   service_policy::Launch&, unsigned ordinal = 0);
 long service_grant(user::Process&, const service_policy::Profile&, service_instance::DeviceIdentity,
                    const char* executable);
 void owner_lost(user::Process&);  // Nonblocking latch; call before destroying files/space.

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "xdg-shell-client.h"
 
 #include <EGL/egl.h>
@@ -22,23 +25,26 @@
 #include <xkbcommon/xkbcommon-compose.h>
 #include <xkbcommon/xkbcommon-keysyms.h>
 
-#define CHECK(expression) do { \
-    if (!(expression)) { \
-        fprintf(stderr, "Wayland scene check %d failed: %s (errno=%d)\n", __LINE__, #expression, errno); \
-        exit(1); \
-    } \
-} while (0)
+#define CHECK(expression)                                                                          \
+    do {                                                                                           \
+        if (!(expression)) {                                                                       \
+            fprintf(stderr, "Wayland scene check %d failed: %s (errno=%d)\n", __LINE__,            \
+                    #expression, errno);                                                           \
+            exit(1);                                                                               \
+        }                                                                                          \
+    } while (0)
 
 #include "seat_events.h"
 #include "toolkit.h"
 
 #include "window.h"
-static void render(struct Window *window, uint32_t color, uint32_t format, bool truncate) {
+
+static void render(struct Window* window, uint32_t color, uint32_t format, bool truncate) {
     const int bytes = window->width * window->height * 4;
     const int fd = backing(window, color);
-    struct wl_shm_pool *pool = wl_shm_create_pool(window->shm, fd, bytes);
-    struct wl_buffer *buffer = wl_shm_pool_create_buffer(pool, 0, window->width, window->height,
-                                                       window->width * 4, format);
+    struct wl_shm_pool* pool = wl_shm_create_pool(window->shm, fd, bytes);
+    struct wl_buffer* buffer = wl_shm_pool_create_buffer(pool, 0, window->width, window->height,
+                                                         window->width * 4, format);
     wl_shm_pool_destroy(pool);
     wl_buffer_add_listener(buffer, &buffer_events, window);
     const unsigned expected_frames = window->frames + 1;
@@ -53,7 +59,8 @@ static void render(struct Window *window, uint32_t color, uint32_t format, bool 
     wl_callback_add_listener(wl_surface_frame(window->surface), &frame_events, window);
     wl_surface_commit(window->surface);
     if (truncate) {
-        CHECK(wl_display_roundtrip(window->display) < 0 && wl_display_get_error(window->display) == EPROTO);
+        CHECK(wl_display_roundtrip(window->display) < 0 &&
+              wl_display_get_error(window->display) == EPROTO);
         wl_display_disconnect(window->display);
         return;
     }
@@ -63,41 +70,46 @@ static void render(struct Window *window, uint32_t color, uint32_t format, bool 
     wl_buffer_destroy(buffer);
 }
 
-static uint32_t pixel(const char *file, unsigned x, unsigned y) {
-    FILE *stream = fopen(file, "rb");
+static uint32_t pixel(const char* file, unsigned x, unsigned y) {
+    FILE* stream = fopen(file, "rb");
     unsigned width, height;
-    CHECK(stream && fscanf(stream, "P6\n%u %u\n255", &width, &height) == 2 && fgetc(stream) == '\n');
+    CHECK(stream && fscanf(stream, "P6\n%u %u\n255", &width, &height) == 2 &&
+          fgetc(stream) == '\n');
     CHECK(width > x && height > y && !fseek(stream, ((size_t)width * y + x) * 3, SEEK_CUR));
     unsigned char rgb[3];
     CHECK(fread(rgb, 1, sizeof(rgb), stream) == sizeof(rgb) && !fclose(stream));
     return (uint32_t)rgb[0] << 16 | (uint32_t)rgb[1] << 8 | rgb[2];
 }
 
-static void popup_geometry(void *opaque, struct xdg_popup *resource,
-                           int32_t x, int32_t y, int32_t width, int32_t height) {
-    (void)opaque; (void)resource;
+static void popup_geometry(void* opaque, struct xdg_popup* resource, int32_t x, int32_t y,
+                           int32_t width, int32_t height) {
+    (void)opaque;
+    (void)resource;
     CHECK(x == 20 && y == 18 && width == 20 && height == 20);
 }
-static void popup_unexpected_dismiss(void *opaque, struct xdg_popup *resource) {
-    (void)opaque; (void)resource;
+
+static void popup_unexpected_dismiss(void* opaque, struct xdg_popup* resource) {
+    (void)opaque;
+    (void)resource;
     CHECK(false);
 }
-static const struct xdg_popup_listener popup_events = {
-    .configure = popup_geometry, .popup_done = popup_unexpected_dismiss
-};
+static const struct xdg_popup_listener popup_events = {.configure = popup_geometry,
+                                                       .popup_done = popup_unexpected_dismiss};
 
-static void popup_test(struct Window *parent, const char *capture) {
-    struct Window child = {.display = parent->display, .shm = parent->shm, .width = 20, .height = 20};
+static void popup_test(struct Window* parent, const char* capture) {
+    struct Window child = {
+        .display = parent->display, .shm = parent->shm, .width = 20, .height = 20};
     child.surface = wl_compositor_create_surface(parent->compositor);
     child.xdg = xdg_wm_base_get_xdg_surface(parent->shell, child.surface);
     xdg_surface_add_listener(child.xdg, &surface_events, &child);
-    struct xdg_positioner *position = xdg_wm_base_create_positioner(parent->shell);
+    struct xdg_positioner* position = xdg_wm_base_create_positioner(parent->shell);
     xdg_positioner_set_size(position, child.width, child.height);
     xdg_positioner_set_anchor_rect(position, 20, 18, 1, 1);
     xdg_positioner_set_anchor(position, XDG_POSITIONER_ANCHOR_TOP_LEFT);
     xdg_positioner_set_gravity(position, XDG_POSITIONER_GRAVITY_BOTTOM_RIGHT);
-    xdg_positioner_set_constraint_adjustment(position, XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_SLIDE_X);
-    struct xdg_popup *popup = xdg_surface_get_popup(child.xdg, parent->xdg, position);
+    xdg_positioner_set_constraint_adjustment(position,
+                                             XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_SLIDE_X);
+    struct xdg_popup* popup = xdg_surface_get_popup(child.xdg, parent->xdg, position);
     xdg_popup_add_listener(popup, &popup_events, NULL);
     xdg_positioner_destroy(position);
     wl_surface_commit(child.surface);
@@ -116,7 +128,7 @@ static void inject(int fd, uint32_t kind, int a, int b) {
     CHECK(send(fd, &event, sizeof(event), MSG_NOSIGNAL) == sizeof(event));
 }
 
-static void check_seat(int fd, struct Window *first, struct Window *second) {
+static void check_seat(int fd, struct Window* first, struct Window* second) {
     struct SeatEvents *a = &first->input, *b = &second->input;
     CHECK(a->keys && b->keys && a->repeat > 0 && b->repeat > 0 && a->delay > 0);
     CHECK(a->keyboard_focus && !b->keyboard_focus && !a->key_presses && !b->key_presses);
@@ -129,8 +141,8 @@ static void check_seat(int fd, struct Window *first, struct Window *second) {
     inject(fd, TU_SEAT_KEY, 30, 1);
     for (unsigned i = 0; i < 30 && a->key_presses < 2; ++i)
         CHECK(wl_display_roundtrip(first->display) >= 0);
-    CHECK(a->key_presses == 2 && a->last_symbol == XKB_KEY_A &&
-          a->clicks == 2 && a->last_motion_x >= 124 && !b->key_presses);
+    CHECK(a->key_presses == 2 && a->last_symbol == XKB_KEY_A && a->clicks == 2 &&
+          a->last_motion_x >= 124 && !b->key_presses);
     inject(fd, TU_SEAT_KEY, 30, 0);
     inject(fd, TU_SEAT_KEY, 42, 0);
     inject(fd, TU_SEAT_MOTION, 20, 0); /* x=144 lies in the second window only. */
@@ -142,13 +154,12 @@ static void check_seat(int fd, struct Window *first, struct Window *second) {
     for (unsigned i = 0; i < 30 && !b->key_presses; ++i)
         CHECK(wl_display_roundtrip(second->display) >= 0);
     CHECK(wl_display_roundtrip(first->display) >= 0);
-    CHECK(!a->keyboard_focus && a->key_presses == 2 && b->keyboard_focus &&
-          b->key_presses == 1 && b->key_releases == 1 && b->last_symbol == XKB_KEY_a &&
-          b->scrolls == 1);
+    CHECK(!a->keyboard_focus && a->key_presses == 2 && b->keyboard_focus && b->key_presses == 1 &&
+          b->key_releases == 1 && b->last_symbol == XKB_KEY_a && b->scrolls == 1);
     puts("Wayland seat focus, XKB, repeat policy, pointer grab and reset passed");
 }
 
-static void run_clients(const char *capture, bool native, int injection) {
+static void run_clients(const char* capture, bool native, int injection) {
     struct Window first = {.display = wl_display_connect(NULL)};
     CHECK(first.display);
     create_window(&first, 140, 110);
@@ -197,7 +208,7 @@ static void run_clients(const char *capture, bool native, int injection) {
     puts("Wayland scene qualification passed");
 }
 
-static void swap_and_wait(struct Window *window, EGLDisplay display, EGLSurface surface) {
+static void swap_and_wait(struct Window* window, EGLDisplay display, EGLSurface surface) {
     const unsigned target = window->frames + 1;
     wl_callback_add_listener(wl_surface_frame(window->surface), &frame_events, window);
     if (!eglSwapBuffers(display, surface)) {
@@ -222,7 +233,8 @@ static void upstream_clients(void) {
         _exit(127);
     }
     int status;
-    CHECK(waitpid(accelerated, &status, 0) == accelerated && WIFEXITED(status) && !WEXITSTATUS(status));
+    CHECK(waitpid(accelerated, &status, 0) == accelerated && WIFEXITED(status) &&
+          !WEXITSTATUS(status));
     CHECK(waitpid(software, &status, 0) == software && WIFEXITED(status) && !WEXITSTATUS(status));
     puts("Upstream Weston SHM and EGL windows ran together");
 }
@@ -238,10 +250,10 @@ static void reject_oversized_shm(void) {
     bad.height = 1;
     int fd = backing(&bad, 0x2299ff);
     const int stride = bad.width * 4;
-    struct wl_shm_pool *pool = wl_shm_create_pool(bad.shm, fd, stride);
+    struct wl_shm_pool* pool = wl_shm_create_pool(bad.shm, fd, stride);
     close(fd);
-    struct wl_buffer *buffer = wl_shm_pool_create_buffer(pool, 0, bad.width, 1, stride,
-                                                       WL_SHM_FORMAT_XRGB8888);
+    struct wl_buffer* buffer =
+        wl_shm_pool_create_buffer(pool, 0, bad.width, 1, stride, WL_SHM_FORMAT_XRGB8888);
     wl_shm_pool_destroy(pool);
     wl_surface_attach(bad.surface, buffer, 0, 0);
     wl_surface_commit(bad.surface);
@@ -250,14 +262,14 @@ static void reject_oversized_shm(void) {
 }
 
 static void check_compose_tables(void) {
-    struct xkb_context *context = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
+    struct xkb_context* context = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
     CHECK(context);
-    const char *locales[] = {"C.UTF-8", "C.utf8", "en_US.UTF-8"};
+    const char* locales[] = {"C.UTF-8", "C.utf8", "en_US.UTF-8"};
     for (size_t i = 0; i < sizeof(locales) / sizeof(locales[0]); ++i) {
-        struct xkb_compose_table *table = xkb_compose_table_new_from_locale(
-            context, locales[i], XKB_COMPOSE_COMPILE_NO_FLAGS);
+        struct xkb_compose_table* table =
+            xkb_compose_table_new_from_locale(context, locales[i], XKB_COMPOSE_COMPILE_NO_FLAGS);
         CHECK(table);
-        struct xkb_compose_state *state = xkb_compose_state_new(table, XKB_COMPOSE_STATE_NO_FLAGS);
+        struct xkb_compose_state* state = xkb_compose_state_new(table, XKB_COMPOSE_STATE_NO_FLAGS);
         CHECK(state);
         CHECK(xkb_compose_state_feed(state, XKB_KEY_Multi_key) == XKB_COMPOSE_FEED_ACCEPTED &&
               xkb_compose_state_get_status(state) == XKB_COMPOSE_COMPOSING &&
@@ -277,7 +289,8 @@ static void check_compose_tables(void) {
 static void run_egl(int crash_ready) {
     if (crash_ready < 0) {
         check_compose_tables();
-        EGLDisplay probe = eglGetPlatformDisplay(EGL_PLATFORM_WAYLAND_KHR, EGL_DEFAULT_DISPLAY, NULL);
+        EGLDisplay probe =
+            eglGetPlatformDisplay(EGL_PLATFORM_WAYLAND_KHR, EGL_DEFAULT_DISPLAY, NULL);
         CHECK(probe != EGL_NO_DISPLAY && eglInitialize(probe, NULL, NULL) && eglTerminate(probe));
     }
     struct Window software = {.display = wl_display_connect(NULL)};
@@ -295,12 +308,13 @@ static void run_egl(int crash_ready) {
         exit(1);
     }
     CHECK(eglBindAPI(EGL_OPENGL_ES_API));
-    const EGLint attributes[] = {EGL_SURFACE_TYPE, EGL_WINDOW_BIT, EGL_ALPHA_SIZE, 8,
+    const EGLint attributes[] = {EGL_SURFACE_TYPE,    EGL_WINDOW_BIT,     EGL_ALPHA_SIZE, 8,
                                  EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT, EGL_NONE};
     EGLConfig config;
     EGLint count;
     CHECK(eglChooseConfig(display, attributes, &config, 1, &count) && count);
-    struct wl_egl_window *native = wl_egl_window_create(window.surface, window.width, window.height);
+    struct wl_egl_window* native =
+        wl_egl_window_create(window.surface, window.width, window.height);
     CHECK(native);
     EGLSurface surface = eglCreateWindowSurface(display, config, (EGLNativeWindowType)native, NULL);
     CHECK(surface != EGL_NO_SURFACE);
@@ -315,7 +329,8 @@ static void run_egl(int crash_ready) {
     if (crash_ready >= 0) {
         CHECK(write(crash_ready, "r", 1) == 1);
         close(crash_ready);
-        while (wl_display_dispatch(window.display) >= 0) {}
+        while (wl_display_dispatch(window.display) >= 0) {
+        }
         return;
     }
     puts("Wayland EGL first frame passed");
@@ -344,7 +359,8 @@ static void run_egl(int crash_ready) {
     swap_and_wait(&window, display, surface);
     puts("Wayland microui toolkit frame presented through EGL");
     CHECK(eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT));
-    CHECK(eglDestroySurface(display, surface) && eglDestroyContext(display, context) && eglTerminate(display));
+    CHECK(eglDestroySurface(display, surface) && eglDestroyContext(display, context) &&
+          eglTerminate(display));
     wl_egl_window_destroy(native);
     destroy_window(&window);
     destroy_window(&software);
@@ -413,57 +429,61 @@ static void run_live_seat(void) {
 }
 
 struct OutputInfo {
-    struct wl_output *output;
+    struct wl_output* output;
     int width, height, scale;
     bool named, described, done;
 };
 
-static void output_mode(void *opaque, struct wl_output *output, uint32_t flags,
-                        int32_t width, int32_t height, int32_t refresh) {
+static void output_mode(void* opaque, struct wl_output* output, uint32_t flags, int32_t width,
+                        int32_t height, int32_t refresh) {
     (void)output;
-    struct OutputInfo *info = opaque;
+    struct OutputInfo* info = opaque;
     if ((flags & WL_OUTPUT_MODE_CURRENT) && refresh >= 0) {
         info->width = width;
         info->height = height;
     }
 }
 
-static void output_scale(void *opaque, struct wl_output *output, int32_t scale) {
+static void output_scale(void* opaque, struct wl_output* output, int32_t scale) {
     (void)output;
-    ((struct OutputInfo *)opaque)->scale = scale;
+    ((struct OutputInfo*)opaque)->scale = scale;
 }
 
-static void output_done(void *opaque, struct wl_output *output) {
+static void output_done(void* opaque, struct wl_output* output) {
     (void)output;
-    struct OutputInfo *info = opaque;
+    struct OutputInfo* info = opaque;
     info->done = info->width && info->height && info->scale && info->named && info->described;
 }
 
-static void output_name(void *opaque, struct wl_output *output, const char *name) {
+static void output_name(void* opaque, struct wl_output* output, const char* name) {
     (void)output;
-    ((struct OutputInfo *)opaque)->named = name && *name;
+    ((struct OutputInfo*)opaque)->named = name && *name;
 }
 
-static void output_description(void *opaque, struct wl_output *output, const char *description) {
+static void output_description(void* opaque, struct wl_output* output, const char* description) {
     (void)output;
-    ((struct OutputInfo *)opaque)->described = *description != 0;
+    ((struct OutputInfo*)opaque)->described = *description != 0;
 }
 
-static void output_geometry(void *opaque, struct wl_output *output, int32_t x, int32_t y,
-                            int32_t width, int32_t height, int32_t subpixel,
-                            const char *make, const char *model, int32_t transform) {
-    (void)opaque; (void)output; (void)width; (void)height;
-    (void)subpixel; (void)make; (void)model;
+static void output_geometry(void* opaque, struct wl_output* output, int32_t x, int32_t y,
+                            int32_t width, int32_t height, int32_t subpixel, const char* make,
+                            const char* model, int32_t transform) {
+    (void)opaque;
+    (void)output;
+    (void)width;
+    (void)height;
+    (void)subpixel;
+    (void)make;
+    (void)model;
     CHECK(x == 0 && y == 0 && transform == WL_OUTPUT_TRANSFORM_NORMAL);
 }
 
 static const struct wl_output_listener output_listener = {
-    output_geometry, output_mode, output_done, output_scale, output_name, output_description
-};
+    output_geometry, output_mode, output_done, output_scale, output_name, output_description};
 
-static void output_global(void *opaque, struct wl_registry *registry, uint32_t name,
-                          const char *interface, uint32_t version) {
-    struct OutputInfo *info = opaque;
+static void output_global(void* opaque, struct wl_registry* registry, uint32_t name,
+                          const char* interface, uint32_t version) {
+    struct OutputInfo* info = opaque;
     if (strcmp(interface, wl_output_interface.name))
         return;
     CHECK(version >= 4 && !info->output);
@@ -471,19 +491,21 @@ static void output_global(void *opaque, struct wl_registry *registry, uint32_t n
     CHECK(info->output && !wl_output_add_listener(info->output, &output_listener, info));
 }
 
-static void output_removed(void *opaque, struct wl_registry *registry, uint32_t name) {
-    (void)opaque; (void)registry; (void)name;
+static void output_removed(void* opaque, struct wl_registry* registry, uint32_t name) {
+    (void)opaque;
+    (void)registry;
+    (void)name;
 }
 
-static void probe_output(const char *expected) {
-    struct wl_display *display = wl_display_connect(NULL);
+static void probe_output(const char* expected) {
+    struct wl_display* display = wl_display_connect(NULL);
     CHECK(display);
-    struct wl_registry *registry = wl_display_get_registry(display);
+    struct wl_registry* registry = wl_display_get_registry(display);
     struct OutputInfo info = {0};
     const struct wl_registry_listener listener = {output_global, output_removed};
     CHECK(registry && !wl_registry_add_listener(registry, &listener, &info));
-    CHECK(wl_display_roundtrip(display) >= 0 && info.output &&
-          wl_display_roundtrip(display) >= 0 && info.done && info.scale == 1);
+    CHECK(wl_display_roundtrip(display) >= 0 && info.output && wl_display_roundtrip(display) >= 0 &&
+          info.done && info.scale == 1);
     char mode[48];
     snprintf(mode, sizeof(mode), "%dx%d", info.width, info.height);
     CHECK(!strcmp(expected, mode));
@@ -494,7 +516,7 @@ static void probe_output(const char *expected) {
     printf("Wayland output %s scale=1 passed\n", mode);
 }
 
-int main(int argc, char **argv) {
+int main(int argc, char** argv) {
     if (argc == 3 && !strcmp(argv[1], "--output")) {
         probe_output(argv[2]);
         return 0;
@@ -530,22 +552,23 @@ int main(int argc, char **argv) {
         char fd[16];
         CHECK(!fcntl(channel[1], F_SETFD, 0));
         CHECK(snprintf(fd, sizeof(fd), "%d", channel[1]) < (int)sizeof(fd));
-        execl("/usr/bin/twc", "twc", "--socket", "scene-test", "--size", "320x240",
-              "--capture", capture, "--seat-fd", fd, NULL);
+        execl("/usr/bin/twc", "twc", "--socket", "scene-test", "--size", "320x240", "--capture",
+              capture, "--seat-fd", fd, NULL);
         _exit(127);
     }
     close(channel[1]);
     bool ready = false;
     for (unsigned attempt = 0; attempt < 300 && !ready; ++attempt) {
         ready = access(capture, R_OK) == 0;
-        if (!ready) usleep(10000);
+        if (!ready)
+            usleep(10000);
     }
     CHECK(ready);
     run_clients(capture, false, channel[0]);
     close(channel[0]);
     int status;
-    CHECK(!kill(server, SIGTERM) && waitpid(server, &status, 0) == server &&
-          WIFEXITED(status) && !WEXITSTATUS(status));
+    CHECK(!kill(server, SIGTERM) && waitpid(server, &status, 0) == server && WIFEXITED(status) &&
+          !WEXITSTATUS(status));
     CHECK(!unlink(capture) && !rmdir(runtime));
     return 0;
 }

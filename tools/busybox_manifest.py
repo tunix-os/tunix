@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """One reviewed applet manifest for embedded aliases and fresh disk images."""
 import argparse
 import os

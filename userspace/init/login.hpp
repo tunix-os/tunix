@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include "../services/supervisor.hpp"
 #include <tunix/user_service.h>
@@ -28,12 +31,14 @@ private:
         uint64_t closing = 0, reconcile_after = 0;
         uint64_t incarnation = 0, retry = 0;
     };
+
     Console* consoles_[TU_TERMINAL_VT_COUNT]{};
 
     int nic_ = -1, compatibility_ = -1;
     uint64_t retry_ = 0, started_ = 0;
     unsigned attempts_ = 0;
-    bool managed_ = false, running_ = false, autologin_ = false, graphical_ = false, configured_ = false;
+    bool managed_ = false, running_ = false, autologin_ = false, graphical_ = false,
+         configured_ = false;
     void spawn(unsigned);
     void reconcile(Console&);
 };

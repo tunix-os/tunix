@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <stdint.h>
 
@@ -23,9 +26,18 @@ public:
     bool configure(RealtimePolicy policy, unsigned priority);
     /// Switch a detached entity back to ordinary scheduling.
     bool deactivate();
-    RealtimePolicy policy() const { return policy_; }
-    unsigned priority() const { return priority_; }
-    bool queued() const { return owner_ != nullptr; }
+
+    RealtimePolicy policy() const {
+        return policy_;
+    }
+
+    unsigned priority() const {
+        return priority_;
+    }
+
+    bool queued() const {
+        return owner_ != nullptr;
+    }
 
     /**
      * Charge actual execution only. Preserve unused quantum across a pause
@@ -34,7 +46,10 @@ public:
     bool charge(uint64_t elapsed, uint64_t quantum);
     /// Time until a same-priority peer may displace this entity.
     uint64_t rotation_after(uint64_t quantum) const;
-    void renew() { consumed_ = 0; }
+
+    void renew() {
+        consumed_ = 0;
+    }
 
 private:
     friend class RealtimeQueue;
@@ -63,7 +78,11 @@ public:
     bool remove(RealtimeEntity&);
     /// Apply POSIX list placement to a ready task without allocating.
     bool change(RealtimeEntity&, RealtimePolicy, unsigned priority, RealtimeChange);
-    bool empty() const { return !(low_ | high_); }
+
+    bool empty() const {
+        return !(low_ | high_);
+    }
+
     unsigned highest() const;
     RealtimeEntity* first() const;
     RealtimeEntity* take();
@@ -72,9 +91,12 @@ private:
     struct Band {
         RealtimeEntity *head = nullptr, *tail = nullptr;
     } bands_[RealtimeEntity::max_priority + 1];
+
     uint64_t low_ = 0, high_ = 0;
 
-    uint64_t& bitmap(unsigned priority) { return priority < 64 ? low_ : high_; }
+    uint64_t& bitmap(unsigned priority) {
+        return priority < 64 ? low_ : high_;
+    }
 };
 
 /** A running ordinary thread is represented by a null realtime entity.
@@ -100,8 +122,15 @@ public:
 
     void refresh(uint64_t now);
     void charge(uint64_t start, uint64_t now);
-    bool exhausted() const { return used_ == runtime_ns; }
-    uint64_t replenish_after(uint64_t now) const { return period_ns - (now - window_); }
+
+    bool exhausted() const {
+        return used_ == runtime_ns;
+    }
+
+    uint64_t replenish_after(uint64_t now) const {
+        return period_ns - (now - window_);
+    }
+
     /// Relative deadline if this realtime task keeps running with ordinary work ready.
     uint64_t exhaust_after(uint64_t now) const;
 

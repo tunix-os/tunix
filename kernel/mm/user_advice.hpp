@@ -1,4 +1,9 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 // Included in kernel::user beside the ordinary range operations.
+/// Query or change huge-page policy for future faults. Existing mappings
+/// keep their page sizes. A query takes no flags and returns the policy bits.
 long thp_control(Space& space, bool set, uint64_t disable, uint64_t flags) {
     Guard lock(space, !set);
     if (!set)
@@ -27,8 +32,8 @@ bool policy_advice(unsigned advice) {
     }
 }
 
-// Caller owns exclusive topology. All VMA splits are funded before
-// demoting a leaf or altering the policy of the first region.
+/// Caller owns exclusive topology. All VMA splits are funded before
+/// demoting a leaf or altering the policy of the first region.
 long apply_policy(Space& space, uintptr_t begin, uintptr_t end, unsigned advice) {
     RegionSplits splits(space, begin, end);
     if (!splits.prepare())

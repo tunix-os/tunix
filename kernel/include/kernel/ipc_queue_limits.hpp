@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <stdint.h>
 
@@ -30,7 +33,6 @@ inline constexpr unsigned total = sets * per_set;
 inline constexpr unsigned operations = 500;
 inline constexpr int value = 32767;
 }
-
 
 namespace kernel::ipc::sysv_shared_limits {
 inline constexpr unsigned segments = 4096;

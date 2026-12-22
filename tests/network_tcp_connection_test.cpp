@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "userspace/services/network/tcp/connection.hpp"
 #include "userspace/services/network/tcp/syncache.hpp"
 #include <assert.h>
@@ -65,22 +68,29 @@ void train_credit() {
         uint8_t scratch[8 * 1460];
         unsigned trains{};
         bool accept{};
-        uint8_t* train_buffer(uint32_t, uint32_t, unsigned&) { return scratch; }
+
+        uint8_t* train_buffer(uint32_t, uint32_t, unsigned&) {
+            return scratch;
+        }
+
         bool emit_train(uint32_t src, uint32_t dst, Header h, Options o, Bytes bytes,
                         unsigned mss) {
             assert(mss == 1460 && bytes.size == 2 * mss);
-            if (!accept) return false;
+            if (!accept)
+                return false;
             ++trains;
             return emit(src, dst, h, o, bytes);
         }
     };
+
     for (bool accept : {false, true}) {
         Offload out;
         out.accept = accept;
         Connection<Offload> connection(out, 1, 2, 1000, 2000, UINT32_MAX - 2000, 0);
         connection.established(50, 2 * 1460, 1460);
         std::vector<uint8_t> bytes(8000);
-        for (unsigned i = 0; i < bytes.size(); ++i) bytes[i] = uint8_t(i + i / 256);
+        for (unsigned i = 0; i < bytes.size(); ++i)
+            bytes[i] = uint8_t(i + i / 256);
         assert(connection.append({bytes.data(), bytes.size()}) == long(bytes.size()));
         unsigned count = 0;
         for (const auto& packet : out.packets) {
@@ -177,14 +187,12 @@ void scaled_receive_credit() {
     assert(c.receive_limit() == 32768 && pool.borrowed() == 3);
     out.packets.clear();
 
-
     ReceivePool fallback_pool(budget);
     fallback_pool.request(5);
     fallback_pool.service();
     fallback_pool.collect();
     Output fallback_out;
-    LargeConn fallback(fallback_out, 1, 2, 1000, 2000, 100, 0, 65535,
-                       &fallback_pool, 1048576);
+    LargeConn fallback(fallback_out, 1, 2, 1000, 2000, 100, 0, 65535, &fallback_pool, 1048576);
     fallback.active_open();
     (void)fallback_out.pop();
     fallback.input(incoming(200, 101, syn | ack, 32768), 1);
@@ -213,8 +221,7 @@ void scaled_receive_credit() {
     passive.input(incoming(201, 101, ack, 100), second + 1);
     assert(passive.state() == State::established);
 
-    LargeConn simultaneous(so, 1, 2, 1000, 2000, 100, 0, 65535,
-                           &simultaneous_pool, 262144);
+    LargeConn simultaneous(so, 1, 2, 1000, 2000, 100, 0, 65535, &simultaneous_pool, 262144);
     simultaneous.active_open();
     assert(so.pop().options.scale == 3);
     simultaneous.input(peer_syn, 1);
@@ -225,7 +232,6 @@ void scaled_receive_credit() {
     simultaneous.input(peer_syn, 2);
     assert(simultaneous.state() == State::established);
     assert(so.pop().header.window == (65535 >> 3));
-
 }
 
 // Low shared budget can fund only a prefix. Keep the target and grow again
@@ -249,7 +255,8 @@ void partial_receive_funding() {
     c.tick(2);
     assert(c.receive_limit() > 65535 && c.receive_limit() < c.receive_target());
     assert(c.receive_target() == 1048576 && pool.cached() >= Buffer::funding_chunks(65535));
-    for (unsigned i = 0; i < 100; ++i) c.tick(3 + i);
+    for (unsigned i = 0; i < 100; ++i)
+        c.tick(3 + i);
     assert(pool.growth_denied() == 1);
     budget.limit(100 * sizeof(ReceiveChunk));
     c.tick(104);
@@ -263,19 +270,24 @@ void receive_autosizing(bool passive) {
     using LargeReceive = ReceiveBuffer<1048576, PooledReceiveStorage<>>;
     ReceiveBudget budget(65 * sizeof(ReceiveChunk));
     ReceivePool pool(budget);
-    pool.request(65); pool.service(); pool.collect();
+    pool.request(65);
+    pool.service();
+    pool.collect();
     Output out;
     Connection<Output, LargeReceive> c(out, 1, 2, 1000, 2000, 100, 0, 65535, &pool, 1048576);
     assert(c.configure_receive(65535, true));
     if (passive) {
         auto peer = incoming(200, 0, syn, 65535);
-        peer.options.has_scale = true; peer.options.scale = 5;
+        peer.options.has_scale = true;
+        peer.options.scale = 5;
         c.passive_open(peer);
         c.input(incoming(201, 101, ack, 65535), 1000000); // No local payload to sample.
     } else {
-        c.active_open(); (void)out.pop();
+        c.active_open();
+        (void)out.pop();
         auto sa = incoming(200, 101, syn | ack, 65535);
-        sa.options.has_scale = true; sa.options.scale = 5;
+        sa.options.has_scale = true;
+        sa.options.scale = 5;
         c.input(sa, 1000000);
     }
     out.packets.clear();
@@ -295,20 +307,26 @@ void receive_autosizing(bool passive) {
 void rounded_ack_history() {
     Output out;
     Conn c(out, 1, 2, 1000, 2000, 100, 0, 65535, nullptr, 65536);
-    c.active_open(); out.packets.clear();
+    c.active_open();
+    out.packets.clear();
     auto peer = incoming(200, 101, syn | ack, 32768);
-    peer.options.has_scale = true; peer.options.scale = 1;
-    peer.options.has_timestamp = true; peer.options.timestamp = 1000;
-    c.input(peer, 1); out.packets.clear();
+    peer.options.has_scale = true;
+    peer.options.scale = 1;
+    peer.options.has_timestamp = true;
+    peer.options.timestamp = 1000;
+    c.input(peer, 1);
+    out.packets.clear();
     std::vector<uint8_t> bytes(32767, 0x42);
     for (unsigned i = 0; i < 2; ++i) {
         peer = incoming(c.receive_next(), 101, ack, 32768, {bytes.data(), bytes.size()});
-        peer.options.has_timestamp = true; peer.options.timestamp = 1001 + i;
+        peer.options.has_timestamp = true;
+        peer.options.timestamp = 1001 + i;
         c.input(peer, 2 + i);
         assert(out.pop().options.echo == 1001 + i);
     }
     peer = incoming(c.receive_next(), 101, ack, 32768, {bytes.data(), 1});
-    peer.options.has_timestamp = true; peer.options.timestamp = 1003;
+    peer.options.has_timestamp = true;
+    peer.options.timestamp = 1003;
     c.input(peer, 4);
     assert(c.readable() == 65535 && out.pop().options.echo == 1003);
 }
@@ -498,7 +516,8 @@ void ack_policy() {
         assert(c.consume(1) && out.packets.empty()); // Tiny growth may ride the delayed ACK.
         assert(c.consume(c.readable()) && out.packets.size() == 1);
         const auto reopened = out.pop();
-        assert(reopened.header.acknowledgement == c.receive_next() && reopened.header.window == 32768);
+        assert(reopened.header.acknowledgement == c.receive_next() &&
+               reopened.header.window == 32768);
         assert(c.next_deadline() == UINT64_MAX); // Significant growth cancels the delay.
     }
     {
@@ -796,8 +815,7 @@ void selective_ack() {
         assert(receive.insert(base + off, {bytes, 2}, false));
     assert(receive.sacks(sacks, 4) == 4 && sacks[0].first == base + 18);
     assert(receive.insert(base + 4, {bytes, 2}, false));
-    assert(receive.sacks(sacks, 4) == 4 && sacks[0].first == base + 2 &&
-           sacks[0].last == base + 8);
+    assert(receive.sacks(sacks, 4) == 4 && sacks[0].first == base + 2 && sacks[0].last == base + 8);
     assert(receive.insert(base + 7, {}, true));
     assert(receive.sacks(sacks, 4) == 1 && sacks[0].last == base + 7);
 }
@@ -911,7 +929,7 @@ void scaled_cache() {
     pool.collect();
     using LargeReceive = ReceiveBuffer<1048576, PooledReceiveStorage<>>;
     Connection<Output, LargeReceive> c(output, 1, 2, 1000, 2000, entry->iss, second,
-                                     entry->receive.initial, &pool, entry->receive.ceiling);
+                                       entry->receive.initial, &pool, entry->receive.ceiling);
     c.established(entry->syn_segment(), final);
     cache.erase(*entry);
     uint8_t data[1000]{};

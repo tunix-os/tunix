@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 /** @file
  * Process-wide filesystem view capabilities.
  * Handles grant inspect/copy/join, not arbitrary mount management. Entry requires

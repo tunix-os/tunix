@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 // Included by user_folios.hpp in the private THP policy namespace.
 //
 // Migrating a page preserves its descriptor, logical identity and COW state.
@@ -44,8 +47,8 @@ bool move_private(uint64_t source) {
     return moved;
 }
 
-// Coalesce failures. One scan quantum bounds the work of one fault/daemon
-// turn, not the physical address range or number of processes that can benefit.
+/// Coalesce failures. One scan quantum bounds the work of one fault/daemon
+/// turn, not the physical address range or number of processes that can benefit.
 bool compaction_requested;
 bool compacting;
 

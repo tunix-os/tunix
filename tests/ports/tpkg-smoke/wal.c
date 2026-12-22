@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "fixture.h"
 
 #include <fcntl.h>
@@ -15,9 +18,8 @@
 #define VERSION_SUM "SELECT SUM(version) FROM installed"
 #define WAL_INTEGRITY "SELECT integrity_check='ok' FROM pragma_integrity_check"
 
-static sqlite3 *connect_wal(void)
-{
-    sqlite3 *db = NULL;
+static sqlite3* connect_wal(void) {
+    sqlite3* db = NULL;
     require(sqlite3_open_v2(WAL_DB, &db, SQLITE_OPEN_READWRITE, NULL) == SQLITE_OK,
             "open database initialized by tpkg");
     require(scalar(db, "SELECT journal_mode='wal' FROM pragma_journal_mode") == 1,
@@ -26,30 +28,28 @@ static sqlite3 *connect_wal(void)
     return db;
 }
 
-static void checkpoint(sqlite3 *db)
-{
+static void checkpoint(sqlite3* db) {
     struct stat status;
-    require(sqlite3_wal_checkpoint_v2(db, "main", SQLITE_CHECKPOINT_TRUNCATE, NULL, NULL)
-                == SQLITE_OK, "truncate checkpoint");
+    require(sqlite3_wal_checkpoint_v2(db, "main", SQLITE_CHECKPOINT_TRUNCATE, NULL, NULL) ==
+                SQLITE_OK,
+            "truncate checkpoint");
     require(!stat(WAL_LOG, &status) && status.st_size == 0, "checkpoint drained WAL");
 }
 
-static pid_t spawn(const char *operation, int read_fd, int write_fd)
-{
+static pid_t spawn(const char* operation, int read_fd, int write_fd) {
     pid_t child = fork();
     require(child >= 0, "fork independent WAL connection");
     if (!child) {
         char input[16], output[16];
         snprintf(input, sizeof(input), "%d", read_fd);
         snprintf(output, sizeof(output), "%d", write_fd);
-        execl(EXECUTABLE, EXECUTABLE, operation, input, output, (char *)NULL);
+        execl(EXECUTABLE, EXECUTABLE, operation, input, output, (char*)NULL);
         _exit(127);
     }
     return child;
 }
 
-static void await_child(pid_t child, int expected_signal)
-{
+static void await_child(pid_t child, int expected_signal) {
     int status;
     require(waitpid(child, &status, 0) == child, "reap WAL test process");
     if (expected_signal)
@@ -58,23 +58,20 @@ static void await_child(pid_t child, int expected_signal)
         require(WIFEXITED(status) && WEXITSTATUS(status) == 0, "WAL child completed");
 }
 
-static void send_marker(int fd)
-{
+static void send_marker(int fd) {
     require(write(fd, "W", 1) == 1, "send WAL snapshot marker");
 }
 
-static void await_marker(int fd)
-{
+static void await_marker(int fd) {
     char marker;
     require(read(fd, &marker, 1) == 1 && marker == 'W', "receive WAL snapshot marker");
 }
 
-static void snapshot_test(sqlite3 *writer)
-{
+static void snapshot_test(sqlite3* writer) {
     int command[2], reply[2];
     require(!pipe(command) && !pipe(reply), "WAL fixture pipes");
-    require(!fcntl(command[1], F_SETFD, FD_CLOEXEC) &&
-            !fcntl(reply[0], F_SETFD, FD_CLOEXEC), "close unused pipe ends on exec");
+    require(!fcntl(command[1], F_SETFD, FD_CLOEXEC) && !fcntl(reply[0], F_SETFD, FD_CLOEXEC),
+            "close unused pipe ends on exec");
     pid_t reader = spawn("wal-reader", command[0], reply[1]);
     close(command[0]);
     close(reply[1]);
@@ -85,9 +82,10 @@ static void snapshot_test(sqlite3 *writer)
     await_child(spawn("wal-latest", -1, -1), 0);
 
     int frames = -1, backfilled = -1;
-    require(sqlite3_wal_checkpoint_v2(writer, "main", SQLITE_CHECKPOINT_PASSIVE,
-                                      &frames, &backfilled) == SQLITE_OK &&
-            frames > backfilled && backfilled >= 0, "reader holds back checkpoint");
+    require(sqlite3_wal_checkpoint_v2(writer, "main", SQLITE_CHECKPOINT_PASSIVE, &frames,
+                                      &backfilled) == SQLITE_OK &&
+                frames > backfilled && backfilled >= 0,
+            "reader holds back checkpoint");
     send_marker(command[1]);
     await_child(reader, 0);
     close(command[1]);
@@ -95,9 +93,8 @@ static void snapshot_test(sqlite3 *writer)
     checkpoint(writer);
 }
 
-void wal_test(void)
-{
-    sqlite3 *db = connect_wal();
+void wal_test(void) {
+    sqlite3* db = connect_wal();
     sql(db, "CREATE TABLE installed (version INTEGER, payload BLOB);"
             "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<24)"
             " INSERT INTO installed SELECT 1, zeroblob(4096) FROM n;");
@@ -118,8 +115,7 @@ void wal_test(void)
 
 // The fixture deliberately persists spilled uncommitted frames as well as the
 // prior commit. Recovery must use WAL commit markers to tell them apart.
-static void spill_uncommitted(sqlite3 *db)
-{
+static void spill_uncommitted(sqlite3* db) {
     struct stat committed, spilled;
     require(!stat(WAL_LOG, &committed) && committed.st_size > 32, "committed WAL frames");
     // Limit the page cache to spill into WAL. Keep SQLite's separate statement
@@ -130,8 +126,7 @@ static void spill_uncommitted(sqlite3 *db)
             "uncommitted WAL frames spilled");
 }
 
-static void pause_for_vm_stop(sqlite3 *db)
-{
+static void pause_for_vm_stop(sqlite3* db) {
     sql(db, "UPDATE installed SET version=4");
     spill_uncommitted(db);
     int fd = open(WAL_LOG, O_RDONLY);
@@ -144,10 +139,9 @@ static void pause_for_vm_stop(sqlite3 *db)
         sleep(60);
 }
 
-int wal_child(int argc, char **argv)
-{
-    const char *mode = argv[1];
-    sqlite3 *db = connect_wal();
+int wal_child(int argc, char** argv) {
+    const char* mode = argv[1];
+    sqlite3* db = connect_wal();
     if (!strcmp(mode, "wal-reader")) {
         require(argc == 4, "WAL reader arguments");
         int receive = atoi(argv[2]), send = atoi(argv[3]);

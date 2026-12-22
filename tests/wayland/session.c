@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 /* Exercise admission in actual processes. A fork child shares the login and
  * foreground group. After setsid and exec it still has the same login UID. */
 #include <errno.h>
@@ -68,30 +71,31 @@ static int scrollback(void) {
     return read(0, line, sizeof(line)) > 0 ? 0 : 1;
 }
 
-int main(int argc, char **argv) {
+int main(int argc, char** argv) {
     if (argc == 2 && !strcmp(argv[1], "scrollback"))
         return scrollback();
     if (argc == 2 && !strcmp(argv[1], "echo-load"))
         return echo_load();
     if (argc == 2 && !strcmp(argv[1], "tty-size")) {
         struct winsize size;
-        if (ioctl(0, TIOCGWINSZ, &size) || tcgetsid(0) != getsid(0) ||
-            tcgetpgrp(0) != getpgrp())
+        if (ioctl(0, TIOCGWINSZ, &size) || tcgetsid(0) != getsid(0) || tcgetpgrp(0) != getpgrp())
             return 1;
         printf("%u %u\n", size.ws_row, size.ws_col);
         return 0;
     }
-    if (argc == 2 && (!strcmp(argv[1], "kill-policy") || !strcmp(argv[1], "kill-suspended-policy"))) {
+    if (argc == 2 &&
+        (!strcmp(argv[1], "kill-policy") || !strcmp(argv[1], "kill-suspended-policy"))) {
         const bool suspended = !strcmp(argv[1], "kill-suspended-policy");
         if (suspended) {
             puts("fixture: switch to text before policy kill");
             fflush(stdout);
             sleep(5);
         }
-        struct tunix_process_query query = {.version = TU_PROCESS_INFO_VERSION, .bytes = sizeof(query)};
+        struct tunix_process_query query = {.version = TU_PROCESS_INFO_VERSION,
+                                            .bytes = sizeof(query)};
         while (!tunix_process_query(&query) && query.count) {
             for (unsigned i = 0; i < query.count; ++i) {
-                const struct tunix_process_info *record = &query.records[i];
+                const struct tunix_process_info* record = &query.records[i];
                 if (record->ppid == 1 && !strcmp(record->name, "display-srv")) {
                     puts("fixture: killing active display policy");
                     fflush(stdout);
@@ -127,7 +131,8 @@ int main(int argc, char **argv) {
         if (!job) {
             char byte;
             close(lifetime[1]);
-            while (read(lifetime[0], &byte, 1) < 0 && errno == EINTR) {}
+            while (read(lifetime[0], &byte, 1) < 0 && errno == EINTR) {
+            }
             _exit(0);
         }
         close(lifetime[0]);

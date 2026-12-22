@@ -1,4 +1,7 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 set -eu
 export PATH=/usr/bin:/bin CONFIG_SHELL=/usr/bin/bash LC_ALL=C HOME="$PWD"
 perl -MFcntl -MFile::Spec -MFile::Temp -MData::Dumper -MGetopt::Long -e 'exit(Fcntl::O_RDONLY() != 0)'

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <sys/mman.h>
 #include <stdio.h>
 #include <limits.h>
@@ -49,8 +52,7 @@ void named_object_growth() {
         snprintf(name, sizeof(name), "/many-named-%u", i);
         live[i] = sem_open(name, 0);
         int value;
-        check(live[i] != SEM_FAILED && !sem_getvalue(live[i], &value) &&
-                  value == int(i + 1),
+        check(live[i] != SEM_FAILED && !sem_getvalue(live[i], &value) && value == int(i + 1),
               "open beyond former semaphore cache limit");
         auto* duplicate = sem_open(name, 0);
         check(duplicate == live[i] && !sem_close(duplicate), "retain cached semaphore identity");
@@ -83,10 +85,9 @@ void named_component_lengths() {
     check(sem_open(name, O_CREAT | O_EXCL, 0600u, 0u) == SEM_FAILED && errno == ENAMETOOLONG,
           "overlong semaphore component");
 
-    auto* pages = static_cast<char*>(mmap(nullptr, 8192, PROT_READ | PROT_WRITE,
-                                          MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
-    check(pages != MAP_FAILED && !mprotect(pages + 4096, 4096, PROT_NONE),
-          "name boundary guard");
+    auto* pages = static_cast<char*>(
+        mmap(nullptr, 8192, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+    check(pages != MAP_FAILED && !mprotect(pages + 4096, 4096, PROT_NONE), "name boundary guard");
     constexpr char edge[] = "/edge-name";
     auto* boundary_name = pages + 4096 - sizeof(edge);
     memcpy(boundary_name, edge, sizeof(edge));
@@ -121,9 +122,11 @@ void* map_race(void* pointer) {
 }
 
 uintptr_t bus_address;
+
 void backing_fault(int signo, siginfo_t* info, void*) {
-    _exit(signo == SIGBUS && info->si_code == BUS_ADRERR &&
-          uintptr_t(info->si_addr) == bus_address ? 0 : 99);
+    _exit(signo == SIGBUS && info->si_code == BUS_ADRERR && uintptr_t(info->si_addr) == bus_address
+              ? 0
+              : 99);
 }
 
 struct TruncateWait {
@@ -133,6 +136,7 @@ struct TruncateWait {
     long result = 0;
     pid_t tid = 0;
 };
+
 void* truncate_wait(void* pointer) {
     auto& w = *static_cast<TruncateWait*>(pointer);
     w.tid = gettid();
@@ -145,8 +149,9 @@ void* truncate_wait(void* pointer) {
         request.deadline_ns = UINT64_MAX;
         w.result = tunix_wait_events(&request) < 0 ? -errno : 0;
     } else {
-        const int operation = w.mode == 0 ? TU_FUTEX_WAIT :
-                              w.mode == 2 ? TU_FUTEX_WAIT | TU_FUTEX_PRIVATE : TU_FUTEX_WAIT64;
+        const int operation = w.mode == 0   ? TU_FUTEX_WAIT
+                              : w.mode == 2 ? TU_FUTEX_WAIT | TU_FUTEX_PRIVATE
+                                            : TU_FUTEX_WAIT64;
         timespec timeout{0, 1000000};
         w.result = tunix_syscall6(TU_FUTEX, long(w.word), operation, 0,
                                   w.mode == 4 ? uintptr_t(&timeout) : 0, 0, 0);
@@ -160,6 +165,7 @@ struct ResizeRace {
     int fd;
     unsigned started = 0;
 };
+
 void* resize_race(void* pointer) {
     auto& race = *static_cast<ResizeRace*>(pointer);
     __atomic_store_n(&race.started, 1u, __ATOMIC_RELEASE);
@@ -185,7 +191,8 @@ void live_resize_tests() {
         mmap(nullptr, 8192, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 4096));
     check(alias != MAP_FAILED && alias[0] == 77, "offset alias");
     check(!mprotect(alias, 4096, PROT_NONE) && !ftruncate(fd, 4096) &&
-              !mprotect(alias, 4096, PROT_READ | PROT_WRITE), "inactive leaves invalidated");
+              !mprotect(alias, 4096, PROT_READ | PROT_WRITE),
+          "inactive leaves invalidated");
     check(mapping[0] == 42 && tunix_copy_checked(&value, alias, 1) == 1,
           "retained prefix and alias EOF");
     const auto child = fork();
@@ -219,7 +226,8 @@ void live_resize_tests() {
         TruncateWait wait{word, mode};
         pthread_t thread;
         check(!pthread_create(&thread, nullptr, truncate_wait, &wait), "truncate waiter");
-        while (!__atomic_load_n(&wait.ready, __ATOMIC_ACQUIRE)) sched_yield();
+        while (!__atomic_load_n(&wait.ready, __ATOMIC_ACQUIRE))
+            sched_yield();
         timespec interval{0, 10000000};
         nanosleep(&interval, nullptr);
         check(!ftruncate(fd, mode == 1 || mode == 3 ? 4100 : 4096), "truncate waited word");
@@ -237,7 +245,8 @@ void live_resize_tests() {
         TruncateWait wait{word, iteration & 1 ? 1 : 4};
         pthread_t thread;
         check(!pthread_create(&thread, nullptr, truncate_wait, &wait), "wait race thread");
-        while (!__atomic_load_n(&wait.ready, __ATOMIC_ACQUIRE)) sched_yield();
+        while (!__atomic_load_n(&wait.ready, __ATOMIC_ACQUIRE))
+            sched_yield();
         if (iteration % 3) {
             const auto sent = tgkill(getpid(), wait.tid, SIGUSR1);
             check(!sent || errno == ESRCH, "signal race retired TID");
@@ -247,7 +256,8 @@ void live_resize_tests() {
         }
         check(!ftruncate(fd, 4096) && !pthread_join(thread, nullptr), "wait race join");
         check(wait.result == 0 || wait.result == -TU_EFAULT || wait.result == -TU_EINTR ||
-                  (wait.mode == 4 && wait.result == -TU_ETIMEDOUT), "wait race outcome");
+                  (wait.mode == 4 && wait.result == -TU_ETIMEDOUT),
+              "wait race outcome");
     }
     check(!sigaction(SIGUSR1, &old_interrupt, nullptr), "restore signal action");
     // A retained word keeps its identity across a shrink and can still be
@@ -258,7 +268,8 @@ void live_resize_tests() {
     pthread_t retained_thread;
     check(!pthread_create(&retained_thread, nullptr, truncate_wait, &retained_wait),
           "retained waiter");
-    while (!__atomic_load_n(&retained_wait.ready, __ATOMIC_ACQUIRE)) sched_yield();
+    while (!__atomic_load_n(&retained_wait.ready, __ATOMIC_ACQUIRE))
+        sched_yield();
     timespec settle{0, 10000000};
     nanosleep(&settle, nullptr);
     check(!ftruncate(fd, 4100), "retain prefix word");
@@ -271,7 +282,8 @@ void live_resize_tests() {
     ResizeRace race{fd};
     pthread_t resizing;
     check(!pthread_create(&resizing, nullptr, resize_race, &race), "fork resize worker");
-    while (!__atomic_load_n(&race.started, __ATOMIC_ACQUIRE)) sched_yield();
+    while (!__atomic_load_n(&race.started, __ATOMIC_ACQUIRE))
+        sched_yield();
     for (unsigned i = 0; i < 16; ++i) {
         const auto peer = fork();
         check(peer >= 0, "fork during resize");
@@ -280,7 +292,8 @@ void live_resize_tests() {
                 unsigned char observed;
                 (void)tunix_copy_checked(&observed, mapping + 4096, 1);
                 check(!mprotect(alias, 4096, PROT_NONE) &&
-                          !mprotect(alias, 4096, PROT_READ | PROT_WRITE), "child protect race");
+                          !mprotect(alias, 4096, PROT_READ | PROT_WRITE),
+                      "child protect race");
             }
             check(!munmap(mapping, 12288), "child unmap race");
             _exit(0);
@@ -308,8 +321,7 @@ void live_resize_tests() {
             _exit(0);
         }
         reap(peer);
-        check(tunix_copy_checked(&value, last, 1) == 1,
-              "truncate invalidated parent aliases");
+        check(tunix_copy_checked(&value, last, 1) == 1, "truncate invalidated parent aliases");
         _exit(0);
     }
     reap(many);
@@ -318,8 +330,9 @@ void live_resize_tests() {
     const int truncated = shm_open("/live-resize", O_RDWR | O_TRUNC, 0);
     check(truncated >= 0 && tunix_copy_checked(&value, mapping, 1) == 1,
           "O_TRUNC invalidates live mappings");
-    check(!close(truncated) && !munmap(mapping, 12288) && !munmap(alias, 8192) &&
-              !close(fd) && !shm_unlink("/live-resize"), "live cleanup");
+    check(!close(truncated) && !munmap(mapping, 12288) && !munmap(alias, 8192) && !close(fd) &&
+              !shm_unlink("/live-resize"),
+          "live cleanup");
     const char done[] = "userspace: live shared resize EOF/aliases/futex/events passed\n";
     write(1, done, sizeof(done) - 1);
 }
@@ -336,11 +349,12 @@ uint64_t now_ns() {
     nanosleep(&settle, nullptr);
     const int fd = shm_open("/resize-bench", O_CREAT | O_EXCL | O_RDWR, 0600);
     check(fd >= 0 && !ftruncate(fd, 4096), "benchmark object");
-    auto* memory = static_cast<unsigned char*>(
-        mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0));
+    auto* memory =
+        static_cast<unsigned char*>(mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0));
     const int zero = open("/dev/zero", O_RDONLY);
     check(memory != MAP_FAILED && zero >= 0, "benchmark mapping");
-    for (unsigned i = 0; i < 64; ++i) check(read(zero, memory, 4096) == 4096, "warm copy");
+    for (unsigned i = 0; i < 64; ++i)
+        check(read(zero, memory, 4096) == 4096, "warm copy");
     for (unsigned sample = 0; sample < 5; ++sample) {
         const auto start = now_ns();
         for (unsigned i = 0; i < 1024; ++i)
@@ -386,7 +400,8 @@ uint64_t now_ns() {
             }
             uint64_t elapsed = 0;
             for (unsigned iteration = 0; iteration < 32; ++iteration) {
-                for (unsigned page = 0; page < pages; ++page) memory[page * 4096] = 1;
+                for (unsigned page = 0; page < pages; ++page)
+                    memory[page * 4096] = 1;
                 for (unsigned peer = 0; peer < peers; ++peer)
                     check(write(commands[peer][1], "r", 1) == 1, "benchmark refill");
                 for (unsigned peer = 0; peer < peers; ++peer) {
@@ -403,8 +418,10 @@ uint64_t now_ns() {
                 const char stop = 0;
                 check(write(commands[peer][1], &stop, 1) == 1, "benchmark stop");
                 reap(children[peer]);
-                close(commands[peer][0]); close(commands[peer][1]);
-                close(replies[peer][0]); close(replies[peer][1]);
+                close(commands[peer][0]);
+                close(commands[peer][1]);
+                close(replies[peer][0]);
+                close(replies[peer][1]);
             }
             check(!munmap(memory, bytes), "benchmark unmap");
         }
@@ -440,7 +457,7 @@ extern "C" void named_memory_tests() {
     const int fd = shm_open("/storage", O_CREAT | O_EXCL | O_RDWR, 0666);
     check(fd >= 0 && umask(oldmask) == 0077, "create shared name");
 
-    struct stat status {};
+    struct stat status{};
 
     check(!fstat(fd, &status) && status.st_size == 0 && (status.st_mode & 0777) == 0600,
           "initial size and masked mode");
@@ -455,10 +472,11 @@ extern "C" void named_memory_tests() {
     sigset_t blocked, previous;
     sigemptyset(&blocked);
     sigaddset(&blocked, SIGXFSZ);
-    check(!pthread_sigmask(SIG_BLOCK, &blocked, &previous) &&
-              !setrlimit(RLIMIT_FSIZE, &limited), "limit shared-file growth");
-    check(ftruncate(fd, 5001) == -1 && errno == EFBIG &&
-              !fstat(fd, &status) && status.st_size == 5000, "failed growth preserves extent");
+    check(!pthread_sigmask(SIG_BLOCK, &blocked, &previous) && !setrlimit(RLIMIT_FSIZE, &limited),
+          "limit shared-file growth");
+    check(ftruncate(fd, 5001) == -1 && errno == EFBIG && !fstat(fd, &status) &&
+              status.st_size == 5000,
+          "failed growth preserves extent");
     const timespec instant{};
     check(sigtimedwait(&blocked, nullptr, &instant) == SIGXFSZ && !ftruncate(fd, 4999),
           "size-limit signal and shrink above ceiling");
@@ -496,7 +514,7 @@ extern "C" void named_memory_tests() {
           "unlink name");
     const int replacement = shm_open("/storage", O_CREAT | O_EXCL | O_RDWR, 0600);
 
-    struct stat newer {};
+    struct stat newer{};
 
     check(replacement >= 0 && !fstat(replacement, &newer) && newer.st_ino != status.st_ino,
           "new backing generation");
@@ -576,8 +594,7 @@ extern "C" void named_memory_tests() {
     *high = 13;
     check(!ftruncate(sparse, page) && !ftruncate(sparse, extent) && *low == 7 && !*high,
           "sparse truncate retires high slot and preserves low slot");
-    check(!munmap(low, page) && !munmap(high, page) && !close(sparse),
-          "sparse object cleanup");
+    check(!munmap(low, page) && !munmap(high, page) && !close(sparse), "sparse object cleanup");
     named_component_lengths();
     named_object_growth();
     const char done[] = "userspace: POSIX named memory/semaphores passed\n";

@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 PKG_CONFIG ?= pkg-config
 all: userfs-async userfs-reference userfs-bench userfs-mirror userfs-mutate
 

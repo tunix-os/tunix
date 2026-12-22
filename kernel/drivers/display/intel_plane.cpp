@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "intel_plane.hpp"
 #include <kernel/clock.hpp>
 #include <kernel/debug.hpp>
@@ -14,17 +17,17 @@ constexpr uint32_t size = 0x70190, surface = 0x7019c, offset = 0x701a4, live = 0
 constexpr uint32_t color_control = 0x701cc;
 constexpr uint32_t address_mask = 0xfffff000u;
 constexpr uint32_t xrgb8888 = 4u << 24, enable = 1u << 31;
-constexpr uint32_t unsupported = (3u << 21) | (1u << 20) | (1u << 15) |
-                                 (7u << 10) | (3u << 8) | (1u << 4) | 3;
+constexpr uint32_t unsupported =
+    (3u << 21) | (1u << 20) | (1u << 15) | (7u << 10) | (3u << 8) | (1u << 4) | 3;
 }
 
 bool InheritedPlane::discover(volatile uint32_t* regs, const memory::Framebuffer& frame,
                               uint64_t aperture) {
     if (frame.bpp != 32 || frame.red_bits != 8 || frame.green_bits != 8 || frame.blue_bits != 8 ||
         frame.red_position != 16 || frame.green_position != 8 || frame.blue_position ||
-        frame.pitch < uint64_t(frame.width) * 4 || frame.bytes != uint64_t(frame.pitch) * frame.height ||
-        frame.address < aperture || frame.address - aperture > address_mask ||
-        ((frame.address - aperture) & 4095))
+        frame.pitch < uint64_t(frame.width) * 4 ||
+        frame.bytes != uint64_t(frame.pitch) * frame.height || frame.address < aperture ||
+        frame.address - aperture > address_mask || ((frame.address - aperture) & 4095))
         return false;
     const auto fused = regs[0]; // SKL_DFSM
     if (fused == UINT32_MAX)
@@ -34,7 +37,9 @@ bool InheritedPlane::discover(volatile uint32_t* regs, const memory::Framebuffer
         if (fused & pipe_disable[i])
             continue;
         const auto base = i * 0x1000;
-        const auto read = [regs, base](unsigned reg) { return regs[(reg + base - register_begin) / 4]; };
+        const auto read = [regs, base](unsigned reg) {
+            return regs[(reg + base - register_begin) / 4];
+        };
         if ((read(transconf) >> 30) != 3)
             continue;
         const auto ctl = read(plane_control);
@@ -43,8 +48,8 @@ bool InheritedPlane::discover(volatile uint32_t* regs, const memory::Framebuffer
         const auto current = read(live);
         const auto pitch_bytes = (read(stride) & 0xfff) * 64;
         KLOG(info, "intel-plane", "pipe=%u ctl=%x size=%x stride=%u surface=%x live=%x",
-             uint64_t(i), uint64_t(ctl), uint64_t(src), uint64_t(pitch_bytes),
-             uint64_t(programmed), uint64_t(current));
+             uint64_t(i), uint64_t(ctl), uint64_t(src), uint64_t(pitch_bytes), uint64_t(programmed),
+             uint64_t(current));
         if ((ctl & (enable | (31u << 23) | unsupported)) != (enable | xrgb8888) ||
             (read(color_control) & 0x30) || read(position) || read(offset) ||
             ((programmed | current) & ~address_mask) || programmed != current ||
@@ -83,11 +88,10 @@ bool InheritedPlane::arm(volatile uint32_t* regs, uint32_t current, uint32_t nex
                          void (*pending)(void*), void* context, uint32_t* latch_frames) const {
     if (!width || (next & ~address_mask))
         return false;
-    const auto read = [regs, this](unsigned reg) -> volatile uint32_t& {
+    const auto read = [ regs, this ](unsigned reg)->volatile uint32_t& {
         return regs[(reg + pipe * 0x1000 - register_begin) / 4];
     };
-    if (read(plane_control) != control ||
-        (read(intel_display::surface) & address_mask) != current)
+    if (read(plane_control) != control || (read(intel_display::surface) & address_mask) != current)
         return false;
     // Ordinary flips change only the address. The active timing, stride
     // and control registers stay the same. PLANE_SURF arms at vblank.

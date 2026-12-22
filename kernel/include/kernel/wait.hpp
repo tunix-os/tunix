@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <kernel/thread.hpp>
 #include <kernel/spinlock.hpp>
@@ -24,7 +27,8 @@ class WaitQueue {
 public:
     using Predicate = bool (*)(void*);
     WaitResult wait(Predicate predicate, void* context, uint64_t deadline = UINT64_MAX,
-                    bool interruptible = false, bool* parked = nullptr, sched::WakeEnrollment enrollment = {});
+                    bool interruptible = false, bool* parked = nullptr,
+                    sched::WakeEnrollment enrollment = {});
     /// Wait for an absolute UTC deadline, including changes to the UTC anchor.
     WaitResult wait_realtime(Predicate, void*, uint64_t deadline, bool interruptible = false);
     /// Wake this thread only if its current wait belongs to this queue.
@@ -117,8 +121,12 @@ public:
     void unlock();
     /// Acquire a read lease and return the token needed for migration-safe release.
     bool lock_shared(unsigned& token);
+
     /// Acquire using a caller-selected stripe, for ordered multi-lock leases.
-    bool lock_shared_on(unsigned token) { return lock_shared_impl(token, true); }
+    bool lock_shared_on(unsigned token) {
+        return lock_shared_impl(token, true);
+    }
+
     bool try_lock_shared(unsigned& token); ///< Nonblocking read admission; never queues.
     void unlock_shared(unsigned token);
 

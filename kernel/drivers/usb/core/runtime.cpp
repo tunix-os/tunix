@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/usb/runtime.hpp>
 #include <kernel/device_tree.hpp>
 #include <kernel/interactive_profile.hpp>
@@ -17,7 +20,9 @@ uint64_t generation = 0;
 constinit sched::WakeSource physical_reports;
 }
 
-sched::WakeSource& wake_source() { return physical_reports; }
+sched::WakeSource& wake_source() {
+    return physical_reports;
+}
 
 uint64_t sequence() {
     return __atomic_load_n(&generation, __ATOMIC_ACQUIRE);
@@ -52,8 +57,7 @@ void release_events(RetiredEvents retired) {
 
 // Reports originate in workers. Prepare a new block only at a boundary,
 // outside IRQ exclusion, then recheck the live handle in the operation.
-template<class Operation>
-static bool publish_event(Operation operation) {
+template <class Operation> static bool publish_event(Operation operation) {
     bool attempted = false;
     EventBlock* prepared = nullptr;
     for (;;) {
@@ -86,7 +90,8 @@ static bool publish(bool ps2, OutputRoute route, const Description& description,
         return false;
     auto* item = new (storage) Interface{{}, description, 0, route};
     const bool published = publish_event([&] {
-        return ps2 ? registry.publish(ps2_index, *item, handle) : registry.publish_usb(*item, handle);
+        return ps2 ? registry.publish(ps2_index, *item, handle)
+                   : registry.publish_usb(*item, handle);
     });
     if (!published) {
         memory::deallocate(item);
@@ -108,21 +113,22 @@ bool publish_ps2(const Description& description, Handle& handle) {
     return publish(true, {}, description, handle, 0);
 }
 
-bool publish_usb(OutputRoute route, const Description& description, Handle& handle, uint64_t parent) {
+bool publish_usb(OutputRoute route, const Description& description, Handle& handle,
+                 uint64_t parent) {
     return publish(false, route, description, handle, parent);
 }
 
 void withdraw(Handle handle) {
     Interface* retired = nullptr;
     if (!publish_event([&] {
-        if (!registry.live(handle))
-            return false;
-        outputs.withdraw(handle, -TU_ENODEV);
-        retired = registry.withdraw(handle);
-        if (!retired)
-            debug::panic("usb", "report sequence exhausted");
-        return true;
-    }))
+            if (!registry.live(handle))
+                return false;
+            outputs.withdraw(handle, -TU_ENODEV);
+            retired = registry.withdraw(handle);
+            if (!retired)
+                debug::panic("usb", "report sequence exhausted");
+            return true;
+        }))
         return;
     devtree::remove(retired->tree);
     memory::deallocate(retired);
@@ -143,20 +149,20 @@ bool report(Handle handle, const uint8_t* bytes, size_t size, bool ps2) {
     }
     uint64_t event_owner = 0;
     if (!publish_event([&] {
-        if (!registry.report(handle, bytes, size, payload))
-            return false;
-        if (tuning::get(tuning::scheduler_input_wakeup))
-            event_owner = physical_reports.owner();
+            if (!registry.report(handle, bytes, size, payload))
+                return false;
+            if (tuning::get(tuning::scheduler_input_wakeup))
+                event_owner = physical_reports.owner();
 #if TUNIX_SCHED_WAKE_PROFILE
-        auto phase = thread::interactive::report;
+            auto phase = thread::interactive::report;
 #if TUNIX_KEY_LATENCY_PROFILE
-        if (ps2)
-            phase = thread::interactive::ps2_report;
+            if (ps2)
+                phase = thread::interactive::ps2_report;
 #endif
-        thread::interactive::event(registry.last_sequence(), phase);
+            thread::interactive::event(registry.last_sequence(), phase);
 #endif
-        return true;
-    })) {
+            return true;
+        })) {
         memory::deallocate(payload);
         return false;
     }

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/pci_resource_plan.hpp>
 #include <kernel/pci_catalog.hpp>
 #include <kernel/acpi.hpp>
@@ -123,9 +126,10 @@ bool reserve_platform_resource(size_t index, device::SpaceKind kind, device::Ran
         *reason = result;
     return result == ResourceRefusal::none;
 }
+
 namespace {
-bool measure_stopped_resources(size_t index, Config config, unsigned bar,
-                               size_t prefix_bytes, size_t& bytes) {
+bool measure_stopped_resources(size_t index, Config config, unsigned bar, size_t prefix_bytes,
+                               size_t& bytes) {
     const auto& inventory = platform_inventory();
     if (index >= inventory.count)
         return false;
@@ -138,7 +142,8 @@ bool measure_stopped_resources(size_t index, Config config, unsigned bar,
         return false;
     if (!device::owns_resource({device::SpaceKind::configuration, f.address.segment},
                                {rid, rid + 1}, owner) ||
-        !verify_catalog_path(platform_catalog(), inventory, config, platform_catalog().epoch, index + 1))
+        !verify_catalog_path(platform_catalog(), inventory, config, platform_catalog().epoch,
+                             index + 1))
         return false;
     const auto& fw = acpi::platform().io;
     auto* ecam = ecam_for_bus(fw.ecam, fw.ecam_count, f.address.segment, f.address.bus);
@@ -148,17 +153,21 @@ bool measure_stopped_resources(size_t index, Config config, unsigned bar,
     auto mapping = memory::map_device({address}, 1);
     if (!mapping.base)
         return false;
+
     // Expose just this function's command word and six BARs to the probe.
     struct Window {
         Address function;
         uintptr_t base;
         Config input;
     } window{f.address, uintptr_t(mapping.base), config};
-    ConfigWriter writer{{&window, [](void* p, Address a, uint16_t o, unsigned w, uint32_t& v) {
+
+    ConfigWriter writer{{&window,
+                         [](void* p, Address a, uint16_t o, unsigned w, uint32_t& v) {
                              auto& window = *static_cast<Window*>(p);
                              return a == window.function &&
                                     window.input.read(window.input.context, a, o, w, v);
-                         }, 4096},
+                         },
+                         4096},
                         [](void* p, Address a, uint16_t o, unsigned w, uint32_t v) {
                             auto& window = *static_cast<Window*>(p);
                             if (!(a == window.function))
@@ -199,17 +208,18 @@ bool measure_stopped_resources(size_t index, Config config, unsigned bar,
             // for it or require a PCI routing window that firmware never provided.
             if (!prefix_bytes && device::owns_resource({kind, 0}, range, 0)) {
                 KLOG(info, "pci", "firmware retains segment=%u RID=%x BAR=%u range=%x..%x",
-                     uint64_t(f.address.segment), rid, uint64_t(observed.index),
-                     range.begin, range.end);
+                     uint64_t(f.address.segment), rid, uint64_t(observed.index), range.begin,
+                     range.end);
                 continue;
             }
             device::ResourceToken token;
             ResourceRefusal reason;
             okay = reserve_platform_resource(index, kind, range, owner, token, &reason);
             if (!okay) {
-                KLOG(error, "pci", "BAR resource refused segment=%u RID=%x BAR=%u range=%x..%x reason=%u",
-                     uint64_t(f.address.segment), rid, uint64_t(observed.index),
-                     range.begin, range.end, uint64_t(reason));
+                KLOG(error, "pci",
+                     "BAR resource refused segment=%u RID=%x BAR=%u range=%x..%x reason=%u",
+                     uint64_t(f.address.segment), rid, uint64_t(observed.index), range.begin,
+                     range.end, uint64_t(reason));
             }
         }
     }
@@ -221,9 +231,11 @@ bool measure_stopped_resources(size_t index, Config config, unsigned bar,
     return okay;
 }
 }
+
 bool measure_stopped_bar(size_t index, Config config, unsigned bar, size_t prefix_bytes,
                          size_t& bytes) {
-    return prefix_bytes && bar < 6 && measure_stopped_resources(index, config, bar, prefix_bytes, bytes);
+    return prefix_bytes && bar < 6 &&
+           measure_stopped_resources(index, config, bar, prefix_bytes, bytes);
 }
 
 bool claim_stopped_bars(size_t index, Config config) {

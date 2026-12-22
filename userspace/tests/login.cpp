@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <tunix/login.h>
 #include <tunix/workload.h>
 #include <tunix.h>
@@ -46,7 +49,8 @@ void login_workloads() {
             close(release[1]);
             int master, slave;
             check(setsid() == getpid() && !openpty(&master, &slave, nullptr, nullptr, nullptr) &&
-                  !ioctl(slave, TU_TIOCSCTTY, 0), "distinct login PTY");
+                      !ioctl(slave, TU_TIOCSCTTY, 0),
+                  "distinct login PTY");
             auto record = request();
             record.uid = i == 2 ? 1001 : 1000;
             strcpy(record.name, i == 2 ? "bob" : "alice");
@@ -54,7 +58,8 @@ void login_workloads() {
                   "workload follows authenticated account");
             auto row = workload_row(0);
             check(!tunix_workload_sample(&row) && row.kind == TU_WORKLOAD_LOGIN &&
-                  row.uid == record.uid && row.members == 1, "unprivileged own workload query");
+                      row.uid == record.uid && row.members == 1,
+                  "unprivileged own workload query");
             if (i == 2) {
                 row = workload_row(children[0]);
                 check(tunix_workload_sample(&row) == -1 && errno == EPERM,
@@ -80,7 +85,8 @@ void login_workloads() {
               "administrator can inspect login workload");
     }
     check(rows[0].identity != rows[1].identity && rows[0].parent == rows[1].parent &&
-          rows[0].parent != rows[2].parent, "independent logins share only their account parent");
+              rows[0].parent != rows[2].parent,
+          "independent logins share only their account parent");
     check(write(release[1], "rrr", 3) == 3, "release concurrent logins");
     close(release[1]);
     close(prepared[0]);

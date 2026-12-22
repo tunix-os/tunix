@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <kernel/vfs.hpp>
 
@@ -6,7 +9,9 @@ struct Process;
 struct Space;
 }
 
-namespace kernel::ipc { struct SocketRights; }
+namespace kernel::ipc {
+struct SocketRights;
+}
 
 namespace kernel::local_socket {
 namespace detail {
@@ -19,6 +24,7 @@ struct Address {
     char path[TU_UNIX_PATH_MAX + 1]{};
     uint32_t length = sizeof(family);
 };
+
 static_assert(offsetof(Address, path) == sizeof(uint16_t));
 
 struct Packet {
@@ -28,7 +34,10 @@ struct Packet {
     tunix_ucred sender;
     ipc::SocketRights* rights = nullptr;
 
-    size_t allocation() const { return sizeof(*this) + bytes; }
+    size_t allocation() const {
+        return sizeof(*this) + bytes;
+    }
+
     size_t queued_charge() const;
 
     void* payload() {

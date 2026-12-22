@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <kernel/spinlock.hpp>
 #include <kernel/vfs_path.hpp>
@@ -12,7 +15,9 @@
 #include <kernel/fd_table.hpp>
 #include <kernel/owned_array.hpp>
 
-namespace kernel::ipc { struct EventDomain; }
+namespace kernel::ipc {
+struct EventDomain;
+}
 
 namespace kernel::vfs {
 struct Node;
@@ -220,14 +225,14 @@ struct File {
     unsigned references = 1;
     uint64_t slots = 0; ///< Descriptor and admitted-transfer owners; bit 63 closes admission.
     bool close_notified = false;
-    bool notify_close = false; ///< Pair a published OPEN with one final CLOSE.
+    bool notify_close = false;        ///< Pair a published OPEN with one final CLOSE.
     bool flock_participating = false; ///< Atomic sticky last-slot notification request.
-    bool flock_attached = false; ///< Retains inode lock state until the final slot closes.
+    bool flock_attached = false;      ///< Retains inode lock state until the final slot closes.
     /// Set before publication for append-only write descriptions. VMA
     /// references retain the description (and writer lease) across close.
     bool append_only = false;
-    bool direct_io = false; ///< Handle bypasses cached data and cannot establish a file VMA.
-    uint8_t flock_mode = 0; ///< Protected by the inode's flock shard.
+    bool direct_io = false;     ///< Handle bypasses cached data and cannot establish a file VMA.
+    uint8_t flock_mode = 0;     ///< Protected by the inode's flock shard.
     unsigned flock_waiters = 0; ///< Conflict callers that may still be parked on this description.
 
     bool closing() const {
@@ -246,6 +251,7 @@ struct File {
         uint64_t writeback_error_seen = 0; ///< Regular file writeback error cursor.
         uint64_t fifo_writer_epoch;        ///< Named reader's initial writer epoch for POLLHUP.
     }; ///< Shared by dup/fork aliases of this description.
+
     int64_t position = 0;
     uint32_t flags = 0;
     uint32_t read_advice = TU_FADV_NORMAL; ///< Relaxed access-pattern hint shared by dup/fork.
@@ -260,7 +266,8 @@ struct Files {
     thread::Mutex enrollment_gate;
     ipc::EventDomain* event_domain = nullptr; ///< Lazily published under the enrollment gate.
     size_t record_activity = 0; ///< Active record locks and waiters, published by their registry.
-    RecordRange* record_ranges = nullptr; ///< Descriptor-table membership under the record-lock gate.
+    RecordRange* record_ranges =
+        nullptr; ///< Descriptor-table membership under the record-lock gate.
     RecordWaiter* record_waiters = nullptr; ///< Blocked requests under the record-lock gate.
     unsigned service_bindings = 0; ///< Atomic hint; authority gate serializes actual bindings.
     unsigned references = 1;
@@ -381,7 +388,10 @@ struct Reservation {
     Reservation& operator=(const Reservation&) = delete;
 
     unsigned count = 0;
-    int* slots() { return overflow_.data ? overflow_.data : inline_; }
+
+    int* slots() {
+        return overflow_.data ? overflow_.data : inline_;
+    }
 
     /// Allocate outside the FD-table lock. Common small transactions use inline slots.
     bool prepare(unsigned requested) {

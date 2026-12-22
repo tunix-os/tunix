@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 
 #include <limits.h>
@@ -8,7 +11,12 @@
 
 /** A desktop account owns one appearance overlay. The existing terminal and
  * decoration files remain the base configuration. */
-enum appearance_theme { APPEARANCE_DEFAULT, APPEARANCE_MIDNIGHT, APPEARANCE_LIGHT, APPEARANCE_FOREST };
+enum appearance_theme {
+    APPEARANCE_DEFAULT,
+    APPEARANCE_MIDNIGHT,
+    APPEARANCE_LIGHT,
+    APPEARANCE_FOREST
+};
 
 static inline const char* appearance_theme_id(enum appearance_theme theme) {
     static const char* const ids[] = {"default", "midnight", "light", "forest"};
@@ -25,8 +33,11 @@ static inline enum appearance_theme appearance_theme_from(const char* value) {
 static inline int appearance_path(char* path, size_t capacity) {
     const char* config = getenv("XDG_CONFIG_HOME");
     const char* home = getenv("HOME");
-    int length = config && *config == '/' ? snprintf(path, capacity, "%s/tunix-desktop/appearance.conf", config) :
-        home && *home == '/' ? snprintf(path, capacity, "%s/.config/tunix-desktop/appearance.conf", home) : -1;
+    int length = config && *config == '/'
+                     ? snprintf(path, capacity, "%s/tunix-desktop/appearance.conf", config)
+                 : home && *home == '/'
+                     ? snprintf(path, capacity, "%s/.config/tunix-desktop/appearance.conf", home)
+                     : -1;
     return length >= 0 && (size_t)length < capacity;
 }
 

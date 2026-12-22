@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/diagnostic.hpp>
 #include <kernel/display.hpp>
 #include <kernel/serial.hpp>
@@ -24,6 +27,7 @@ void append_text(char*& target, const char* text, const char* end) {
 #if TUNIX_DIAGNOSTIC_BOOT || TUNIX_HARDWARE_SURVEY
 // Boot-owned storage remains available for a post-mortem in a stopped VM.
 constinit BootLog transcript;
+
 namespace {
 const char* phase = "00 kernel entry";
 bool message_ready;
@@ -37,8 +41,8 @@ void prepare_transcript(size_t processors) {
     constexpr size_t minimum = TUNIX_HARDWARE_SURVEY ? 512 * 1024 : BootLog::early_capacity;
     constexpr size_t per_cpu = 4096;
     constexpr size_t maximum = size_t(1) << 31;
-    const size_t growth = processors <= (maximum - minimum) / per_cpu
-                              ? processors * per_cpu : maximum - minimum;
+    const size_t growth =
+        processors <= (maximum - minimum) / per_cpu ? processors * per_cpu : maximum - minimum;
     uint64_t requested = 0;
     memory::ByteView setting;
     if (!memory::boot_information().argument("diagnostic_log_buf_len", setting) ||

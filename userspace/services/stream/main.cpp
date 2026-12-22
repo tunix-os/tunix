@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "../build_version.hpp"
 #include <tunix.h>
 #include <tunix/service.h>
@@ -19,7 +22,9 @@ struct Client {
     uint32_t sequence = 0;
     Client *next = nullptr, *previous = nullptr, *hash_next = nullptr;
 };
-tunix::service::OwnerTable<Client, tunix::service::MemberIdentity<Client, &Client::identity>> clients;
+
+tunix::service::OwnerTable<Client, tunix::service::MemberIdentity<Client, &Client::identity>>
+    clients;
 #if TUNIX_STREAM_TEST
 Client delayed;
 bool refused_detach = false;

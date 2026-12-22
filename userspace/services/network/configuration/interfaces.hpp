@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include "buffer.hpp"
 #include "../internet/routes.hpp"
@@ -21,6 +24,7 @@ struct Interface {
         uint32_t address{}; ///< Host-order IPv4 value.
         uint8_t prefix{};
     };
+
     Buffer<Address> addresses;
 
     size_t address_count{};
@@ -32,6 +36,7 @@ struct Interface {
         network::ipv6::Address address;
         uint8_t prefix{};
     };
+
     Buffer<Address6> addresses6;
 
     size_t address6_count{};
@@ -376,6 +381,7 @@ inline bool parse_interfaces(const char* input, size_t bytes, Interfaces& output
     output = static_cast<Interfaces&&>(pending);
     return true;
 }
+
 /** Read and validate a complete policy. An empty diagnostic denotes an I/O
  * failure, with errno describing the underlying error. */
 inline bool read_interfaces(const char* path, Interfaces& output, Diagnostic& diagnostic) {

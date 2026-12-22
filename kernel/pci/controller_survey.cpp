@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/pci_controller_survey.hpp>
 #include <kernel/drivers/intel_stolen.hpp>
 #include <kernel/pci.hpp>
@@ -5,8 +8,9 @@
 
 #if TUNIX_DIAGNOSTIC_BOOT
 namespace kernel::device {
-void survey_controller_configuration(const pci::Inventory& inventory, size_t index, pci::Config config,
-                                     const iommu::ReservedMemory* reservations, size_t count) {
+void survey_controller_configuration(const pci::Inventory& inventory, size_t index,
+                                     pci::Config config, const iommu::ReservedMemory* reservations,
+                                     size_t count) {
     const auto& f = inventory.functions[index];
     intel_gop::report_configuration(inventory, index, config, reservations, count);
     const auto a = f.address;
@@ -40,8 +44,8 @@ void survey_controller_configuration(const pci::Inventory& inventory, size_t ind
     const auto cls = f.class_revision >> 8;
     if ((cls == 0x010802 || cls == 0x0c0330) && pci::assigned_memory_bar(f, 0, address) &&
         pci::bootstrap_bar_span(config, f, 0, 4096, bytes))
-        KLOG(info, "handoff", "controller class=%x BAR0=%x bootstrap bytes=%u",
-             uint64_t(cls), address, bytes);
+        KLOG(info, "handoff", "controller class=%x BAR0=%x bootstrap bytes=%u", uint64_t(cls),
+             address, bytes);
 }
 }
 #endif

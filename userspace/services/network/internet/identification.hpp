@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <stdint.h>
 
@@ -20,8 +23,10 @@ public:
     /** Startup-only disjoint ID space for owners of the same interface. This
      * retains the quiet-time wrap rule without a shared per-packet allocator. */
     bool partition(unsigned index, unsigned count) {
-        if (issued_ || drained_ || !count || count > value_count || index >= count) return false;
-        partition_ = index; partitions_ = count;
+        if (issued_ || drained_ || !count || count > value_count || index >= count)
+            return false;
+        partition_ = index;
+        partitions_ = count;
         capacity_ = (value_count - 1 - index) / count + 1;
         return true;
     }
@@ -46,7 +51,8 @@ public:
     }
 
     uint64_t retry_deadline() const {
-        if (issued_ != capacity_ || !drained_ || drained_at_ > UINT64_MAX - lifetime) return UINT64_MAX;
+        if (issued_ != capacity_ || !drained_ || drained_at_ > UINT64_MAX - lifetime)
+            return UINT64_MAX;
         return drained_at_ + lifetime;
     }
 

@@ -1,8 +1,11 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "desktop.h"
 
-static void focus_remaining(struct View *view);
+static void focus_remaining(struct View* view);
 
-void focus_view(struct Desktop *desktop, struct View *view) {
+void focus_view(struct Desktop* desktop, struct View* view) {
     view = modal_target(view);
     repick_pointer(desktop);
     if (view && (!view_output(view)->wlr || !view->toplevel->base->surface->mapped))
@@ -15,7 +18,7 @@ void focus_view(struct Desktop *desktop, struct View *view) {
         }
     }
     if (desktop->input.focus != view) {
-        struct View *previous = desktop->input.focus;
+        struct View* previous = desktop->input.focus;
         desktop->input.focus = view;
         if (previous) {
             wlr_xdg_toplevel_set_activated(previous->toplevel, false);
@@ -32,7 +35,7 @@ void focus_view(struct Desktop *desktop, struct View *view) {
         keyboard_focus(desktop, NULL);
         return;
     }
-    struct Output *output = view_output(view);
+    struct Output* output = view_output(view);
     desktop->current = output;
     if (!view->background && output->terminal_above) {
         output->terminal_above = false;
@@ -43,8 +46,8 @@ void focus_view(struct Desktop *desktop, struct View *view) {
     keyboard_focus(desktop, NULL);
 }
 
-void toggle_terminal(struct Desktop *desktop) {
-    struct Output *output = desktop->current;
+void toggle_terminal(struct Desktop* desktop) {
+    struct Output* output = desktop->current;
     if (!output || !output->wlr || !terminal_enabled(desktop) || !output->terminal ||
         !output->terminal->toplevel->base->surface->mapped)
         return;
@@ -63,15 +66,15 @@ void toggle_terminal(struct Desktop *desktop) {
 // Constrain only the displayed box. A trip to a smaller monitor, a temporary
 // panel or a scale change must not destroy the preferred floating geometry.
 // If the client's minimum cannot fit, keep the origin (and title) reachable.
-static void fit_axis(int *origin, int *extent, int start, int available, int minimum, int maximum) {
+static void fit_axis(int* origin, int* extent, int start, int available, int minimum, int maximum) {
     const int bound = available < maximum ? available : maximum;
     *extent = clamp_axis(*extent, minimum, bound < minimum ? minimum : bound);
     *origin = clamp_axis(*origin, start, start + (available > *extent ? available - *extent : 0));
 }
 
-void layout_view(struct View *view, bool configure) {
-    struct Desktop *desktop = view->desktop;
-    struct Output *output = view_output(view);
+void layout_view(struct View* view, bool configure) {
+    struct Desktop* desktop = view->desktop;
+    struct Output* output = view_output(view);
     const struct SizeHints limits = size_hints(view);
     view->box = view->floating;
     if (is_fullscreen(view)) {
@@ -96,7 +99,7 @@ void layout_view(struct View *view, bool configure) {
         // extents only after the client commits the acknowledged mode.
         int w = clamp_axis(view->box.width, limits.min_w, limits.max_w) - limits.extra_w;
         int h = clamp_axis(view->box.height, limits.min_h, limits.max_h) - limits.extra_h;
-        struct wlr_xdg_toplevel_configure *pending = &view->toplevel->scheduled;
+        struct wlr_xdg_toplevel_configure* pending = &view->toplevel->scheduled;
         uint32_t tiled =
             !view->maximized && !is_fullscreen(view) && (view->zone.width || view->tiled)
                 ? WLR_EDGE_TOP | WLR_EDGE_BOTTOM | WLR_EDGE_LEFT | WLR_EDGE_RIGHT
@@ -109,8 +112,8 @@ void layout_view(struct View *view, bool configure) {
     paint_frame(view);
 }
 
-void set_fullscreen(struct View *view, bool active) {
-    struct Desktop *desktop = view->desktop;
+void set_fullscreen(struct View* view, bool active) {
+    struct Desktop* desktop = view->desktop;
     if (view->background || (view->space->full == view) == active)
         return;
     if (active)
@@ -128,7 +131,7 @@ void set_fullscreen(struct View *view, bool active) {
     publish_task(view);
 }
 
-void set_maximized(struct View *view, bool active) {
+void set_maximized(struct View* view, bool active) {
     if (view->background || view->maximized == active)
         return;
     if (view->desktop->input.grab == view)
@@ -139,14 +142,14 @@ void set_maximized(struct View *view, bool active) {
     publish_task(view);
 }
 
-static void focus_remaining(struct View *view) {
-    struct Desktop *desktop = view->desktop;
+static void focus_remaining(struct View* view) {
+    struct Desktop* desktop = view->desktop;
     if (desktop->input.focus != view)
         return;
     restore_focus(view_output(view), view);
 }
 
-void set_minimized(struct View *view, bool active) {
+void set_minimized(struct View* view, bool active) {
     if (view->background || view->minimized == active)
         return;
     if (active && is_fullscreen(view))
@@ -162,9 +165,9 @@ void set_minimized(struct View *view, bool active) {
     publish_task(view);
 }
 
-static void view_commit(struct wl_listener *listener, void *data) {
+static void view_commit(struct wl_listener* listener, void* data) {
     (void)data;
-    struct View *view = wl_container_of(listener, view, commit);
+    struct View* view = wl_container_of(listener, view, commit);
     if (view->toplevel->base->initial_commit) {
         find_legacy_frame(view);
         if (view->decoration)
@@ -193,7 +196,7 @@ static void view_commit(struct wl_listener *listener, void *data) {
         // Size frames from acknowledged content, including fixed-size clients.
         layout_view(view, false);
     }
-    const struct wlr_surface_state *current = &view->toplevel->base->surface->current;
+    const struct wlr_surface_state* current = &view->toplevel->base->surface->current;
     if (view->content_width != current->width || view->content_height != current->height ||
         (current->committed & WLR_SURFACE_STATE_INPUT_REGION)) {
         view->content_width = current->width;
@@ -202,14 +205,14 @@ static void view_commit(struct wl_listener *listener, void *data) {
     }
     if (view->desktop->overview)
         preview_commit(view);
-    struct FrameProbe *probe = &view->desktop->probe;
+    struct FrameProbe* probe = &view->desktop->probe;
     if (probe->target == view && probe->pending.commit && !probe->pending.uploaded)
         probe->pending.uploaded = probe_clock();
 }
 
-static void view_map(struct wl_listener *listener, void *data) {
+static void view_map(struct wl_listener* listener, void* data) {
     (void)data;
-    struct View *view = wl_container_of(listener, view, map);
+    struct View* view = wl_container_of(listener, view, map);
     if (!view->background && view->desktop->trace_launcher)
         trace_launcher(view->desktop, 'V');
     wlr_scene_node_set_enabled(&view->tree->node, !view->minimized);
@@ -221,7 +224,7 @@ static void view_map(struct wl_listener *listener, void *data) {
     }
     // The connector can disappear between configure and the first buffer.
     // Its terminal stays in the parked scene while its workspaces migrate.
-    struct Output *output = view_output(view);
+    struct Output* output = view_output(view);
     if (!output->wlr || view->minimized || (view->space && view->space != output->active) ||
         (output->active->full && !is_fullscreen(view)))
         return;
@@ -231,10 +234,10 @@ static void view_map(struct wl_listener *listener, void *data) {
     focus_view(view->desktop, view);
 }
 
-static void view_unmap(struct wl_listener *listener, void *data) {
+static void view_unmap(struct wl_listener* listener, void* data) {
     (void)data;
-    struct View *view = wl_container_of(listener, view, unmap);
-    struct Desktop *desktop = view->desktop;
+    struct View* view = wl_container_of(listener, view, unmap);
+    struct Desktop* desktop = view->desktop;
     if (desktop->input.grab == view)
         end_grab(desktop);
     if (is_fullscreen(view)) {
@@ -254,9 +257,9 @@ static void view_unmap(struct wl_listener *listener, void *data) {
     repick_pointer(desktop);
 }
 
-static void view_destroy(struct wl_listener *listener, void *data) {
+static void view_destroy(struct wl_listener* listener, void* data) {
     (void)data;
-    struct View *view = wl_container_of(listener, view, destroy);
+    struct View* view = wl_container_of(listener, view, destroy);
     // A toplevel can be destroyed between its initial configure and map.
     if (is_fullscreen(view)) {
         view->space->full = NULL;
@@ -296,9 +299,9 @@ static void view_destroy(struct wl_listener *listener, void *data) {
     free(view);
 }
 
-static void view_fullscreen(struct wl_listener *listener, void *data) {
+static void view_fullscreen(struct wl_listener* listener, void* data) {
     (void)data;
-    struct View *view = wl_container_of(listener, view, fullscreen);
+    struct View* view = wl_container_of(listener, view, fullscreen);
     if (view->toplevel->base->initialized) {
         set_fullscreen(view, view->toplevel->requested.fullscreen);
         if (is_fullscreen(view) && view->toplevel->base->surface->mapped)
@@ -307,24 +310,24 @@ static void view_fullscreen(struct wl_listener *listener, void *data) {
     }
 }
 
-static void view_maximize(struct wl_listener *listener, void *data) {
+static void view_maximize(struct wl_listener* listener, void* data) {
     (void)data;
-    struct View *view = wl_container_of(listener, view, maximize);
+    struct View* view = wl_container_of(listener, view, maximize);
     if (!view->toplevel->base->initialized)
         return;
     set_maximized(view, view->toplevel->requested.maximized);
     wlr_xdg_surface_schedule_configure(view->toplevel->base);
 }
 
-static void view_minimize(struct wl_listener *listener, void *data) {
+static void view_minimize(struct wl_listener* listener, void* data) {
     (void)data;
-    struct View *view = wl_container_of(listener, view, minimize);
+    struct View* view = wl_container_of(listener, view, minimize);
     set_minimized(view, true);
 }
 
-static bool valid_grab(struct View *view, struct wlr_seat_client *client, uint32_t serial) {
-    struct wlr_seat *seat = view->desktop->input.seat;
-    struct wlr_surface *origin = seat->pointer_state.focused_surface;
+static bool valid_grab(struct View* view, struct wlr_seat_client* client, uint32_t serial) {
+    struct wlr_seat* seat = view->desktop->input.seat;
+    struct wlr_surface* origin = seat->pointer_state.focused_surface;
     // Client-side chrome may use subsurfaces. Require the same toplevel
     // and the live implicit grab that produced the request's serial.
     return client && client->seat == seat && seat->pointer_state.focused_client == client &&
@@ -332,24 +335,24 @@ static bool valid_grab(struct View *view, struct wlr_seat_client *client, uint32
            wlr_seat_validate_pointer_grab_serial(seat, origin, serial);
 }
 
-static void view_move(struct wl_listener *listener, void *data) {
-    struct View *view = wl_container_of(listener, view, move);
-    struct wlr_xdg_toplevel_move_event *event = data;
+static void view_move(struct wl_listener* listener, void* data) {
+    struct View* view = wl_container_of(listener, view, move);
+    struct wlr_xdg_toplevel_move_event* event = data;
     if (valid_grab(view, event->seat, event->serial))
         begin_grab(view, 0);
 }
 
-static void view_resize(struct wl_listener *listener, void *data) {
-    struct View *view = wl_container_of(listener, view, resize);
-    struct wlr_xdg_toplevel_resize_event *event = data;
+static void view_resize(struct wl_listener* listener, void* data) {
+    struct View* view = wl_container_of(listener, view, resize);
+    struct wlr_xdg_toplevel_resize_event* event = data;
     if (event->edges && valid_grab(view, event->seat, event->serial))
         begin_grab(view, event->edges);
 }
 
-void new_view(struct wl_listener *listener, void *data) {
-    struct Desktop *desktop = wl_container_of(listener, desktop, toplevel);
-    struct wlr_xdg_toplevel *toplevel = data;
-    struct View *view = calloc(1, sizeof(*view));
+void new_view(struct wl_listener* listener, void* data) {
+    struct Desktop* desktop = wl_container_of(listener, desktop, toplevel);
+    struct wlr_xdg_toplevel* toplevel = data;
+    struct View* view = calloc(1, sizeof(*view));
     if (!view || desktop->last_view == UINT64_MAX) {
         free(view);
         wl_resource_post_no_memory(toplevel->resource);
@@ -358,8 +361,8 @@ void new_view(struct wl_listener *listener, void *data) {
     view->id = ++desktop->last_view;
     view->desktop = desktop;
     view->toplevel = toplevel;
-    struct Output *output = desktop->current;
-    struct Output *candidate;
+    struct Output* output = desktop->current;
+    struct Output* candidate;
     wl_list_for_each(candidate, &desktop->outputs, link) {
         if (!candidate->terminal &&
             candidate->terminal_child.connection == wl_resource_get_client(toplevel->resource)) {
@@ -390,7 +393,7 @@ void new_view(struct wl_listener *listener, void *data) {
         output->terminal = view;
         announce_outputs(desktop);
     }
-    struct wlr_surface *surface = toplevel->base->surface;
+    struct wlr_surface* surface = toplevel->base->surface;
     if (desktop->probe.rows)
         subscribe(&surface->events.client_commit, &view->trace_commit, probe_commit);
     subscribe(&surface->events.commit, &view->commit, view_commit);

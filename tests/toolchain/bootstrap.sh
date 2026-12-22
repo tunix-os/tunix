@@ -1,4 +1,7 @@
 #!/usr/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 # Run from an ordinary user's writable directory on the persistent build disk.
 set -eu
 export HOME="$PWD" TMPDIR="$PWD/tmp" CONFIG_SHELL=/usr/bin/bash LC_ALL=C

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "unix_lanes.hpp"
 #include <kernel/local_socket.hpp>
 #include <kernel/display_surface.hpp>
@@ -31,8 +34,9 @@ long control(unsigned operation, uintptr_t address) {
     tunix_service_binding request{};
     if (!user::copy_from(*process.space, &request, address, sizeof(request)))
         return -TU_EFAULT;
-    if (operation > TU_BINDING_TRANSMIT_WINDOW || request.version != 1 || request.bytes != sizeof(request) ||
-        request.flags || request.reserved || request.reserved2 || request.control)
+    if (operation > TU_BINDING_TRANSMIT_WINDOW || request.version != 1 ||
+        request.bytes != sizeof(request) || request.flags || request.reserved ||
+        request.reserved2 || request.control)
         return -TU_EINVAL;
     if (request.interface == TU_INTERFACE_FD) {
         if (operation != TU_BINDING_ENROLL || request.descriptor < 0 || request.identity ||
@@ -85,7 +89,8 @@ long control(unsigned operation, uintptr_t address) {
         (operation != TU_BINDING_WAIT && operation < TU_BINDING_RECEIVE_WINDOW && request.sequence))
         return -TU_EINVAL;
     if (operation >= TU_BINDING_RECEIVE_WINDOW)
-        return selected->window(process, request.identity, request.sequence, operation == TU_BINDING_TRANSMIT_WINDOW);
+        return selected->window(process, request.identity, request.sequence,
+                                operation == TU_BINDING_TRANSMIT_WINDOW);
     if (operation == TU_BINDING_RELEASE)
         return selected->release(process, request.identity);
     return selected->wait(process, request.identity, request.sequence,

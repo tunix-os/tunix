@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Rebuildable local search index for content-addressed port artifacts.
 
 The original archive is the authority. A publisher can leave several exact

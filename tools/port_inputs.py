@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Fingerprint repository sources and inputs read from a private target sysroot.
 
 The compiler, linker, generators and install steps can all consume inputs.
@@ -18,6 +21,26 @@ import struct
 import threading
 
 import tpkg
+
+
+def before_notice(data):
+    """Replay a pre-SPDX input for compatible lookup, never for an exact build.
+
+    Only remove the complete Tunix prologue at the start of the file, after
+    an optional interpreter or XML declaration. Preserve older SPDX tags.
+    """
+    start = data.find(b'\n') + 1 if data.startswith((b'#!', b'<?xml ')) else 0
+    for prefix, suffix in ((b'# ', b''), (b'" ', b''), (b'// ', b''), (b'<!-- ', b' -->')):
+        if not data.startswith(prefix, start):
+            continue
+        license_id = prefix + b'SPDX-License-Identifier: GPL-2.0-or-later' + suffix + b'\n'
+        credit = prefix + b'Copyright (c) 2026 Tunix contributors' + suffix + b'\n'
+        if data.startswith(credit + license_id, start):
+            return data[:start] + data[start + len(credit):]
+        header = license_id + credit + (b'' if suffix else b'\n')
+        if data.startswith(header, start):
+            return data[:start] + data[start + len(header):]
+    return data
 
 
 def checkout_pins(root, *, recipe=False):
@@ -48,7 +71,8 @@ def checkout_pins(root, *, recipe=False):
     optional = recipe and scaffold not in entries
     if optional:
         entries[scaffold] = stat.S_IFDIR
-    hashes = {(mask, old): hashlib.sha256()
+    hashes = {(mask, old, previous): hashlib.sha256()
+              for previous in (False, True)
               for old in ((False, True) if optional else (False,)) for mask in (0o002, 0o022)}
     for name, mode in sorted(entries.items()):
         link = stat.S_ISLNK(mode)
@@ -57,16 +81,25 @@ def checkout_pins(root, *, recipe=False):
         tag = b'D' if directory else b'F'
         if link:
             tag = b'L' + os.fsencode(os.readlink(root / name))
-        for (mask, old), result in hashes.items():
+        for (mask, old, _), result in hashes.items():
             if optional and name == scaffold and not old:
                 continue
             bits = 0o777 if link else permissions & ~mask
             result.update(os.fsencode(name) + str(bits).encode() + tag)
         if not link and not directory:
             with (root / name).open('rb') as stream:
+                # Never normalize data assets or patches. Only replay files
+                # whose interpreter or source syntax recognizes this comment.
+                first = True
                 for block in iter(lambda: stream.read(1024 * 1024), b''):
-                    for result in hashes.values():
-                        result.update(block)
+                    source = first and (block.startswith(b'#!') or name.suffix in (
+                        '.py', '.sh', '.site', '.mk', '.xml', '.vim', '.cpp', '.hpp',
+                        '.h', '.c', '.qml', '.cmake') or name.name in (
+                            'Makefile', 'CMakeLists.txt', 'vimrc', 'zshrc', 'aliases', 'bash.bashrc'))
+                    previous = before_notice(block) if source else block
+                    for (_, _, legacy), result in hashes.items():
+                        result.update(previous if legacy else block)
+                    first = False
     return tuple(dict.fromkeys(result.hexdigest() for result in hashes.values()))
 
 
@@ -222,3 +255,22 @@ def describe(paths):
         else:
             kinds.add('tools or data')
     return ', '.join(sorted(kinds))
+
+
+def previous_headers(sysroot, files):
+    """Reconstruct pre-notice inventories, keeping each header body byte-exact."""
+    result = files.copy()
+    for name, entry in files.items():
+        if entry['kind'] == 'file':
+            data = (sysroot / name).read_bytes()
+            previous = before_notice(data)
+            if previous != data:
+                result[name] = dict(entry, sha256=hashlib.sha256(previous).hexdigest())
+    yield result
+
+    # Before the SPDX conversion a single Doxygen workaround changed the
+    # comment following extern "C" in stdlib.h. Accept exactly that pair.
+    name = 'usr/include/stdlib.h'
+    if result.get(name, {}).get('sha256') == '584346ee5cfb54f62e9014495df06513e8c52854bc7f7c9abfee641db4f7062e':
+        old = dict(result[name], sha256='ac4a5943f6fa9a92a1a9ae2079a2ad1362ec04c3596fcaa21f21eda9267f4671')
+        yield {**result, name: old}

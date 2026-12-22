@@ -87,6 +87,20 @@ payload hashes and exact archive membership.
 | Can this binary still run? | `interfaces` records the consumer's actual library and symbol requirements. The same contract feeds image assembly and live transactions. |
 | Does this build incorporate changed inputs? | `build_inputs` and `sdk_headers` identify files consumed during the build. These are host rebuild rules and never impose installation dependencies. |
 
+### Copyright and licenses
+
+Read `/usr/share/doc/<binary-package>/copyright` for the upstream source,
+license text and notices. Each new binary package owns its own regular
+file, including development and debug packages installed independently.
+Older locked archives retain the files they shipped with.
+
+The builder collects top-level license files such as `COPYING`, `LICENSE`
+and `NOTICE` before splitting outputs. Stage additional terms, exceptions,
+attribution and bundled component licenses under `/usr/share/licenses/<name>/`.
+Native build products must carry their notices out of the guest. Check the
+result for each source release. Automatic collection cannot determine which
+terms apply to each component.
+
 ### Dependency versions
 
 A port can declare a requirement directly in `package.json`. This excerpt

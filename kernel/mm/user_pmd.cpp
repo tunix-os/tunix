@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/user_pmd.hpp>
 #include <kernel/user_memory.hpp>
 #include <kernel/memory.hpp>

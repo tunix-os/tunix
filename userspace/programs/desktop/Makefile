@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 .DEFAULT_GOAL := tvvt-wc
 PACKAGES = libpng wlroots-0.20 wayland-server wayland-client pixman-1 xkbcommon freetype2 egl glesv2
 CPPFLAGS += -DWLR_USE_UNSTABLE $(shell $(PKG_CONFIG) --cflags $(PACKAGES))

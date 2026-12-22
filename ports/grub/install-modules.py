@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Copy only GRUB's runtime files from the firmware build directory."""
 from pathlib import Path
 import shutil

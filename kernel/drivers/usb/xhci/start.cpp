@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/usb/xhci_start.hpp>
 #include "../../handoff/internal.hpp"
 
@@ -17,8 +20,7 @@ bool event_memory(const BootMemory& memory, const Capability& capability) {
         return false;
     for (unsigned i = 0; i < memory.event_segments; ++i) {
         const auto base = memory.events + i * bytes;
-        if (!address(base, 64, capability.address64) ||
-            bytes > 65536 - (base & 65535))
+        if (!address(base, 64, capability.address64) || bytes > 65536 - (base & 65535))
             return false;
     }
     return true;
@@ -37,10 +39,9 @@ bool start(device::ControllerControl io, const Capability& expected, const BootM
         c.doorbells != expected.doorbells || c.version != expected.version ||
         c.slots != expected.slots || c.ports != expected.ports ||
         c.scratchpads != expected.scratchpads || c.interrupters != expected.interrupters ||
-        c.event_segments != expected.event_segments ||
-        c.context64 != expected.context64 || c.address64 != expected.address64 ||
-        c.extended != expected.extended || !m.slots || m.slots > c.slots ||
-        !address(m.dcbaa, 64, c.address64) ||
+        c.event_segments != expected.event_segments || c.context64 != expected.context64 ||
+        c.address64 != expected.address64 || c.extended != expected.extended || !m.slots ||
+        m.slots > c.slots || !address(m.dcbaa, 64, c.address64) ||
         !address(m.commands, 64, c.address64) || !event_memory(m, c))
         return t.fail(StopError::invalid);
     const auto sample = [&](uint32_t at, uint32_t& value) {
@@ -81,8 +82,7 @@ bool start(device::ControllerControl io, const Capability& expected, const BootM
     if (!write(c.operation + 0x38, m.slots) || !write64(c.operation + 0x30, m.dcbaa) ||
         !write64(c.operation + 0x18, m.commands | 1) || !write(intr, 0) || !write(intr + 4, 0) ||
         !write(intr + 8, m.event_segments) || !write64(intr + 0x10, m.erst) ||
-        !write64(intr + 0x18, m.events) ||
-        !write(intr, 2))
+        !write64(intr + 0x18, m.events) || !write(intr, 2))
         return false;
     if (!write(c.operation, 5) || !poll(c.operation + 4, 1, 0))
         return false;

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
@@ -6,9 +9,20 @@ namespace kernel::service_image {
 // Authentication only. A role identifies a build-approved image; it does not
 // confer permissions or authorize a service instance. Controlled launch does that.
 enum class Role : uint32_t {
-    none = 0, init = 1, edu_driver = 2, nic_driver = 3,
-    terminal = 4, input = 5, compatibility = 6, stream = 7, network = 8, users = 9, storage = 10, gpu_driver = 11,
-    display_policy = 12, device_policy = 13
+    none = 0,
+    init = 1,
+    edu_driver = 2,
+    nic_driver = 3,
+    terminal = 4,
+    input = 5,
+    compatibility = 6,
+    stream = 7,
+    network = 8,
+    users = 9,
+    storage = 10,
+    gpu_driver = 11,
+    display_policy = 12,
+    device_policy = 13
 };
 /// Dense nonzero IDs index role policy and the resource ledger.
 constexpr unsigned role_count = static_cast<unsigned>(Role::device_policy);

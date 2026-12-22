@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include "wire.hpp"
 #include "../fragments.hpp"
@@ -54,11 +57,19 @@ public:
 
     explicit Reassembly(FragmentBudget& budget) : queue_(budget) {}
 
-    void seed(uint64_t value) { queue_.seed(value); }
-    uint64_t deadline() const { return queue_.deadline(); }
-    void clear() { queue_.clear(); }
+    void seed(uint64_t value) {
+        queue_.seed(value);
+    }
 
-    template<class Expired>
+    uint64_t deadline() const {
+        return queue_.deadline();
+    }
+
+    void clear() {
+        queue_.clear();
+    }
+
+    template <class Expired>
     void tick(uint64_t now, configuration::Buffer<uint8_t>& scratch, Expired notify) {
         queue_.tick(now, scratch, [&](const Key&, Bytes prefix, Bytes payload) {
             notify(Bytes{prefix.data, prefix.size + payload.size});
@@ -73,17 +84,23 @@ public:
                            prefix - header_bytes <= UINT16_MAX &&
                            packet.fragment_previous < prefix && packet.original.data &&
                            packet.original.size >= prefix + 8;
-        const bool valid = shape &&
-                           (offset || (packet.payload.data && complete_headers(packet.next, packet.payload)));
-        const uint64_t layout = uint64_t(prefix) << 32 |
-                                uint64_t(packet.fragment_previous) << 8 | packet.next;
+        const bool valid =
+            shape &&
+            (offset || (packet.payload.data && complete_headers(packet.next, packet.payload)));
+        const uint64_t layout =
+            uint64_t(prefix) << 32 | uint64_t(packet.fragment_previous) << 8 | packet.next;
         fragments::Complete completed;
-        const auto result = queue_.insert(
-            {packet.source, packet.destination, packet.identification},
-            {packet.payload, {packet.original.data, prefix + 8}, offset,
-             shape ? UINT16_MAX - (prefix - header_bytes) : 0, layout,
-             unsigned(packet.traffic_class & 3), packet.more_fragments, valid},
-            now, output, completed);
+        const auto result =
+            queue_.insert({packet.source, packet.destination, packet.identification},
+                          {packet.payload,
+                           {packet.original.data, prefix + 8},
+                           offset,
+                           shape ? UINT16_MAX - (prefix - header_bytes) : 0,
+                           layout,
+                           unsigned(packet.traffic_class & 3),
+                           packet.more_fragments,
+                           valid},
+                          now, output, completed);
         if (result == Result::complete) {
             auto* assembled = output.entries;
             assembled[packet.fragment_previous] = packet.next;

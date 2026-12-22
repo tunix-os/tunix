@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <dirent.h>
 #include <pthread.h>
 #include <spawn.h>
@@ -69,8 +72,7 @@ void check_fd_alias(int high) {
 
     const int alias = open(path, O_RDONLY);
     char byte = 1;
-    check(alias >= 0 && read(alias, &byte, 1) == 1 && !byte && !close(alias),
-          "open high FD alias");
+    check(alias >= 0 && read(alias, &byte, 1) == 1 && !byte && !close(alias), "open high FD alias");
     check(open("/dev/fd/184467440737095516160", O_RDONLY) == -1 && errno == ENOENT,
           "reject overflowing FD alias");
 }
@@ -94,8 +96,9 @@ void sparse_descriptors() {
     ceiling.operation = TU_SYSCTL_WRITE;
     ceiling.flags = 0;
     ceiling.value = high;
-    check(!tunix_sysctl(&ceiling) && setrlimit(RLIMIT_NOFILE, &raised) == -1 &&
-              errno == EPERM && fcntl(high, F_GETFD) == 0, "lower FD ceiling without revocation");
+    check(!tunix_sysctl(&ceiling) && setrlimit(RLIMIT_NOFILE, &raised) == -1 && errno == EPERM &&
+              fcntl(high, F_GETFD) == 0,
+          "lower FD ceiling without revocation");
     ceiling.flags = 0;
     ceiling.value = high + 1;
     check(!tunix_sysctl(&ceiling), "restore FD ceiling");
@@ -117,8 +120,8 @@ void sparse_descriptors() {
               watches[1199].revents == POLLIN,
           "poll beyond legacy descriptor count");
     timeval immediate{};
-    check(select(TU_FDSET_MAX + 1, nullptr, nullptr, nullptr, &immediate) == -1 &&
-              errno == EINVAL, "stable select ABI");
+    check(select(TU_FDSET_MAX + 1, nullptr, nullptr, nullptr, &immediate) == -1 && errno == EINVAL,
+          "stable select ABI");
 
     int pipefd[2];
     check(!pipe(pipefd), "sparse readiness pipe");
@@ -128,8 +131,7 @@ void sparse_descriptors() {
     watch.events = EPOLLIN;
     watch.data.u64 = 2701;
     check(reader == 32768 && events >= 0 && !close(pipefd[0]) &&
-              !epoll_ctl(events, EPOLL_CTL_ADD, reader, &watch) &&
-              write(pipefd[1], "x", 1) == 1 &&
+              !epoll_ctl(events, EPOLL_CTL_ADD, reader, &watch) && write(pipefd[1], "x", 1) == 1 &&
               epoll_wait(events, &watch, 1, 0) == 1 && watch.data.u64 == 2701 &&
               !close_range(reader, reader, 0) && !epoll_wait(events, &watch, 1, 0) &&
               !close(pipefd[1]) && !close(events),
@@ -148,8 +150,8 @@ void sparse_descriptors() {
                   !close_range(first, UINT32_MAX, CLOSE_RANGE_CLOEXEC) &&
                   fcntl(high, F_GETFD) == FD_CLOEXEC && !fcntl(source, F_GETFD),
               "mark sparse range without closing or changing low alias");
-        check(!close_range(first, UINT32_MAX, 0) && fcntl(high, F_GETFD) == -1 &&
-                  errno == EBADF && fcntl(source, F_GETFD) >= 0,
+        check(!close_range(first, UINT32_MAX, 0) && fcntl(high, F_GETFD) == -1 && errno == EBADF &&
+                  fcntl(source, F_GETFD) >= 0,
               "bulk close across sparse gaps preserves lower descriptors");
         _exit(0);
     }
@@ -170,8 +172,8 @@ void sparse_descriptors() {
           "fork isolation and restore resource limits");
     check(poll(watches, 1, 0) == 1 && watches[0].revents == POLLIN,
           "lower soft limit preserves an already open high descriptor");
-    check(!close_range(first, high - 1, 0) && fcntl(first, F_GETFD) == -1 &&
-              errno == EBADF && fcntl(high, F_GETFD) == 0 && !close(high) && !close(source),
+    check(!close_range(first, high - 1, 0) && fcntl(first, F_GETFD) == -1 && errno == EBADF &&
+              fcntl(high, F_GETFD) == 0 && !close(high) && !close(source),
           "bounded range does not close its upper neighbor");
     clock_gettime(CLOCK_MONOTONIC, &closed);
     auto ns = [](const timespec& t) { return uint64_t(t.tv_sec) * 1000000000 + t.tv_nsec; };
@@ -229,17 +231,17 @@ extern "C" void capability_tests() {
         FD_ZERO(&bits);
         FD_SET(high, &bits);
         timeval timeout{};
-        check(select(high + 1, &bits, nullptr, nullptr, &timeout) == 1 &&
-                  FD_ISSET(high, &bits), "high select");
-        auto* region = static_cast<char*>(mmap(nullptr, 8192, PROT_READ | PROT_WRITE,
-                                             MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+        check(select(high + 1, &bits, nullptr, nullptr, &timeout) == 1 && FD_ISSET(high, &bits),
+              "high select");
+        auto* region = static_cast<char*>(
+            mmap(nullptr, 8192, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
         check(region != MAP_FAILED && !mprotect(region + 4096, 4096, PROT_NONE),
               "old select guard");
         auto* old = reinterpret_cast<uint64_t*>(region + 4096 - 32);
         memset(old, 0, 32);
         old[source / 64] |= uint64_t(1) << (source % 64);
-        check(tunix_syscall6(TU_SELECT, 256, uintptr_t(old), 0, 0,
-                            uintptr_t(&timeout), 0) == 1, "old select layout");
+        check(tunix_syscall6(TU_SELECT, 256, uintptr_t(old), 0, 0, uintptr_t(&timeout), 0) == 1,
+              "old select layout");
         check(!munmap(region, 8192) && !close(high) && !close(source), "high cleanup");
     }
     sparse_descriptors();

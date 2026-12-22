@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Requires a host filesystem supporting sparse files larger than 16 TiB."""
 import argparse
 import os

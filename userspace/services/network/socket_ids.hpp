@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <stdint.h>
 
@@ -49,7 +52,9 @@ class Tokens {
 public:
     explicit Tokens(uint64_t initial = 1, unsigned owners = 2) : next_(initial), layout_(owners) {}
 
-    unsigned owner(uint64_t endpoint) const { return layout_.owner(endpoint); }
+    unsigned owner(uint64_t endpoint) const {
+        return layout_.owner(endpoint);
+    }
 
     /** Endpoint IDs share one namespace across protocols and encode a logical owner.
      * The default two-owner layout preserves existing parity-based IDs. Invalid

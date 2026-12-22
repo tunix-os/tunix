@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <kernel/thread.hpp>
 #include <kernel/workload_resources.hpp>
@@ -49,13 +52,14 @@ struct Thread {
 
         explicit RealtimeTask(Thread* value) : thread(value) {}
     } realtime{this};
+
     bool realtime_yield = false; ///< Published by the on-stack owner before an explicit yield.
     Scheduling scheduling;
     ObjectIndex priority_sources; ///< Thread lock, highest-priority contribution first.
-    unsigned priority_floor = 0; ///< Cached maximum for dispatch policy changes.
+    unsigned priority_floor = 0;  ///< Cached maximum for dispatch policy changes.
     bool schedule_pending = false;
-    sched::RealtimeChange schedule_order = sched::RealtimeChange::policy_and_priority; ///< Thread lock.
-
+    sched::RealtimeChange schedule_order =
+        sched::RealtimeChange::policy_and_priority; ///< Thread lock.
 
     Thread* fair_previous = nullptr;
     unsigned fair_cpu = 0;
@@ -100,7 +104,7 @@ struct Thread {
     user::CpuTimerWatch cpu_timer_clock;
     user::workload::Controller* io_owner = nullptr; ///< Borrowed through a pinned I/O scope.
     user::workload::CpuSlice bandwidth; ///< Only active with an application CPU ceiling.
-    uint64_t clock_floor = 0; // Running owner only, preserved across migration.
+    uint64_t clock_floor = 0;           // Running owner only, preserved across migration.
 #if TUNIX_SELF_TESTS || TUNIX_PERF_TESTS
     uint64_t execution_start = 0, scheduled_ns = 0, dispatches = 0;
     uint64_t execution_preemptions = 0, migrations = 0, parks = 0;
@@ -116,9 +120,9 @@ struct Thread {
     unsigned references = 2; // Creator and execution lifetime.
     SpinLock lock;
     x86::CpuId cpu{};
-    x86::CpuBitmap affinity{1}; // Effective scheduler mask.
+    x86::CpuBitmap affinity{1};      // Effective scheduler mask.
     x86::CpuBitmap affinity_restore; // Requested mask while a BSP control scope is active.
-    unsigned bsp_scopes = 0; // Owner-thread nesting; all fields protected by lock.
+    unsigned bsp_scopes = 0;         // Owner-thread nesting; all fields protected by lock.
     unsigned migration_pins = 0;
 
     // A remote wake records wake_pending while on_cpu is true. Publishing
@@ -210,8 +214,7 @@ public:
     Thread* steal(unsigned cpu) {
         Thread* previous = nullptr;
         for (auto* t = head_; t; previous = t, t = t->next) {
-            if (!t->affinity.contains(cpu) ||
-                __atomic_load_n(&t->migration_pins, __ATOMIC_RELAXED))
+            if (!t->affinity.contains(cpu) || __atomic_load_n(&t->migration_pins, __ATOMIC_RELAXED))
                 continue;
             if (previous)
                 previous->next = t->next;

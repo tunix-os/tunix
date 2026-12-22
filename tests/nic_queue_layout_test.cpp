@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "kernel/include/kernel/nic_queue_layout.hpp"
 #include "include/tunix/nic_queue.h"
 #include <assert.h>

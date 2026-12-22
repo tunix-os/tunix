@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "internal.hpp"
 #include <kernel/spinlock.hpp>
 #include <kernel/debug.hpp>
@@ -29,8 +32,15 @@ struct Process {
     char label[32]{};
     ProcessCpu bsp;
     OwnedArray<ProcessCpu> aps;
-    ProcessCpu& shard(unsigned cpu) { return cpu ? aps[cpu - 1] : bsp; }
-    const ProcessCpu& shard(unsigned cpu) const { return cpu ? aps[cpu - 1] : bsp; }
+
+    ProcessCpu& shard(unsigned cpu) {
+        return cpu ? aps[cpu - 1] : bsp;
+    }
+
+    const ProcessCpu& shard(unsigned cpu) const {
+        return cpu ? aps[cpu - 1] : bsp;
+    }
+
     user::CpuTimerWatch cpu_timer_clock;
     unsigned references = 1;
     SpinLock lock;
@@ -49,7 +59,6 @@ namespace {
 constinit AddressSpace kernel_space{AddressSpace::Kind::kernel};
 alignas(Process) uint8_t kernel_storage[sizeof(Process)];
 Process* kernel_owner;
-
 
 struct alignas(64) CpuAccounting {
     account::Execution execution;
@@ -302,9 +311,10 @@ unsigned preferred_cache_cpu(const Process& p) {
 void observe_execution(Process& p, unsigned cpu, uint64_t now, uint64_t elapsed) {
 #if TUNIX_SCHED_GROUP_LLC
     if (&p != kernel_owner && __atomic_load_n(&p.count, __ATOMIC_RELAXED) > 1)
-        p.cache.observe(cpu, now, elapsed, p.aps.size + 1,
-                        [&p](unsigned i) -> auto& { return p.shard(i).cache_sample; },
-                        [](unsigned i, unsigned word) { return x86::topology::get(i, word).llc; });
+        p.cache.observe(
+            cpu, now, elapsed, p.aps.size + 1,
+            [&p](unsigned i) -> auto& { return p.shard(i).cache_sample; },
+            [](unsigned i, unsigned word) { return x86::topology::get(i, word).llc; });
 #else
     (void)p;
     (void)cpu;

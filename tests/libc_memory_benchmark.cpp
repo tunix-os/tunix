@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #define TUNIX_MEMORY_TEST
 #include "../userspace/libc/memory.cpp"
 #include <cstdio>

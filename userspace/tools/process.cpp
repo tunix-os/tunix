@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <tunix/hardware_info.h>
 #include <tunix.h>
 #include <tunix/sysctl.h>
@@ -205,8 +208,10 @@ extern "C" int main(int argc, char** argv) {
         !strcmp(name, "userdel") || !strcmp(name, "groupadd") || !strcmp(name, "groupmod") ||
         !strcmp(name, "groupdel"))
         return user_admin_main(argc, argv);
-    if (!strcmp(name, "mount") || !strcmp(name, "umount")) return mount_main(argc, argv);
-    if (!strcmp(name, "df")) return df_main(argc, argv);
+    if (!strcmp(name, "mount") || !strcmp(name, "umount"))
+        return mount_main(argc, argv);
+    if (!strcmp(name, "df"))
+        return df_main(argc, argv);
     if (!strcmp(name, "fsck"))
         return fsck_main(argc, argv);
     if (!strcmp(name, "ip") || !strcmp(name, "ifup") || !strcmp(name, "ifdown"))

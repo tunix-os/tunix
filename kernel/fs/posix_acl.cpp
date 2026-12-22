@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/posix_acl.hpp>
 #include <new>
 #if __STDC_HOSTED__
@@ -23,7 +26,9 @@ uint32_t u32(const uint8_t* p) {
 struct alignas(PosixAcl::Entry) PosixAcl::Block {
     unsigned references = 1;
 
-    Entry* entries() { return reinterpret_cast<Entry*>(this + 1); }
+    Entry* entries() {
+        return reinterpret_cast<Entry*>(this + 1);
+    }
 };
 
 PosixAcl::PosixAcl(const PosixAcl& other) {
@@ -45,7 +50,9 @@ PosixAcl& PosixAcl::operator=(const PosixAcl& other) {
     return *this;
 }
 
-PosixAcl::~PosixAcl() { release(); }
+PosixAcl::~PosixAcl() {
+    release();
+}
 
 void PosixAcl::release() {
     auto* block = backing_;
@@ -144,7 +151,8 @@ long PosixAcl::decode_ext2(const void* data, size_t bytes, PosixAcl& output) {
 bool PosixAcl::valid() const {
     if (!count)
         return true;
-    if (count < 3 || count > maximum_entries || entries()[0].tag != owner || entries()[count - 1].tag != other)
+    if (count < 3 || count > maximum_entries || entries()[0].tag != owner ||
+        entries()[count - 1].tag != other)
         return false;
     unsigned previous = 0;
     uint32_t previous_id = 0;

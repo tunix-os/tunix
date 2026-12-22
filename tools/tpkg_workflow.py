@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Host source workflow, exact artifact lockfiles and repository publishing."""
 
 from contextlib import contextmanager

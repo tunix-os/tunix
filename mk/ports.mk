@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 # Opt-in native SDK and package workflow. Existing boot targets remain independent.
 SDK_DIR ?= $(abspath $(BUILD_DIR)/sdk)
 PORT ?=

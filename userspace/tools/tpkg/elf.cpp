@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <string.h>
 #include <fcntl.h>
 #include <dirent.h>
@@ -18,16 +21,14 @@ struct Program {
     uint64_t offset, address, size;
 };
 
-bool segment_contains(const Program& program, uint64_t address, uint64_t length)
-{
+bool segment_contains(const Program& program, uint64_t address, uint64_t length) {
     return address >= program.address && address - program.address <= program.size &&
            length <= program.size - (address - program.address);
 }
 }
 
 extern "C" int tpkg_inspect_image(int fd, const char* path, mode_t mode,
-                                  void (*dependency)(void*, const char*), void* context)
-{
+                                  void (*dependency)(void*, const char*), void* context) {
     struct stat status{};
     if (fstat(fd, &status) || status.st_size < 0)
         return false;
@@ -43,8 +44,8 @@ extern "C" int tpkg_inspect_image(int fd, const char* path, mode_t mode,
         return false;
     if (memcmp(header, "\177ELF", 4))
         return !dependency;
-    if (!read(0, header, sizeof(header)) || header[4] != 2 || header[5] != 1 ||
-        header[6] != 1 || little(header + 18, 2) != 62)
+    if (!read(0, header, sizeof(header)) || header[4] != 2 || header[5] != 1 || header[6] != 1 ||
+        little(header + 18, 2) != 62)
         return false;
     const unsigned type = little(header + 16, 2);
     const size_t length = strlen(path);
@@ -60,10 +61,9 @@ extern "C" int tpkg_inspect_image(int fd, const char* path, mode_t mode,
         return false;
     // objcopy retains the program layout in separate debug files. Admit
     // these as non-executable data only under the debugger's data directory.
-    const bool driver = !strncmp(path, "usr/libexec/drivers/", 20) &&
-                        length >= 4 && !strcmp(path + length - 4, "-drv");
-    const bool debug = !dependency && !(mode & 07111) &&
-                       !strncmp(path, "usr/lib/debug/", 14) &&
+    const bool driver = !strncmp(path, "usr/libexec/drivers/", 20) && length >= 4 &&
+                        !strcmp(path + length - 4, "-drv");
+    const bool debug = !dependency && !(mode & 07111) && !strncmp(path, "usr/lib/debug/", 14) &&
                        length > 6 && !strcmp(path + length - 6, ".debug");
     const uint64_t table = little(header + 32, 8);
     const unsigned stride = little(header + 54, 2), count = little(header + 56, 2);
@@ -73,8 +73,12 @@ extern "C" int tpkg_inspect_image(int fd, const char* path, mode_t mode,
 
     struct Programs {
         Program* rows;
-        ~Programs() { free(rows); }
+
+        ~Programs() {
+            free(rows);
+        }
     } programs{static_cast<Program*>(calloc(count, sizeof(Program)))};
+
     auto* loads = programs.rows;
     if (!loads)
         return false;
@@ -89,8 +93,8 @@ extern "C" int tpkg_inspect_image(int fd, const char* path, mode_t mode,
         if (p.offset > bytes || p.size > bytes - p.offset)
             return false;
         if (debug) {
-            if (p.size && ((p.type == 1 && (little(entry + 4, 4) & 1)) ||
-                           p.type == 2 || p.type == 3))
+            if (p.size &&
+                ((p.type == 1 && (little(entry + 4, 4) & 1)) || p.type == 2 || p.type == 3))
                 return false;
             continue;
         }
@@ -142,9 +146,15 @@ extern "C" int tpkg_inspect_image(int fd, const char* path, mode_t mode,
     };
     if (!entries([&](uint64_t tag, uint64_t value) {
             switch (tag) {
-            case 1: needed = true; return !driver;
-            case 5: strings = value; break;
-            case 10: string_bytes = value; break;
+            case 1:
+                needed = true;
+                return !driver;
+            case 5:
+                strings = value;
+                break;
+            case 10:
+                string_bytes = value;
+                break;
             case 15: // RPATH
             case 16: // SYMBOLIC
             case 22: // TEXTREL
@@ -155,7 +165,8 @@ extern "C" int tpkg_inspect_image(int fd, const char* path, mode_t mode,
                     return false;
                 runpath = true;
                 break;
-            case 30: return !(value & 6); // DF_SYMBOLIC, DF_TEXTREL
+            case 30:
+                return !(value & 6); // DF_SYMBOLIC, DF_TEXTREL
             }
             return true;
         }))
@@ -193,42 +204,48 @@ extern "C" int tpkg_inspect_image(int fd, const char* path, mode_t mode,
 
 // Compare with the installed core, which can differ from the booted core
 // during an upgrade. Controlled launch independently checks the running ABI.
-static bool installed_contract(int fd)
-{
+static bool installed_contract(int fd) {
     struct stat st{};
-    if (fstat(fd, &st) || st.st_size < 64) return false;
+    if (fstat(fd, &st) || st.st_size < 64)
+        return false;
     const size_t bytes = st.st_size;
     auto* image = static_cast<uint8_t*>(mmap(nullptr, bytes, PROT_READ, MAP_PRIVATE, fd, 0));
-    if (image == MAP_FAILED) return false;
+    if (image == MAP_FAILED)
+        return false;
     DIR* profiles = opendir("/usr/share/tunix/driver-abi");
     bool found = false;
     while (profiles && !found) {
         auto* entry = readdir(profiles);
-        if (!entry) break;
+        if (!entry)
+            break;
         const char* name = entry->d_name;
         size_t length = strlen(name);
-        if (length <= 5 || strcmp(name + length - 5, ".json")) continue;
+        if (length <= 5 || strcmp(name + length - 5, ".json"))
+            continue;
         int catalog = openat(dirfd(profiles), name, O_RDONLY | O_NOFOLLOW);
-        if (catalog < 0) continue;
+        if (catalog < 0)
+            continue;
         if (!fstat(catalog, &st) && st.st_size > 1) {
             size_t size = st.st_size;
             char* data = static_cast<char*>(malloc(size));
-            found = data && pread(catalog, data, size, 0) == ssize_t(size) && data[size-1] == '\n' &&
-                    tunix::driver::matches_contract(image, bytes, data, size-1);
+            found = data && pread(catalog, data, size, 0) == ssize_t(size) &&
+                    data[size - 1] == '\n' &&
+                    tunix::driver::matches_contract(image, bytes, data, size - 1);
             free(data);
         }
         close(catalog);
     }
-    if (profiles) closedir(profiles);
+    if (profiles)
+        closedir(profiles);
     munmap(image, bytes);
     return found;
 }
 
-extern "C" int tpkg_elf_compatible(int fd, const char* path, mode_t mode)
-{
-    if (!tpkg_inspect_image(fd, path, mode, nullptr, nullptr)) return false;
+extern "C" int tpkg_elf_compatible(int fd, const char* path, mode_t mode) {
+    if (!tpkg_inspect_image(fd, path, mode, nullptr, nullptr))
+        return false;
     const size_t n = strlen(path);
-    if (!strncmp(path, "usr/libexec/drivers/", 20) && n >= 4 && !strcmp(path+n-4, "-drv"))
+    if (!strncmp(path, "usr/libexec/drivers/", 20) && n >= 4 && !strcmp(path + n - 4, "-drv"))
         return (mode & 0111) && installed_contract(fd);
     return true;
 }

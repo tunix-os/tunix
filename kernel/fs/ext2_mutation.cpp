@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #if !__STDC_HOSTED__
 #include <kernel/storage_profile.hpp>
 #include <kernel/tuning.hpp>
@@ -1125,7 +1128,8 @@ long Mutator::write(Inode& original, uint64_t offset, const void* source, size_t
                     Timestamp now, bool reserved, bool synchronous, unsigned reservation_blocks) {
     if (!source && bytes)
         return -TU_EINVAL;
-    return edit_file(original, offset, source, bytes, now, reserved, synchronous, reservation_blocks);
+    return edit_file(original, offset, source, bytes, now, reserved, synchronous,
+                     reservation_blocks);
 }
 
 long Mutator::reserve(Inode& original, uint64_t offset, size_t bytes, Timestamp now,
@@ -1413,6 +1417,7 @@ long Mutator::truncate(Inode& original, uint64_t size, Timestamp now, unsigned r
                 owner.fail(-TU_EIO);
         }
     } shrink{*this};
+
     bool again;
     do {
         Edit edit(*this);
@@ -1476,8 +1481,8 @@ long Mutator::truncate(Inode& original, uint64_t size, Timestamp now, unsigned r
         node.mtime = node.ctime = now;
         if (auto error = store(node))
             return error;
-        const auto boundary = resident_boundary && size < original.size && size % 4096
-                                  ? size / 4096 : UINT64_MAX;
+        const auto boundary =
+            resident_boundary && size < original.size && size % 4096 ? size / 4096 : UINT64_MAX;
         if (auto error = prepare_file(node, boundary))
             return error;
         if (auto error = commit())

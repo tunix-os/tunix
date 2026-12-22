@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include <kernel/usb/xhci_completion.hpp>
 #include <kernel/usb/xhci_ring.hpp>
 #include <cassert>
@@ -10,9 +13,11 @@ int main() {
     assert(!kernel::usb::xhci::disabled_doorbell(disabled, false, 1, 3));
     assert(!kernel::usb::xhci::disabled_doorbell(disabled, true, 2, 3));
     assert(!kernel::usb::xhci::disabled_doorbell(disabled, true, 1, 4));
-    auto stale = disabled; stale.parameter = 0x1230;
+    auto stale = disabled;
+    stale.parameter = 0x1230;
     assert(!kernel::usb::xhci::disabled_doorbell(stale, true, 1, 3));
-    stale = disabled; stale.status = 1u << 24;
+    stale = disabled;
+    stale.status = 1u << 24;
     assert(!kernel::usb::xhci::disabled_doorbell(stale, true, 1, 3));
 
     alignas(64) Trb commands[16]{}, events[16]{};

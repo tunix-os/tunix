@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Check the native paths in the staged desktop file services, without executing them."""
 import argparse
 from pathlib import Path

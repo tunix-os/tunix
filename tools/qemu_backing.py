@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Control Linux THP for one QEMU process and record its backing at sample end."""
 import os
 from pathlib import Path

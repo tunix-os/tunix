@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "../proc/user_internal.hpp"
 #include "media.hpp"
 #include <kernel/usb/seat.hpp>
@@ -255,6 +258,7 @@ long with_catalog(const block::Device& device, CatalogCall callback, void* conte
         void* context;
         bool entered = false;
     } call{callback, context};
+
     const auto result = partition::inspect(
         device,
         [](void* value, const partition::Reader& reader, const partition::Catalog& catalog) {
@@ -335,18 +339,17 @@ long read_snapshot(vfs::File& file, vfs::Transfer& transfer, size_t bytes) {
         sizeof(snapshot.info) + size_t(snapshot.info.count) * sizeof(snapshot.rows[0]);
     const size_t count =
         uint64_t(position) < limit ? (bytes < limit - position ? bytes : limit - position) : 0;
-    const size_t head = uint64_t(position) < sizeof(snapshot.info)
-                            ? sizeof(snapshot.info) - position
-                            : 0;
+    const size_t head =
+        uint64_t(position) < sizeof(snapshot.info) ? sizeof(snapshot.info) - position : 0;
     const size_t first = count < head ? count : head;
     const bool copied =
-        (!first || transfer.out(transfer.context, 0,
-                                reinterpret_cast<const uint8_t*>(&snapshot.info) + position, first)) &&
-        (first == count ||
-         transfer.out(transfer.context, first,
-                      reinterpret_cast<const uint8_t*>(snapshot.rows.data) +
-                          (position + first - sizeof(snapshot.info)),
-                      count - first));
+        (!first ||
+         transfer.out(transfer.context, 0,
+                      reinterpret_cast<const uint8_t*>(&snapshot.info) + position, first)) &&
+        (first == count || transfer.out(transfer.context, first,
+                                        reinterpret_cast<const uint8_t*>(snapshot.rows.data) +
+                                            (position + first - sizeof(snapshot.info)),
+                                        count - first));
     vfs::position_end(file, position + (copied ? count : 0));
     return copied ? long(count) : -TU_EFAULT;
 }
@@ -503,7 +506,8 @@ long data_transfer(vfs::File& file, vfs::Transfer& transfer, size_t bytes, uint6
                 // Raw formatters can dirty more pages than the physical cache
                 // holds. Reserve this chunk through the same pressure/writeback
                 // gate as filesystem edits, after the faultable input copy.
-                const auto relative = data.first * data.device->geometry.sector_bytes + offset + done;
+                const auto relative =
+                    data.first * data.device->geometry.sector_bytes + offset + done;
                 const unsigned pages = unsigned(((relative % 4096) + count + 4095) / 4096);
                 error = data.writer.begin_edit(pages);
                 if (!error) {
@@ -1083,10 +1087,12 @@ long storage_control(uintptr_t address) {
             (parent &&
              (!(parent->scope.rights & TU_STORAGE_DELEGATE) || request.device != index + 1)))
             return -TU_EPERM;
+
         struct Selection {
             unsigned number;
             uint64_t first, sectors;
         } selection{request.partition, 0, device->geometry.sectors};
+
         if (auto error = with_catalog(
                 *device,
                 [](void* context, const partition::Reader&, const partition::Catalog* catalog) {
@@ -1189,8 +1195,8 @@ long storage_control(uintptr_t address) {
             destroy(work);
             if (error != partition::Error::none && error != partition::Error::absent) {
                 destroy(data);
-                return error == partition::Error::no_memory   ? -TU_ENOMEM
-                       : error == partition::Error::io        ? -TU_EIO
+                return error == partition::Error::no_memory     ? -TU_ENOMEM
+                       : error == partition::Error::io          ? -TU_EIO
                        : error == partition::Error::unsupported ? -TU_ENOTSUP
                                                                 : -TU_EINVAL;
             }
@@ -1254,8 +1260,15 @@ long storage_control(uintptr_t address) {
     auto* snapshot = make<Snapshot>();
     if (!snapshot)
         return -TU_ENOMEM;
-    snapshot->info = {TUNIX_STORAGE_VERSION, sizeof(snapshot->info), index + 1,
-                      device->geometry.sectors, device->geometry.sector_bytes, 0, 0, 0, {}};
+    snapshot->info = {TUNIX_STORAGE_VERSION,
+                      sizeof(snapshot->info),
+                      index + 1,
+                      device->geometry.sectors,
+                      device->geometry.sector_bytes,
+                      0,
+                      0,
+                      0,
+                      {}};
     SnapshotCapture capture{*snapshot, parent->partition};
     if (auto error = with_catalog(*device, capture_snapshot, &capture)) {
         destroy(snapshot);

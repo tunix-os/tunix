@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include "display_state.hpp"
 #include <string.h>
@@ -22,8 +25,8 @@ inline Result snapshot_presentation(const PresentationSlot& slot, const Damage* 
     const auto count = __atomic_load_n(&slot.count, __ATOMIC_RELAXED);
     const auto flags = __atomic_load_n(&slot.flags, __ATOMIC_RELAXED);
     if (!content || (flags & ~PresentationSlot::full) ||
-        ((flags & PresentationSlot::full) ? count != 0 : count == 0) ||
-        count > capacity || count > scratch_count || (count && (!scratch || !wire)))
+        ((flags & PresentationSlot::full) ? count != 0 : count == 0) || count > capacity ||
+        count > scratch_count || (count && (!scratch || !wire)))
         return Result::invalid;
     for (size_t i = 0; i < count; ++i) {
         Damage r{__atomic_load_n(&wire[i].x, __ATOMIC_RELAXED),
@@ -73,9 +76,8 @@ struct LinearPixels {
 /** Admit one snapshotted request on the enrolled lane and copy only accepted
  * pixels. The caller owns the returned token until its completion publication;
  * it must not report device success on an indeterminate transfer. */
-inline Result stage_pixels(Surface& surface, const Lease& lane,
-                           const LinearPixels& pixels, const PresentationSnapshot& cmd,
-                           const Damage* damage, uint64_t& token) {
+inline Result stage_pixels(Surface& surface, const Lease& lane, const LinearPixels& pixels,
+                           const PresentationSnapshot& cmd, const Damage* damage, uint64_t& token) {
     const Mode mode = surface.mode();
     if (!pixels.valid(mode))
         return Result::invalid;

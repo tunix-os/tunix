@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Run the Linux/Weston reference with the Tunix benchmark's RFB observer."""
 import argparse
 import json

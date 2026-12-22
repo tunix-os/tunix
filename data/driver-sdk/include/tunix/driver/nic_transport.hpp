@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #pragma once
 #include <unistd.h>
 #include "protocol.hpp"
@@ -23,6 +26,7 @@ class Transport {
     using Ring = network::nic::Ring;
 
     bool tso_allowed_{};
+
     struct Lane {
         unsigned stride = network::nic::packet_stride;
         network::nic::Mappings mappings;
@@ -55,10 +59,13 @@ class Transport {
             head = (head + 1) & (queued.size() - 1);
             --count;
         }
+
         bool remove(uint64_t id) {
             for (unsigned i = 0; i < count; ++i) {
-                if (at(i).request != id) continue;
-                for (unsigned j = i + 1; j < count; ++j) at(j - 1) = at(j);
+                if (at(i).request != id)
+                    continue;
+                for (unsigned j = i + 1; j < count; ++j)
+                    at(j - 1) = at(j);
                 --count;
                 return true;
             }
@@ -126,7 +133,8 @@ class Transport {
     void destroy(Lane*& lane) {
         if (!lane)
             return;
-        if (lane == lanes_[1]) blocked_since = 0;
+        if (lane == lanes_[1])
+            blocked_since = 0;
         if (lane == lanes_[0])
             notification_.bind(nullptr, nullptr);
         lane->ledger.close();
@@ -145,7 +153,9 @@ class Transport {
     }
 
 public:
-    void allow_tso(bool allowed) { tso_allowed_ = allowed; }
+    void allow_tso(bool allowed) {
+        tso_allowed_ = allowed;
+    }
 
     explicit Transport(uint64_t instance) : instance_(instance) {}
 
@@ -161,9 +171,13 @@ public:
         reply_pending_ = notify_ = false;
     }
 
-    tunix::service::DirectionalEvent& notification() { return notification_; }
+    tunix::service::DirectionalEvent& notification() {
+        return notification_;
+    }
+
     void capture() {
-        if (notification_.active()) notification_.capture();
+        if (notification_.active())
+            notification_.capture();
     }
 
     bool active() const {
@@ -181,22 +195,26 @@ public:
     uint64_t tx{}, rx{}, dropped{};
     // Low bit enables sampling; a new epoch discards unfinished observations.
     uint64_t measure_rx{}, sampled_epoch{}, blocked_since{}, latency_bins[8]{}, max_blocked_ns{};
+
     static uint64_t sample_time() {
         timespec t{};
         return clock_gettime(CLOCK_MONOTONIC, &t) ? 0 : uint64_t(t.tv_sec) * 1000000000 + t.tv_nsec;
     }
+
     void end_starvation() {
         const auto now = sample_time();
         if (now >= blocked_since) {
             const auto ns = now - blocked_since;
             unsigned bin = 0;
-            while (bin < 7 && ns >= (8000ull << (2 * bin))) ++bin;
+            while (bin < 7 && ns >= (8000ull << (2 * bin)))
+                ++bin;
             __atomic_fetch_add(&latency_bins[bin], 1ull, __ATOMIC_RELAXED);
             if (ns > __atomic_load_n(&max_blocked_ns, __ATOMIC_RELAXED))
                 __atomic_store_n(&max_blocked_ns, ns, __ATOMIC_RELAXED);
         }
         blocked_since = 0;
     }
+
     uint64_t rx_blocked{}, full_blocked{}, full_funded{}; // Atomic advisory scan counts.
     unsigned peak_tx{};
 
@@ -215,7 +233,8 @@ public:
             reply_pending_ = false;
         }
         if (notify_ && notification_.active()) {
-            if (notification_.publish()) return false;
+            if (notification_.publish())
+                return false;
             notify_ = false;
         }
         if (notify_) {
@@ -287,7 +306,8 @@ public:
                 request.setup.max_buffers != lane->buffers.capacity() || lane->last)
                 return false;
             if (request.setup.features & network::nic::tcp4_segmentation) {
-                if (!tso_allowed_ || request.setup.direction != 1) return false;
+                if (!tso_allowed_ || request.setup.direction != 1)
+                    return false;
                 lane->ledger.enable_tso();
                 lane->stride = network::nic::tso_stride;
             }
@@ -331,12 +351,9 @@ public:
             }
             for (unsigned i = 0; i < bank.count; ++i) {
                 const unsigned id = bank.first + i;
-                lane->memory[id - 1] = {id,
-                                        map.identity,
-                                        base,
-                                        size_t(i) * lane->stride,
-                                        lane->stride,
-                                        i ? 0u : map.entries};
+                lane->memory[id - 1] = {id,           map.identity,
+                                        base,         size_t(i) * lane->stride,
+                                        lane->stride, i ? 0u : map.entries};
             }
             lane->bank_slots += bank.count;
             lane->bank_mode = true;
@@ -422,7 +439,8 @@ public:
         case Op::cancel:
             error = lane->ring.cancel(request.cancel.target_request);
             if (!error) {
-                if (!lane->remove(request.cancel.target_request)) return false;
+                if (!lane->remove(request.cancel.target_request))
+                    return false;
                 notify_ = true;
             }
             break;
@@ -452,8 +470,7 @@ public:
     }
 
     /// Advance one owner turn and batch doorbells. A saturated scan needs another turn before parking.
-    template<class HardwareQueue>
-    bool tick(HardwareQueue& hardware, bool& saturated) {
+    template <class HardwareQueue> bool tick(HardwareQueue& hardware, bool& saturated) {
         typename HardwareQueue::Result result;
         while (hardware.reap(result)) {
             auto* lane = lanes_[0];
@@ -465,7 +482,8 @@ public:
             ++tx;
             notify_ = true;
         }
-        if (hardware.failed()) return false;
+        if (hardware.failed())
+            return false;
         for (auto* lane : lanes_) {
             if (!lane)
                 continue;
@@ -490,14 +508,16 @@ public:
             }
             if (lane->closing) {
                 while (lane->count) {
-                    if (lane->ring.cancel(lane->at(0).request)) return false;
+                    if (lane->ring.cancel(lane->at(0).request))
+                        return false;
                     lane->pop();
                     notify_ = true;
                 }
             } else if (lane == lanes_[0]) {
                 while (lane->count && hardware.pending() < hardware.capacity()) {
                     const auto& next = lane->at(0);
-                    if (!hardware.room(next.length, unsigned(next.reserved[0]))) break;
+                    if (!hardware.room(next.length, unsigned(next.reserved[0])))
+                        break;
                     auto* b = lane->buffer(next.buffer);
                     if (!b || !lane->ledger.commit(next.request) ||
                         !hardware.submit(next.request, b->address + b->offset + next.offset,
@@ -517,15 +537,18 @@ public:
             // Keep completed frames in the private DMA ring until it reposts,
             // instead of draining and discarding the remainder of a TCP burst.
             // Absent/closing lanes still drain: peer loss cannot pin teardown.
-            const auto epoch = !budget ? __atomic_load_n(&measure_rx, __ATOMIC_RELAXED) : sampled_epoch;
-            if (epoch != sampled_epoch || !lane || lane->closing) blocked_since = 0;
+            const auto epoch =
+                !budget ? __atomic_load_n(&measure_rx, __ATOMIC_RELAXED) : sampled_epoch;
+            if (epoch != sampled_epoch || !lane || lane->closing)
+                blocked_since = 0;
             sampled_epoch = epoch;
             if (lane && !lane->closing && !budget && (epoch & 1)) {
                 // Sample once after admitting posted credits, before descriptor
                 // recycling. Repeated scans can observe the same hardware burst.
                 if (!next && hardware.rx_ready()) {
                     __atomic_fetch_add(&rx_blocked, uint64_t(1), __ATOMIC_RELAXED);
-                    if (!blocked_since) blocked_since = sample_time();
+                    if (!blocked_since)
+                        blocked_since = sample_time();
                 }
                 if (hardware.rx_ready(true))
                     __atomic_fetch_add(next ? &full_funded : &full_blocked, uint64_t(1),
@@ -551,7 +574,8 @@ public:
                 ++dropped;
                 continue;
             }
-            if (blocked_since) end_starvation();
+            if (blocked_since)
+                end_starvation();
             if (!lane->ring.complete(next->request, 0, length))
                 return false;
             lane->pop();

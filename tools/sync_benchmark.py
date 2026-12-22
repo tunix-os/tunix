@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 """Run the bounded KVM synchronization benchmark and retain raw samples/metadata."""
 import argparse
 import collections

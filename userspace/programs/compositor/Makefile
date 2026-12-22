@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
 XDG = $(shell $(PKG_CONFIG) --variable=pkgdatadir wayland-protocols)/stable/xdg-shell/xdg-shell.xml
 TUNIX_BUFFER = $(shell $(PKG_CONFIG) --variable=pkgdatadir tunix-wayland-protocols)/tunix-buffer-v1.xml
 TUNIX_APPEARANCE = $(shell $(PKG_CONFIG) --variable=pkgdatadir tunix-wayland-protocols)/tunix-appearance-v1.xml

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
 #include "internal.hpp"
 #if TUNIX_SCHED_WAKE_PROFILE
 #include <tunix/service.h>
@@ -114,8 +117,9 @@ bool fund_lanes() {
 uint64_t fair_request(bool short_burst, tunix_latency_hint hint) {
     const auto request = tuning::get(tuning::scheduler_request);
     constexpr uint64_t cap = sched::FairPolicy::short_burst_ns;
-    const bool shorten = short_burst && (hint == TU_LATENCY_INTERACTIVE ||
-        (hint == TU_LATENCY_AUTO && tuning::get(tuning::scheduler_adaptive)));
+    const bool shorten =
+        short_burst && (hint == TU_LATENCY_INTERACTIVE ||
+                        (hint == TU_LATENCY_AUTO && tuning::get(tuning::scheduler_adaptive)));
     return shorten && request > cap ? cap : request;
 }
 #endif
@@ -146,17 +150,19 @@ struct Scheduler {
     uint64_t running_owner = 0; // Nonrecycled identity; zero for idle/common kernel owner.
 #endif
     x86::CpuBitmap running_mask;
+
     // Remote idle CPUs read one destination bit as a hint. Source ownership
     // revalidates the task before a requested move can take effect.
     void publish_running_mask(const x86::CpuBitmap* allowed) {
         for (size_t word = 0; word < running_mask.words(); ++word)
             running_mask.store(word, allowed ? (*allowed)[word] : 0);
     }
+
     unsigned requested_cpu = UINT32_MAX;
     unsigned donor_cursor = 0; // Keep the ordinary pull cursor independent.
     bool probed_idle = false;
     uint64_t last_probe = 0;
-    unsigned mobile_ready = 0;       // Published demand hint; never a Thread pointer.
+    unsigned mobile_ready = 0; // Published demand hint; never a Thread pointer.
     sched::PeerCursor peers;
     uint64_t balance_due = UINT64_MAX; // Owner CPU only.
 #endif
@@ -173,8 +179,14 @@ struct Scheduler {
     Thread* worker = nullptr;
     WaitQueue work_wait;
     uint64_t deadline = UINT64_MAX, preemptions = 0;
-    uint64_t due() const { return __atomic_load_n(&deadline, __ATOMIC_RELAXED); }
-    void set_due(uint64_t when) { __atomic_store_n(&deadline, when, __ATOMIC_RELAXED); }
+
+    uint64_t due() const {
+        return __atomic_load_n(&deadline, __ATOMIC_RELAXED);
+    }
+
+    void set_due(uint64_t when) {
+        __atomic_store_n(&deadline, when, __ATOMIC_RELAXED);
+    }
 #if TUNIX_PERF_TESTS
     SchedulerStatistics statistics;
 #endif
@@ -204,6 +216,7 @@ OwnedArray<Scheduler> secondary_schedulers;
 Scheduler& scheduler_for(unsigned cpu) {
     return cpu ? secondary_schedulers[cpu - 1] : boot_scheduler;
 }
+
 unsigned irq_probe_ok;
 
 void preemption_probe(x86::InterruptFrame&) {
@@ -386,12 +399,10 @@ void kick(x86::CpuId cpu) {
 }
 
 #if TUNIX_SCHED_EEVDF
-template <class Matches>
-bool sibling_matches(unsigned cpu, Matches matches) {
-    return sched::any_sibling(cpu, smp::online_count(),
-                              [](unsigned i, unsigned word) {
-                                  return x86::topology::get(i, word).siblings;
-                              }, matches);
+template <class Matches> bool sibling_matches(unsigned cpu, Matches matches) {
+    return sched::any_sibling(
+        cpu, smp::online_count(),
+        [](unsigned i, unsigned word) { return x86::topology::get(i, word).siblings; }, matches);
 }
 
 bool busy_sibling(unsigned cpu) {
@@ -408,8 +419,9 @@ bool pairing_enabled() {
 
 bool matching_sibling(unsigned cpu, uint64_t owner) {
     return owner && sibling_matches(cpu, [owner](unsigned peer) {
-        return __atomic_load_n(&scheduler_for(peer).running_owner, __ATOMIC_RELAXED) == owner;
-    });
+               return __atomic_load_n(&scheduler_for(peer).running_owner, __ATOMIC_RELAXED) ==
+                      owner;
+           });
 }
 #endif
 
@@ -425,6 +437,7 @@ x86::CpuId placement(Thread& t) {
     // Multi-CPU masks only include published CPUs. A CPU-specific boot
     // worker can target a prepared AP before it is counted as online.
     const auto count = smp::online_count();
+
     // Loads are independent scheduling hints. Sample them on demand so a
     // wakeup needs no per-CPU snapshot on the kernel stack.
     struct QueueLoads {
@@ -432,11 +445,19 @@ x86::CpuId placement(Thread& t) {
             return {__atomic_load_n(&scheduler_for(cpu).load, __ATOMIC_RELAXED), 0};
         }
     } cpus;
-    auto siblings = [](unsigned cpu, unsigned word) { return x86::topology::get(cpu, word).siblings; };
+
+    auto siblings = [](unsigned cpu, unsigned word) {
+        return x86::topology::get(cpu, word).siblings;
+    };
+
     struct CacheMask {
         unsigned cpu;
-        uint64_t operator[](unsigned word) const { return x86::topology::get(cpu, word).llc; }
+
+        uint64_t operator[](unsigned word) const {
+            return x86::topology::get(cpu, word).llc;
+        }
     };
+
     const auto hint = process::preferred_cache_cpu(*t.process);
     const CacheMask preferred{hint < count ? hint : t.cpu.value};
     auto best = sched::place(cpus, count, t.affinity, preferred, t.cpu.value, siblings);
@@ -446,10 +467,9 @@ x86::CpuId placement(Thread& t) {
         const auto owner = process::id(*t.process).value;
         if (owner && group.cache_known && group.core_known && pairing_enabled() &&
             (count > 64 || (group.siblings & ~(uint64_t(1) << (best % 64)))))
-            best = sched::pair_on_tie(cpus, count, t.affinity, CacheMask{best},
-                                      t.cpu.value, best, siblings, [owner](unsigned cpu) {
-                                          return matching_sibling(cpu, owner);
-                                      });
+            best = sched::pair_on_tie(
+                cpus, count, t.affinity, CacheMask{best}, t.cpu.value, best, siblings,
+                [owner](unsigned cpu) { return matching_sibling(cpu, owner); });
     }
 #endif
     return {best};
@@ -476,7 +496,8 @@ x86::CpuId placement(Thread& t) {
 
 #if TUNIX_SCHED_EEVDF
 sched::RealtimePolicy realtime_policy(Policy policy) {
-    return policy == Policy::fifo ? sched::RealtimePolicy::fifo : sched::RealtimePolicy::round_robin;
+    return policy == Policy::fifo ? sched::RealtimePolicy::fifo
+                                  : sched::RealtimePolicy::round_robin;
 }
 
 Scheduling effective_schedule(const Thread& task) {
@@ -576,13 +597,12 @@ void enqueue(Thread& t, x86::CpuId destination = automatic_cpu) {
         kick(t.cpu);
         return;
     }
-    const auto target =
-        destination.value < smp::online_count() && !t.migration_pins &&
-                t.affinity.contains(destination.value)
-            ? destination
-        : t.fair.owner() && (t.migration_pins || t.affinity.contains(t.fair_cpu))
-            ? x86::CpuId{t.fair_cpu}
-            : placement(t);
+    const auto target = destination.value < smp::online_count() && !t.migration_pins &&
+                                t.affinity.contains(destination.value)
+                            ? destination
+                        : t.fair.owner() && (t.migration_pins || t.affinity.contains(t.fair_cpu))
+                            ? x86::CpuId{t.fair_cpu}
+                            : placement(t);
     if (t.fair.owner()) {
         auto& old = scheduler_for(t.fair_cpu);
         bool use_timer = false;
@@ -607,8 +627,8 @@ void enqueue(Thread& t, x86::CpuId destination = automatic_cpu) {
 #endif
                 __atomic_store_n(&t.state, State::ready, __ATOMIC_RELEASE);
                 fair_link(old, t);
-                const bool expedited = wake_ticket.enrollment.source &&
-                                       old.fair.expedite(t.fair, wake_ticket);
+                const bool expedited =
+                    wake_ticket.enrollment.source && old.fair.expedite(t.fair, wake_ticket);
 #if TUNIX_KEY_LATENCY_PROFILE
                 if (trace_latency)
                     old.fair.trace_wake(t.fair);
@@ -622,7 +642,8 @@ void enqueue(Thread& t, x86::CpuId destination = automatic_cpu) {
                     old.fair.current()) {
                     const auto window = tuning::get(tuning::scheduler_wake_defer);
                     const auto due = old.due();
-                    use_timer = window && clock::common_tsc() && due != UINT64_MAX && due > now && due - now <= window;
+                    use_timer = window && clock::common_tsc() && due != UINT64_MAX && due > now &&
+                                due - now <= window;
                 }
             }
         }
@@ -708,7 +729,8 @@ void request_smt_move(unsigned cpu, Scheduler& s) {
     if (s.probed_idle || tuning::get(tuning::scheduler_smt) != 2)
         return;
     const auto& home = x86::topology::get(cpu);
-    if (!home.cache_known || !sibling_matches(cpu, [](unsigned) { return true; }) || !empty_core(cpu))
+    if (!home.cache_known || !sibling_matches(cpu, [](unsigned) { return true; }) ||
+        !empty_core(cpu))
         return;
     s.probed_idle = true;
     const auto now = clock::now();
@@ -717,19 +739,22 @@ void request_smt_move(unsigned cpu, Scheduler& s) {
     s.last_probe = now;
     const unsigned online = smp::online_count();
     unsigned remaining = 4;
-    sched::visit_peers(online / 64 + bool(online % 64), s.donor_cursor, [&](size_t word) {
-        const auto group = x86::topology::get(cpu, word);
-        return group.llc & ~group.siblings & x86::cpu_bits(online - word * 64);
-    }, [&](unsigned donor) {
-        if (__atomic_load_n(&scheduler_for(donor).load, __ATOMIC_RELAXED) != 1 ||
-            !scheduler_for(donor).running_mask.contains(cpu) || !busy_sibling(donor))
-            return --remaining != 0;
-        unsigned expected = UINT32_MAX;
-        if (__atomic_compare_exchange_n(&scheduler_for(donor).requested_cpu, &expected, cpu,
-                                        false, __ATOMIC_RELEASE, __ATOMIC_RELAXED))
-            kick({donor});
-        return false;
-    });
+    sched::visit_peers(
+        online / 64 + bool(online % 64), s.donor_cursor,
+        [&](size_t word) {
+            const auto group = x86::topology::get(cpu, word);
+            return group.llc & ~group.siblings & x86::cpu_bits(online - word * 64);
+        },
+        [&](unsigned donor) {
+            if (__atomic_load_n(&scheduler_for(donor).load, __ATOMIC_RELAXED) != 1 ||
+                !scheduler_for(donor).running_mask.contains(cpu) || !busy_sibling(donor))
+                return --remaining != 0;
+            unsigned expected = UINT32_MAX;
+            if (__atomic_compare_exchange_n(&scheduler_for(donor).requested_cpu, &expected, cpu,
+                                            false, __ATOMIC_RELEASE, __ATOMIC_RELAXED))
+                kick({donor});
+            return false;
+        });
 }
 
 // Source-owned push: bounded hint reads and one source queue lock. Never hold
@@ -781,9 +806,10 @@ void assist_push() {
                         return x86::topology::get(cpu, target / 64).llc & (1ull << (target % 64));
                     };
                     const bool better_core = load == 0 && best == 0 &&
-                        tuning::get(tuning::scheduler_smt) &&
-                        x86::topology::get(destination.value).core_known &&
-                        local(peer) && local(destination.value) && empty_core(peer) && !empty_core(destination.value);
+                                             tuning::get(tuning::scheduler_smt) &&
+                                             x86::topology::get(destination.value).core_known &&
+                                             local(peer) && local(destination.value) &&
+                                             empty_core(peer) && !empty_core(destination.value);
                     bool better_pair = false;
 #if TUNIX_SCHED_TOPOLOGY
                     if (load == best && destination.value != UINT32_MAX && !better_core &&
@@ -823,7 +849,8 @@ void assist_push() {
         enqueue(*selected, destination);
 #if TUNIX_PERF_TESTS
         ++s.statistics.assist_pushes;
-        const auto source = x86::topology::get(x86::current_cpu().id.value, selected->cpu.value / 64);
+        const auto source =
+            x86::topology::get(x86::current_cpu().id.value, selected->cpu.value / 64);
         const auto target = x86::topology::get(selected->cpu.value);
         s.statistics.assist_cross_llc += source.cache_known && target.cache_known &&
                                          !(source.llc & (1ull << (selected->cpu.value % 64)));
@@ -902,7 +929,8 @@ Thread* take(unsigned cpu, bool steal, unsigned* scan_budget = nullptr) {
                 }
             }
 #else
-            fair_check(s.fair.begin(fair_time(s), selected, tuning::get(tuning::scheduler_protection)));
+            fair_check(
+                s.fair.begin(fair_time(s), selected, tuning::get(tuning::scheduler_protection)));
 #endif
             t = fair_thread(selected);
         }
@@ -1004,8 +1032,8 @@ bool fair_preempt(bool dispatch = false) {
         preempt = decision.preempt || forced ||
                   (!worker_started() && x86::current_cpu().deferred.pending());
 #if TUNIX_SCHED_LLC_ASSIST
-        preempt |= balance || (!realtime &&
-                               __atomic_load_n(&s.requested_cpu, __ATOMIC_ACQUIRE) != UINT32_MAX);
+        preempt |= balance ||
+                   (!realtime && __atomic_load_n(&s.requested_cpu, __ATOMIC_ACQUIRE) != UINT32_MAX);
 #endif
         if (t && !__atomic_load_n(&t->migration_pins, __ATOMIC_RELAXED) &&
             !t->affinity.contains(x86::current_cpu().id.value))
@@ -1186,7 +1214,8 @@ size_t admission_cost() {
 }
 
 static size_t admission_cost(const process::Process& process) {
-    return process::origin(process) == task_resource::Origin::user ? admission_cost() : base_admission_cost();
+    return process::origin(process) == task_resource::Origin::user ? admission_cost()
+                                                                   : base_admission_cost();
 }
 
 // Reserve admission before preparing object storage, stacks and state.
@@ -1204,13 +1233,12 @@ static Thread* prepare(process::Process& owner, Function function, void* context
     if (!function || x86::current_cpu().interrupt_depth || in_deferred() || preempt::depth())
         return nullptr;
     const bool automatic = cpu.value == UINT32_MAX;
-    if (!automatic &&
-        (cpu.value > secondary_schedulers.size || (cpu.value && x86::cpu_at(cpu).id.value != cpu.value)))
+    if (!automatic && (cpu.value > secondary_schedulers.size ||
+                       (cpu.value && x86::cpu_at(cpu).id.value != cpu.value)))
         return nullptr;
     task_resource::Ticket charge;
-    auto failure =
-        task_resource::reserve(charge, task_resource::Kind::thread, process::origin(owner),
-                               admission_cost(owner));
+    auto failure = task_resource::reserve(charge, task_resource::Kind::thread,
+                                          process::origin(owner), admission_cost(owner));
     if (error)
         *error = failure;
     if (failure != task_resource::Error::none)
@@ -1341,8 +1369,7 @@ bool start(Thread& t) {
 static bool apply_current_priority(Thread& task, Scheduling requested) {
     auto& s = scheduler();
     if (s.current != &task || !task.on_cpu || task.state != State::running ||
-        task.schedule_pending ||
-        (!task.migration_pins && !task.affinity.contains(task.cpu.value)))
+        task.schedule_pending || (!task.migration_pins && !task.affinity.contains(task.cpu.value)))
         return false;
 
     bool refresh_timer;
@@ -1373,7 +1400,8 @@ static bool apply_current_priority(Thread& task, Scheduling requested) {
             fair_check(s.fair.begin(now, selected, tuning::get(tuning::scheduler_protection)) &&
                        selected == &task.fair);
         } else {
-            fair_check(task.realtime.configure(realtime_policy(requested.policy), requested.priority));
+            fair_check(
+                task.realtime.configure(realtime_policy(requested.policy), requested.priority));
             s.realtime_start = now;
         }
 
@@ -1381,7 +1409,8 @@ static bool apply_current_priority(Thread& task, Scheduling requested) {
         s.set_due(UINT64_MAX);
 #if TUNIX_SCHED_LLC_ASSIST
         s.balance_due = UINT64_MAX;
-        s.publish_running_mask(task.migration_pins || requested.priority ? nullptr : &task.affinity);
+        s.publish_running_mask(task.migration_pins || requested.priority ? nullptr
+                                                                         : &task.affinity);
 #endif
     }
     if (refresh_timer)
@@ -1412,14 +1441,14 @@ static void request_schedule_locked(Thread& task, sched::RealtimeChange order) {
                     const auto policy = realtime_policy(requested.policy);
                     const auto change = order == sched::RealtimeChange::priority_only &&
                                                 policy != task.realtime.policy()
-                                            ? sched::RealtimeChange::policy_and_priority : order;
-                    fair_check(source.realtime.change(task.realtime, policy, requested.priority,
-                                                      change));
+                                            ? sched::RealtimeChange::policy_and_priority
+                                            : order;
+                    fair_check(
+                        source.realtime.change(task.realtime, policy, requested.priority, change));
                     task.schedule_pending = false;
                 } else
                     removed = source.realtime.remove(task.realtime);
-            } else if (fair_owns(source, task) &&
-                       task.fair.state() == sched::FairState::ready) {
+            } else if (fair_owns(source, task) && task.fair.state() == sched::FairState::ready) {
                 fair_unlink(source, task);
                 fair_check(source.fair.extract(task.fair, fair_time(source), task.fair_lag));
                 removed = true;
@@ -1490,8 +1519,8 @@ long set_latency_hint(Thread& task, unsigned hint) {
 long get_latency_hint(Thread& task) {
 #if TUNIX_SCHED_EEVDF
     LockedIrq guard(task.lock);
-    return task.state == State::free || task.state >= State::dead
-        ? -TU_ESRCH : long(task.fair.latency_hint());
+    return task.state == State::free || task.state >= State::dead ? -TU_ESRCH
+                                                                  : long(task.fair.latency_hint());
 #else
     (void)task;
     return 0;
@@ -1547,8 +1576,9 @@ long set_scheduling(Thread& task, Scheduling requested, SchedulingChange change)
     task.scheduling = requested;
     if (!task.priority_floor || !same_schedule(old_effective, effective_schedule(task))) {
         using enum sched::RealtimeChange;
-        const auto order = task.priority_floor ? effective
-                           : thread_priority_change ? priority_only : policy_and_priority;
+        const auto order = task.priority_floor      ? effective
+                           : thread_priority_change ? priority_only
+                                                    : policy_and_priority;
         request_schedule_locked(task, order);
     }
     return 0;
@@ -1563,8 +1593,8 @@ long update_priority(Thread& task, PrioritySource& source, unsigned priority) {
     if (priority > sched::RealtimeEntity::max_priority ||
         (source.target_ && source.target_ != &task))
         return -TU_EINVAL;
-    const bool alive = task.state != State::free && task.state != State::dead &&
-                       task.state != State::retired;
+    const bool alive =
+        task.state != State::free && task.state != State::dead && task.state != State::retired;
     if (priority && (!alive || task.worker))
         return alive ? -TU_EPERM : -TU_ESRCH;
     if (!source.target_ && !priority)
@@ -1587,8 +1617,8 @@ long update_priority(Thread& task, PrioritySource& source, unsigned priority) {
         source.target_ = &task;
     }
     const auto* first = task.priority_sources.lower_bound(0);
-    task.priority_floor = first ? sched::RealtimeEntity::max_priority - unsigned(first->key >> 64)
-                                : 0;
+    task.priority_floor =
+        first ? sched::RealtimeEntity::max_priority - unsigned(first->key >> 64) : 0;
     const auto requested = effective_schedule(task);
     if (alive && !same_schedule(previous, requested) && !apply_current_priority(task, requested))
         request_schedule_locked(task, sched::RealtimeChange::effective);
@@ -1697,7 +1727,6 @@ void reschedule_if_needed() {
     reschedule();
 }
 
-
 #if TUNIX_SCHED_EEVDF || TUNIX_SCHED_WAKE_PROFILE
 // Load is a routing hint. The caller holds the thread lock and enqueue revalidates affinity.
 static bool cpu_has_runnable(unsigned cpu) {
@@ -1708,12 +1737,14 @@ static x86::CpuId idle_wake_target(const Thread& t) {
     const auto home = x86::topology::get(t.cpu.value);
     if (!home.core_known || !home.cache_known)
         return automatic_cpu;
-    return {sched::idle_peer_core(smp::online_count(), [&](unsigned word) {
-                const auto group = x86::topology::get(t.cpu.value, word);
-                return t.affinity[word] & group.llc & ~group.siblings;
-            }, [](unsigned cpu, unsigned word) {
-                return x86::topology::get(cpu, word).siblings;
-            }, cpu_has_runnable)};
+    return {sched::idle_peer_core(
+        smp::online_count(),
+        [&](unsigned word) {
+            const auto group = x86::topology::get(t.cpu.value, word);
+            return t.affinity[word] & group.llc & ~group.siblings;
+        },
+        [](unsigned cpu, unsigned word) { return x86::topology::get(cpu, word).siblings; },
+        cpu_has_runnable)};
 }
 #endif
 
@@ -1758,8 +1789,7 @@ void wake_locked(Thread& t, [[maybe_unused]] WakePlacement placement) {
         if (mode == 2 && movable && !busy) {
             // An idle logical CPU can still share a core with runnable work.
             const auto home = x86::topology::get(t.cpu.value);
-            if (home.core_known && home.cache_known &&
-                busy_sibling(t.cpu.value)) {
+            if (home.core_known && home.cache_known && busy_sibling(t.cpu.value)) {
                 const auto now = clock::now();
                 if (now >= t.smt_wake_after) {
                     target = idle_wake_target(t);
@@ -1942,7 +1972,8 @@ bool run_one() {
         __atomic_store_n(&s.running_owner, process::id(*t->process).value, __ATOMIC_RELAXED);
 #endif
         s.probed_idle = false;
-        s.publish_running_mask(t->migration_pins || t->realtime.priority() ? nullptr : &t->affinity);
+        s.publish_running_mask(t->migration_pins || t->realtime.priority() ? nullptr
+                                                                           : &t->affinity);
 #endif
         t->on_cpu = true;
         __atomic_store_n(&t->state, State::running, __ATOMIC_RELEASE);
@@ -1983,8 +2014,8 @@ bool run_one() {
     auto& stats = t->run_stats;
     stats.clock_regressions += t->execution_start < t->ready_since;
     if (t->wake_timed) {
-        const auto elapsed = t->execution_start >= t->wake_since
-                                 ? t->execution_start - t->wake_since : 0;
+        const auto elapsed =
+            t->execution_start >= t->wake_since ? t->execution_start - t->wake_since : 0;
         stats.clock_regressions += t->execution_start < t->wake_since;
         stats.last_notification_ns = t->wake_since;
         stats.last_dispatch_ns = t->execution_start;
@@ -2096,8 +2127,8 @@ bool run_one() {
 #if TUNIX_SCHED_EEVDF && TUNIX_SCHED_LLC_ASSIST
             const auto home = x86::topology::get(t->cpu.value, requested / 64);
             if (!t->realtime.priority() && requested < smp::online_count() &&
-                t->state == State::yielding &&
-                !t->migration_pins && t->affinity.contains(requested) &&
+                t->state == State::yielding && !t->migration_pins &&
+                t->affinity.contains(requested) &&
                 (home.llc & ~home.siblings & (1ull << (requested % 64))) &&
                 tuning::get(tuning::scheduler_smt) == 2 && clock::now() >= t->balance_after &&
                 busy_sibling(t->cpu.value) && empty_core(requested)) {
@@ -2310,12 +2341,15 @@ void diagnose_scheduler() {
     struct Sample {
         uint64_t id, state, cpu, allowed, rate, remaining, debt, lag;
     };
+
     struct Slot {
         uint64_t cpu, running, selected;
     };
+
     OwnedArray<Sample> samples;
     OwnedArray<Slot> slots;
-    if (!samples.allocate(task_resource::limits().threads) || !slots.allocate(smp::online_count())) {
+    if (!samples.allocate(task_resource::limits().threads) ||
+        !slots.allocate(smp::online_count())) {
         KLOG(error, "sched-dump", "unable to allocate scheduler snapshot");
         return;
     }
@@ -2343,7 +2377,7 @@ void diagnose_scheduler() {
                     allowed += __builtin_popcountll(t->allowed(word));
                 const auto cpu = t->cpu() < cpus ? domain.global(t->cpu()) : UINT32_MAX;
                 samples[count++] = {
-                    t->identity(), uint64_t(t->state()), cpu, allowed,
+                    t->identity(), uint64_t(t->state()), cpu,     allowed,
                     t->rate(),     t->remaining(),       lag < 0, uint64_t(lag < 0 ? -lag : lag)};
             }
         }
@@ -2751,8 +2785,8 @@ void verify_migratable_worker(const char* role) {
     move(destination);
     if (!set_affinity(task, mask))
         debug::panic("worker-migration", "mask restore failed");
-    KLOG(info, "worker-migration", "%s timeout and CPU handoff passed CPUs=%u",
-         role, uint64_t(smp::online_count()));
+    KLOG(info, "worker-migration", "%s timeout and CPU handoff passed CPUs=%u", role,
+         uint64_t(smp::online_count()));
 }
 #endif
 
@@ -2798,8 +2832,9 @@ static bool allocation_self_test() {
     // The first CPU beyond prepared storage must fail before indexing CPU-local state.
     task_resource::Error invalid_cpu_error;
     const x86::CpuId missing{unsigned(secondary_schedulers.size + 1)};
-    if (prepare(process::kernel_process(), [](void*) {}, nullptr, missing, false,
-                &invalid_cpu_error) || invalid_cpu_error != task_resource::Error::invalid || !balanced())
+    if (prepare(
+            process::kernel_process(), [](void*) {}, nullptr, missing, false, &invalid_cpu_error) ||
+        invalid_cpu_error != task_resource::Error::invalid || !balanced())
         return false;
     for (unsigned step = 1; step <= 5; ++step) {
         task_resource::Error error;
@@ -2871,56 +2906,70 @@ static bool realtime_dispatch_self_test(process::Process& owner) {
         }
     } fixture;
 
-    auto* high = create_suspended(owner, [](void* pointer) {
-        auto& f = *static_cast<Fixture*>(pointer);
-        f.expect(1);
-        const auto outcome = f.wake.wait([](void* context) {
-            return static_cast<Fixture*>(context)->release_high;
-        }, &f);
-        f.okay &= outcome == WaitResult::ready;
-        f.expect(3);
-    }, &fixture);
-    auto* first = create_suspended(owner, [](void* pointer) {
-        auto& f = *static_cast<Fixture*>(pointer);
-        f.expect(2);
-        f.okay &= !set_scheduling(*f.parked, {}) &&
-                  !set_scheduling(*f.parked, {Policy::round_robin, 3});
-        f.release_high = true;
-        f.wake.wake_one();
-        preempt::checkpoint();
-        f.expect(4); // Higher priority resumes first, then the preempted FIFO owner.
-        thread::yield();
-        f.expect(6);
-    }, &fixture);
-    auto* second = create_suspended(owner, [](void* pointer) {
-        static_cast<Fixture*>(pointer)->expect(5);
-    }, &fixture);
-    auto* rr = create_suspended(owner, [](void* pointer) {
-        auto& f = *static_cast<Fixture*>(pointer);
-        f.expect(7);
-        const auto stop = clock::reference_now() + 50000000;
-        while (!__atomic_load_n(&f.rr_peer, __ATOMIC_ACQUIRE) && clock::reference_now() < stop)
-            x86::pause();
-        f.okay &= __atomic_load_n(&f.rr_peer, __ATOMIC_ACQUIRE);
-        f.expect(9);
-    }, &fixture);
-    auto* rr_peer = create_suspended(owner, [](void* pointer) {
-        auto& f = *static_cast<Fixture*>(pointer);
-        f.expect(8);
-        __atomic_store_n(&f.rr_peer, true, __ATOMIC_RELEASE);
-    }, &fixture);
-    auto* ordinary = create_suspended(owner, [](void* pointer) {
-        auto& f = *static_cast<Fixture*>(pointer);
-        f.expect(10);
-        auto& task = *current();
-        Scheduling schedule;
-        f.okay &= !set_scheduling(task, {Policy::fifo, 6}) && task.realtime.priority() == 6;
-        f.okay &= !get_scheduling(task, schedule) && schedule.policy == Policy::fifo &&
-                  schedule.priority == 6;
-        f.okay &= !set_scheduling(task, {Policy::other, 5}, SchedulingChange::thread_priority) &&
-                  task.realtime.priority() == 5;
-        f.okay &= !set_scheduling(task, {}) && !task.realtime.priority();
-    }, &fixture);
+    auto* high = create_suspended(
+        owner,
+        [](void* pointer) {
+            auto& f = *static_cast<Fixture*>(pointer);
+            f.expect(1);
+            const auto outcome = f.wake.wait(
+                [](void* context) { return static_cast<Fixture*>(context)->release_high; }, &f);
+            f.okay &= outcome == WaitResult::ready;
+            f.expect(3);
+        },
+        &fixture);
+    auto* first = create_suspended(
+        owner,
+        [](void* pointer) {
+            auto& f = *static_cast<Fixture*>(pointer);
+            f.expect(2);
+            f.okay &= !set_scheduling(*f.parked, {}) &&
+                      !set_scheduling(*f.parked, {Policy::round_robin, 3});
+            f.release_high = true;
+            f.wake.wake_one();
+            preempt::checkpoint();
+            f.expect(4); // Higher priority resumes first, then the preempted FIFO owner.
+            thread::yield();
+            f.expect(6);
+        },
+        &fixture);
+    auto* second = create_suspended(
+        owner, [](void* pointer) { static_cast<Fixture*>(pointer)->expect(5); }, &fixture);
+    auto* rr = create_suspended(
+        owner,
+        [](void* pointer) {
+            auto& f = *static_cast<Fixture*>(pointer);
+            f.expect(7);
+            const auto stop = clock::reference_now() + 50000000;
+            while (!__atomic_load_n(&f.rr_peer, __ATOMIC_ACQUIRE) && clock::reference_now() < stop)
+                x86::pause();
+            f.okay &= __atomic_load_n(&f.rr_peer, __ATOMIC_ACQUIRE);
+            f.expect(9);
+        },
+        &fixture);
+    auto* rr_peer = create_suspended(
+        owner,
+        [](void* pointer) {
+            auto& f = *static_cast<Fixture*>(pointer);
+            f.expect(8);
+            __atomic_store_n(&f.rr_peer, true, __ATOMIC_RELEASE);
+        },
+        &fixture);
+    auto* ordinary = create_suspended(
+        owner,
+        [](void* pointer) {
+            auto& f = *static_cast<Fixture*>(pointer);
+            f.expect(10);
+            auto& task = *current();
+            Scheduling schedule;
+            f.okay &= !set_scheduling(task, {Policy::fifo, 6}) && task.realtime.priority() == 6;
+            f.okay &= !get_scheduling(task, schedule) && schedule.policy == Policy::fifo &&
+                      schedule.priority == 6;
+            f.okay &=
+                !set_scheduling(task, {Policy::other, 5}, SchedulingChange::thread_priority) &&
+                task.realtime.priority() == 5;
+            f.okay &= !set_scheduling(task, {}) && !task.realtime.priority();
+        },
+        &fixture);
     if (!high || !first || !second || !rr || !rr_peer || !ordinary)
         return false;
     fixture.parked = high;
@@ -2943,7 +2992,8 @@ static bool realtime_dispatch_self_test(process::Process& owner) {
         if (!finished(*task) || !reap(*task))
             return false;
     if (!fixture.okay || fixture.step != 10) {
-        KLOG(error, "scheduler", "realtime dispatch probe failed at step %u", uint64_t(fixture.step));
+        KLOG(error, "scheduler", "realtime dispatch probe failed at step %u",
+             uint64_t(fixture.step));
         return false;
     }
     KLOG(info, "scheduler", "realtime dispatch and FIFO/RR ordering passed");
@@ -2965,18 +3015,25 @@ static bool realtime_bandwidth_self_test(process::Process& owner) {
             return true;
         }
     } fixture;
-    auto* realtime = create_suspended(owner, [](void* pointer) {
-        auto& f = *static_cast<Fixture*>(pointer);
-        __atomic_store_n(&f.phase, 1u, __ATOMIC_RELEASE);
-        f.okay &= f.await(2);
-        __atomic_store_n(&f.phase, 3u, __ATOMIC_RELEASE);
-    }, &fixture);
-    auto* ordinary = create_suspended(owner, [](void* pointer) {
-        auto& f = *static_cast<Fixture*>(pointer);
-        f.okay &= __atomic_load_n(&f.phase, __ATOMIC_ACQUIRE) == 1;
-        __atomic_store_n(&f.phase, 2u, __ATOMIC_RELEASE);
-        f.okay &= f.await(3);
-    }, &fixture);
+
+    auto* realtime = create_suspended(
+        owner,
+        [](void* pointer) {
+            auto& f = *static_cast<Fixture*>(pointer);
+            __atomic_store_n(&f.phase, 1u, __ATOMIC_RELEASE);
+            f.okay &= f.await(2);
+            __atomic_store_n(&f.phase, 3u, __ATOMIC_RELEASE);
+        },
+        &fixture);
+    auto* ordinary = create_suspended(
+        owner,
+        [](void* pointer) {
+            auto& f = *static_cast<Fixture*>(pointer);
+            f.okay &= __atomic_load_n(&f.phase, __ATOMIC_ACQUIRE) == 1;
+            __atomic_store_n(&f.phase, 2u, __ATOMIC_RELEASE);
+            f.okay &= f.await(3);
+        },
+        &fixture);
     if (!realtime || !ordinary || set_scheduling(*realtime, {Policy::fifo, 1}) ||
         !start(*ordinary) || !start(*realtime))
         return false;
@@ -2998,40 +3055,45 @@ static bool priority_sources_self_test(process::Process& process) {
         Completion released;
     } fixture;
 
-    auto* boosted = create_suspended(process, [](void* pointer) {
-        auto& f = *static_cast<Fixture*>(pointer);
-        auto& task = *current();
-        Scheduling base;
-        // The effective rank must run ahead of the competing FIFO thread.
-        f.okay &= !f.medium_ran && task.realtime.priority() == 20 &&
-                  effective_priority(task) == 20 && !get_scheduling(task, base) &&
-                  base.policy == Policy::other && !base.priority;
-        f.okay &= !set_scheduling(task, {Policy::round_robin, 11}) &&
-                  task.realtime.priority() == 20 && !get_scheduling(task, base) &&
-                  base.policy == Policy::round_robin && base.priority == 11;
-        f.okay &= !update_priority(task, f.donor, 0) && f.medium_ran &&
-                  task.realtime.priority() == 12;
-        f.okay &= !update_priority(task, f.ceiling, 0) &&
-                  task.realtime.priority() == 11;
-        f.okay &= !set_scheduling(task, {}) && !task.realtime.priority();
-        f.released.signal();
-    }, &fixture);
-    auto* controller = create_suspended(process, [](void* pointer) {
-        auto& f = *static_cast<Fixture*>(pointer);
-        f.okay &= !update_priority(*f.owner, f.donor, 20) &&
-                  !update_priority(*f.owner, f.ceiling, 12) &&
-                  update_priority(*current(), f.donor, 21) == -TU_EINVAL;
-        f.okay &= f.released.wait() == WaitResult::ready;
-    }, &fixture);
-    auto* medium = create_suspended(process, [](void* pointer) {
-        static_cast<Fixture*>(pointer)->medium_ran = true;
-    }, &fixture);
+    auto* boosted = create_suspended(
+        process,
+        [](void* pointer) {
+            auto& f = *static_cast<Fixture*>(pointer);
+            auto& task = *current();
+            Scheduling base;
+            // The effective rank must run ahead of the competing FIFO thread.
+            f.okay &= !f.medium_ran && task.realtime.priority() == 20 &&
+                      effective_priority(task) == 20 && !get_scheduling(task, base) &&
+                      base.policy == Policy::other && !base.priority;
+            f.okay &= !set_scheduling(task, {Policy::round_robin, 11}) &&
+                      task.realtime.priority() == 20 && !get_scheduling(task, base) &&
+                      base.policy == Policy::round_robin && base.priority == 11;
+            f.okay &= !update_priority(task, f.donor, 0) && f.medium_ran &&
+                      task.realtime.priority() == 12;
+            f.okay &= !update_priority(task, f.ceiling, 0) && task.realtime.priority() == 11;
+            f.okay &= !set_scheduling(task, {}) && !task.realtime.priority();
+            f.released.signal();
+        },
+        &fixture);
+    auto* controller = create_suspended(
+        process,
+        [](void* pointer) {
+            auto& f = *static_cast<Fixture*>(pointer);
+            f.okay &= !update_priority(*f.owner, f.donor, 20) &&
+                      !update_priority(*f.owner, f.ceiling, 12) &&
+                      update_priority(*current(), f.donor, 21) == -TU_EINVAL;
+            f.okay &= f.released.wait() == WaitResult::ready;
+        },
+        &fixture);
+    auto* medium = create_suspended(
+        process, [](void* pointer) { static_cast<Fixture*>(pointer)->medium_ran = true; },
+        &fixture);
     if (!boosted || !controller || !medium)
         return false;
     fixture.owner = boosted;
     if (set_scheduling(*controller, {Policy::fifo, 24}) ||
-        set_scheduling(*medium, {Policy::fifo, 15}) ||
-        !start(*boosted) || !start(*medium) || !start(*controller))
+        set_scheduling(*medium, {Policy::fifo, 15}) || !start(*boosted) || !start(*medium) ||
+        !start(*controller))
         return false;
 
     x86::enable_interrupts();
@@ -3042,17 +3104,20 @@ static bool priority_sources_self_test(process::Process& process) {
         return false;
 
     bool local_change = false;
-    auto* alone = create_suspended(process, [](void* result) {
-        auto& task = *current();
-        auto& s = scheduler();
-        PrioritySource source;
-        const auto dispatches = task.dispatches;
-        const bool boosted = !update_priority(task, source, 20) &&
-                             task.realtime.priority() == 20 && !s.fair.current();
-        const bool restored = !update_priority(task, source, 0) && !task.realtime.priority() &&
-                              s.fair.current() == &task.fair;
-        *static_cast<bool*>(result) = boosted && restored && task.dispatches == dispatches;
-    }, &local_change);
+    auto* alone = create_suspended(
+        process,
+        [](void* result) {
+            auto& task = *current();
+            auto& s = scheduler();
+            PrioritySource source;
+            const auto dispatches = task.dispatches;
+            const bool boosted = !update_priority(task, source, 20) &&
+                                 task.realtime.priority() == 20 && !s.fair.current();
+            const bool restored = !update_priority(task, source, 0) && !task.realtime.priority() &&
+                                  s.fair.current() == &task.fair;
+            *static_cast<bool*>(result) = boosted && restored && task.dispatches == dispatches;
+        },
+        &local_change);
     if (!alone || !start(*alone))
         return false;
     x86::enable_interrupts();
@@ -3068,39 +3133,48 @@ static bool priority_sources_self_test(process::Process& process) {
 bool realtime_affinity_self_test() {
     if (smp::online_count() < 2)
         return true;
+
     struct Fixture {
         bool running = false, release = false;
         unsigned destination = UINT32_MAX;
         bool observed_donation = false;
         unsigned final_priority = 0;
     } fixture;
+
     auto& owner = process::kernel_process();
-    auto* blocker = create_suspended(owner, [](void* pointer) {
-        auto& f = *static_cast<Fixture*>(pointer);
-        const auto deadline = clock::reference_now() + 1000000000;
-        __atomic_store_n(&f.running, true, __ATOMIC_RELEASE);
-        while (!__atomic_load_n(&f.release, __ATOMIC_ACQUIRE) && clock::reference_now() < deadline) {
-            if (current()->realtime.priority() == 9)
-                __atomic_store_n(&f.observed_donation, true, __ATOMIC_RELEASE);
-            x86::pause();
-        }
-        f.final_priority = current()->realtime.priority();
-        __atomic_store_n(&f.running, false, __ATOMIC_RELEASE);
-    }, &fixture);
-    auto* migrant = create_suspended(owner, [](void* pointer) {
-        auto& f = *static_cast<Fixture*>(pointer);
-        if (__atomic_load_n(&f.running, __ATOMIC_ACQUIRE))
-            f.destination = x86::current_cpu().id.value;
-    }, &fixture);
-    if (!blocker || !migrant ||
-        set_scheduling(*blocker, {Policy::fifo, 2}) ||
-        set_scheduling(*migrant, {Policy::fifo, 1}) ||
-        !set_affinity(*blocker, 2) || !set_affinity(*migrant, 2) || !start(*blocker))
+    auto* blocker = create_suspended(
+        owner,
+        [](void* pointer) {
+            auto& f = *static_cast<Fixture*>(pointer);
+            const auto deadline = clock::reference_now() + 1000000000;
+            __atomic_store_n(&f.running, true, __ATOMIC_RELEASE);
+            while (!__atomic_load_n(&f.release, __ATOMIC_ACQUIRE) &&
+                   clock::reference_now() < deadline) {
+                if (current()->realtime.priority() == 9)
+                    __atomic_store_n(&f.observed_donation, true, __ATOMIC_RELEASE);
+                x86::pause();
+            }
+            f.final_priority = current()->realtime.priority();
+            __atomic_store_n(&f.running, false, __ATOMIC_RELEASE);
+        },
+        &fixture);
+    auto* migrant = create_suspended(
+        owner,
+        [](void* pointer) {
+            auto& f = *static_cast<Fixture*>(pointer);
+            if (__atomic_load_n(&f.running, __ATOMIC_ACQUIRE))
+                f.destination = x86::current_cpu().id.value;
+        },
+        &fixture);
+    if (!blocker || !migrant || set_scheduling(*blocker, {Policy::fifo, 2}) ||
+        set_scheduling(*migrant, {Policy::fifo, 1}) || !set_affinity(*blocker, 2) ||
+        !set_affinity(*migrant, 2) || !start(*blocker))
         return false;
 
     x86::enable_interrupts();
     const auto deadline = clock::reference_now() + 500000000;
-    while (!__atomic_load_n(&fixture.running, __ATOMIC_ACQUIRE) && clock::reference_now() < deadline)
+    while (!__atomic_load_n(&fixture.running, __ATOMIC_ACQUIRE) &&
+           clock::reference_now() < deadline)
         x86::pause();
     const bool relocated = start(*migrant) && set_affinity(*migrant, 1);
     while (!finished(*migrant) && clock::reference_now() < deadline)
@@ -3136,7 +3210,8 @@ bool realtime_affinity_self_test() {
 
 bool self_test() {
 #if TUNIX_SELF_TESTS
-    if (!allocation_self_test() || !user::id_index_self_test() || !user::workload::allocation_self_test())
+    if (!allocation_self_test() || !user::id_index_self_test() ||
+        !user::workload::allocation_self_test())
         return false;
 #endif
     irq_probe_ok = true;
