@@ -296,7 +296,7 @@ $(BUILD_DIR)/tests/heap_test: tests/heap_test.cpp kernel/mm/heap.cpp \
 	  tests/heap_test.cpp kernel/mm/heap.cpp -o "$@"
 
 $(BUILD_DIR)/tests/memory_test: tests/memory_test.cpp kernel/mm/boot_info.cpp \
-  kernel/mm/page_allocator.cpp kernel/include/kernel/memory.hpp
+  kernel/mm/page_allocator.cpp kernel/include/kernel/memory.hpp kernel/include/kernel/folio.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include \
 	  -fsanitize=undefined -fno-sanitize-recover=all \

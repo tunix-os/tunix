@@ -7,6 +7,21 @@ it requires neither a synthetic block device nor disk swap. Private anonymous,
 image/file COW and ordinary POSIX/SysV shared backing participate. Disk swap is
 not implemented. See [runtime tuning](runtime-tuning.md) for policy controls.
 
+## Physical extents and folios
+
+An allocator shard owns every bit in each of its 2 MiB spans. Free lists
+index the largest aligned run in a span, from one frame to 512. A change
+updates the affected 64-frame words and relinks the span only on an order
+change. Unconstrained allocations prefer a fragmented span on the local
+shard before breaking a whole one. DMA bounds and unusual alignments still
+use the constrained bitmap walker.
+
+`memory::Folio` reserves an aligned extent without direct reclaim or a remote
+cache drain. The owner can transfer a prefix, leaving rollback of the
+unused suffix to the destructor. Each transferred frame has its own
+lifetime. A contiguous physical allocation does not determine the page-table
+leaf size. See [VM measurements](runtime-tuning.md#vm-measurements).
+
 ## Identities and aliases
 
 Each owned page receives a monotonically allocated logical identity, independent

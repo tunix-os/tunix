@@ -154,6 +154,7 @@ enum Key : unsigned {
     inotify_queue_bytes,
     inotify_overflows,
     inotify_coalesced,
+    free_spans,
     tlb_shootdowns,
     tlb_targets,
 #define VM_COUNTER(id, name, unit) vm_##id,

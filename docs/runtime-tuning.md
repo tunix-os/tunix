@@ -22,6 +22,7 @@ for samples and the verified host CPU placement.
 
 | Read-only counter | Interpretation |
 | --- | --- |
+| `vm.free_2m_spans` | Currently available aligned 2 MiB runs, excluding CPU caches |
 | `vm.user_faults` | User fault resolution attempts, including retries and refused accesses |
 | `vm.zero_pages`, `vm.cow_copies` | Published private zero-fill pages and copied COW pages, including checked-copy preparation |
 | `vm.frame_requests`, `vm.frame_refills` | Single-frame cache requests and batch refills. Direct allocator calls bypass this cache. |

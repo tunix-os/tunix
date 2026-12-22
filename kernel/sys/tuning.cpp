@@ -190,6 +190,7 @@ Setting settings[] = {
     {"fs.inotify.queue_bytes", "bytes", 0, UINT64_MAX, 0, 0, false},
     {"fs.inotify.overflows", "episodes", 0, UINT64_MAX, 0, 0, false},
     {"fs.inotify.coalesced", "events", 0, UINT64_MAX, 0, 0, false},
+    {"vm.free_2m_spans", "extents", 0, UINT64_MAX, 0, 0, false},
     {"vm.tlb_shootdowns", "operations", 0, UINT64_MAX, 0, 0, false},
     {"vm.tlb_targets", "IPIs", 0, UINT64_MAX, 0, 0, false},
 #define VM_COUNTER(id, name, unit) {"vm." name, unit, 0, UINT64_MAX, 0, 0, false},
@@ -216,6 +217,8 @@ void text(char* destination, const char* source) {
 }
 
 uint64_t get(Key key) {
+    if (key == free_spans)
+        return memory::pages.free_spans();
     if (key == tlb_shootdowns)
         return smp::shootdown_count();
     if (key == tlb_targets)

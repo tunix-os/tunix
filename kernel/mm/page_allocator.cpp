@@ -49,6 +49,160 @@ size_t PageAllocator::free_pages() const {
     return count;
 }
 
+size_t PageAllocator::free_spans() const {
+    size_t count = 0;
+    for (const auto& shard : shards_)
+        count += __atomic_load_n(&shard.whole, __ATOMIC_RELAXED);
+    return count;
+}
+
+namespace {
+// Reduce adjacent pairs into one bit at their aligned base. At level N
+// each surviving bit denotes an available run of 2^N frames.
+constexpr uint64_t aligned_pairs(uint64_t bits, unsigned level) {
+    const unsigned half = 1u << level;
+    return (bits & (bits >> half)) & (UINT64_MAX / ((1ull << half) + 1));
+}
+
+unsigned word_rank(uint64_t bits) {
+    if (bits == UINT64_MAX)
+        return 7;
+    unsigned level = 0;
+    while (bits) {
+        bits = aligned_pairs(bits, level);
+        ++level;
+    }
+    return level;
+}
+}
+
+// Caller owns the shard. Only relink when the largest available order
+// changes. A completely available word can combine with its aligned peers.
+void PageAllocator::refresh(size_t word) {
+    const auto index = word / shard_words;
+    auto& extent = extents_[index];
+    auto& saved = extent.words[word % shard_words];
+    const auto updated = word_rank(eligible_[word] & ~used_[word]);
+    if (saved == updated)
+        return;
+    saved = updated;
+    unsigned rank = 0;
+    uint64_t complete = 0;
+    for (size_t i = 0; i < shard_words; ++i) {
+        if (extent.words[i] > rank)
+            rank = extent.words[i];
+        if (extent.words[i] == 7)
+            complete |= 1ull << i;
+    }
+    if (complete)
+        rank = 6 + word_rank(complete);
+    if (rank == extent.rank)
+        return;
+    auto& shard = shards_[shard_for(word)];
+    if (extent.rank) {
+        if (extent.previous)
+            extents_[extent.previous - 1].next = extent.next;
+        else
+            shard.heads[extent.rank] = extent.next;
+        if (extent.next)
+            extents_[extent.next - 1].previous = extent.previous;
+        if (extent.rank == span_order + 1)
+            __atomic_sub_fetch(&shard.whole, size_t(1), __ATOMIC_RELAXED);
+    }
+    extent.rank = rank;
+    if (rank) {
+        auto& head = shard.heads[rank];
+        extent.previous = 0;
+        extent.next = head;
+        if (head)
+            extents_[head - 1].previous = index + 1;
+        head = index + 1;
+        if (rank == span_order + 1)
+            __atomic_add_fetch(&shard.whole, size_t(1), __ATOMIC_RELAXED);
+    }
+}
+
+void PageAllocator::refresh_range(size_t first, size_t count) {
+    for (auto word = first / 64; word <= (first + count - 1) / 64; ++word)
+        refresh(word);
+}
+
+void PageAllocator::index_extents() {
+    for (auto& shard : shards_) {
+        shard.whole = 0;
+        for (auto& head : shard.heads)
+            head = 0;
+    }
+    for (size_t word = 0; word < words_; ++word) {
+        if (word % shard_words == 0)
+            extents_[word / shard_words] = {};
+        refresh(word);
+    }
+}
+
+// Use the smallest suitable bin, keeping whole extents for future large
+// allocations. All searches are bounded by the page-table geometry.
+uint64_t PageAllocator::take_order(size_t id, unsigned order) {
+    auto& shard = shards_[id];
+    unsigned rank = order + 1;
+    while (rank <= span_order + 1 && !shard.heads[rank])
+        ++rank;
+    if (rank > span_order + 1)
+        return 0;
+    const size_t index = shard.heads[rank] - 1;
+    const auto& extent = extents_[index];
+    const size_t first = index * shard_words;
+    const size_t count = size_t(1) << order;
+    size_t page;
+    if (order < 6) {
+        size_t slot = 0;
+        while (extent.words[slot] <= order)
+            ++slot;
+        auto word = first + slot;
+        auto bits = eligible_[word] & ~used_[word];
+        for (unsigned level = 0; level < order; ++level)
+            bits = aligned_pairs(bits, level);
+        const auto bit = __builtin_ctzll(bits);
+        page = word * 64 + bit;
+        used_[word] |= ((1ull << count) - 1) << bit;
+        refresh(word);
+    } else {
+        uint64_t bits = 0;
+        for (size_t i = 0; i < shard_words; ++i)
+            if (extent.words[i] == 7)
+                bits |= 1ull << i;
+        for (unsigned level = 0; level < order - 6; ++level)
+            bits = aligned_pairs(bits, level);
+        const auto word = first + __builtin_ctzll(bits);
+        page = word * 64;
+        for (size_t i = 0; i < count / 64; ++i)
+            used_[word + i] = UINT64_MAX;
+        refresh_range(page, count);
+    }
+    __atomic_sub_fetch(&shard.free, count, __ATOMIC_RELAXED);
+    return page * page_size;
+}
+
+uint64_t PageAllocator::try_folio(unsigned order) {
+    if (order > span_order)
+        return 0;
+#if !__STDC_HOSTED__
+    if (!allocation_context())
+        return 0;
+    MemoryPin pin;
+    const auto preferred = x86::current_cpu().id.value % shard_count;
+#else
+    const size_t preferred = 0;
+#endif
+    for (size_t n = 0; n < shard_count; ++n) {
+        const auto id = (preferred + n) % shard_count;
+        ShardGuard guard(*this, 1u << id);
+        if (auto address = take_order(id, order))
+            return address;
+    }
+    return 0;
+}
+
 uint32_t PageAllocator::release_mask(uint64_t address, size_t count) const {
     if (!count || address % page_size || address >= limit_ ||
         count > (limit_ - address) / page_size)
@@ -69,6 +223,8 @@ uint64_t PageAllocator::take_single(size_t id, uint64_t minimum, uint64_t maximu
     auto& shard = shards_[id];
     if (!shard.free || minimum >= limit_)
         return 0;
+    if (!minimum && maximum >= limit_)
+        return take_order(id, 0);
     if (maximum > limit_)
         maximum = limit_;
     const auto first = (minimum + page_size - 1) / page_size, end = maximum / page_size;
@@ -92,6 +248,7 @@ uint64_t PageAllocator::take_single(size_t id, uint64_t minimum, uint64_t maximu
             continue;
         const auto bit = __builtin_ctzll(available);
         used_[word] |= 1ull << bit;
+        refresh(word);
         __atomic_sub_fetch(&shard.free, size_t(1), __ATOMIC_RELAXED);
         shard.cursor = slot;
         return (word * 64 + bit) * page_size;
@@ -158,15 +315,19 @@ bool PageAllocator::initialize(const BootInfo& boot, Range kernel, Range info) {
     eligible_ = bootstrap_;
     used_ = bootstrap_ + bootstrap_words;
     words_ = bootstrap_words;
+    extents_ = initial_extents_;
     limit_ = physical_limit;
     populate(boot, kernel, info);
+    index_extents();
     return free_pages() != 0;
 }
 
 size_t PageAllocator::metadata_bytes(uint64_t limit) {
     if (!limit || limit > direct_capacity)
         return 0;
-    return ((limit / page_size + 63) / 64) * 2 * sizeof(uint64_t);
+    const auto words = (limit / page_size + 63) / 64;
+    return words * 2 * sizeof(uint64_t) +
+           ((words + shard_words - 1) / shard_words) * sizeof(Extent);
 }
 
 // Replace bootstrap bitmaps only during early initialization. Rebuilding
@@ -179,16 +340,19 @@ bool PageAllocator::expand(const BootInfo& boot, Range kernel, Range info, void*
         (limit % page_size) || start > UINTPTR_MAX - required)
         return false;
     const Range target{start, start + required};
-    if (overlaps(target, {reinterpret_cast<uintptr_t>(eligible_),
+    const auto current = reinterpret_cast<uintptr_t>(extents_);
+    if (overlaps(target, {current, current + (words_ + shard_words - 1) / shard_words * sizeof(Extent)}) ||
+        overlaps(target, {reinterpret_cast<uintptr_t>(eligible_),
                           reinterpret_cast<uintptr_t>(eligible_) + words_ * sizeof(uint64_t)}) ||
         overlaps(target, {reinterpret_cast<uintptr_t>(used_),
                           reinterpret_cast<uintptr_t>(used_) + words_ * sizeof(uint64_t)}))
         return false;
     auto* old_used = used_;
     const auto old_words = words_;
-    words_ = required / (2 * sizeof(uint64_t));
+    words_ = (limit / page_size + 63) / 64;
     eligible_ = static_cast<uint64_t*>(storage);
     used_ = eligible_ + words_;
+    extents_ = reinterpret_cast<Extent*>(used_ + words_);
     limit_ = limit;
     populate(boot, kernel, info);
     // Preserve table/metadata allocations made while only low RAM was usable.
@@ -200,6 +364,7 @@ bool PageAllocator::expand(const BootInfo& boot, Range kernel, Range info, void*
             __atomic_sub_fetch(&shards_[shard_for(i)].free, size_t(1), __ATOMIC_RELAXED);
         }
     }
+    index_extents();
     return true;
 }
 
@@ -273,6 +438,7 @@ uint64_t PageAllocator::allocate_contiguous(size_t count, size_t alignment, uint
                     __atomic_sub_fetch(&shards_[shard_for(i / 64)].free, size_t(1),
                                        __ATOMIC_RELAXED);
                 }
+                refresh_range(page, count);
                 return page * page_size;
             }
         }
@@ -374,6 +540,7 @@ bool PageAllocator::release_unlocked(uint64_t address, size_t count) {
         const auto word = page / 64;
         shard.cursor = word / (shard_words * shard_count) * shard_words + word % shard_words;
     }
+    refresh_range(first, count);
     return true;
 }
 }

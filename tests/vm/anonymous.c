@@ -14,12 +14,14 @@
 #define CHECK(expr)                                                                                \
     do {                                                                                           \
         if (!(expr)) {                                                                             \
-            fprintf(stderr, "VM benchmark failure at %d: %s (errno %d)\n", __LINE__, #expr, errno); \
+            fprintf(stderr, "VM benchmark failure at %d: %s (errno %d)\n", __LINE__, #expr,        \
+                    errno);                                                                        \
             exit(1);                                                                               \
         }                                                                                          \
     } while (0)
 
 typedef unsigned long long U;
+
 enum { page = 4096, span = 512 * page, bytes = 128 * 1024 * 1024, pages = bytes / page };
 
 static U setting(const char* name, int write, U value) {
@@ -50,6 +52,7 @@ static void sample(unsigned trial, int sparse) {
     const size_t samples = bytes / stride;
     U faults = setting("vm.user_faults", 0, 0), zero = setting("vm.zero_pages", 0, 0);
     U tlbs = setting("vm.tlb_shootdowns", 0, 0), remote = setting("vm.tlb_targets", 0, 0);
+    U available = setting("vm.free_2m_spans", 0, 0);
     U free_pages = setting("vm.free_pages", 0, 0);
     volatile unsigned char* p =
         mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
@@ -62,6 +65,7 @@ static void sample(unsigned trial, int sparse) {
     }
     U touch = now() - begin;
     U used = free_pages - setting("vm.free_pages", 0, 0);
+    U spans = available - setting("vm.free_2m_spans", 0, 0);
     U sum = 0;
     begin = now();
     // The LCG visits all 2^n indices, in the same order for every variant.
@@ -94,9 +98,10 @@ static void sample(unsigned trial, int sparse) {
     qsort(latency, samples, sizeof(U), compare);
     printf("vm timing trial=%u sparse=%d touch_us=%llu p95_ns=%llu p99_ns=%llu max_ns=%llu "
            "walk_us=%llu fork_us=%llu retire_us=%llu faults=%llu zero=%llu used=%lld "
-           "flush=%llu remote=%llu\n", trial, sparse, touch / 1000, latency[samples * 95 / 100],
-           latency[samples * 99 / 100], latency[samples - 1], walk / 1000, cow / 1000, retire / 1000,
-           faults, zero, (long long)used, tlbs, remote);
+           "spans=%lld flush=%llu remote=%llu\n",
+           trial, sparse, touch / 1000, latency[samples * 95 / 100], latency[samples * 99 / 100],
+           latency[samples - 1], walk / 1000, cow / 1000, retire / 1000, faults, zero,
+           (long long)used, (long long)spans, tlbs, remote);
     fflush(stdout);
 }
 

@@ -1,4 +1,5 @@
 #include <kernel/memory.hpp>
+#include <kernel/folio.hpp>
 #include <assert.h>
 #include <cstdio>
 #include <cstring>
@@ -555,6 +556,54 @@ void expanded_allocator_tests() {
         assert(allocator.release(address));
 }
 
+void aligned_extent_tests() {
+    Fixture fixture;
+    constexpr uint64_t base = 2ull << 20;
+    fixture.map({{base, 3 * base, 1}, {base * 3 + 1024, 1, 2}});
+    fixture.finish();
+    BootInfo boot;
+    assert(fixture.parse(boot));
+    PageAllocator allocator;
+    assert(allocator.initialize(boot, {}, {}));
+    const auto before = allocator.free_pages();
+    assert(before == 1535 && allocator.free_spans() == 2);
+    assert(!allocator.try_folio(10));
+    uint64_t prefix;
+    {
+        Folio reservation(9, allocator);
+        assert(reservation && reservation.size() == 512 && !reservation.take(513));
+        prefix = reservation.take(116);
+        assert(prefix && reservation.physical() == prefix + 116 * page_size);
+    }
+    assert(allocator.free_pages() == before - 116);
+    assert(allocator.release(prefix, 116) && allocator.free_spans() == 2);
+    for (unsigned order = 0; order <= 9; ++order) {
+        const size_t count = size_t(1) << order;
+        std::vector<uint64_t> held;
+        while (auto run = allocator.try_folio(order)) {
+            assert(run >= base && run + count * page_size <= base * 4);
+            assert(!(run % (count * page_size)));
+            assert(run > base * 3 || run + count * page_size <= base * 3);
+            held.push_back(run);
+        }
+        assert(held.size() == before / count);
+        assert(allocator.free_spans() == 0 && allocator.free_pages() == before % count);
+        for (auto run : held) {
+            // Release in subranges, forcing eager splitting and coalescing.
+            for (size_t i = 0; i < count; i += 2)
+                assert(allocator.release(run + i * page_size));
+            assert(!allocator.release(run, count));
+            for (size_t i = 1; i < count; i += 2)
+                assert(allocator.release(run + i * page_size));
+        }
+        assert(allocator.free_pages() == before && allocator.free_spans() == 2);
+    }
+    const auto boundary = base * 2 - 3 * page_size;
+    assert(allocator.allocate(6, 1, boundary, boundary + 6 * page_size) == boundary);
+    assert(!allocator.try_folio(9) && !allocator.free_spans());
+    assert(allocator.release(boundary, 6) && allocator.free_spans() == 2);
+}
+
 // Use hosted threads against the production shard logic. Unique ownership
 // and the final free count must survive parallel allocate/release traffic.
 void sharded_concurrency_tests() {
@@ -583,6 +632,13 @@ void sharded_concurrency_tests() {
                     count = 7;
                     for (size_t i = 0; i < count; ++i)
                         frames[i] = base + i * page_size;
+                } else if (round % 5 == 0) {
+                    const auto order = round % 6;
+                    count = size_t(1) << order;
+                    const auto run = allocator.try_folio(order);
+                    assert(run && !(run % (count * page_size)));
+                    for (size_t i = 0; i < count; ++i)
+                        frames[i] = run + i * page_size;
                 } else if (round & 1) {
                     count = allocator.allocate_batch(frames, 32);
                     assert(count == 32);
@@ -627,6 +683,7 @@ int main() {
     reserved_dma_tests();
     allocator_tests();
     expanded_allocator_tests();
+    aligned_extent_tests();
     sharded_concurrency_tests();
     std::puts(
         "PASS: boot map validation, reservations, allocator exhaustion, reuse and concurrent shards");

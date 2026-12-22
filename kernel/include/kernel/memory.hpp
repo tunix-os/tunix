@@ -108,6 +108,13 @@ public:
                 uint64_t limit);
     uint64_t allocate(size_t count = 1, size_t alignment = 1, uint64_t minimum = 0,
                       uint64_t maximum = UINT64_MAX);
+    /// Highest order contained by a 2 MiB x86 page-table span (512 frames).
+    static constexpr unsigned span_order = 9;
+    /// Claim 2^order aligned ordinary frames or return zero without waiting
+    /// for reclaim or draining CPU caches. Each frame can retire independently.
+    uint64_t try_folio(unsigned order);
+    /// Snapshot of unfragmented PMD-size extents. Does not drain caches.
+    size_t free_spans() const;
     bool release(uint64_t address, size_t count = 1);
     /// Fairness quantum per physical shard visit. Callers can refill for longer ranges.
     static constexpr size_t batch_capacity = 32;
@@ -137,13 +144,28 @@ private:
     uint64_t* used_ = nullptr;
     static constexpr size_t shard_count = 16, shard_words = 8;
 
+    static_assert(shard_words * 64 == (1u << span_order));
+    static_assert(direct_capacity / (page_size << span_order) < UINT32_MAX);
+
+    // One small summary per physical 2 MiB, indexed by PFN. Links encode
+    // index+1. Each extent is wholly inside one ownership shard and belongs
+    // to exactly one list by largest available aligned order. Rank zero
+    // means full or reserved, rank one means a single page is possible.
+    struct alignas(8) Extent {
+        uint32_t next, previous;
+        uint8_t rank, words[shard_words];
+    };
+    Extent initial_extents_[bootstrap_words / shard_words]{};
+    Extent* extents_ = nullptr;
+
     struct alignas(64) Shard {
 #if __STDC_HOSTED__
         std::mutex lock;
 #else
         SpinLock lock;
 #endif
-        size_t free = 0, cursor = 0;
+        size_t free = 0, cursor = 0, whole = 0;
+        uint32_t heads[span_order + 2]{};
     };
 
     Shard shards_[shard_count];
@@ -155,6 +177,10 @@ private:
 
     uint32_t release_mask(uint64_t address, size_t count) const;
     uint64_t take_single(size_t shard, uint64_t minimum, uint64_t maximum);
+    void index_extents();
+    void refresh(size_t word);
+    void refresh_range(size_t first, size_t count);
+    uint64_t take_order(size_t id, unsigned order);
     size_t managed_ = 0;
     size_t words_ = 0;
     uint64_t limit_ = 0;
