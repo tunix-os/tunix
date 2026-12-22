@@ -269,3 +269,21 @@ The initial design takes inspiration from Linux's
 Tunix uses a direct VM backing tier rather than a compressed block device. A
 future disk tier or colder codec must preserve logical identities, resident
 pins and the same alias-withdrawal/restoration contracts.
+
+## User page-table leaves
+
+A 2 MiB leaf covers 512 aligned, contiguous 4 KiB frames with identical
+permissions, cache type and protection key. Both KPTI roots share that entry.
+The topology writer deposits the ordinary PTE table in the address space.
+This preserves every subpage owner, makes a split allocation-free and lets
+checked copies use the same aliases for both page sizes.
+
+| Operation | Lifetime rule |
+| --- | --- |
+| Promote | Verify all frames and flags, publish the equivalent large translation, then invalidate prior small translations. |
+| Edit a subrange, break private sharing or reclaim | Restore the deposited table and invalidate the large translation before a subpage can diverge. Conservatively account for accessed and dirty bits. |
+| Futex or optimistic fault lookup | Walk the hardware hierarchy directly. A software deposit needs a topology lease. |
+| Destroy | Only the last owner can restore an inactive root without a shootdown. |
+
+`vm.thp.promotions` and `vm.thp.splits` count size changes during the life
+of an address space. Teardown of an inactive root does not count as a split.

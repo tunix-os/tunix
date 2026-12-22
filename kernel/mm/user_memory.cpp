@@ -17,6 +17,8 @@
 #include <kernel/preempt.hpp>
 #include <kernel/random.hpp>
 #include <kernel/user_memory.hpp>
+#include <kernel/user_pmd.hpp>
+#include <kernel/folio.hpp>
 #include <tunix/abi.h>
 #include <tunix/jit.h>
 #include <kernel/heap.hpp>
@@ -963,6 +965,8 @@ uint64_t* leaf(Space& space, uintptr_t address, bool prepare = false) {
         if (shift == 39 && space.user_root)
             __atomic_store_n(&table(space.user_root)[(address >> 39) & 511], value,
                              __ATOMIC_RELEASE);
+        if (shift == 21 && (value & pmd::large))
+            return &pmd::deposit(space, address)[(address >> 12) & 511];
         entries = table(value & address_mask);
     }
     return &entries[(address >> 12) & 511];
@@ -991,6 +995,8 @@ uintptr_t next_resident(uint64_t physical, unsigned shift, uintptr_t prefix, uin
             continue;
         if (shift == 12)
             return address;
+        if (shift == 21 && (value & pmd::large))
+            return begin > address ? begin : address;
         const auto found =
             next_resident(value & address_mask, shift - 9, address, begin, end, include_evicted);
         if (found != end)
@@ -1960,8 +1966,7 @@ FaultResult populate(Space& space, uintptr_t address, bool output, bool instruct
         // An optimistic leaf observation selects the uncommon preparation path.
         // Handlers revalidate under topology; source publication also detects a
         // token appearing after this observation, so no descriptor is borrowed here.
-        const auto* observed = leaf(space, address);
-        const auto value = observed ? __atomic_load_n(observed, __ATOMIC_ACQUIRE) : 0;
+        const auto value = pmd::translation(space.root, address);
         if (owned::entry_page(value)) {
             bool paged = false;
             const auto page_result = populate_paged(space, address, output, instruction, paged);
@@ -2526,6 +2531,8 @@ static Space* fork_space_attempt(Space& parent, uintptr_t inherited_shadow, Shar
         for (unsigned i = 0; i < 2; ++i)
             if (parent.stream_sink[i] && !(child->stream_sink[i] = new_table()))
                 sinks = false;
+        // A subpage write may break COW independently in either space.
+        pmd::split(parent, bottom, top);
         ok = sinks && service_charge(*child, parent.service_bytes, true) &&
              clone_regions(*child, parent, retry, file_retry, inherited_shadow) &&
              clone_table(*child, parent, parent.root, 39, 0, waiting);
@@ -2608,6 +2615,7 @@ void release_space(Space& space) {
          region = space.regions.lower_bound(region->end))
         retire_mapping(*region);
     destroy_entry_tables(space.user_root, 39);
+    pmd::retire(space);
     destroy_table(space, space.root, 39);
     while (auto* region = space.regions.lower_bound(bottom)) {
         space.regions.remove(region->begin);
@@ -4045,6 +4053,7 @@ long compress_owned_page(owned::Page& page, vm::compressed::Scratch& scratch, bo
                 {
                     Guard topology(space);
                     const auto* region = space.regions.find(address);
+                    pmd::split(space, address, address + 1);
                     auto* entry = leaf(space, address);
                     const auto value = entry ? *entry : 0;
                     const bool same = owned::entry_page(value) == &page;
@@ -4808,6 +4817,7 @@ static bool unmap_locked(Space& space, uintptr_t address, size_t bytes, bool sha
     if (!splits.prepare()) {
         return false;
     }
+    pmd::split(space, address, address + bytes);
     splits.commit();
     if (space.main_stack_low >= address && space.main_stack_low < address + bytes) {
         space.main_stack_low = space.main_stack_top = 0;
@@ -5071,6 +5081,7 @@ long protect_checked(Space& space, uintptr_t address, size_t bytes, unsigned per
     if (!splits.prepare()) {
         return -TU_ENOMEM;
     }
+    pmd::split(space, address, address + bytes);
     splits.commit();
     for (auto* region = space.regions.lower_bound(address);
          region && region->begin < address + bytes;
@@ -5307,10 +5318,7 @@ bool load_word(Space& space, uintptr_t address, uint32_t& value) {
     x86::IrqGuard guard;
     if (x86::current_cpu().user_space != &space)
         return false;
-    const auto* entry = leaf(space, address);
-    if (!entry)
-        return false;
-    const auto mapping = __atomic_load_n(entry, __ATOMIC_ACQUIRE);
+    const auto mapping = pmd::translation(space.root, address);
     if (!(mapping & present) || (mapping & borrowed))
         return false;
     auto* pointer = reinterpret_cast<uint32_t*>(
@@ -5483,10 +5491,7 @@ bool load_futex_word(const FutexKey& key, uint64_t& value) {
     x86::IrqGuard guard;
     if (x86::current_cpu().user_space != key.space)
         return false;
-    const auto* entry = leaf(*key.space, key.address);
-    if (!entry)
-        return false;
-    const auto mapping = __atomic_load_n(entry, __ATOMIC_ACQUIRE);
+    const auto mapping = pmd::translation(key.space->root, key.address);
     if (!(mapping & present))
         return false;
     const auto* word = reinterpret_cast<const uint64_t*>(
@@ -5498,12 +5503,7 @@ bool load_futex_word(const FutexKey& key, uint64_t& value) {
 #if TUNIX_SELF_TESTS
 namespace {
 uint64_t root_mapping(uint64_t root, uintptr_t address) {
-    for (unsigned shift = 39;; shift -= 9) {
-        const auto value = table(root)[(address >> shift) & 511];
-        if (!(value & present) || shift == 12)
-            return value;
-        root = value & address_mask;
-    }
+    return pmd::translation(root, address);
 }
 
 // The trusted provider identifies RAM independently of cache attributes. Use
@@ -5878,6 +5878,8 @@ bool isolation_self_test() {
     release_space(*space);
     return ok;
 }
+
+#include "user_pmd_tests.hpp"
 
 bool source_fault_revalidation_self_test() {
     constexpr uintptr_t address = 0x7000000;
@@ -6690,6 +6692,7 @@ bool memory_self_test() {
         {"region_self_test", region_self_test},
         {"demand_self_test", demand_self_test},
         {"source_fault_revalidation_self_test", source_fault_revalidation_self_test},
+        {"pmd_self_test", pmd_self_test},
         {"isolation_self_test", isolation_self_test},
         {"service_mapping_self_test", service_mapping_self_test},
         {"service_mapping_capacity_self_test", service_mapping_capacity_self_test},

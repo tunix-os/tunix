@@ -59,6 +59,7 @@ struct Space {
 
     PageDomain domains[domain_count];
     RegionIndex regions;
+    ObjectIndex huge; ///< Deposited PTE tables at 2 MiB leaf bases. Topology protected.
     ObjectIndex attachments; ///< SysV attachment records keyed by exclusive end VA.
     uint64_t generation = 0; ///< Incremented on successful topology/permission edits.
     uint64_t root = 0; ///< Kernel-side page-table root physical address.
