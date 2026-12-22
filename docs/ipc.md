@@ -185,8 +185,10 @@ permitted target. Same-session SIGCONT is also permitted.
 
 `O_EXEC` checks execute permission and opens with execute, stat and transfer
 rights. Outside confinement, dynamic exec resolves its interpreter in the
-current namespace. Scripts use pathname exec. Confinement does not bound
-resource consumption or prevent writes through deliberately shared mappings.
+current namespace. Scripts use pathname exec. A [worker domain](confinement.md)
+can start dynamic programs using explicit interpreter and library FDs. The
+domain scopes POSIX names and System V IDs independently of mount topology.
+Descriptor authority and resource budgets are separate controls.
 
 ## Copied transports and readiness
 

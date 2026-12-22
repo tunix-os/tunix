@@ -1,3 +1,4 @@
+#include <kernel/ipc_namespace.hpp>
 #include <kernel/ipc.hpp>
 #include <kernel/heap.hpp>
 #include <kernel/object_index.hpp>
@@ -12,6 +13,7 @@ namespace kernel::ipc {
 namespace {
 struct Segment {
     ObjectNode id_index, key_index;
+    SystemVNames* owner = nullptr; ///< Valid while listed, under the segment lock.
     unsigned references = 1;
     int id, key, creator, last;
     tunix_ipc_perm permission;
@@ -22,9 +24,12 @@ struct Segment {
     bool removed = false, listed = false;
 };
 
-SpinLock registry_lock;
-ObjectIndex segments_by_id, segments_by_key;
-int next_id = 1;
+SystemVNames& registry() {
+    return current_namespace().segments;
+}
+
+SpinLock admission;
+size_t registered;
 size_t registered_pages = 0;
 
 void put(Segment& segment) {
@@ -40,8 +45,8 @@ struct Lease {
     explicit Lease(int id) {
         if (id <= 0)
             return;
-        LockedIrq guard(registry_lock);
-        if (auto* node = segments_by_id.find(unsigned(id))) {
+        LockedIrq guard(registry().lock);
+        if (auto* node = registry().ids.find(unsigned(id))) {
             segment = static_cast<Segment*>(node->object);
             __atomic_add_fetch(&segment->references, 1u, __ATOMIC_RELAXED);
         }
@@ -55,20 +60,24 @@ struct Lease {
 
 // Caller holds the segment lock. Registry readers never hold it while
 // acquiring a segment lock. Each listed ID owns one reference.
-bool retire(Segment& segment, bool mark_removed = false) {
+bool retire(Segment& segment, bool mark_removed = false, bool leaving = false) {
     if ((!mark_removed && (!segment.removed || segment.attachments)) || !segment.listed)
         return false;
-    LockedIrq guard(registry_lock);
+    auto& names = *segment.owner;
+    LockedIrq guard(names.lock);
     if (mark_removed && !segment.removed) {
-        if (segment.key != TU_IPC_PRIVATE && !segments_by_key.remove(segment.key_index))
+        if (segment.key != TU_IPC_PRIVATE && !names.keys.remove(segment.key_index))
             debug::panic("sysv-shm", "missing live key");
         segment.removed = true;
     }
-    if (segment.attachments)
+    if (segment.attachments && !leaving)
         return false;
-    if (!segments_by_id.remove(segment.id_index))
+    if (!names.ids.remove(segment.id_index))
         debug::panic("sysv-shm", "missing registered ID");
     segment.listed = false;
+    segment.owner = nullptr;
+    LockedIrq accounting(admission);
+    --registered;
     registered_pages -= segment.pages;
     return true;
 }
@@ -77,7 +86,7 @@ bool retire(Segment& segment, bool mark_removed = false) {
 Segment* find_key(int key) {
     if (key == TU_IPC_PRIVATE)
         return nullptr;
-    auto* node = segments_by_key.find(uint32_t(key));
+    auto* node = registry().keys.find(uint32_t(key));
     if (!node)
         return nullptr;
     auto* segment = static_cast<Segment*>(node->object);
@@ -134,7 +143,7 @@ long sysv_memory_get(int key, size_t bytes, unsigned flags) {
     const auto credentials = user::credentials(process);
     Segment* found;
     {
-        LockedIrq guard(registry_lock);
+        LockedIrq guard(registry().lock);
         found = find_key(key);
     }
     if (found) {
@@ -159,27 +168,31 @@ long sysv_memory_get(int key, size_t bytes, unsigned flags) {
         }
     }
     {
-        LockedIrq guard(registry_lock);
+        LockedIrq guard(registry().lock);
         found = find_key(key); // Another creator may have published during preparation.
         if (!found && candidate) {
+            LockedIrq accounting(admission);
             const auto limit = tuning::get(tuning::sysv_shmall);
             if (bytes > tuning::get(tuning::sysv_shmmax)) {
                 result = -TU_EINVAL;
-            } else if (next_id != INT32_MAX &&
-                       segments_by_id.count() < tuning::get(tuning::sysv_shmmni) &&
-                       registered_pages <= limit && pages <= limit - registered_pages) {
+            } else if (registry().next_id != INT32_MAX &&
+                       registered < tuning::get(tuning::sysv_shmmni) && registered_pages <= limit &&
+                       pages <= limit - registered_pages) {
+                ++registered;
                 registered_pages += pages;
+                candidate->owner = &registry();
                 candidate->pages = pages;
-                candidate->id = next_id++;
+                candidate->id = registry().next_id++;
                 candidate->key = key;
                 candidate->creator = candidate->last = process.pid;
                 candidate->permission = {credentials.user.effective, credentials.group.effective,
                                          credentials.user.effective, credentials.group.effective,
                                          flags & 0777};
                 candidate->listed = true;
-                if (!segments_by_id.insert(candidate->id_index, unsigned(candidate->id), candidate) ||
+                if (!registry().ids.insert(candidate->id_index, unsigned(candidate->id),
+                                           candidate) ||
                     (key != TU_IPC_PRIVATE &&
-                     !segments_by_key.insert(candidate->key_index, uint32_t(key), candidate)))
+                     !registry().keys.insert(candidate->key_index, uint32_t(key), candidate)))
                     debug::panic("sysv-shm", "duplicate segment registration");
                 return candidate->id;
             } else {
@@ -282,5 +295,29 @@ long sysv_memory_control(int id, int command, uintptr_t address) {
     if (command == TU_IPC_STAT && !user::copy_to(*process.space, address, &status, sizeof(status)))
         return -TU_EFAULT;
     return 0;
+}
+
+void retire_sysv_memory(Namespace& names) {
+    // A deferred VM release can still drop the last attachment. Pin under
+    // the registry lock, then remove under segment -> registry as usual.
+    for (;;) {
+        Segment* segment;
+        {
+            LockedIrq guard(names.segments.lock);
+            auto* node = names.segments.ids.lower_bound(0);
+            if (!node)
+                break;
+            segment = static_cast<Segment*>(node->object);
+            __atomic_add_fetch(&segment->references, 1u, __ATOMIC_RELAXED);
+        }
+        bool removed;
+        {
+            LockedIrq guard(segment->lock);
+            removed = retire(*segment, true, true);
+        }
+        if (removed)
+            put(*segment);
+        put(*segment);
+    }
 }
 }

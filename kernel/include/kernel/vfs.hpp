@@ -360,6 +360,9 @@ long pin_description(Files& files, int descriptor, uint64_t rights, Descriptor& 
  * Unlike an in-flight I/O pin, this keeps close_last from running in transit.
  * Ownership moves with the attachment record; balance with drop_transfer. */
 long get_transfer(Files& files, int descriptor, Descriptor& result);
+/// Copy a reviewed subset of one source slot into an unpublished, private table.
+/// Preparation may allocate. Rollback is ordinary destruction of the private table.
+long delegate_worker(Files& parent, int source, Files& child, int target, uint64_t rights);
 void drop_transfer(Descriptor&); ///< Outside transport/table locks; may trigger final close.
 /**
  * May install fewer than requested at the FD ceiling. Callback copies all user
@@ -405,7 +408,7 @@ void retain_file(File&);
 long open(Files& files, const Path& base, const char* path, unsigned flags,
           const security::Credentials* credentials = nullptr, bool confined = false,
           unsigned mode = 0666, unsigned mask = 0022, bool secure = false,
-          MountNamespace* space = nullptr);
+          MountNamespace* space = nullptr, uint64_t inherited = TU_RIGHT_ALL);
 long close(Files& files, int descriptor);
 /// Ignore vacant slots and close each live descriptor in the inclusive range.
 void close_range(Files&, unsigned first, unsigned last);

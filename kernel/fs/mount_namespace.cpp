@@ -520,7 +520,7 @@ long namespace_path(MountNamespace& space, const Path& path, char* output, size_
 
 long clone_mount_namespace(MountNamespace& source, const Path& root, const Path& cwd,
                            MountNamespace*& result, Path& new_root, Path& new_cwd,
-                           uint32_t creator_uid) {
+                           uint32_t creator_uid, bool detached) {
     if (result || new_root || new_cwd || &new_root == &new_cwd || !root || !cwd ||
         !directory(*root) || !directory(*cwd))
         return -TU_EINVAL;
@@ -566,7 +566,9 @@ long clone_mount_namespace(MountNamespace& source, const Path& root, const Path&
             }
             if (!captured.insert(entry.lookup, view->identity, &entry))
                 debug::panic("mount-namespace", "duplicate snapshot identity");
-            entry.group = view->propagation;
+            // A worker must never join propagation peers, even transiently
+            // between cloning and publication of its isolated mount view.
+            entry.group = detached ? 0 : view->propagation;
             if (const auto* group = mount_detail::graph.get(entry.group)) {
                 entry.shared = group->shared;
                 entry.master = group->master;

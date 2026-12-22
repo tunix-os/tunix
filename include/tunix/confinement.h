@@ -12,6 +12,7 @@ enum { TU_CONFINEMENT = 595, TU_CONFINEMENT_VERSION = 1 };
 enum tunix_confinement_operation {
     TU_CONFINEMENT_GET = 0,
     TU_CONFINEMENT_LIMIT = 1,
+    TU_CONFINEMENT_SPAWN = 2,
 };
 
 #define TU_ALLOW_PATHS (UINT64_C(1) << 0) /**< Ambient paths in the current mount view. */
@@ -37,6 +38,34 @@ struct tunix_confinement {
     uint64_t domain;     /**< Process isolation domain, zero outside a private domain. */
 };
 
+struct tunix_worker_fd {
+    int32_t source, target; /**< Target is an exact slot in a new, empty table. */
+    uint64_t rights;        /**< Subset of the source rights, including zero if desired. */
+};
+
+/** A read-only shared library. The worker may load exactly this object at this
+ * absolute name. No pathname lookup is needed after launch. */
+struct tunix_worker_library {
+    const char* path;
+    int32_t source; /**< O_TUNIX_IMAGE_SOURCE descriptor. */
+    uint32_t reserved;
+};
+
+struct tunix_worker {
+    uint32_t version, size;
+    uint64_t allowed;
+    int32_t executable;  /**< O_EXEC descriptor of a native ELF image. */
+    int32_t interpreter; /**< O_EXEC interpreter, -1 for a static image. */
+    int32_t mounts;      /**< -1 for current, otherwise a namespace with COPY and JOIN. */
+    uint32_t flags;      /**< Zero. */
+    char* const* argv;
+    char* const* environment; /**< NULL for an empty environment. */
+    const struct tunix_worker_fd* descriptors;
+    uint64_t descriptor_count;
+    const struct tunix_worker_library* libraries;
+    uint64_t library_count;
+};
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -52,6 +81,13 @@ int tunix_confinement_get(struct tunix_confinement*);
  * Returns -1 with EINVAL for unknown bits, EBUSY for shared state or
  * EPERM for amplification or incompatible roles. */
 int tunix_confine(uint64_t allowed);
+
+/** Start a worker with a new session, isolated mount topology, private IPC
+ * and an irreversible ceiling installed before the ELF entry point. No
+ * implicit descriptors, handlers, address space, environment or grants.
+ * Returns a waitable PID or -1 with errno, with nothing runnable on failure.
+ * An already confined parent needs CHILDREN and EXEC. */
+int tunix_worker_spawn(const struct tunix_worker* request);
 
 #ifdef __cplusplus
 }

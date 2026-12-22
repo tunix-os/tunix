@@ -78,6 +78,16 @@ public:
             debug::panic("named-ipc", "duplicate namespace key");
     }
 
+    /// Drain an unpublished or retired namespace without assuming a hash width.
+    void* take_first() {
+        auto* node = index_.lower_bound(0);
+        if (!node)
+            return nullptr;
+        auto& first = *static_cast<IpcName*>(node->object);
+        remove(first, node->key);
+        return first.owner;
+    }
+
     void remove(IpcName& name, Key key) {
         auto* node = index_.find(key);
         if (!node)

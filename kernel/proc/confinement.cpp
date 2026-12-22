@@ -1,4 +1,5 @@
 #include "user_internal.hpp"
+#include "worker.hpp"
 #include <tunix/eventfd.h>
 #include <tunix/file_attributes.h>
 #include <tunix/inotify.h>
@@ -46,6 +47,7 @@ bool admit(const Process& p, const x86::InterruptFrame& frame) {
     case TU_PRCTL:
     case TU_ARCH_PRCTL:
     case TU_UNAME:
+    case TU_PROCESS_QUERY:
     case TU_GETUID:
     case TU_GETEUID:
     case TU_GETGID:
@@ -86,6 +88,7 @@ bool admit(const Process& p, const x86::InterruptFrame& frame) {
     case TU_EXECVE:
         return allows(p, TU_ALLOW_EXEC | TU_ALLOW_PATHS);
     case TU_IMAGE_MAP:
+        return p.domain || allows(p, TU_ALLOW_EXEC);
     case TU_FEXECVE:
         return allows(p, TU_ALLOW_EXEC);
     case TU_SERVICE_CONTROL:

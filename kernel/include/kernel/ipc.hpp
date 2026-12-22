@@ -129,6 +129,11 @@ uint64_t account_incarnation();
 long install_account_directory(vfs::Files&, bool cloexec);
 /// Validate a storage broker directory in the caller's table and retain lookup only.
 long retain_storage_directory(vfs::Files&, int source);
+/// Anonymous streams, packet pairs, and private connection scopes can be
+/// handed to a new process directly. They still cannot be queued in SCM_RIGHTS.
+bool worker_transport(const vfs::File&);
+bool worker_scope(const vfs::File&);
+
 /// Allow a byte pipe for stdio, or an anonymous packet pair for the PTY relay.
 bool account_transport(const vfs::File&, bool relay);
 void retire_account_scope(user::Process&);

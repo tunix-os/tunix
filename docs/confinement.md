@@ -45,3 +45,45 @@ existing object references, data mappings and completed code publications
 intact. Close unwanted descriptors and discard unwanted mappings before
 giving control to another component. Allowing ambient paths as UID 0 still
 allows extensive file access. Run application workers under an ordinary UID.
+
+## Starting an isolated worker
+
+`tunix_worker_spawn` installs the ceiling, address space, mount view, private
+IPC and selected file slots before the first instruction. It returns a
+waitable PID. If preparation fails, it returns -1 with `errno` and no child
+runs. As with ordinary exec, a later loader error is a child exit. Wait for
+an application-level ready message before sending work.
+
+| Input | Contract |
+| --- | --- |
+| Version and size | Set `TU_CONFINEMENT_VERSION` and `sizeof(struct tunix_worker)`. Zero reserved fields. |
+| Executable | Open a native ELF file with `O_EXEC`. A static worker uses `interpreter = -1`. Scripts and set-ID transitions are outside this API. |
+| Arguments | Supply stable `argv` and an explicit environment vector. NULL environment means empty. |
+| Descriptors | List source, exact destination and an allowed subset of the source rights. The table starts empty, including 0–2. Transfer permission is mandatory. The worker may use anonymous socket pairs without introducing a queued descriptor cycle. |
+| Directories | Include `TU_RIGHT_LOOKUP` for relative opens. Derived FDs inherit the directory's maximum rights. Include read or write explicitly. |
+| Mounts | `TU_NS_CURRENT` (-1) snapshots the calling view. A supplied handle requires COPY and JOIN. The new view is detached from propagation. File contents remain shared. |
+| Network | Retain the parent's exact provider incarnation only when granting networking or resolution. An existing socket is already a separate authority. |
+| Credentials | Inherit UID, GID, groups, limits and workload. The worker starts a new session with default signal handlers, no login ticket and no device or profile grants. |
+| Nesting | A confined parent needs `CHILDREN` and `EXEC`, plus `SEND_FDS` to pass worker descriptors. It cannot restore a permission it has lost. |
+
+For dynamic ELF, also supply an `O_EXEC` interpreter FD and an array of
+`{absolute name, O_TUNIX_IMAGE_SOURCE fd, 0}` library records. The normal
+loader's read-only, close-on-exec image-source open consults this immutable
+set first. The broker may close its files after spawn. Ordinary path opens
+remain subject to the ceiling. Replacing a pathname cannot redirect the
+source. Each image still passes ELF, shadow stack and segment checks.
+
+### Isolation and lifetime
+
+| Operation | Visibility |
+| --- | --- |
+| Ordinary fork | Shares the worker domain and its IPC names. The child inherits its parent's current restrictions. |
+| A nested worker launch | Gets its own process index and IPC namespace. The supervisor retains ordinary wait authority. |
+| Process observation | PIDs remain unique across the machine. Enumeration in the worker shows its domain only. A parent outside the domain appears as PID 0. |
+| Named IPC | POSIX shared memory, named semaphores and queues, and System V IDs and keys are local. System and UID budgets still apply across domains. |
+| Last member exit | Drops source leases and unlinks remaining names, even if a zombie is still observable. Mappings and open references keep their ordinary independent lifetimes. |
+
+For a complete example see `isolated_spawn` in `userspace/tests/credentials.cpp`
+and the worker in `userspace/tests/worker.hpp`. The regression test uses two
+workers with identical names, sparse descriptor destinations, an ordinary
+shared library with a threaded constructor and an inherited broker stream.

@@ -1,3 +1,4 @@
+#include <kernel/ipc_namespace.hpp>
 #include <kernel/ipc.hpp>
 #include <kernel/heap.hpp>
 #include <kernel/ipc_queue_limits.hpp>
@@ -36,9 +37,14 @@ struct Queue {
     thread::WaitQueue changed;
 };
 
-SpinLock registry_lock;
-ObjectIndex by_id, by_key;
-int next_id = 1;
+// Lookups contend only within their namespace. Creation and removal also
+// update aggregate resource budgets in registry -> admission order.
+SpinLock admission;
+size_t registered;
+
+SystemVNames& registry() {
+    return current_namespace().messages;
+}
 
 void put(Queue* queue) {
     if (__atomic_sub_fetch(&queue->references, 1u, __ATOMIC_ACQ_REL))
@@ -60,7 +66,7 @@ Queue* pin(ObjectNode* node) {
 }
 
 Queue* find_key(int key) {
-    return key == TU_IPC_PRIVATE ? nullptr : pin(by_key.find(uint32_t(key)));
+    return key == TU_IPC_PRIVATE ? nullptr : pin(registry().keys.find(uint32_t(key)));
 }
 
 struct Lease {
@@ -68,8 +74,8 @@ struct Lease {
 
     explicit Lease(int id) {
         if (id > 0) {
-            LockedIrq guard(registry_lock);
-            queue = pin(by_id.find(unsigned(id)));
+            LockedIrq guard(registry().lock);
+            queue = pin(registry().ids.find(unsigned(id)));
         }
     }
 
@@ -147,7 +153,7 @@ long message_get(int key, unsigned flags) {
     const auto credentials = user::credentials(process);
     Queue* existing;
     {
-        LockedIrq guard(registry_lock);
+        LockedIrq guard(registry().lock);
         existing = find_key(key);
     }
     long result = -TU_ENOENT;
@@ -156,19 +162,22 @@ long message_get(int key, unsigned flags) {
         auto* candidate = storage ? new (storage) Queue{} : nullptr;
         result = candidate ? -TU_ENOSPC : -TU_ENOMEM;
         {
-            LockedIrq guard(registry_lock);
+            LockedIrq guard(registry().lock);
             existing = find_key(key);
-            if (!existing && candidate && next_id != INT32_MAX &&
-                by_id.count() < tuning::get(tuning::sysv_msgmni)) {
-                candidate->id = next_id++;
+            LockedIrq accounting(admission);
+            if (!existing && candidate && registry().next_id != INT32_MAX &&
+                registered < tuning::get(tuning::sysv_msgmni)) {
+                ++registered;
+                candidate->id = registry().next_id++;
                 candidate->key = key;
                 candidate->limit = tuning::get(tuning::sysv_msgmnb);
                 candidate->permission = {credentials.user.effective, credentials.group.effective,
                                          credentials.user.effective, credentials.group.effective,
                                          flags & 0777};
-                if (!by_id.insert(candidate->id_index, unsigned(candidate->id), candidate) ||
+                if (!registry().ids.insert(candidate->id_index, unsigned(candidate->id),
+                                           candidate) ||
                     (key != TU_IPC_PRIVATE &&
-                     !by_key.insert(candidate->key_index, uint32_t(key), candidate)))
+                     !registry().keys.insert(candidate->key_index, uint32_t(key), candidate)))
                     debug::panic("sysv-msg", "duplicate queue registration");
                 return candidate->id;
             }
@@ -237,9 +246,11 @@ long message_control(int id, int command, uintptr_t address) {
                 queue.permission.mode = status.msg_perm.mode & 0777;
                 queue.limit = status.msg_qbytes;
             } else {
-                LockedIrq registry(registry_lock);
-                if (!by_id.remove(queue.id_index) ||
-                    (queue.key != TU_IPC_PRIVATE && !by_key.remove(queue.key_index)))
+                LockedIrq gate(registry().lock);
+                LockedIrq accounting(admission);
+                --registered;
+                if (!registry().ids.remove(queue.id_index) ||
+                    (queue.key != TU_IPC_PRIVATE && !registry().keys.remove(queue.key_index)))
                     debug::panic("sysv-msg", "missing queue registration");
                 queue.removed = true;
                 removed = true;
@@ -391,6 +402,21 @@ long message_receive(int id, uintptr_t address, size_t bytes, int64_t type, unsi
         }
         if (wait(queue, sequence) == thread::WaitResult::interrupted)
             return -TU_EINTR;
+    }
+}
+
+void retire_messages(Namespace& names) {
+    auto& objects = names.messages;
+    while (auto* node = objects.ids.lower_bound(0)) {
+        auto* value = static_cast<Queue*>(node->object);
+        objects.ids.remove(value->id_index);
+        if (value->key != TU_IPC_PRIVATE)
+            objects.keys.remove(value->key_index);
+        {
+            LockedIrq guard(admission);
+            --registered;
+        }
+        put(value);
     }
 }
 }

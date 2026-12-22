@@ -18,6 +18,7 @@
 #include <kernel/compatibility.hpp>
 #include <kernel/log.hpp>
 #include "../proc/user_internal.hpp"
+#include "../proc/worker.hpp"
 #include <kernel/console.hpp>
 #include <kernel/ipc.hpp>
 #include <kernel/event_set.hpp>
@@ -507,7 +508,7 @@ long dispatch(x86::InterruptFrame& frame) {
     case TU_GETPID:
         return p.pid;
     case TU_GETPPID:
-        return __atomic_load_n(&p.parent, __ATOMIC_ACQUIRE);
+        return confinement::parent_id(p);
     case TU_GETTID:
         return task.tid;
     case TU_FORK:
@@ -753,7 +754,9 @@ long dispatch(x86::InterruptFrame& frame) {
                                               description))
             return error;
         const auto* image = vfs::file_image(*description.file);
-        const auto result = image ? map_library(*p.space, *image) : -TU_ENOTSUP;
+        const auto result = !confinement::admitted(p, *description.file) ? -TU_EPERM
+                            : image ? map_library(*p.space, *image)
+                                    : -TU_ENOTSUP;
         vfs::put(description.file);
         return result;
     }

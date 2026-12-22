@@ -41,6 +41,9 @@ struct SemaphoreUndo;
 }
 
 namespace kernel::user {
+namespace confinement {
+struct Domain;
+}
 struct Process;
 struct Task;
 namespace inheritance { struct Waiter; }
@@ -244,6 +247,9 @@ struct Process {
     Process* parent_owner = nullptr; // Owning pin, changed under relationship lock.
     Group* group_owner = nullptr;
     ObjectNode global_node, child_node, group_node, wait_node;
+    confinement::Domain* domain = nullptr; ///< Immutable after registration.
+    ObjectNode domain_node;                ///< Private process enumeration by incarnation.
+    bool domain_retired = false;
     ObjectIndex children, waitable_children;
     process::Process* kernel_owner = nullptr;
     process::AddressSpace descriptor{process::AddressSpace::Kind::user};

@@ -1,3 +1,4 @@
+#include <kernel/ipc_namespace.hpp>
 #include <kernel/ipc.hpp>
 #include <kernel/heap.hpp>
 #include <kernel/ipc_queue_limits.hpp>
@@ -51,11 +52,17 @@ struct UndoEntry {
     int adjustment = 0;
 };
 
-SpinLock registry_lock;
+// Lookups contend only within their namespace. Creation and removal also
+// update aggregate resource budgets in registry -> admission order.
+SpinLock admission;
+size_t registered;
+
+SystemVNames& registry() {
+    return current_namespace().semaphores;
+}
+
 SpinLock undo_membership; // Set lock first whenever both are needed.
-ObjectIndex by_id, by_key;
 size_t registered_semaphores;
-int next_id = 1;
 
 template <class T> T* allocate_undo(long& error) {
     error = -TU_ENOSPC;
@@ -173,7 +180,7 @@ Set* pin(ObjectNode* node) {
 }
 
 Set* find_key(int key) {
-    return key == TU_IPC_PRIVATE ? nullptr : pin(by_key.find(uint32_t(key)));
+    return key == TU_IPC_PRIVATE ? nullptr : pin(registry().keys.find(uint32_t(key)));
 }
 
 struct Lease {
@@ -181,8 +188,8 @@ struct Lease {
 
     explicit Lease(int id) {
         if (id > 0) {
-            LockedIrq guard(registry_lock);
-            set = pin(by_id.find(unsigned(id)));
+            LockedIrq guard(registry().lock);
+            set = pin(registry().ids.find(unsigned(id)));
         }
     }
 
@@ -263,7 +270,7 @@ long semaphore_get(int key, int count, unsigned flags) {
     const auto credentials = user::credentials(process);
     Set* existing;
     {
-        LockedIrq guard(registry_lock);
+        LockedIrq guard(registry().lock);
         existing = find_key(key);
     }
     long result = -TU_ENOENT;
@@ -278,21 +285,24 @@ long semaphore_get(int key, int count, unsigned flags) {
                 new (&candidate->semaphores()[i]) Semaphore{};
         result = candidate ? -TU_ENOSPC : -TU_ENOMEM;
         {
-            LockedIrq guard(registry_lock);
+            LockedIrq guard(registry().lock);
             existing = find_key(key);
+            LockedIrq accounting(admission);
             const auto total = tuning::get(tuning::sysv_semmns);
-            if (!existing && candidate && next_id != INT32_MAX &&
-                by_id.count() < tuning::get(tuning::sysv_semmni) &&
-                registered_semaphores <= total && unsigned(count) <= total - registered_semaphores) {
-                candidate->id = next_id++;
+            if (!existing && candidate && registry().next_id != INT32_MAX &&
+                registered < tuning::get(tuning::sysv_semmni) && registered_semaphores <= total &&
+                unsigned(count) <= total - registered_semaphores) {
+                ++registered;
+                candidate->id = registry().next_id++;
                 candidate->key = key;
                 candidate->count = count;
                 candidate->permission = {credentials.user.effective, credentials.group.effective,
                                          credentials.user.effective, credentials.group.effective,
                                          flags & 0777};
-                if (!by_id.insert(candidate->id_index, unsigned(candidate->id), candidate) ||
+                if (!registry().ids.insert(candidate->id_index, unsigned(candidate->id),
+                                           candidate) ||
                     (key != TU_IPC_PRIVATE &&
-                     !by_key.insert(candidate->key_index, uint32_t(key), candidate)))
+                     !registry().keys.insert(candidate->key_index, uint32_t(key), candidate)))
                     debug::panic("sem", "duplicate set registration");
                 registered_semaphores += count;
                 return candidate->id;
@@ -370,9 +380,11 @@ long semaphore_control(int id, unsigned number, int command, uintptr_t argument)
             changed = true;
             break;
         case TU_IPC_RMID: {
-            LockedIrq registry(registry_lock);
-            if (!by_id.remove(set.id_index) ||
-                (set.key != TU_IPC_PRIVATE && !by_key.remove(set.key_index)))
+            LockedIrq gate(registry().lock);
+            LockedIrq accounting(admission);
+            --registered;
+            if (!registry().ids.remove(set.id_index) ||
+                (set.key != TU_IPC_PRIVATE && !registry().keys.remove(set.key_index)))
                 debug::panic("sem", "missing set registration");
             registered_semaphores -= set.count;
             set.removed = true;
@@ -652,6 +664,22 @@ void semaphore_exit(user::Process& process) {
         if (changed)
             set->changed.wake_all();
         put(set);
+    }
+}
+
+void retire_semaphores(Namespace& names) {
+    auto& objects = names.semaphores;
+    while (auto* node = objects.ids.lower_bound(0)) {
+        auto* value = static_cast<Set*>(node->object);
+        objects.ids.remove(value->id_index);
+        if (value->key != TU_IPC_PRIVATE)
+            objects.keys.remove(value->key_index);
+        {
+            LockedIrq guard(admission);
+            --registered;
+            registered_semaphores -= value->count;
+        }
+        put(value);
     }
 }
 }

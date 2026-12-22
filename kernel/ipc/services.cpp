@@ -603,6 +603,10 @@ long service_query(int descriptor, uintptr_t output) {
     return error;
 }
 
+bool worker_scope(const vfs::File& file) {
+    return file.operations == &scope_operations;
+}
+
 long service_scope(unsigned flags) {
     if (flags & ~TU_O_CLOEXEC)
         return -TU_EINVAL;

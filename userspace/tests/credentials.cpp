@@ -11,6 +11,7 @@
 #include <sys/resource.h>
 #include <tunix/credential_limits.h>
 #if TUNIX_SELF_TESTS
+#include "worker.hpp"
 namespace {
 void check(bool ok, const char* message) {
     if (!ok) {
@@ -30,6 +31,80 @@ void collect(pid_t child, int expected = 0) {
     }
 }
 
+void isolated_spawn() {
+    using namespace worker_test;
+    const int image = open("/bin/child", O_EXEC | O_CLOEXEC);
+    const int ld = open("/lib/ld-tunix.so", O_EXEC | O_CLOEXEC);
+    const int lib = open("/lib/libtest.so", O_TUNIX_IMAGE_SOURCE | O_RDONLY | O_CLOEXEC);
+    check(image >= 0 && ld >= 0 && lib >= 0, "open executable, interpreter and library");
+    const int ns = tunix_namespace_open(TU_NS_COPY | TU_NS_JOIN);
+    const int limited = tunix_namespace_narrow(ns, TU_NS_COPY);
+    check(ns >= 0 && limited >= 0, "namespace handles");
+    int pair[2];
+    check(!socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pair), "private worker channel");
+    const auto directory = open("/dev", O_DIRECTORY | O_RDONLY);
+    check(directory >= 0, "worker directory");
+    tunix_worker_fd grants[]{{2, 2, TU_RIGHT_WRITE},
+                             {pair[1], 130, channel},
+                             {directory, 7, TU_RIGHT_READ | TU_RIGHT_LOOKUP | TU_RIGHT_STAT}};
+    tunix_worker_library sources[]{{"/lib/libtest.so", lib, 0}, {"/lib/libtest.so", lib, 0}};
+    char program[] = "child", option[] = "--isolated-worker";
+    char* argv[]{program, option, nullptr};
+    tunix_worker request{TU_CONFINEMENT_VERSION,
+                         sizeof(tunix_worker),
+                         worker_test::access,
+                         image,
+                         ld,
+                         ns,
+                         0,
+                         argv,
+                         nullptr,
+                         grants,
+                         3,
+                         sources,
+                         2};
+    check(tunix_worker_spawn(&request) < 0 && errno == EEXIST, "reject conflicting source grants");
+    request.library_count = 1;
+    request.mounts = limited;
+    check(tunix_worker_spawn(&request) < 0 && errno == EPERM, "require namespace join and copy");
+    request.mounts = ns;
+    grants[1].target = 2;
+    check(tunix_worker_spawn(&request) < 0 && errno == EEXIST, "rollback duplicate slot");
+    grants[1].target = 130;
+    grants[1].rights = UINT64_MAX;
+    check(tunix_worker_spawn(&request) < 0 && errno == EPERM, "reject rights expansion");
+    grants[1].rights = channel;
+    const int semaphore = semget(key, 1, IPC_CREAT | IPC_EXCL | 0600);
+    check(semaphore >= 0, "parent IPC fixture");
+    const auto first = tunix_worker_spawn(&request);
+    if (first < 0)
+        fprintf(stderr, "worker spawn error %d\n", errno);
+    check(first > 0, "atomic launch");
+    request.mounts = TU_NS_CURRENT;
+    const auto second = tunix_worker_spawn(&request);
+    check(second > 0, "independent launch");
+    close(pair[1]);
+    close(image);
+    close(ld);
+    close(lib);
+    close(directory);
+    close(ns);
+    close(limited);
+    collect(first);
+    collect(second);
+    uint64_t ids[2];
+    check(read(pair[0], ids, sizeof(ids)) == sizeof(ids) && ids[0] && ids[1] && ids[0] != ids[1] &&
+              !read(pair[0], ids, sizeof(ids)),
+          "disjoint IPC and EOF");
+    close(pair[0]);
+    check(shm_open(worker_test::name, O_RDONLY, 0) < 0 && errno == ENOENT &&
+              semget(key, 1, 0) == semaphore && !semctl(semaphore, 0, IPC_RMID),
+          "private names and keys leave parent intact");
+    int status;
+    check(waitpid(-1, &status, WNOHANG) < 0 && errno == ECHILD, "no child on failed launches");
+    puts("userspace: isolated launch, descriptor ceilings and IPC domains passed");
+}
+
 void* check_thread_ceiling(void*) {
     tunix_confinement state{};
     check(!tunix_confinement_get(&state) && state.active && state.allowed == TU_ALLOW_CHILDREN,
@@ -42,6 +117,7 @@ void confinement_tests() {
     const pid_t child = fork();
     check(child >= 0, "application ceiling fork");
     if (!child) {
+        isolated_spawn();
         const int directory = open("/dev", O_DIRECTORY | O_RDONLY);
         // A fork of init retains its restricted code policy. Exercise JIT
         // publication in a fresh, ordinary dynamic image below.

@@ -455,7 +455,9 @@ extern "C" uintptr_t link_image(uintptr_t* stack) {
     }
     for (unsigned i = 0; i < object_count; ++i) {
         const char* why = nullptr;
-        require(tunix::loader::protect_segments(objects[i], why), why);
+        // Evaluate the protection operation before reading its output.
+        if (!tunix::loader::protect_segments(objects[i], why))
+            fail(why);
     }
     for (unsigned i = 0; i < object_count; ++i) {
         auto& object = objects[i];

@@ -1,6 +1,6 @@
 #include <kernel/ipc.hpp>
 #include <kernel/heap.hpp>
-#include <kernel/ipc_name.hpp>
+#include <kernel/ipc_namespace.hpp>
 #include <kernel/ram_copy.hpp>
 #include "../proc/user_internal.hpp"
 #include <new>
@@ -19,10 +19,9 @@ struct Name {
 
 // Names retain storage; open files/mappings retain the backing independently.
 // Shared-object quotas bound both named and unlinked storage, including empty objects.
-thread::Mutex namespace_lock;
-IpcNames names;
-
 struct Guard {
+    thread::Mutex& namespace_lock = current_namespace().shared_lock;
+
     Guard() {
         if (!namespace_lock.lock())
             debug::panic("named-ipc", "no thread context");
@@ -57,6 +56,7 @@ long named_memory_open(uintptr_t address, unsigned flags, unsigned mode, bool se
     const auto length = read_ipc_name(*process.space, address, text, semaphore ? semaphore_prefix_bytes : 0);
     if (length < 0)
         return length;
+    auto& names = current_namespace().shared;
     const auto key = IpcNames::key(text, length, semaphore);
     const auto credentials = user::credentials(process);
     const auto mask = user::creation_mask(process);
@@ -158,6 +158,7 @@ long named_memory_unlink(uintptr_t address, bool semaphore) {
     const auto length = read_ipc_name(*process.space, address, text, semaphore ? semaphore_prefix_bytes : 0);
     if (length < 0)
         return length;
+    auto& names = current_namespace().shared;
     const auto key = IpcNames::key(text, length, semaphore);
     const auto credentials = user::credentials(process);
     Name* removed = nullptr;
@@ -172,5 +173,12 @@ long named_memory_unlink(uintptr_t address, bool semaphore) {
     }
     destroy(*removed);
     return 0;
+}
+
+// Last live process has retired. Existing descriptor or mapping owners
+// retain their own shared-object pins, just like an explicit unlink.
+void retire_named_memory(Namespace& names) {
+    while (auto* owner = names.shared.take_first())
+        destroy(*static_cast<Name*>(owner));
 }
 }

@@ -462,6 +462,10 @@ int tunix_confine(uint64_t allowed) {
     return int(result);
 }
 
+int tunix_worker_spawn(const tunix_worker* request) {
+    return call(TU_CONFINEMENT, TU_CONFINEMENT_SPAWN, pointer(request));
+}
+
 int tunix_cap_enter() {
     return call(TU_CAP_ENTER);
 }

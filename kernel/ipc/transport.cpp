@@ -1195,6 +1195,13 @@ bool transport_file(const vfs::File& file) {
 }
 }
 
+bool worker_transport(const vfs::File& file) {
+    if (file.operations != &operations)
+        return false;
+    const auto& endpoint = *static_cast<const Endpoint*>(file.context);
+    return endpoint.transport->socket_pair;
+}
+
 // Only anonymous pipes and the relay's packet pair can cross this boundary.
 // Reject authority-bearing service connections even if placed in slots 0-2.
 bool account_transport(const vfs::File& file, bool relay) {

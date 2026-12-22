@@ -68,7 +68,7 @@ long namespace_propagation(MountNamespace&, const Path&, MountPropagation, const
  */
 long clone_mount_namespace(MountNamespace&, const Path& root, const Path& cwd,
                            MountNamespace*& result, Path& new_root, Path& new_cwd,
-                           uint32_t creator_uid = 0);
+                           uint32_t creator_uid = 0, bool detached = false);
 /// Boot default for the initial user namespace's per-effective-UID limit.
 size_t mount_namespace_uid_default();
 

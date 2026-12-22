@@ -1,5 +1,6 @@
 #include <kernel/compatibility.hpp>
 #include "../proc/user_internal.hpp"
+#include "../proc/worker.hpp"
 #include <kernel/heap.hpp>
 #include <tunix/mount_namespace.h>
 #include <new>
@@ -89,6 +90,37 @@ struct Pin {
         vfs::put(file);
     }
 };
+}
+
+long confinement::private_filesystem(Process& child, Process& parent, int fd) {
+    Pin pin;
+    auto* source = child.filesystem; // prepare_process already took a coherent snapshot
+    if (fd != TU_NS_CURRENT) {
+        if (parent.capability_mode || !allows(parent, TU_ALLOW_PATHS))
+            return -TU_EPERM;
+        if (auto error = vfs::get(*parent.files, fd, TU_RIGHT_IOCTL, pin.file))
+            return error;
+        if (pin.file->operations != &operations)
+            return -TU_EINVAL;
+        const auto& handle = *static_cast<Handle*>(pin.file->context);
+        if ((TU_NS_COPY | TU_NS_JOIN) & ~handle.rights)
+            return -TU_EPERM;
+        source = handle.context;
+    }
+    auto* result = create_fs_context();
+    if (!result)
+        return -TU_ENOMEM;
+    const auto error = vfs::clone_mount_namespace(*source->mounts, source->root, source->cwd,
+                                                  result->mounts, result->root, result->cwd,
+                                                  child.credentials.user.effective, true);
+    if (error) {
+        release_fs_context(result);
+        return error;
+    }
+    result->creation_mask = child.filesystem->creation_mask;
+    release_fs_context(child.filesystem);
+    child.filesystem = result;
+    return 0;
 }
 
 long namespace_control(uint64_t operation, int fd, unsigned flags, uintptr_t output) {

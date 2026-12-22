@@ -1,4 +1,5 @@
 #include "../proc/user_internal.hpp"
+#include "../proc/worker.hpp"
 #include <kernel/vfs.hpp>
 #include <kernel/fsnotify.hpp>
 #include <kernel/inotify.hpp>
@@ -109,15 +110,18 @@ bool confined_path(const char* name) {
 }
 
 long base_directory(Process& process, int fd, const char* name, vfs::Path& base,
-                    uint64_t rights = TU_RIGHT_LOOKUP) {
+                    uint64_t rights = TU_RIGHT_LOOKUP, uint64_t* inherited = nullptr) {
     if (*name == '/' || fd == TU_AT_FDCWD) {
         base = current_directory(process);
         return 0;
     }
     Pin pin{};
-    const auto error = vfs::get(*process.files, fd, rights, pin.file);
-    if (error)
+    vfs::Descriptor description;
+    if (auto error = vfs::pin_description(*process.files, fd, rights, description))
         return error;
+    pin.file = description.file;
+    if (inherited && confinement::active(process))
+        *inherited = description.rights;
     if (!pin.file->node || !vfs::directory(*pin.file->node))
         return -TU_ENOTDIR;
     base = pin.file->entry; // Own the path before the descriptor pin is released.
@@ -568,6 +572,15 @@ long file_syscall(int operation, uint64_t a, uint64_t b, uint64_t c, uint64_t d,
         const auto error = pathname(*process.space, at ? b : a, name, sizeof(name));
         if (error)
             return error;
+        const auto open_flags = unsigned(at ? c : b);
+        if (process.domain && (operation == TU_OPEN || operation == TU_OPENAT) && *name == '/' &&
+            open_flags == (TU_O_RDONLY | TU_O_CLOEXEC | TU_O_IMAGE_SOURCE)) {
+            // An exact image source is a delegated object, independent of
+            // path authority. No directory, symlink or mount traversal.
+            const auto fd = confinement::library(process, name);
+            if (fd != -TU_ENOENT || confined || !confinement::allows(process, TU_ALLOW_EXEC))
+                return fd;
+        }
         if (confined && (!at || dirfd == TU_AT_FDCWD || !confined_path(name)))
             return -TU_EPERM;
         auto authority = credentials(process);
@@ -576,18 +589,19 @@ long file_syscall(int operation, uint64_t a, uint64_t b, uint64_t c, uint64_t d,
             authority.group.effective = authority.group.real;
         }
         vfs::Path base;
-        const auto open_flags = unsigned(at ? c : b);
+        uint64_t inherited = TU_RIGHT_ALL;
         const auto base_error =
             base_directory(process, dirfd, name, base,
                            TU_RIGHT_LOOKUP | ((operation == TU_OPEN || operation == TU_OPENAT) &&
                                                       (open_flags & TU_O_CREAT)
                                                   ? uint64_t(TU_RIGHT_CREATE)
-                                                  : uint64_t(0)));
+                                                  : uint64_t(0)),
+                           &inherited);
         if (base_error)
             return base_error;
         if (operation == TU_OPEN || operation == TU_OPENAT)
             return vfs::open(files, base, name, open_flags, &authority, confined,
-                             unsigned(at ? d : c), mask, secure, mounts);
+                             unsigned(at ? d : c), mask, secure, mounts, inherited);
         if (operation == TU_FSTATAT && (d & ~uint64_t(TU_AT_SYMLINK_NOFOLLOW)))
             return -TU_EINVAL;
         vfs::Path node;

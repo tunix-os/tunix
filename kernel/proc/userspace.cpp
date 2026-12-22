@@ -1,4 +1,5 @@
 #include "account_launch.hpp"
+#include "worker.hpp"
 #include <kernel/disk_driver.hpp>
 #include <kernel/display_surface.hpp>
 #include <kernel/local_socket.hpp>
@@ -220,6 +221,11 @@ void destroy_process_storage(Process* process) {
     auto charge = static_cast<task_resource::Ticket&&>(process->charge);
     auto* account = process->resource_owner;
     workload::release(*process);
+    if (process->domain) {
+        if (!process->domain_retired)
+            confinement::leave(*process->domain); // Failed preparation before first task
+        confinement::put(*process->domain);
+    }
     release_fs_context(process->filesystem);
     process->credentials.clear_groups();
     process->clocks.clear();
@@ -297,7 +303,8 @@ long string(Space& space, uintptr_t address, char* output, size_t capacity) {
 // The registry owns a process until its wait status is consumed. Preparation
 // stays invisible (building), and failure drops every resource before reuse.
 Process* prepare_process(Process* parent, uint64_t flags, task_resource::Error* error = nullptr,
-                         const service_policy::Launch* controlled_service = nullptr) {
+                         const service_policy::Launch* controlled_service = nullptr,
+                         confinement::Domain* worker = nullptr) {
     if (error)
         *error = task_resource::Error::memory;
     const unsigned online = smp::online_count();
@@ -353,15 +360,20 @@ Process* prepare_process(Process* parent, uint64_t flags, task_resource::Error* 
         return nullptr;
     }
     if (parent && !controlled_service) {
-        if (!parent->clock_lock.lock()) {
-            put(*p);
-            return nullptr;
-        }
-        const bool clocks = p->clocks.clone(parent->clocks);
-        parent->clock_lock.unlock();
-        if (!clocks) {
-            put(*p);
-            return nullptr;
+        p->domain = worker ? worker : parent->domain;
+        if (p->domain)
+            confinement::retain(*p->domain);
+        if (!worker) {
+            if (!parent->clock_lock.lock()) {
+                put(*p);
+                return nullptr;
+            }
+            const bool clocks = p->clocks.clone(parent->clocks);
+            parent->clock_lock.unlock();
+            if (!clocks) {
+                put(*p);
+                return nullptr;
+            }
         }
         {
             LockedIrq guard(parent->authority_lock);
@@ -386,7 +398,13 @@ Process* prepare_process(Process* parent, uint64_t flags, task_resource::Error* 
             p->filesystem->cwd = parent->filesystem->cwd;
             p->filesystem->creation_mask = parent->filesystem->creation_mask;
         }
-        if (flags & TU_CLONE_SIGHAND) {
+        if (worker) {
+            // Keep the new table and default signal dispositions. Never copy
+            // login credentials or mutable object references and then prune.
+            p->login = {};
+            p->capabilities = 0;
+            p->no_new_privileges = true;
+        } else if (flags & TU_CLONE_SIGHAND) {
             release_actions(p->actions);
             p->actions = parent->actions;
             __atomic_add_fetch(&p->actions->references, 1u, __ATOMIC_RELAXED);
@@ -395,14 +413,14 @@ Process* prepare_process(Process* parent, uint64_t flags, task_resource::Error* 
             for (unsigned i = 1; i <= 64; ++i)
                 p->actions->entries[i] = parent->actions->entries[i];
         }
-        if (flags & TU_CLONE_FILES) {
+        if (!worker && (flags & TU_CLONE_FILES)) {
             release_files(p->files);
             p->files = parent->files;
             service_binding::FilesChange enrollment(*p->files);
             enrollment.retire_all();
             vfs::retain(*p->files);
             __atomic_add_fetch(&p->files->process_owners, 1u, __ATOMIC_ACQ_REL);
-        } else {
+        } else if (!worker) {
             release_files(p->files);
             p->files = vfs::copy_files(*parent->files);
             if (!p->files) {
@@ -892,8 +910,9 @@ Space* load(const Image& image, x86::InterruptFrame& frame, uintptr_t& tls,
             long* load_error = nullptr, bool secure = false,
             vfs::MountNamespace* filesystem = nullptr,
             uint64_t stack_limit = ResourceLimits::default_stack, bool confined = false,
-            cap_profile::Generation* generation = nullptr, const disk_driver::Candidate* driver = nullptr,
-            bool disable_jit = false) {
+            cap_profile::Generation* generation = nullptr,
+            const disk_driver::Candidate* driver = nullptr, bool disable_jit = false,
+            const Image* loader_source = nullptr, bool restricted = false) {
     if (load_error)
         *load_error = -TU_ENOEXEC;
     service_image::Role identity;
@@ -917,6 +936,7 @@ Space* load(const Image& image, x86::InterruptFrame& frame, uintptr_t& tls,
     // Role images, credential transitions and capability profiles all enter
     // through admitted ELF code. Dropping a profile at fork cannot lift this.
     space->jit_disabled = disable_jit;
+    space->restricted_code = restricted;
     space->image_code_only = disable_jit || secure || required_role != service_image::Role::none ||
                              identity != service_image::Role::none || generation;
     if (generation) {
@@ -937,16 +957,20 @@ Space* load(const Image& image, x86::InterruptFrame& frame, uintptr_t& tls,
     space->image_base = main.bias;
     entry = main.entry;
     if (main.interpreter.data) {
-        if (confined) {
+        if (confined && !loader_source) {
             if (load_error)
                 *load_error = -TU_EPERM;
             goto fail;
         }
         if (!main.phdr)
             goto fail;
-        const auto error =
-            vfs::image(filesystem ? vfs::namespace_root(*filesystem) : vfs::root(),
-                       main.interpreter.data, interpreter_image, authority, secure, filesystem);
+        long error = 0;
+        if (loader_source)
+            interpreter_image = *loader_source;
+        else
+            error =
+                vfs::image(filesystem ? vfs::namespace_root(*filesystem) : vfs::root(),
+                           main.interpreter.data, interpreter_image, authority, secure, filesystem);
         if (error) {
             if (load_error)
                 *load_error = error;
@@ -964,7 +988,7 @@ Space* load(const Image& image, x86::InterruptFrame& frame, uintptr_t& tls,
             goto fail;
         entry = interpreter.entry;
         space->interpreter_base = interpreter.bias;
-    } else if (!relocate_static(*space, main, true)) {
+    } else if (loader_source || !relocate_static(*space, main, true)) {
         goto fail;
     }
     if (!install_copy_helper(*space) || !install_clock_page(*space)) {
@@ -1397,6 +1421,10 @@ void reap_task(Task& task) {
     p.space = nullptr;
     p.image_lock.unlock();
     release_owned_space(*retired_space);
+    if (p.domain) {
+        confinement::leave(*p.domain);
+        p.domain_retired = true;
+    }
     terminal_owner_exit(p);
     reparent_children(p);
     // Transfer the final task's process pin through controller cleanup; individual
@@ -1660,14 +1688,19 @@ long require_context_owner(Process& process) {
     return finish_sibling_retirement(caller) ? 0 : -TU_EINTR;
 }
 
+#include "worker_spawn.inc"
+
 long confinement::control(unsigned operation, uintptr_t value) {
     auto& p = *current_task()->process;
+    if (operation == TU_CONFINEMENT_SPAWN)
+        return spawn_worker(p, value);
     if (operation == TU_CONFINEMENT_GET) {
         tunix_confinement out{};
         out.version = TU_CONFINEMENT_VERSION;
         out.size = sizeof(out);
         {
             LockedIrq guard(p.authority_lock);
+            out.domain = p.domain ? p.domain->charge.identity() : 0;
             out.allowed = p.ceiling & TU_ALLOW_ALL;
             out.active = active(p);
             out.capability = p.capability_mode;
@@ -2302,12 +2335,11 @@ long execute_image(x86::InterruptFrame& frame, uintptr_t path, uintptr_t argv, u
     uintptr_t tls;
     long load_error;
     auto* space = load(image, replacement, tls, &identity.credentials, service_image::Role::none,
-                       &load_error, identity.secure, p.filesystem->mounts, limit, confined, generation,
-                       nullptr, p.space->jit_disabled);
+                       &load_error, identity.secure, p.filesystem->mounts, limit, confined,
+                       generation, nullptr, p.space->jit_disabled, nullptr, confinement::active(p));
     if (!space)
         return load_error;
     space->thp_disabled = unsigned(thp_control(*p.space, false));
-    space->restricted_code = confinement::active(p);
     // Save the invocation name before reusing the path buffer. Only a
     // reachable VFS path in this namespace can establish an ELF origin.
     char observed_name[sizeof(p.observed_name)]{};

@@ -1,5 +1,6 @@
 #include <kernel/terminal_direct.hpp>
 #include "user_internal.hpp"
+#include "worker.hpp"
 #include <kernel/heap.hpp>
 #include <kernel/terminal.hpp>
 #include <kernel/usb/seat.hpp>
@@ -160,15 +161,30 @@ Process* selected_child(Process& parent, ChildSelector selector, unsigned option
 }
 }
 
+// A worker can observe its local process tree without exposing PIDs of
+// its supervisor or PID 1 after adoption. Wait/reaping uses the true parent.
+static int32_t local_parent(const Process& p) {
+    return !p.domain || (p.parent_owner && p.parent_owner->domain == p.domain) ? p.parent : 0;
+}
+
+int32_t confinement::parent_id(Process& p) {
+    if (!p.domain)
+        return __atomic_load_n(&p.parent, __ATOMIC_ACQUIRE);
+    LockedIrq guard(relationships);
+    return local_parent(p);
+}
+
 // Pin one visible process and copy relationship fields under their owner lock.
 Process* observed_process(uint64_t after, uint64_t& limit, int32_t pid, tunix_process_info& out,
                           tunix_process_info_v3* extended) {
+    const auto* domain = current_task()->process->domain;
+    const auto& visible = domain ? domain->processes : processes;
     for (;;) {
         LockedIrq guard(relationships);
         if (!limit || limit >= next_incarnation)
             limit = next_incarnation - 1;
         for (unsigned budget = 0; budget < 8; ++budget) {
-            auto* node = processes.lower_bound(after + 1);
+            auto* node = visible.lower_bound(after + 1);
             if (!node || node->key > limit)
                 return nullptr;
             after = node->key;
@@ -177,7 +193,7 @@ Process* observed_process(uint64_t after, uint64_t& limit, int32_t pid, tunix_pr
                 __atomic_load_n(&p.state, __ATOMIC_ACQUIRE) != State::building) {
                 retain(p);
                 out.pid = p.pid;
-                out.ppid = p.parent;
+                out.ppid = domain ? local_parent(p) : p.parent;
                 out.pgid = p.group;
                 out.sid = p.session;
                 out.incarnation = p.incarnation;
@@ -219,10 +235,11 @@ bool register_process(Process& process, Process* parent, task_resource::Error* e
                                                                   : task_resource::Error::identity;
         return false;
     }
-    Group* initial = parent ? nullptr : new_group();
+    const bool fresh_session = !parent || process.domain != parent->domain;
+    Group* initial = fresh_session ? new_group() : nullptr;
     if (initial)
         initial->session = new_session();
-    if (!parent && (!initial || !initial->session)) {
+    if (fresh_session && (!initial || !initial->session)) {
         put_group(initial);
         identities.release(result.identity);
         if (error)
@@ -244,7 +261,8 @@ bool register_process(Process& process, Process* parent, task_resource::Error* e
                 process.parent = parent->pid;
                 require(parent->children.insert(process.child_node, process.pid, &process));
                 process.group_owner = parent->group_owner;
-            } else {
+            }
+            if (initial) {
                 initial->identity = result.identity;
                 initial->session->identity = result.identity;
                 process.group_owner = initial;
@@ -257,6 +275,9 @@ bool register_process(Process& process, Process* parent, task_resource::Error* e
             require(process.group_owner->members.insert(process.group_node, process.incarnation,
                                                         &process));
             require(processes.insert(process.global_node, process.incarnation, &process));
+            if (process.domain)
+                require(process.domain->processes.insert(process.domain_node, process.incarnation,
+                                                         &process));
             require(identities.publish(
                 result.identity, {&process, nullptr, initial, initial ? initial->session : nullptr}));
             process.registered = registered = true;
@@ -293,6 +314,8 @@ bool remove_process(Process& process, Process* collector) {
             }
             process.registered = false;
             require(processes.remove(process.global_node));
+            if (process.domain)
+                require(process.domain->processes.remove(process.domain_node));
             if (auto* parent = process.parent_owner) {
                 require(parent->children.remove(process.child_node));
                 if (process.waitable)

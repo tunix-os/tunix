@@ -1,6 +1,6 @@
 #include <kernel/ipc.hpp>
 #include <kernel/heap.hpp>
-#include <kernel/ipc_name.hpp>
+#include <kernel/ipc_namespace.hpp>
 #include <kernel/ipc_queue_limits.hpp>
 #include <kernel/ram_copy.hpp>
 #include <kernel/tuning.hpp>
@@ -48,12 +48,11 @@ struct PosixQueue {
 
 namespace {
 using Queue = PosixQueue;
-thread::Mutex registry_lock;
 SpinLock notifications_lock; ///< Process membership, then Queue::lock if both are needed.
-IpcNames entries;
 size_t allocated;
 
 struct RegistryGuard {
+    thread::Mutex& registry_lock = current_namespace().queue_lock;
     RegistryGuard() {
         if (!registry_lock.lock())
             debug::panic("mqueue", "namespace outside thread context");
@@ -235,6 +234,7 @@ long posix_queue_open(uintptr_t address, unsigned flags, unsigned mode, uintptr_
     const auto key = IpcNames::key(name, length);
 
     RegistryGuard guard;
+    auto& entries = current_namespace().queues;
     auto* queue = static_cast<Queue*>(entries.find(key, name, length));
     const bool created = !queue;
     if (created) {
@@ -247,10 +247,6 @@ long posix_queue_open(uintptr_t address, unsigned flags, unsigned mode, uintptr_
             attr.mq_msgsize <= 0 ||
             uint64_t(attr.mq_msgsize) > (privileged ? queue_limits::hard_payload : max_payload))
             return -TU_EINVAL;
-        if (!privileged && __atomic_load_n(&allocated, __ATOMIC_ACQUIRE) >=
-                               tuning::get(tuning::mqueue_queues_max))
-            return -TU_ENOSPC;
-
         auto* storage = memory::allocate(sizeof(Queue) + length + 1, alignof(Queue));
         if (!storage)
             return -TU_ENOMEM;
@@ -270,7 +266,13 @@ long posix_queue_open(uintptr_t address, unsigned flags, unsigned mode, uintptr_
             put(*queue);
             return error;
         }
-        __atomic_add_fetch(&allocated, size_t(1), __ATOMIC_RELAXED);
+        // Name transactions are local. Reserve the global count before
+        // publication so concurrent namespaces cannot both claim the last slot.
+        const size_t count = __atomic_fetch_add(&allocated, size_t(1), __ATOMIC_ACQ_REL);
+        if (!privileged && count >= tuning::get(tuning::mqueue_queues_max)) {
+            put(*queue);
+            return -TU_ENOSPC;
+        }
     } else {
         if ((flags & (TU_O_CREAT | TU_O_EXCL)) == (TU_O_CREAT | TU_O_EXCL))
             return -TU_EEXIST;
@@ -315,6 +317,7 @@ long posix_queue_unlink(uintptr_t address) {
     Queue* queue;
     {
         RegistryGuard guard;
+        auto& entries = current_namespace().queues;
         queue = static_cast<Queue*>(entries.find(key, name, length));
         if (!queue)
             return -TU_ENOENT;
@@ -582,5 +585,10 @@ void retire_posix_queue_notifications(user::Process& process) {
         }
         finish_notification(removed, false);
     }
+}
+
+void retire_posix_queues(Namespace& names) {
+    while (auto* owner = names.queues.take_first())
+        put(*static_cast<Queue*>(owner));
 }
 }

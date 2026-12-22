@@ -2,6 +2,7 @@
 #include <kernel/storage_profile.hpp>
 #endif
 #include <kernel/record_locks.hpp>
+#include <kernel/ipc.hpp>
 #include <kernel/device_nodes.hpp>
 #include <kernel/whole_file_lock.hpp>
 #include <kernel/event_set.hpp>
@@ -1518,6 +1519,36 @@ long pin_description(Files& files, int fd, uint64_t rights, Descriptor& result) 
     return 0;
 }
 
+long delegate_worker(Files& parent, int source, Files& child, int target, uint64_t rights) {
+    if (target < 0 || unsigned(target) >= max_descriptors)
+        return -TU_EBADF;
+    if (!child.slot(unsigned(target))) {
+        if (const auto error = prepare_slot(child, child.overflow, unsigned(target)))
+            return error;
+    }
+    if (child.lookup(target))
+        return -TU_EEXIST;
+
+    // The target table is private. Pin both lifetime and open-slot ownership
+    // under the source lock, before a concurrent close can send the last EOF.
+    LockedIrq guard(parent.lock);
+    const auto* entry = parent.lookup(source);
+    if (!entry)
+        return -TU_EBADF;
+    auto& file = *entry->file;
+    if (((rights | TU_RIGHT_TRANSFER) & ~entry->rights) || file.operations->mandatory_cloexec ||
+        launch_executable(file))
+        return -TU_EPERM;
+    if (!file.node && !file.operations->transferable && !ipc::worker_transport(file) &&
+        !ipc::worker_scope(file))
+        return -TU_ENOTSUP;
+    if (!add_slot(file))
+        return -TU_EOVERFLOW;
+    retain_file(file);
+    child.set(target, {&file, rights, false});
+    return 0;
+}
+
 long get_transfer(Files& files, int fd, Descriptor& result) {
     result = {};
     LockedIrq guard(files.lock);
@@ -1702,12 +1733,14 @@ long rights_limit(Files& files, int fd, uint64_t rights) {
 
 // Validate and publish under one table lock. A concurrent close, dup2 or rights
 // reduction must linearize on one side of this operation.
-static long publish_alias(Files& files, int alias, unsigned flags, Reservation& reservation) {
+static long publish_alias(Files& files, int alias, unsigned flags, Reservation& reservation,
+                          uint64_t inherited) {
     LockedIrq guard(files.lock);
     const auto* source = files.lookup(alias);
     if (!source)
         return -TU_EBADF;
     auto copy = *source;
+    copy.rights &= inherited;
     const auto mode = flags & TU_O_ACCMODE;
     const auto source_mode = __atomic_load_n(&copy.file->flags, __ATOMIC_RELAXED) & TU_O_ACCMODE;
     if (mode != TU_O_WRONLY && (source_mode == TU_O_WRONLY || !(copy.rights & TU_RIGHT_READ)))
@@ -1729,7 +1762,7 @@ static long publish_alias(Files& files, int alias, unsigned flags, Reservation& 
 
 long open(Files& files, const Path& base, const char* name, unsigned flags,
           const security::Credentials* credentials, bool confined, unsigned creation_mode,
-          unsigned mask, bool secure, MountNamespace* space) {
+          unsigned mask, bool secure, MountNamespace* space, uint64_t inherited) {
 #if !__STDC_HOSTED__
     storage_profile::Scope profile(storage_profile::Phase::vfs_open);
 #endif
@@ -1752,6 +1785,16 @@ long open(Files& files, const Path& base, const char* name, unsigned flags,
         return -TU_EINVAL;
     if ((flags & (TU_O_CREAT | TU_O_DIRECTORY)) == (TU_O_CREAT | TU_O_DIRECTORY))
         return -TU_EINVAL;
+    // Directory-relative opens under an application ceiling inherit the
+    // directory's maximum rights. Reject effects such as truncation before
+    // lookup, even if the resulting FD would have no write authority.
+    const auto access = flags & TU_O_ACCMODE;
+    const uint64_t required = exec_only               ? uint64_t(TU_RIGHT_EXEC)
+                              : access == TU_O_RDWR   ? uint64_t(TU_RIGHT_READ | TU_RIGHT_WRITE)
+                              : access == TU_O_WRONLY ? uint64_t(TU_RIGHT_WRITE)
+                                                      : uint64_t(TU_RIGHT_READ);
+    if (required & ~inherited)
+        return -TU_EPERM;
     // Reserve memory and the descriptor before any visible creation/truncation.
     Reservation reservation;
     if (auto error = reserve_descriptors(files, 1, reservation))
@@ -1886,7 +1929,7 @@ long open(Files& files, const Path& base, const char* name, unsigned flags,
         error = walk.run(true, space, base, {}, [&] { return prepare(true); });
     }
     if (!error && alias >= 0) {
-        error = publish_alias(files, alias, flags, reservation);
+        error = publish_alias(files, alias, flags, reservation, inherited);
         if (reservation.count)
             cancel_descriptors(files, reservation);
         put(file);
@@ -1905,7 +1948,7 @@ long open(Files& files, const Path& base, const char* name, unsigned flags,
         if (truncated)
             fsnotify::location(file->entry, TU_IN_MODIFY);
     }
-    Descriptor description{file, rights, bool(flags & TU_O_CLOEXEC)};
+    Descriptor description{file, rights & inherited, bool(flags & TU_O_CLOEXEC)};
     if (!error && !commit_descriptors(files, reservation, &description))
         error = -TU_EIO;
     if (reservation.count)

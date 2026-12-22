@@ -22,6 +22,9 @@
 #include <tunix/confinement.h>
 #include <sys/prctl.h>
 #include "vm_layout.hpp"
+#if TUNIX_SELF_TESTS
+#include "worker.hpp"
+#endif
 
 extern "C" int shared_answer();
 extern "C" void loader_tests();
@@ -61,6 +64,8 @@ bool equal(const char* a, const char* b) {
 
 extern "C" int main(int argc, char** argv, char** envp) {
 #if TUNIX_SELF_TESTS
+    if (argc == 2 && equal(argv[1], "--isolated-worker"))
+        return worker_test::probe();
     if (argc == 2 && equal(argv[1], "--jit-ceiling")) {
         if (tunix_confine(TU_ALLOW_JIT))
             return 100 + errno;

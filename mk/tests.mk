@@ -175,6 +175,7 @@ test-userspace test-user-irqs:
 	  --require 'userspace: service startup quota rollback passed' \
 	  --require 'userspace: descriptor transfer passed' \
 	  --require 'userspace: channels/pipes/poll passed' \
+	  --require 'userspace: isolated launch, descriptor ceilings and IPC domains passed' \
 	  --require 'userspace: credentials/capability mode passed' \
 	  --require 'userspace: descriptor authority/growth passed' \
 	  --require 'userspace: sparse descriptors passed' \

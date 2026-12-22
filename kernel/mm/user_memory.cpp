@@ -5344,11 +5344,13 @@ long protect_checked(Space& space, uintptr_t address, size_t bytes, unsigned per
             return -TU_EPERM;
         else if (region->code != CodeState::none)
             return -TU_EACCES;
-        // Images mapped before a ceiling may have allowed both transitions.
-        // Neither data -> code nor code -> writable survives entry. New
-        // ELF segments retain their original maximum permissions as well.
+        // ld.so may restore RX after protecting the full reservation NONE.
+        // Admit that only for an ELF segment that could never be writable.
+        // Pre-ceiling images with broad maxima get no such exception.
         else if (space.restricted_code &&
-                 (((permissions & execute) && !(region->permissions & execute)) ||
+                 (((permissions & execute) && !(region->permissions & execute) &&
+                   !(region->backing->image.size() &&
+                     region->backing->image_allowed == (read | execute))) ||
                   ((permissions & write) && (region->permissions & execute))))
             return -TU_EACCES;
         else if (space.image_code_only && (permissions & execute) && !region->backing->image.size())

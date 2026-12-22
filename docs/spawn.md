@@ -10,6 +10,9 @@ ceilings and signed-role fork restrictions continue to apply. The libc fork
 lifecycle runs, including registered atfork callbacks. This is permitted but
 applications should not depend on callbacks being run by portable spawn code.
 
+For a worker that must start with an empty descriptor table, private IPC
+and a preinstalled policy, use [confined spawn](confinement.md).
+
 ## File actions and attributes
 
 | Input | Semantics |

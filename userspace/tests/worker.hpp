@@ -1,0 +1,75 @@
+#pragma once
+#include <mqueue.h>
+#include <sys/msg.h>
+#include <sys/sem.h>
+#include <sys/shm.h>
+#include <sys/socket.h>
+#include <sys/mman.h>
+#include <tunix/confinement.h>
+#include <tunix/capability.h>
+#include <tunix/process_info.h>
+#include <tunix/jit.h>
+#include <tunix/mount_namespace.h>
+#include <sys/prctl.h>
+
+namespace worker_test {
+constexpr int key = 0x6e51;
+constexpr uint64_t access = TU_ALLOW_NAMED_IPC | TU_ALLOW_CHILDREN;
+constexpr uint64_t channel = TU_RIGHT_READ | TU_RIGHT_WRITE | TU_RIGHT_POLL | TU_RIGHT_STAT;
+constexpr char name[] = "/worker-test";
+
+inline int probe() {
+    tunix_confinement policy{};
+    if (tunix_confinement_get(&policy) || !policy.active || !policy.domain ||
+        policy.allowed != access || getppid() || getsid(0) != getpid() || getpgrp() != getpid() ||
+        prctl(PR_GET_NO_NEW_PRIVS) != 1 || tunix_jit_available())
+        return 11;
+    struct tunix_process_query query{};
+    query.version = TU_PROCESS_INFO_VERSION;
+    query.bytes = sizeof(query);
+    if (tunix_process_query(&query) || query.count != 1 || query.records[0].pid != getpid() ||
+        query.records[0].ppid)
+        return 12;
+    if (open("/lib/libtest.so", O_RDONLY) >= 0 || errno != EPERM || fcntl(1, F_GETFD) >= 0 ||
+        errno != EBADF)
+        return 13;
+    uint64_t rights;
+    if (tunix_fd_rights_get(130, &rights) || rights != channel)
+        return 14;
+    const int fd = openat(7, "zero", O_RDONLY);
+    if (fd < 0 || tunix_fd_rights_get(fd, &rights) ||
+        rights != (TU_RIGHT_READ | TU_RIGHT_LOOKUP | TU_RIGHT_STAT))
+        return 20;
+    if (openat(7, "null", O_WRONLY) >= 0 || errno != EPERM ||
+        openat(7, "../bin/child", O_RDONLY) >= 0 || errno != EPERM || fchmod(fd, 0600) >= 0 ||
+        errno != EPERM)
+        return 21;
+    // Intentionally leave names linked. Last-member exit must release the
+    // registry ownership, including a still-attached shared segment.
+    int shared = shm_open(name, O_CREAT | O_EXCL | O_RDWR, 0600);
+    if (shared < 0 || mq_open(name, O_CREAT | O_EXCL | O_RDWR, 0600u, nullptr) < 0)
+        return 15;
+    constexpr int create = IPC_CREAT | IPC_EXCL | 0600;
+    const int segment = shmget(key, 4096, create);
+    const auto memory = static_cast<int*>(shmat(segment, nullptr, 0));
+    if (segment < 0 || memory == reinterpret_cast<int*>(-1) || semget(key, 1, create) < 0 ||
+        msgget(key, create) < 0)
+        return 16;
+    *memory = 77;
+    const int child = fork();
+    if (child < 0)
+        return 17;
+    if (!child) {
+        tunix_confinement inherited{};
+        if (tunix_confinement_get(&inherited) || inherited.domain != policy.domain || !getppid() ||
+            *memory != 77 || shmget(key, 0, 0) != segment || shm_open(name, O_RDONLY, 0) < 0)
+            _exit(1);
+        *memory = 78;
+        _exit(0);
+    }
+    int status;
+    if (waitpid(child, &status, 0) != child || status || *memory != 78)
+        return 18;
+    return write(130, &policy.domain, sizeof(policy.domain)) == sizeof(policy.domain) ? 0 : 19;
+}
+}
