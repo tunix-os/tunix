@@ -46,17 +46,39 @@ static int compare(const void* a, const void* b) {
     return (x > y) - (x < y);
 }
 
-static void sample(unsigned trial, int sparse) {
+struct policy {
+    const char* name;
+    unsigned enabled, large, order, background, advised;
+};
+
+static const struct policy modes[] = {
+    {"off", 0, 0, 0, 0, 0},  {"advice", 1, 1, 4, 1, 1},   {"small", 2, 0, 4, 0, 0},
+    {"auto", 2, 1, 4, 1, 0}, {"deferred", 2, 0, 4, 1, 0}, {"pmd", 2, 1, 0, 0, 0},
+};
+
+static void configure(struct policy p) {
+    setting("vm.thp.enabled", 1, p.enabled);
+    setting("vm.thp.pmd_fault", 1, p.large);
+    setting("vm.thp.small_order", 1, p.order);
+    setting("vm.thp.background", 1, p.background);
+}
+
+static void sample(unsigned trial, int sparse, struct policy mode) {
     static U latency[pages];
     const size_t stride = sparse ? span : page;
     const size_t samples = bytes / stride;
     U faults = setting("vm.user_faults", 0, 0), zero = setting("vm.zero_pages", 0, 0);
     U tlbs = setting("vm.tlb_shootdowns", 0, 0), remote = setting("vm.tlb_targets", 0, 0);
     U available = setting("vm.free_2m_spans", 0, 0);
+    U large = setting("vm.thp.faults", 0, 0);
+    U small = setting("vm.thp.small_faults", 0, 0);
+    U promoted = setting("vm.thp.promotions", 0, 0);
     U free_pages = setting("vm.free_pages", 0, 0);
     volatile unsigned char* p =
         mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     CHECK(p != MAP_FAILED);
+    if (mode.advised)
+        CHECK(!madvise((void*)p, bytes, MADV_HUGEPAGE));
     U begin = now();
     for (size_t i = 0; i < samples; ++i) {
         U start = now();
@@ -66,6 +88,11 @@ static void sample(unsigned trial, int sparse) {
     U touch = now() - begin;
     U used = free_pages - setting("vm.free_pages", 0, 0);
     U spans = available - setting("vm.free_2m_spans", 0, 0);
+    large = setting("vm.thp.faults", 0, 0) - large;
+    small = setting("vm.thp.small_faults", 0, 0) - small;
+    promoted = setting("vm.thp.promotions", 0, 0) - promoted;
+    if (sparse && !mode.advised)
+        CHECK(!large && !small);
     U sum = 0;
     begin = now();
     // The LCG visits all 2^n indices, in the same order for every variant.
@@ -98,18 +125,99 @@ static void sample(unsigned trial, int sparse) {
     qsort(latency, samples, sizeof(U), compare);
     printf("vm timing trial=%u sparse=%d touch_us=%llu p95_ns=%llu p99_ns=%llu max_ns=%llu "
            "walk_us=%llu fork_us=%llu retire_us=%llu faults=%llu zero=%llu used=%lld "
-           "spans=%lld flush=%llu remote=%llu\n",
+           "spans=%lld flush=%llu remote=%llu mode=%s large=%llu small=%llu promoted=%llu "
+           "p999_ns=%llu\n",
            trial, sparse, touch / 1000, latency[samples * 95 / 100], latency[samples * 99 / 100],
            latency[samples - 1], walk / 1000, cow / 1000, retire / 1000, faults, zero,
-           (long long)used, (long long)spans, tlbs, remote);
+           (long long)used, (long long)spans, tlbs, remote, mode.name, large, small, promoted,
+           latency[samples * 999 / 1000]);
     fflush(stdout);
 }
 
-int main(void) {
-    for (unsigned i = 0; i < 5; ++i) {
-        sample(i, 0);
-        sample(i, 1);
+// Two allocators compete with a 1 kHz periodic foreground thread in the
+// two-vCPU guest. Missed ticks are counted, never replayed in a catch-up loop.
+static void foreground(struct policy mode, unsigned trial) {
+    enum { workers = 2, samples = 750, period = 1000000, chunk = 32 * 1024 * 1024 };
+
+    U delay[samples];
+    int results[2];
+    pid_t child[workers];
+    CHECK(!pipe(results));
+    configure(mode);
+    U start = now() + 50000000;
+    U deadline = start + samples * period;
+    for (unsigned i = 0; i < workers; ++i) {
+        child[i] = fork();
+        CHECK(child[i] >= 0);
+        if (!child[i]) {
+            close(results[0]);
+            U passes = 0;
+            while (now() < deadline) {
+                volatile char* area =
+                    mmap(NULL, chunk, PROT_READ | PROT_WRITE, MAP_ANONYMOUS | MAP_PRIVATE, -1, 0);
+                CHECK(area != MAP_FAILED);
+                for (unsigned n = 0; n < chunk; n += page)
+                    area[n] = 17;
+                CHECK(!munmap((void*)area, chunk));
+                ++passes;
+            }
+            CHECK(write(results[1], &passes, sizeof(passes)) == sizeof(passes));
+            _exit(0);
+        }
     }
+    close(results[1]);
+    unsigned count = 0;
+    for (U due = start; due < deadline;) {
+        const struct timespec ts = {due / 1000000000, due % 1000000000};
+        int error;
+        do {
+            error = clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, NULL);
+        } while (error == EINTR);
+        CHECK(!error);
+        const U elapsed = now();
+        CHECK(elapsed >= due);
+        delay[count++] = elapsed - due;
+        due += (1 + (elapsed - due) / period) * period;
+    }
+    U total = 0;
+    for (unsigned i = 0; i < workers; ++i) {
+        U passes;
+        int status;
+        CHECK(waitpid(child[i], &status, 0) == child[i] && status == 0);
+        CHECK(read(results[0], &passes, sizeof(passes)) == sizeof(passes));
+        total += passes;
+    }
+    close(results[0]);
+    qsort(delay, count, sizeof(U), compare);
+    printf("vm wake mode=%s trial=%u p50_ns=%llu p95_ns=%llu p99_ns=%llu max_ns=%llu "
+           "missed=%u completed_mib=%llu\n",
+           mode.name, trial, delay[count / 2], delay[count * 95 / 100], delay[count * 99 / 100],
+           delay[count - 1], samples - count, total * (chunk >> 20));
+}
+
+int main(void) {
+    const struct policy original = {"original",
+                                    setting("vm.thp.enabled", 0, 0),
+                                    setting("vm.thp.pmd_fault", 0, 0),
+                                    setting("vm.thp.small_order", 0, 0),
+                                    setting("vm.thp.background", 0, 0),
+                                    0};
+    const unsigned count = sizeof(modes) / sizeof(modes[0]);
+    // Rotate first position to spread cold costs across variants.
+    for (unsigned i = 0; i < count; ++i) {
+        for (unsigned j = 0; j < count; ++j) {
+            const struct policy mode = modes[(i + j) % count];
+            configure(mode);
+            sample(i, 0, mode);
+            sample(i, 1, mode);
+        }
+    }
+    for (unsigned i = 0; i < 3; ++i) {
+        const unsigned contenders[] = {0, 2, 3};
+        for (unsigned j = 0; j < 3; ++j)
+            foreground(modes[contenders[(i + j) % 3]], i);
+    }
+    configure(original);
     puts("VM benchmark passed");
     return 0;
 }

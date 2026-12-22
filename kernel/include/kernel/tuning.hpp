@@ -155,6 +155,7 @@ enum Key : unsigned {
     inotify_overflows,
     inotify_coalesced,
     thp_enabled,
+    thp_pmd_fault,
     thp_small_order,
     thp_background,
     thp_defrag,

@@ -18,7 +18,7 @@ pass writes each 4 KiB page of 128 MiB. The sparse pass touches one byte
 per 2 MiB. Both measure first-touch latency, a permuted read walk, fork
 with one private write per span, and teardown. The guest checks the sum and
 parent isolation. Look in `ports-vm/vm-results` under the build directory
-for samples and the verified host CPU placement.
+for samples and the verified host CPU placement. See the [policy comparison](vm-compression-validation.md#transparent-page-policy) for foreground latency and application results.
 
 | Read-only counter | Interpretation |
 | --- | --- |
@@ -37,6 +37,7 @@ with the cache and compression statistics below.
 | Control | Meaning |
 | --- | --- |
 | `vm.thp.enabled` | 0 disables automatic allocation, 1 requires advice, 2 considers all eligible spans. Existing leaves retain their current size. |
+| `vm.thp.pmd_fault` | Permit a 2 MiB leaf directly at first touch. Small folios and background promotion are separate controls. |
 | `vm.thp.small_order` | PTE-mapped fault batches of 2^order pages. Zero disables small folios. |
 | `vm.thp.background` | Allow dense-span promotion by the pressure coordinator while above the low watermark. |
 | `vm.thp.defrag` | Bit 0 requests deferred work on large misses. Bit 1 permits synchronous effort for explicitly advised requests. Default 1. |

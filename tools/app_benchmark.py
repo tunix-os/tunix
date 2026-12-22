@@ -103,9 +103,11 @@ def measure(cases, samples, run):
               f'min={min(values):.3f} max={max(values):.3f}', flush=True)
 
 
-def guest_script(work, packages, workers):
+def guest_script(work, packages, workers, thp=None):
     check = work / 'check'
     lines = ['set -e']
+    if thp is not None:
+        lines.append(f'sysctl vm.thp.enabled={thp}')
     if 'c-ray' in packages:
         for smoke_workers in (1, 2):
             lines.extend((f'c-ray-mt -s 96x64 -r 1 -t {smoke_workers} -i {SCENE} -o /tmp/c-ray.ppm',
@@ -181,6 +183,8 @@ def main():
     parser.add_argument('--native-bin', type=Path, help='directory of matching Linux builds')
     parser.add_argument('--scene', type=Path, help='pinned upstream C-Ray scene for Linux')
     parser.add_argument('--samples', type=int, default=1)
+    parser.add_argument('--thp', type=int, choices=(0, 1, 2),
+                        help='Set guest vm.thp.enabled before application checks')
     parser.add_argument('--vendor', choices=('amd', 'intel'), default='amd')
     parser.add_argument('--workers', type=cpu_list, default=[1, 2],
                         help='benchmark worker counts, for example 1,2,4,8,16,24')
@@ -209,6 +213,8 @@ def main():
     if 'coremark' in packages and max(args.workers) > 32:
         parser.error('the packaged CoreMark supports at most 32 workers')
     if args.native_bin:
+        if args.thp is not None:
+            parser.error('--thp is a guest-only setting')
         if 'c-ray' in packages and not args.scene:
             parser.error('--native-bin requires --scene when running C-Ray')
         native(args, packages)
@@ -224,7 +230,7 @@ def main():
         root = Path(tmp) / 'root.img'
         root_image.create(root, vm / 'userspace', 'busybox', login='autologin',
                           size_mb=512 if 'stockfish' in packages else 256, packages=build / 'ports-root',
-                          fixture_files=guest_script(Path(tmp), packages, args.workers))
+                          fixture_files=guest_script(Path(tmp), packages, args.workers, args.thp))
         subprocess.run([sys.executable, 'tools/ahci_test.py', '--profile', 'root', '--shell',
                         '--shell-kind', 'busybox', '--one-disk', '--vendor', args.vendor,
                         '--executables', vm / 'userspace', '--root-source', root,

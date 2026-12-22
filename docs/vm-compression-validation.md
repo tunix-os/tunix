@@ -120,3 +120,49 @@ incompressible contents can still exhaust RAM. The current OOM policy kills the
 faulting process; it does not rank global victims. There is no disk backing,
 hibernate image, Zstd recompression or SIMD kernel codec path. These are optional
 extensions rather than incomplete compressed-page ownership contracts.
+
+## Transparent page policy
+
+`make -j32 benchmark-vm` rotates six combinations of large faults, small
+folios, background promotion and explicit hints. A second pass measures
+lateness against 1 kHz absolute deadlines with two competing workers
+touching and discarding 32 MiB allocations. The guest verifies the data,
+fork isolation and sparse allocation behavior before shutdown.
+
+Ryzen 9950X, KVM, 8 GiB guest, MWAITX, two same-LLC vCPUs on host 1 and 2,
+production LTO. Medians of six trials allocating 128 MiB. The sparse case
+writes one byte per 2 MiB. Free-page deltas include kernel metadata.
+
+| Policy | Dense first touch | Dense p99.9 store | Faults including fork | Sparse footprint |
+| --- | ---: | ---: | ---: | ---: |
+| Disabled | 46.62 ms | 2.8 µs | 32,922 | 64 pages |
+| Advice only with explicit HUGEPAGE | 12.74 ms | 151.8 µs | 218 | ~34,880 pages |
+| 64 KiB batches only | 16.57 ms | 9.1 µs | 2,217 | 64 pages |
+| Automatic, both sizes | 13.00 ms | 149.3 µs | 264 | 64 pages |
+| 64 KiB with deferred promotion | 16.99 ms | 8.8 µs | 2,217 | 64 pages |
+| Large faults only | 13.21 ms | 150.2 µs | 729 | 64 pages |
+
+Keep automatic eligibility with sequential detection, 64 KiB batches,
+2 MiB faults, deferred compaction and pressure shrinking. Explicit hints can
+overcommit physical bytes on sparse access. For latency-sensitive regions,
+use `MADV_NOHUGEPAGE` or test `vm.thp.pmd_fault=0` system-wide.
+
+| 1 kHz wake, three trials | Median trial p99 | Total ticks missed out of 2,250 | Median MiB processed per trial |
+| --- | ---: | ---: | ---: |
+| Disabled | 35.5 µs | 0 | 3,968 |
+| Small only | 21.5 µs | 1 | 9,792 |
+| Automatic | 39.5 µs | 1 | 11,168 |
+
+At two workers, three trials of the same packaged binaries gave these
+medians. Use `make -j32 benchmark-apps APP_BENCH_PORTS="7zip stockfish" APP_BENCH_WORKERS=2 APP_BENCH_THP=2`
+and repeat with 0. Keep the software checks and host placement identical.
+
+| Application | Disabled | Automatic |
+| --- | ---: | ---: |
+| 7-Zip compression, KiB/s | 23,571 | 23,824 |
+| 7-Zip decompression, KiB/s | 148,931 | 148,938 |
+| Stockfish nodes/s | 3,303,944 | 3,372,149 |
+
+The biggest gain is in memory allocation. Application changes here are
+small. The wake sample is too short to infer a hard bound or predict
+frame latency on a physical display.

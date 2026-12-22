@@ -1077,6 +1077,12 @@ def run(args):
                                     timings = [line for line in observed.splitlines() if line.startswith(prefix)]
                                     if not timings:
                                         raise RuntimeError(f'{suite} timings missing')
+                                    if suite == 'vm':
+                                        wake = [line for line in observed.splitlines()
+                                                if line.startswith('vm wake ')]
+                                        if not wake:
+                                            raise RuntimeError('VM foreground samples missing')
+                                        timings.extend(wake)
                                     (args.output / f'{label}.{suite}.txt').write_text(
                                         '\n'.join(timings) + '\n')
                                 elif args.sdk_benchmark:

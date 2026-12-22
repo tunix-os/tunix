@@ -191,6 +191,7 @@ Setting settings[] = {
     {"fs.inotify.overflows", "episodes", 0, UINT64_MAX, 0, 0, false},
     {"fs.inotify.coalesced", "events", 0, UINT64_MAX, 0, 0, false},
     {"vm.thp.enabled", "mode", 0, 2, 2, 2},
+    {"vm.thp.pmd_fault", "bool", 0, 1, 1, 1},
     {"vm.thp.small_order", "order", 0, memory::PageAllocator::span_order - 1, 4, 4},
     {"vm.thp.background", "bool", 0, 1, 1, 1},
     {"vm.thp.defrag", "mode", 0, 3, 1, 1},

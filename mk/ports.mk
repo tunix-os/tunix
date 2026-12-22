@@ -271,7 +271,7 @@ APP_BENCH_PORTS ?= openssl c-ray coremark 7zip stockfish
 .PHONY: benchmark-apps
 benchmark-apps:
 	+GNU_PRODUCTS="$(or $(GNU_PRODUCTS),$(GNU_CROSS_DIR)/products)" $(MAKE) ports-stage BUILD_DIR="$(APP_BENCH_DIR)" LTO_DEFAULT=1 SELF_TESTS=0 SCHED_DEBUG=0 PORTS="$(APP_BENCH_PORTS)"
-	+$(PYTHON) tools/app_benchmark.py --build-dir "$(APP_BENCH_DIR)" --samples "$(APP_BENCH_SAMPLES)" --workers "$(APP_BENCH_WORKERS)" $(foreach port,$(APP_BENCH_PORTS),--package $(port)) \
+	+$(PYTHON) tools/app_benchmark.py --build-dir "$(APP_BENCH_DIR)" --samples "$(APP_BENCH_SAMPLES)" $(if $(APP_BENCH_THP),--thp "$(APP_BENCH_THP)") --workers "$(APP_BENCH_WORKERS)" $(foreach port,$(APP_BENCH_PORTS),--package $(port)) \
 	  --vendor "$(IOMMU_TEST_VENDOR)" $(if $(APP_BENCH_SMT_VCPUS),--smt-vcpus "$(APP_BENCH_SMT_VCPUS)",--vcpu-pins "$(USERLAND_BENCH_VCPUS)" --helper-cpus "$(USERLAND_BENCH_HELPERS)")
 
 sdk: driver-contract

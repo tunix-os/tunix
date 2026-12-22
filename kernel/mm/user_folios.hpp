@@ -43,7 +43,7 @@ unsigned fault_order(const Space& space, const Region& r, uintptr_t fault) {
         return 0;
     const auto base = at & ~pmd::mask;
     if ((hinted || at == base) && base >= r.begin && base + pmd::bytes <= r.end &&
-        !(pmd::translation(space.root, base) & present))
+        tuning::get(tuning::thp_pmd_fault) && !pmd::translation(space.root, base))
         return large_order;
     const auto start = at & ~(boundary - 1);
     return small && start >= r.begin && start + boundary <= r.end &&
