@@ -110,6 +110,48 @@ void mappings() {
     puts("userspace: exact mappings, relocation, mincore and mallocng resize passed");
 }
 
+void shared_folios() {
+    const auto fd = memfd_create("shared-folios", MFD_CLOEXEC);
+    check(fd >= 0 && !ftruncate(fd, span * 2));
+    constexpr auto rw = PROT_READ | PROT_WRITE;
+    auto* a = static_cast<unsigned char*>(mmap(nullptr, span * 2, rw, MAP_SHARED, fd, 0));
+    auto* b = static_cast<unsigned char*>(mmap(nullptr, span * 2, rw, MAP_SHARED, fd, 0));
+    check(a != MAP_FAILED && b != MAP_FAILED && a != b);
+    check(!madvise(a, span * 2, MADV_HUGEPAGE) && !madvise(b, span * 2, MADV_HUGEPAGE));
+    a[0] = 24;
+    a[span - 1] = 70;
+    a[span] = 41;
+    check(b[0] == 24 && b[span - 1] == 70 && b[span] == 41);
+    auto child = fork();
+    check(child >= 0);
+    if (!child) {
+        b[2 * page] = 33;
+        check(a[2 * page] == 33 && !ftruncate(fd, span - 1));
+        _exit(0);
+    }
+    int status;
+    check(waitpid(child, &status, 0) == child && !status);
+    check(a[2 * page] == 33 && !ftruncate(fd, span * 2));
+    check(!a[span - 1] && !b[span] && !a[span]);
+    check(!madvise(a + 2 * page, page, MADV_PAGEOUT));
+    b[2 * page] = 44;
+    check(a[2 * page] == 44);
+    check(!munmap(a, 2 * span) && !munmap(b, 2 * span) && !close(fd));
+
+    auto* shared = static_cast<unsigned char*>(mmap(nullptr, page, rw,
+                                                   MAP_SHARED | MAP_ANONYMOUS, -1, 0));
+    check(shared != MAP_FAILED);
+    child = fork();
+    check(child >= 0);
+    if (!child) {
+        *shared = 37;
+        _exit(0);
+    }
+    check(waitpid(child, &status, 0) == child && !status && *shared == 37);
+    check(!munmap(shared, page));
+    puts("userspace: shared folio aliases, fork, truncate and restore passed");
+}
+
 void advice() {
     auto* base = static_cast<unsigned char*>(
         mmap(nullptr, 2 * span, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
@@ -178,6 +220,7 @@ void advice() {
 extern "C" void vm_tests() {
 #if TUNIX_SELF_TESTS
     mappings();
+    shared_folios();
     advice();
     layouts();
     puts("userspace: native VM advice, folios and fork policies passed");

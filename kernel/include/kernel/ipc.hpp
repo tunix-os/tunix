@@ -174,11 +174,13 @@ long named_memory_open(uintptr_t name, unsigned flags, unsigned mode, bool semap
                        unsigned value);
 long named_memory_unlink(uintptr_t name, bool semaphore);
 long shared_create(size_t bytes, unsigned flags);
+long memfd_create(uintptr_t name, uint64_t flags);
+long memfd_control(int descriptor, uint64_t seals, bool add);
 long shared_control(int descriptor, unsigned seals, bool add);
 /** Pin a sealed, nonresizable shared FD and map its prefix read-only in target. */
 long map_sealed_shared(int descriptor, user::Space& target, size_t bytes, uint64_t& identity);
 long shared_map(const vfs::Descriptor& description, uintptr_t hint, size_t bytes,
-                unsigned permissions, size_t offset, unsigned placement);
+                unsigned permissions, size_t offset, unsigned placement, bool private_copy);
 long service_scope(unsigned flags);
 long service_listen(int scope, uintptr_t name, unsigned type, unsigned backlog);
 long service_connect(int scope, uintptr_t name, unsigned flags);

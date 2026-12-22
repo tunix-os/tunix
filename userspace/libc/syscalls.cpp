@@ -1092,6 +1092,10 @@ int flock(int fd, int operation) {
     return call(TU_FLOCK, fd, operation);
 }
 
+int memfd_create(const char* name, unsigned flags) {
+    return call(TU_MEMFD_CREATE, pointer(name), flags);
+}
+
 int fcntl(int fd, int op, ...) {
     static_assert(sizeof(struct flock) == sizeof(tunix_flock));
     static_assert(__builtin_offsetof(struct flock, l_start) == __builtin_offsetof(tunix_flock, start));
@@ -1104,7 +1108,8 @@ int fcntl(int fd, int op, ...) {
                              : call(TU_FCNTL, fd, op, pointer(lock));
     }
     unsigned arg = 0;
-    if (op == F_SETFD || op == F_SETFL || op == F_SETPIPE_SZ || op == F_DUPFD || op == F_DUPFD_CLOEXEC) {
+    if (op == F_SETFD || op == F_SETFL || op == F_SETPIPE_SZ || op == F_ADD_SEALS ||
+        op == F_DUPFD || op == F_DUPFD_CLOEXEC) {
         va_list ap;
         va_start(ap, op);
         arg = unsigned(va_arg(ap, int));

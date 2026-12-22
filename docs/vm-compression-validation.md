@@ -180,3 +180,19 @@ the zero-filled extension outside the timed interval.
 | Replace destination, libc copy, unmap old extent | 21.94 ms | 21.49–22.67 ms |
 
 These are forced moves. In-place extension needs only the topology edit.
+
+### Shared memory
+
+The same guest maps a 128 MiB memfd twice. It touches every page through
+the producer, verifies the second alias, then truncates the file to one byte.
+Five pairs alternate advice order. Each large-page run installed all 128
+expected PMDs across both mappings.
+
+| Advice | Fill | Verify second alias | Truncate |
+| --- | ---: | ---: | ---: |
+| `MADV_NOHUGEPAGE` | 57.06 ms | 46.99 ms | 17.22 ms |
+| `MADV_HUGEPAGE` | 15.76 ms | 6.18 ms | 14.05 ms |
+
+These medians include page faults. The producer and consumer share a
+single guest address space. The separate fork test covers cross-process
+retirement and regrowth.

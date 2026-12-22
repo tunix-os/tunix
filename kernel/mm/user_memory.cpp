@@ -1,4 +1,5 @@
 #include <tunix/vm.h>
+#include <tunix/memfd.h>
 #include <kernel/cap_profile.hpp>
 #include <kernel/storage_profile.hpp>
 #include <kernel/owned_pages.hpp>
@@ -67,6 +68,7 @@ struct SharedObject {
     size_t bytes;
     uint64_t extent_generation = 1; ///< Resize ABA protection for unlocked shared faults.
     bool pageable = false;          ///< Explicitly opted-in POSIX/SysV; transport remains wired.
+    bool memfd = false; ///< Independently seal file growth, truncation and data writes.
     SpinLock seal_lock;
     unsigned seals = 0, writable_leases = 0, mapping_leases = 0, futex_pins = 0;
     uint64_t identity;
@@ -132,6 +134,10 @@ struct Backing {
     size_t page_offset = 0;
     SharedObject* shared = nullptr;
     unsigned shared_allowed = 0;
+    bool private_copy = false; ///< Reads may alias shared slots. Each writer must break COW.
+    bool shared_writes() const {
+        return shared && !private_copy;
+    }
     bool beyond_eof = false; ///< POSIX shared objects check their current extent at fault time.
     file_pages::Source* file_source = nullptr;
     cache::Object* page_cache = nullptr; ///< Common file/image mapping incarnation.
@@ -393,7 +399,7 @@ void release_backing(Backing& backing) {
             {
                 LockedIrq guard(backing.shared->seal_lock);
                 --backing.shared->mapping_leases;
-                if (backing.shared_allowed & write)
+                if (!backing.private_copy && (backing.shared_allowed & write))
                     --backing.shared->writable_leases;
             }
             release_shared(*backing.shared);
@@ -1071,6 +1077,43 @@ struct Invalidation {
     }
 };
 
+// Requires exclusive topology and demotion of overlapping large leaves.
+// Retirement cost scales with populated page tables, including compressed
+// locators. One TLB gather covers the whole interval.
+size_t retire_leaves(Space& space, uintptr_t begin, uintptr_t end) {
+    // Nonpresent ownership tokens and the PTEs themselves provide
+    // scratch space for a whole-extent TLB gather. This has no allocation
+    // failure path. Keep every PFN owned until remote acknowledgements.
+    Invalidation changed;
+    uint64_t* single = nullptr;
+    visit_leaves(
+        space, begin, end, true, [&](auto at, auto* entry, auto value) {
+            if (auto* page = owned::entry_page(value)) {
+                *entry = 0;
+                owned::unmap(*page, space, at);
+                owned::release(*page);
+                --space.paged_count;
+            } else if (value == image_evicted) {
+                *entry = 0;
+            } else {
+                __atomic_store_n(entry, (value & address_mask) | inactive, __ATOMIC_RELEASE);
+                single = entry;
+                changed.add(at);
+            }
+        });
+    changed.complete(space);
+    const auto retire = [&](auto at, auto* entry, auto value) {
+        *entry = 0;
+        unmap_frame(value & address_mask, space, at);
+    };
+    if (changed.count == 1)
+        retire(changed.last, single, *single);
+    else if (changed.count)
+        visit_leaves(space, begin, end, false, retire);
+    space.page_count -= changed.count;
+    return changed.count;
+}
+
 bool page_range(uintptr_t address, size_t bytes) {
     return bytes && !(address & 4095) && !(bytes & 4095) && valid_range(address, bytes);
 }
@@ -1640,9 +1683,11 @@ FaultResult populate_shared(Space& space, uintptr_t address, bool output, bool i
                         owned::retain(*source); // PTE ownership, distinct from object and Pin.
                         *entry = pin.physical() | present | user | accessed |
                                  (uint64_t(region->protection_key) << 59) |
-                                 ((region->permissions & write) ? writable : 0) | nx;
+                                 ((region->permissions & write)
+                                      ? (backing->private_copy ? cow : writable) : 0) | nx;
                         __atomic_add_fetch(&space.page_count, size_t(1), __ATOMIC_RELAXED);
-                        result = FaultResult::resolved;
+                        result = output && backing->private_copy ? FaultResult::retry
+                                                                : FaultResult::resolved;
                     }
                 }
                 domain.lock.unlock();
@@ -1688,7 +1733,7 @@ FaultResult populate_nonfile(Space& space, uintptr_t address, bool output, bool 
                 return locked_fault_result(space, address, output, instruction);
             }
             origin = region->backing;
-            if (origin->anonymous && (!entry || !*entry)) {
+            if ((origin->anonymous || thp::shareable(*origin)) && (!entry || !*entry)) {
                 advised = region->huge == HugePolicy::encourage;
                 order = thp::fault_order(space, *region, address);
             }
@@ -1996,7 +2041,7 @@ FaultResult populate_paged(Space& space, uintptr_t address, bool output, bool in
                 // may still be nonresident, so present-map count is insufficient.
                 *entry = pin.physical() | present | user | accessed |
                          (uint64_t(region->protection_key) << 59) |
-                         ((region->permissions & write) ? (backing->shared ? writable : cow) : 0) |
+                         ((region->permissions & write) ? (backing->shared_writes() ? writable : cow) : 0) |
                          ((region->permissions & execute) ? 0 : nx);
                 __atomic_add_fetch(&space.page_count, size_t(1), __ATOMIC_RELAXED);
                 __atomic_sub_fetch(&space.paged_count, size_t(1), __ATOMIC_RELAXED);
@@ -2134,7 +2179,7 @@ bool clone_table(Space& child, Space& parent, uint64_t physical, unsigned shift,
             if (shift == 21 && (entry & pmd::large)) {
                 if (!original)
                     return false;
-                if (!original->backing->shared && !original->backing->file_shared)
+                if (!original->backing->shared_writes() && !original->backing->file_shared)
                     pmd::write_protect_fork(parent, address);
                 const auto pt = uintptr_t(pmd::deposit(parent, address)) - memory::direct_base;
                 if (!clone_table(child, parent, pt, 12, address, waiting))
@@ -2209,7 +2254,7 @@ bool clone_table(Space& child, Space& parent, uint64_t physical, unsigned shift,
             continue;
         }
         if ((entry & writable) &&
-            !(region && (region->backing->shared || region->backing->file_shared))) {
+            !(region && (region->backing->shared_writes() || region->backing->file_shared))) {
             entry = (entry & ~(writable | (1ull << 6))) | cow;
             __atomic_store_n(&entries[i], entry, __ATOMIC_RELEASE);
         }
@@ -3485,7 +3530,7 @@ uint64_t wired_shared_usage(bool objects) {
     return objects ? shared_objects : shared_pages;
 }
 
-SharedObject* create_shared(size_t bytes, uint32_t uid, long& error, bool pageable) {
+SharedObject* create_shared(size_t bytes, uint32_t uid, long& error, bool pageable, bool memfd) {
     error = -TU_EINVAL;
     if (bytes > INT64_MAX)
         return nullptr;
@@ -3509,6 +3554,7 @@ SharedObject* create_shared(size_t bytes, uint32_t uid, long& error, bool pageab
     object.charge = charge;
     object.bytes = bytes;
     object.pageable = pageable;
+    object.memfd = memfd;
     error = 0;
     return &object;
 }
@@ -3633,50 +3679,29 @@ void invalidate_shared_extent(Space& space, SharedObject& object, size_t first, 
             continue;
         auto cursor = region->begin + (first > region->offset ? first - region->offset : 0);
         const auto limit = region->begin + (end < region_end ? end : region_end) - region->offset;
-        while (cursor < limit) {
-            uint64_t frames[32];
-            uintptr_t addresses[32];
-            size_t count = 0;
-            for (; cursor < limit && count < 32; cursor += 4096) {
-                cursor = next_resident(space.root, 39, 0, cursor, limit, true);
-                if (cursor == limit)
-                    break;
-                auto* entry = leaf(space, cursor);
-                addresses[count] = cursor;
-                frames[count++] = __atomic_exchange_n(entry, uint64_t(0), __ATOMIC_ACQ_REL);
-            }
-            if (count) {
-                smp::shootdown(addresses, count, false,
-                               &space.active_cpus);
+        pmd::split(space, cursor, limit);
+        const auto changed = retire_leaves(space, cursor, limit);
 #if TUNIX_SELF_TESTS
-                __atomic_add_fetch(&resize_shootdowns, uint64_t(1), __ATOMIC_RELAXED);
-                __atomic_add_fetch(&resize_leaf_removals, uint64_t(count), __ATOMIC_RELAXED);
-#endif
-            }
-            size_t resident = 0;
-            for (size_t i = 0; i < count; ++i) {
-                if (auto* page = owned::entry_page(frames[i])) {
-                    owned::unmap(*page, space, addresses[i]);
-                    owned::release(*page);
-                    __atomic_sub_fetch(&space.paged_count, size_t(1), __ATOMIC_RELAXED);
-                } else {
-                    unmap_frame(frames[i] & address_mask, space, addresses[i]);
-                    ++resident;
-                }
-            }
-            __atomic_sub_fetch(&space.page_count, resident, __ATOMIC_RELAXED);
+        if (changed) {
+            __atomic_add_fetch(&resize_shootdowns, uint64_t(1), __ATOMIC_RELAXED);
+            __atomic_add_fetch(&resize_leaf_removals, uint64_t(changed), __ATOMIC_RELAXED);
         }
+#else
+        (void)changed;
+#endif
     }
 }
 }
 
-long resize_shared(SharedObject& object, size_t bytes, vfs::FileSizeLimit* limit) {
+static long resize_locked(SharedObject& object, size_t bytes, vfs::FileSizeLimit* limit) {
     if (bytes > INT64_MAX)
         return -TU_EFBIG;
-    ObjectTransaction transaction(object);
-    if (shared_seals(object) & TU_SHM_SEAL_WRITE)
-        return -TU_EPERM;
     const size_t previous = shared_size(object);
+    const auto seals = shared_seals(object);
+    if ((!object.memfd && (seals & TU_SHM_SEAL_WRITE)) ||
+        (bytes > previous && (seals & TU_SHM_SEAL_GROW)) ||
+        (bytes < previous && (seals & TU_SHM_SEAL_SHRINK)))
+        return -TU_EPERM;
     if (limit && !limit->allow_growth(previous, bytes))
         return -TU_EFBIG;
     if (previous == bytes)
@@ -3685,6 +3710,13 @@ long resize_shared(SharedObject& object, size_t bytes, vfs::FileSizeLimit* limit
         return -TU_EOVERFLOW;
     const size_t pages = (bytes + 4095) / 4096;
     const size_t previous_pages = (previous + 4095) / 4096;
+    if (object.pageable && bytes > previous && !(previous & 4095)) {
+        // No boundary slack, wired quota, old PTE or futex can refer to
+        // these new indices. Appending full pages needs no alias rendezvous.
+        __atomic_add_fetch(&object.extent_generation, uint64_t(1), __ATOMIC_RELEASE);
+        __atomic_store_n(&object.bytes, bytes, __ATOMIC_RELEASE);
+        return 0;
+    }
     ExtentClosure closure(object); // Close new slot publication before boundary capture.
     const size_t boundary = bytes < previous ? bytes : previous;
     owned::Ref boundary_page;
@@ -3772,16 +3804,27 @@ long resize_shared(SharedObject& object, size_t bytes, vfs::FileSizeLimit* limit
     return 0;
 }
 
+long resize_shared(SharedObject& object, size_t bytes, vfs::FileSizeLimit* limit) {
+    ObjectTransaction transaction(object);
+    return resize_locked(object, bytes, limit);
+}
+
+#include "user_memfd.hpp"
+
 unsigned shared_seals(const SharedObject& object) {
     return __atomic_load_n(&object.seals, __ATOMIC_ACQUIRE);
 }
 
 long seal_shared(SharedObject& object, unsigned seals) {
-    if (seals & ~(TU_SHM_SEAL_WRITE | TU_SHM_SEAL_SEAL))
+    const unsigned extra = TU_SHM_SEAL_GROW | TU_SHM_SEAL_SHRINK | TU_SHM_SEAL_FUTURE_WRITE |
+                           TU_SHM_SEAL_EXEC;
+    if (seals & ~(TU_SHM_SEAL_WRITE | TU_SHM_SEAL_SEAL | (object.memfd ? extra : 0)))
         return -TU_EINVAL;
     ObjectTransaction transaction(object);
     LockedIrq guard(object.seal_lock);
     const unsigned previous = shared_seals(object);
+    if (object.memfd && (previous & TU_SHM_SEAL_SEAL))
+        return -TU_EPERM;
     if (!(seals & ~previous))
         return 0;
     if (previous & TU_SHM_SEAL_SEAL)
@@ -4637,7 +4680,8 @@ long memory_lock(Space& space, uint64_t operation, uintptr_t address, size_t byt
 static long map_shared_attempt(Space& space, uintptr_t hint, size_t bytes, unsigned permissions,
                                SharedObject& object, size_t offset, unsigned allowed,
                                const SharedAttachment* attachment, bool beyond_eof,
-                               FutureMapping& publication, bool& resizing, unsigned mode) {
+                               FutureMapping& publication, bool& resizing, unsigned mode,
+                               bool private_copy) {
     if (!bytes || bytes > top - bottom - 4095 || (offset & 4095) || (permissions & ~(read | write)))
         return -TU_EINVAL;
     bytes = (bytes + 4095) & ~size_t(4095);
@@ -4646,7 +4690,12 @@ static long map_shared_attempt(Space& space, uintptr_t hint, size_t bytes, unsig
     if (permissions & ~allowed)
         return -TU_EACCES;
     Guard guard(space, false, false, SpaceWait::lock_policy);
-    const auto chosen = choose_mapping(space, hint, bytes, mode);
+    long chosen = 0;
+    if (!hint && !mode && object.pageable && !private_copy && !(offset & pmd::mask) &&
+        bytes >= pmd::bytes && !space.thp_disabled)
+        chosen = find_mapping(space, 0, bytes, Arena::mapping, pmd::bytes);
+    if (!chosen)
+        chosen = choose_mapping(space, hint, bytes, mode);
     if (chosen < 0)
         return chosen;
     if (attachment && hint && uintptr_t(chosen) != hint)
@@ -4664,7 +4713,7 @@ static long map_shared_attempt(Space& space, uintptr_t hint, size_t bytes, unsig
     long mapping_error = -TU_EPERM;
     {
         LockedIrq seal_guard(object.seal_lock);
-        if (shared_seals(object) & TU_SHM_SEAL_WRITE)
+        if (!private_copy && (shared_seals(object) & (TU_SHM_SEAL_WRITE | TU_SHM_SEAL_FUTURE_WRITE)))
             allowed &= ~write;
         const auto extent = (object.bytes + 4095) & ~size_t(4095);
         const size_t maximum = beyond_eof ? size_t(INT64_MAX) + 1 : extent;
@@ -4674,12 +4723,13 @@ static long map_shared_attempt(Space& space, uintptr_t hint, size_t bytes, unsig
         permitted = !(permissions & ~allowed) && in_range;
         if (permitted) {
             ++object.mapping_leases;
-            if (allowed & write)
+            if (!private_copy && (allowed & write))
                 ++object.writable_leases;
             retain_shared(object);
             region->backing->shared = &object;
             region->backing->shared_allowed = allowed;
             region->backing->beyond_eof = beyond_eof;
+            region->backing->private_copy = private_copy;
         }
     }
     if (!permitted) {
@@ -4713,7 +4763,7 @@ static long map_shared_attempt(Space& space, uintptr_t hint, size_t bytes, unsig
 
 long map_shared(Space& space, uintptr_t hint, size_t bytes, unsigned permissions,
                 SharedObject& object, size_t offset, unsigned allowed,
-                const SharedAttachment* attachment, bool beyond_eof, unsigned mode) {
+                const SharedAttachment* attachment, bool beyond_eof, unsigned mode, bool private_copy) {
     if (space.image_code_only && (permissions & execute))
         return -TU_EACCES;
     for (;;) {
@@ -4721,7 +4771,7 @@ long map_shared(Space& space, uintptr_t hint, size_t bytes, unsigned permissions
         bool resizing = false;
         const auto result = map_shared_attempt(space, hint, bytes, permissions, object, offset,
                                                allowed, attachment, beyond_eof, publication, resizing,
-                                               mode);
+                                               mode, private_copy);
         if (!resizing)
             return publication.finish(result);
         wait_resize(object);
@@ -5010,36 +5060,7 @@ static bool unmap_locked(Space& space, uintptr_t address, size_t bytes, bool sha
     // Walk reserved extents, not every page in the requested span. Sparse
     // unmaps can cover terabytes of holes without scanning their absent PTEs.
     while (auto* region = space.regions.first_overlap(address, address + bytes)) {
-        // Nonpresent ownership tokens and the PTEs themselves provide
-        // scratch space for a whole-extent TLB gather. This has no allocation
-        // failure path. Keep every PFN owned until remote acknowledgements.
-        Invalidation changed;
-        uint64_t* single = nullptr;
-        visit_leaves(
-            space, region->begin, region->end, true, [&](auto at, auto* entry, auto value) {
-                if (auto* page = owned::entry_page(value)) {
-                    *entry = 0;
-                    owned::unmap(*page, space, at);
-                    owned::release(*page);
-                    --space.paged_count;
-                } else if (value == image_evicted) {
-                    *entry = 0;
-                } else {
-                    __atomic_store_n(entry, (value & address_mask) | inactive, __ATOMIC_RELEASE);
-                    single = entry;
-                    changed.add(at);
-                }
-            });
-        changed.complete(space);
-        const auto retire = [&](auto at, auto* entry, auto value) {
-            *entry = 0;
-            unmap_frame(value & address_mask, space, at);
-        };
-        if (changed.count == 1)
-            retire(changed.last, single, *single);
-        else if (changed.count)
-            visit_leaves(space, region->begin, region->end, false, retire);
-        space.page_count -= changed.count;
+        retire_leaves(space, region->begin, region->end);
         // Reuse freed VA before extending the allocation frontier. Ancestor
         // tables remain published for nonfaulting futex readers, so monotonically
         // advancing the hint would accumulate empty tables during thread churn.
@@ -5286,7 +5307,7 @@ long protect_checked(Space& space, uintptr_t address, size_t bytes, unsigned per
         // Always take the COW fault rather than granting write to a shared frame.
         auto value = (*entry & ~(writable | (1ull << 6) | cow | nx | present | inactive | lazy_free)) |
                      (permissions ? present : inactive) |
-                     ((permissions & write) ? (space.regions.find(cursor)->backing->shared ||
+                     ((permissions & write) ? (space.regions.find(cursor)->backing->shared_writes() ||
                                                        exclusive_frame(*entry & address_mask)
                                                    ? writable
                                                    : cow)
@@ -5625,7 +5646,7 @@ bool acquire_futex_key(Space& space, uintptr_t address, bool private_key, FutexK
                 release_futex_key(key);
                 return false;
             }
-            key.object = private_key ? nullptr : &object;
+            key.object = private_key || region->backing->private_copy ? nullptr : &object;
             key.backing_object = &object;
             key.word = word;
             retain_shared(object);

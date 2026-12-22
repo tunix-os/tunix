@@ -11,6 +11,7 @@ namespace kernel::cap_profile { struct Generation; struct RemoteSession; }
 namespace kernel::vfs {
 struct File;
 struct FileSizeLimit;
+struct Transfer;
 struct ResidentIo;
 }
 namespace kernel::file_pages { struct Source; }
@@ -266,7 +267,12 @@ void release_wired_pages(SharedCharge&, size_t pages);
 struct SharedObject;
 /** Native transport defaults to resident backing. Ordinary POSIX/SysV objects
  * explicitly opt into paging; mapping flags alone do not establish eligibility. */
-SharedObject* create_shared(size_t bytes, uint32_t uid, long& error, bool pageable = false);
+SharedObject* create_shared(size_t bytes, uint32_t uid, long& error, bool pageable = false,
+                            bool memfd = false);
+/// Read or modify the same pageable slots used by mapped aliases. Caller
+/// leases the object in thread context. Offset advances by the transferred bytes.
+long shared_io(SharedObject&, vfs::Transfer&, size_t bytes, uint64_t& offset, bool write,
+               bool append);
 uint64_t wired_shared_usage(bool objects);
 void retain_shared(SharedObject& object);
 void release_shared(SharedObject& object);
@@ -288,7 +294,7 @@ long seal_shared(SharedObject& object, unsigned seals);
 long map_shared(Space& space, uintptr_t hint, size_t bytes, unsigned permissions,
                 SharedObject& object, size_t offset, unsigned allowed,
                 const SharedAttachment* attachment = nullptr, bool beyond_eof = false,
-                unsigned placement = 0);
+                unsigned placement = 0, bool private_copy = false);
 /** Roll back only aliases of the expected object under one topology transaction.
  * Concurrent replacement with unrelated backing is left untouched. A false result
  * retains any remaining mapping pins until its owner unmaps or exits.

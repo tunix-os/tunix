@@ -1,5 +1,15 @@
 #pragma once
 #include <tunix.h>
+#include <tunix/memfd.h>
+
+#define F_ADD_SEALS TU_F_ADD_SEALS
+#define F_GET_SEALS TU_F_GET_SEALS
+#define F_SEAL_SEAL TU_F_SEAL_SEAL
+#define F_SEAL_SHRINK TU_F_SEAL_SHRINK
+#define F_SEAL_GROW TU_F_SEAL_GROW
+#define F_SEAL_WRITE TU_F_SEAL_WRITE
+#define F_SEAL_FUTURE_WRITE TU_F_SEAL_FUTURE_WRITE
+#define F_SEAL_EXEC TU_F_SEAL_EXEC
 
 /* Numeric macros support both C expressions and preprocessor feature checks.
  * Native ABI values are verified by the SDK header contract tests. */

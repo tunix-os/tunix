@@ -9,6 +9,7 @@
 #include <kernel/heap.hpp>
 #include <kernel/xattr.hpp>
 #include <tunix/file_attributes.h>
+#include <tunix/memfd.h>
 #include <tunix/file_range.h>
 #include <tunix/fiemap.h>
 #include <kernel/record_locks.hpp>
@@ -655,6 +656,8 @@ long file_syscall(int operation, uint64_t a, uint64_t b, uint64_t c, uint64_t d,
         return vfs::duplicate(files, int(a), 0, int(b), false);
     }
     if (operation == TU_FCNTL) {
+        if (b == TU_F_ADD_SEALS || b == TU_F_GET_SEALS)
+            return ipc::memfd_control(int(a), c, b == TU_F_ADD_SEALS);
         if (b == TU_F_GETPIPE_SZ || b == TU_F_SETPIPE_SZ) {
             const bool resize = b == TU_F_SETPIPE_SZ;
             Pin pin{};

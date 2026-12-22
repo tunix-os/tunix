@@ -1,5 +1,9 @@
 #pragma once
 #include <tunix/vm.h>
+#include <tunix/memfd.h>
+#define MFD_CLOEXEC TU_MFD_CLOEXEC
+#define MFD_ALLOW_SEALING TU_MFD_ALLOW_SEALING
+#define MFD_NOEXEC_SEAL TU_MFD_NOEXEC_SEAL
 #include <tunix.h>
 /* Also expose the anonymous mapping flags to configure-time feature probes. */
 #define MAP_ANONYMOUS TU_MAP_ANONYMOUS
@@ -44,6 +48,9 @@ extern "C" {
 void* mremap(void*, size_t old_bytes, size_t new_bytes, int flags, ...);
 /** Return one low-bit residency sample per page. Samples may be stale on return. */
 int mincore(void*, size_t bytes, unsigned char* vector);
+/** Return an unlinked pageable regular file, initially empty. Use ftruncate
+ * or write to extend it and F_ADD_SEALS to restrict it across transfers. */
+int memfd_create(const char* name, unsigned flags);
 int shm_open(const char*, int flags, mode_t);
 int shm_unlink(const char*);
 /** Apply range advice. DONTNEED discards private contents, FREE permits

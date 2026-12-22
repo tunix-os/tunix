@@ -1084,7 +1084,7 @@ def run(args):
                                             raise RuntimeError('VM foreground samples missing')
                                         timings.extend(wake)
                                         timings.extend(line for line in observed.splitlines()
-                                                       if line.startswith('vm relocation '))
+                                                       if line.startswith(('vm relocation ', 'vm shared ')))
                                     (args.output / f'{label}.{suite}.txt').write_text(
                                         '\n'.join(timings) + '\n')
                                 elif args.sdk_benchmark:

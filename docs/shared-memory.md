@@ -1,10 +1,55 @@
 # Shared-memory resize and invalidation
 
-Named POSIX shared-memory objects support live `ftruncate` and
-`shm_open(O_TRUNC)`, including mapped aliases, forked address spaces and retained
+Pageable memory files and named POSIX shared-memory objects support live
+`ftruncate`. Named objects also support `shm_open(O_TRUNC)`, including mapped aliases, forked address spaces and retained
 futex/event keys. Object identity and virtual-address reservations survive a size
 change. Fixed native `tunix_shm_create` objects, SysV segments and protected
 service/device mappings retain their existing contracts.
+
+## Anonymous memory files
+
+`memfd_create(name, flags)` returns a seekable read/write descriptor with zero
+initial length. Its label may contain slashes and is limited to 249 bytes for
+[Linux compatibility](https://man7.org/linux/man-pages/man2/memfd_create.2.html).
+It creates no pathname. Close the descriptor after mapping or sending it with
+`SCM_RIGHTS`. Surviving mappings and file references retain the object.
+
+| Operation | Semantics |
+| --- | --- |
+| `MFD_CLOEXEC` | Install close-on-exec atomically. |
+| `MFD_ALLOW_SEALING` | Start with an open seal set. Omitting the flag installs `F_SEAL_SEAL`. |
+| `MFD_NOEXEC_SEAL` | Record the execution seal. All memory files are data-only. Executable memfds and explicit hugetlb reservations are unsupported. |
+| `read`, `write`, `pread`, `pwrite` | Access the same slots as mappings. Holes read as zero. Writes extend the file subject to the caller's file-size limit. File-position reservations are shared across dup and fork. |
+| `MAP_SHARED` | Publish writes directly in the object. `MAP_SHARED` with `MAP_ANONYMOUS` creates an unnamed fixed extent that survives fork. |
+| `MAP_PRIVATE` | A memory file can supply private COW pages. Fork, restore and protection changes preserve COW. |
+| `F_GET_SEALS`, `F_ADD_SEALS` | Query or monotonically add restrictions. The descriptor needs stat or seal authority respectively. |
+
+[Seal semantics](https://man7.org/linux/man-pages/man2/F_ADD_SEALS.2const.html)
+are object-wide, including after descriptor transfer.
+
+| Seal | Effect |
+| --- | --- |
+| `F_SEAL_FUTURE_WRITE` | Reject descriptor writes and new writable shared admission. Previously admitted mappings retain their ceiling. |
+| `F_SEAL_WRITE` | Also require all write-capable shared mappings to retire before adding the seal. Private copies stay writable. |
+| `F_SEAL_GROW`, `F_SEAL_SHRINK` | Independently close each resizing direction. Use both with the write seal for immutable bytes and length. |
+| `F_SEAL_SEAL` | Finalize the seal set. Subsequent additions return `EPERM`. |
+
+The native `TU_SHM_SEAL_WRITE` on older non-memfd objects continues to
+prevent resize. Its bit assignments differ from `fcntl` seals.
+
+## Shared folios
+
+Dense or explicitly advised pageable shared faults can allocate one aligned
+run. Other mappings consult the object's slots under their existing striped
+locks. Each slot retains an independently compressible page. Concurrent faults
+keep the winner's identity, falling back to small pages on fragmentation.
+The VM promotes contiguous aliases independently in each address space and
+splits before truncation, protection changes and pageout. Explicit collapse
+returns `EBUSY` when migration would require replacing shared slots.
+
+`vm.thp.shared_pmd` counts large translations installed at fault time.
+`vm.thp.shared_folios` counts batches serviced with smaller translations.
+Wired hardware and transport objects keep their original page and quota rules.
 
 ## Application contract
 
@@ -74,7 +119,10 @@ cannot invalidate the numeric continuation key.
 
 ## Admission and transaction ordering
 
-A sleeping per-object mutex serializes resize with seal changes. Closing object
+A sleeping per-object mutex serializes resize with seal changes. Pageable
+growth from an aligned EOF can advance the generation and size immediately.
+No existing alias or partial boundary page can expose those newly valid bytes.
+For all other size changes the VM closes admission before walking aliases. Closing object
 publication prevents new-space mappings and fork aliases from escaping the
 snapshot. Failed admissions unwind and wait outside topology locks before retry.
 Split records may still be prepared for a space already represented in the index.

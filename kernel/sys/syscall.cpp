@@ -1,4 +1,5 @@
 #include <tunix/vm.h>
+#include <tunix/memfd.h>
 #include <tunix/scheduling.h>
 #include <tunix/inotify.h>
 #include <tunix/userfs.h>
@@ -129,14 +130,28 @@ long map_request(Process& p, uintptr_t address, size_t length, unsigned prot,
             vfs::put(description.file);
             return result;
         }
-        result = flags == TU_MAP_SHARED && !(prot & ~3ull)
-                     ? ipc::shared_map(description, address, length, prot, offset, placement)
+        result = !(prot & ~3u)
+                     ? ipc::shared_map(description, address, length, prot, offset, placement,
+                                       flags == TU_MAP_PRIVATE)
                      : -TU_ENOTSUP;
         vfs::put(description.file);
         return result;
     }
     if (int64_t(descriptor) != -1 || offset)
         return -TU_EINVAL;
+    if (flags == (TU_MAP_ANONYMOUS | TU_MAP_SHARED)) {
+        if (!length || length > top - bottom || (prot & ~3u))
+            return -TU_EINVAL;
+        long result;
+        auto* object = create_shared((length + 4095) & ~size_t(4095), credentials(p).user.real,
+                                     result, true);
+        if (object) {
+            result = map_shared(*p.space, address, length, prot, *object, 0, read | write, nullptr,
+                                false, placement);
+            release_shared(*object);
+        }
+        return result;
+    }
     Arena arena;
     switch (flags) {
     case TU_MAP_PRIVATE | TU_MAP_ANONYMOUS: arena = Arena::mapping; break;
@@ -340,6 +355,8 @@ long dispatch(x86::InterruptFrame& frame) {
         return ipc::semaphore_control(int(a), unsigned(b), int(c), d);
     case TU_SEMOP:
         return ipc::semaphore_operate(int(a), b, c);
+    case TU_MEMFD_CREATE:
+        return ipc::memfd_create(a, b);
     case TU_SHM_CREATE:
         return ipc::shared_create(a, unsigned(b));
     case TU_SHM_ADD_SEALS:

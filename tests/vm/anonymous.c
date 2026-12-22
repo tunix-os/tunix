@@ -221,6 +221,32 @@ static void relocation(unsigned trial, int copy) {
     printf("vm relocation trial=%u copy=%u bytes=%u ns=%llu\n", trial, copy, bytes, moved);
 }
 
+static void shared_folios(unsigned trial, int large) {
+    const int fd = memfd_create("vm-bench", MFD_CLOEXEC | MFD_ALLOW_SEALING);
+    CHECK(fd >= 0 && !ftruncate(fd, bytes));
+    const int rw = PROT_READ | PROT_WRITE;
+    volatile unsigned char* a = mmap(NULL, bytes, rw, MAP_SHARED, fd, 0);
+    volatile unsigned char* b = mmap(NULL, bytes, rw, MAP_SHARED, fd, 0);
+    CHECK(a != MAP_FAILED && b != MAP_FAILED);
+    const int advice = large ? MADV_HUGEPAGE : MADV_NOHUGEPAGE;
+    CHECK(!madvise((void*)a, bytes, advice) && !madvise((void*)b, bytes, advice));
+    U pmd = setting("vm.thp.shared_pmd", 0, 0);
+    U start = now();
+    for (size_t i = 0; i < pages; ++i)
+        a[i * page] = (unsigned char)(i + 1);
+    U filled = now();
+    for (size_t i = 0; i < pages; ++i)
+        CHECK(b[i * page] == (unsigned char)(i + 1));
+    U mapped = now();
+    CHECK(!ftruncate(fd, 1));
+    U shrunk = now();
+    pmd = setting("vm.thp.shared_pmd", 0, 0) - pmd;
+    CHECK(a[0] == 1 && !a[1] && !b[1] && (large || !pmd));
+    CHECK(!munmap((void*)a, bytes) && !munmap((void*)b, bytes) && !close(fd));
+    printf("vm shared trial=%u huge=%u pmd=%llu fill_ns=%llu alias_ns=%llu shrink_ns=%llu\n",
+           trial, large, pmd, filled - start, mapped - filled, shrunk - mapped);
+}
+
 int main(void) {
     const struct policy original = {"original",
                                     setting("vm.thp.enabled", 0, 0),
@@ -246,6 +272,8 @@ int main(void) {
     configure(original);
     for (unsigned i = 0; i < 10; ++i)
         relocation(i / 2, (i + i / 2) & 1);
+    for (unsigned i = 0; i < 10; ++i)
+        shared_folios(i / 2, (i + i / 2) & 1);
     puts("VM benchmark passed");
     return 0;
 }

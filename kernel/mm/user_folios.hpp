@@ -1,14 +1,19 @@
-// Private anonymous VM policy. Included in user_memory.cpp to keep topology,
+// Anonymous and pageable shared-memory VM policy. Included in user_memory.cpp to keep topology,
 // backing and raw leaf helpers private to the mapping implementation.
 namespace thp {
 constexpr size_t page_size = memory::page_size;
 constexpr unsigned large_order = memory::PageAllocator::span_order;
 constexpr size_t large_pages = pmd::bytes / page_size;
 
+bool shareable(const Backing& backing) {
+    return backing.shared_writes() && backing.shared->pageable;
+}
+
 bool eligible(const Space& space, const Region& r, bool explicit_collapse = false) {
     if (space.thp_disabled == 1 ||
         (space.thp_disabled && !explicit_collapse && r.huge != HugePolicy::encourage) ||
-        r.huge == HugePolicy::exclude || r.kind != RegionKind::ordinary || !r.backing->anonymous ||
+        r.huge == HugePolicy::exclude || r.kind != RegionKind::ordinary ||
+        (!r.backing->anonymous && !shareable(*r.backing)) ||
         r.code != CodeState::none || !r.permissions || (r.permissions & execute) ||
         r.memory_lock != MemoryLock::unlocked || r.lock_publication)
         return false;
@@ -97,6 +102,16 @@ public:
         return first_ + i * page_size;
     }
 
+    // Consume the next unclassified page before exposing it to the
+    // shared pager. A descriptor lease survives a subsequent PFN eviction.
+    owned::Ref take() {
+        auto page = owned::reference(first_);
+        release_frame(first_);
+        first_ += page_size;
+        --count_;
+        return page;
+    }
+
     // Each new page supplies its own first alias, so this step cannot
     // allocate. No fallible operations remain once the first alias is visible.
     void attach(Space& space, uintptr_t base, const Region& region) {
@@ -159,10 +174,14 @@ void consider(Space& space, const Region& region, uintptr_t last) {
     }
 }
 
+#include "user_shared_folios.hpp"
+
 bool fault(Space& space, uintptr_t address, Backing& backing, uint64_t generation, unsigned order,
            bool advised) {
     const size_t count = size_t(1) << order;
     const auto base = address & ~(count * page_size - 1);
+    if (backing.shared)
+        return shared_fault(space, address, base, backing, generation, order, advised);
     Prepared prepared;
     if (!headroom(count) || !prepared.prepare(order, advised)) {
         memory::record(memory::Counter::folio_fallbacks);
@@ -208,6 +227,10 @@ long inspect(Space& space, uintptr_t base, bool explicit_collapse) {
         return -TU_EINVAL;
     if (pmd::promote(space, base))
         return 0;
+    // A fragmented shared object needs a whole-object migration protocol.
+    // Never copy its pages into a private replacement behind other aliases.
+    if (region->backing->shared)
+        return -TU_EBUSY;
     size_t pages = 0;
     for (size_t i = 0; i < large_pages; ++i) {
         const auto value = slots[i];

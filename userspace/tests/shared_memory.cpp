@@ -2,6 +2,8 @@
 #include <tunix/capability.h>
 #include <sys/socket.h>
 #include <sys/resource.h>
+#include <sys/mman.h>
+#include <fcntl.h>
 #include <pthread.h>
 #if TUNIX_SELF_TESTS
 namespace {
@@ -12,6 +14,81 @@ void check(bool ok, const char* text) {
         write(2, "\n", 1);
         _exit(91);
     }
+}
+
+int pass_and_close(int descriptor) {
+    int sockets[2];
+    check(!socketpair(AF_UNIX, SOCK_SEQPACKET, 0, sockets), "shared handle transport");
+    alignas(cmsghdr) unsigned char control[CMSG_SPACE(sizeof(int))]{};
+    msghdr message{};
+    message.msg_control = control;
+    message.msg_controllen = sizeof(control);
+    auto* header = CMSG_FIRSTHDR(&message);
+    header->cmsg_len = CMSG_LEN(sizeof(int));
+    header->cmsg_level = SOL_SOCKET;
+    header->cmsg_type = SCM_RIGHTS;
+    memcpy(CMSG_DATA(header), &descriptor, sizeof(descriptor));
+    check(sendmsg(sockets[0], &message, 0) == 0, "transfer shared leaf object");
+    close(descriptor);
+    check(recvmsg(sockets[1], &message, MSG_CMSG_CLOEXEC) == 0 && !(message.msg_flags & MSG_CTRUNC),
+          "receive shared leaf object");
+    int received;
+    memcpy(&received, CMSG_DATA(CMSG_FIRSTHDR(&message)), sizeof(received));
+    close(sockets[0]);
+    close(sockets[1]);
+    return received;
+}
+
+void memfd_tests() {
+    constexpr unsigned rw = PROT_READ | PROT_WRITE;
+    char name[251];
+    memset(name, 'x', sizeof(name));
+    name[250] = 0;
+    check(memfd_create(name, 0) == -1 && errno == EINVAL, "long memfd label");
+    name[249] = 0;
+    auto fd = memfd_create(name, 0);
+    check(fd >= 0 && fcntl(fd, F_GET_SEALS) == F_SEAL_SEAL &&
+              fcntl(fd, F_ADD_SEALS, F_SEAL_GROW) == -1 && errno == EPERM,
+          "memfd default seal");
+    close(fd);
+    fd = memfd_create("renderer/pool", MFD_CLOEXEC | MFD_ALLOW_SEALING);
+    check(fd >= 0 && fcntl(fd, F_GETFD) == FD_CLOEXEC && !fcntl(fd, F_GET_SEALS),
+          "empty sealable memfd");
+    constexpr char bytes[] = "01234567";
+    check(write(fd, bytes, 8) == 8 && pwrite(fd, bytes, 8, 4094) == 8 &&
+              lseek(fd, 0, SEEK_CUR) == 8 && lseek(fd, 0, SEEK_END) == 4102,
+          "byte I/O and positioned cross-page extension");
+    auto* live = static_cast<uint8_t*>(mmap(nullptr, 8192, rw, MAP_SHARED, fd, 0));
+    auto* clone = static_cast<uint8_t*>(mmap(nullptr, 8192, rw, MAP_PRIVATE, fd, 0));
+    check(live != MAP_FAILED && clone != MAP_FAILED && !memcmp(live + 4094, bytes, 8) &&
+              !live[2000] && clone[4095] == '1', "memfd fault aliases");
+    clone[4095] = 'x';
+    live[4095] = 'z';
+    char c;
+    check(clone[4095] == 'x' && pread(fd, &c, 1, 4095) == 1 && c == 'z',
+          "private writer COW and shared visibility");
+    check(!ftruncate(fd, 4096) && !ftruncate(fd, 8192) && !live[4096],
+          "memfd shrink and regrowth");
+    check(!fcntl(fd, F_ADD_SEALS, F_SEAL_SHRINK | F_SEAL_FUTURE_WRITE) &&
+              ftruncate(fd, 1) == -1 && errno == EPERM &&
+              fcntl(fd, F_ADD_SEALS, F_SEAL_WRITE) == -1 && errno == EBUSY,
+          "future seal retains admitted writer");
+    fd = pass_and_close(fd);
+    check(mmap(nullptr, 4096, rw, MAP_SHARED, fd, 0) == MAP_FAILED && errno == EPERM &&
+              write(fd, bytes, 8) == -1 && errno == EPERM, "new writes are sealed");
+    live[0] = 71;
+    check(!munmap(live, 8192) && !fcntl(fd, F_ADD_SEALS, F_SEAL_WRITE) &&
+              pread(fd, &c, 1, 0) == 1 && c == 71, "write seal after retirement");
+    check(!ftruncate(fd, 12288) && !fcntl(fd, F_ADD_SEALS, F_SEAL_GROW | F_SEAL_SEAL) &&
+              ftruncate(fd, 16384) == -1 && errno == EPERM &&
+              fcntl(fd, F_GET_SEALS) == (F_SEAL_GROW | F_SEAL_SHRINK | F_SEAL_SEAL |
+                                        F_SEAL_WRITE | F_SEAL_FUTURE_WRITE),
+          "separate memfd size seals survive descriptor transfer");
+    auto* copied = static_cast<uint8_t*>(mmap(nullptr, 4096, rw, MAP_PRIVATE, fd, 0));
+    check(copied != MAP_FAILED, "sealed private copy");
+    copied[0] = 4;
+    check(pread(fd, &c, 1, 0) == 1 && c == 71, "sealed private write isolation");
+    check(!munmap(copied, 4096) && !munmap(clone, 8192) && !close(fd), "memfd cleanup");
 }
 
 void wait_value(uint32_t* word, uint32_t value) {
@@ -46,6 +123,7 @@ void* wait_remapped(void* pointer) {
 }
 
 extern "C" void shared_memory_tests() {
+    memfd_tests();
     check(tunix_shm_create(1, 0) == -1 && errno == EINVAL, "shared size alignment");
     const int object = tunix_shm_create(8192, O_CLOEXEC);
     check(object >= 0, "shared object creation");
@@ -138,29 +216,11 @@ extern "C" void shared_memory_tests() {
     check(mmap(nullptr, 4096, PROT_EXEC, MAP_SHARED, object, 0) == MAP_FAILED,
           "shared objects are non-executable");
 
-    int sockets[2];
-    check(!socketpair(AF_UNIX, SOCK_SEQPACKET, 0, sockets), "shared handle transport");
-    alignas(cmsghdr) unsigned char control[CMSG_SPACE(sizeof(int))]{};
-    msghdr message{};
-    message.msg_control = control;
-    message.msg_controllen = sizeof(control);
-    auto* header = CMSG_FIRSTHDR(&message);
-    header->cmsg_len = CMSG_LEN(sizeof(int));
-    header->cmsg_level = SOL_SOCKET;
-    header->cmsg_type = SCM_RIGHTS;
-    memcpy(CMSG_DATA(header), &readonly, sizeof(readonly));
-    check(sendmsg(sockets[0], &message, 0) == 0, "transfer shared leaf object");
-    close(readonly);
-    check(recvmsg(sockets[1], &message, MSG_CMSG_CLOEXEC) == 0 && !(message.msg_flags & MSG_CTRUNC),
-          "receive shared leaf object");
-    int received;
-    memcpy(&received, CMSG_DATA(CMSG_FIRSTHDR(&message)), sizeof(received));
+    const auto received = pass_and_close(readonly);
     auto* passed =
         static_cast<uint32_t*>(mmap(nullptr, 4096, PROT_READ, MAP_SHARED, received, 4096));
     check(passed != MAP_FAILED && passed[0] == 0xabcdef, "map transferred object");
     close(received);
-    close(sockets[0]);
-    close(sockets[1]);
     close(object);
     check(passed[0] == 0xabcdef && read_view[1024] == 0xabcdef, "mappings outlive descriptors");
     check(!munmap(passed, 4096) && !munmap(sealed, 4096) && !munmap(read_view, 8192),
