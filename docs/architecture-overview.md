@@ -21,6 +21,7 @@ Use this map to find the code responsible for a change. For the reasons behind t
 | Publish or withdraw an object | Prepare resources first and revalidate identity and revision at commit. Failed preparation exposes no partial authority. Close admission before draining accepted users. |
 | Lose a completion | Establish the outcome before retrying. If hardware retirement is uncertain, retain the DMA backing. |
 | Enter a namespace | Path visibility changes. Existing descriptors keep their rights. |
+| Start a worker | [Confinement](confinement.md) limits authority before entry. [Workload budgets](workload-resources.md) bound consumption independently. Charge shared storage once to its owner. |
 | Map service data or adapter code | Treat shared headers and pointers as untrusted data. The application selects its adapter, pins the code while in use and retires it after quiescence. |
 
 Follow the [subsystem guides](index.md) for lock order, limits and tests.

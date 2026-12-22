@@ -1,8 +1,7 @@
 # Working on Tunix
 
 Read [README.md](README.md), [project priorities](docs/design.md#project-priorities)
-and the relevant guide and source before changing a subsystem. Source and
-Makefiles determine current behavior.
+and the relevant guide and source first. Source and Makefiles govern behavior.
 
 ## How to work
 
@@ -128,29 +127,30 @@ backend. Emulator results cannot qualify physical hardware.
 
 ## Task index
 
-See [guides](docs/index.md). Guide paths are relative to `docs/`.
+[Guides](docs/index.md) under `docs/`.
 
 ### Kernel and runtime
 
 - **Boot and x86** — `kernel/main.cpp`, `kernel/arch/x86_64/`, `x86-execution.md`,
-  `fast-clock.md`, `synchronization.md`. Run `test-kvm`, `test-clock-page`,
-  `test-qemu-mwaitx` and `test-mwaitx` where supported. Check forced reference
-  time and migration. Audit generated native code after LTO.
-- **Scheduling and processes** — `kernel/proc/`, `scheduler-model.md`,
+  `fast-clock.md`, `synchronization.md`. Run `test-kaslr[-uefi]`, `test-aslr-unseeded`,
+  `test-kvm`, `test-clock-page`, `test-qemu-mwaitx`, `test-mwaitx` where supported.
+  Check forced reference time, migration and generated code after LTO.
+- **Processes** — `kernel/proc/`, `scheduler-model.md`,
   `scheduler-interactive.md`, `thread-affinity.md`, `process-lifecycle.md`,
-  `process-observation.md`, `process-limits.md`. CPU-local EEVDF is the default.
-  Keep FIFO and shared-LLC comparisons explicit. For workload changes run
+  `process-observation.md`, `process-limits.md`, `confinement.md`, `workload-resources.md`.
+  Default CPU-local EEVDF. FIFO and shared-LLC opt-in. For workloads run
   `test-fair-hierarchy`, `test-process-info[-uefi]`, `test-userspace` and
   the Geany replay in `desktop-performance-plan.md`.
 - **VM and loaders** — `kernel/mm/`, `userspace/ldso/`, `process-address-space.md`,
   `vm-pages.md`, `vm-compression-validation.md`, `runtime-loader.md`, `disk-exec.md`.
-  Cover COW, executable backing lifetime, reclaim and rollback. Use
+  Cover COW, image leases, reclaim and rollback. Run
   `test-disk-exec`, `test-loader-registry`, `test-loader-protection`, `test-loader-ifunc`.
+  Measure with `benchmark-vm` and `benchmark-platform`.
 - **IPC and libc** — `include/tunix/`, `kernel/ipc/`, `userspace/libc/`,
   `ipc.md`, `shared-memory.md`, `checked-copy.md`, `pthread-runtime.md`,
-  `libc-runtime.md`, `libc-primitives.md`. Test pathname IPC with
-  `test-unix-sockets[-uefi]`. Use `test-shared-resize`, `test-sync`,
-  `test-pthreads` for related work. Document supported POSIX subsets honestly.
+  `libc-runtime.md`, `libc-primitives.md`. Run `test-unix-sockets[-uefi]`,
+  `test-shared-resize`, `test-sync`, `test-pthreads` as applicable.
+  Document POSIX subsets accurately.
 
 ### Storage and hardware
 

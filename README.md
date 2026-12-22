@@ -85,6 +85,7 @@ password. See the [TVVT desktop guide](docs/tvvt.md).
 | Boot the smaller embedded BusyBox system | `make run` (BIOS) or `make run-uefi` |
 | Run host tests or find subsystem targets | `make test`, `make help`, [development guide](docs/development.md) |
 | Build or install native packages | [Ports and SDK](docs/ports.md), [tpkg and driver packages](docs/tpkg.md) |
+| Launch and measure application workers | [Confinement](docs/confinement.md), [resource controls](docs/workload-resources.md), [multiprocess benchmark](docs/platform-qualification.md) |
 | Develop a service or driver | [Native services](docs/native-services.md), [device contracts](docs/device-contract.md), [service identity](docs/service-identity.md) |
 | Investigate a physical system | [Hardware discovery](docs/hardware-discovery.md), [survey USB](docs/hardware-survey-usb.md) |
 | Tune or benchmark a build | [LTO controls](docs/build-lto.md), [runtime tuning](docs/runtime-tuning.md), [application benchmarks](docs/app-benchmarks.md) |

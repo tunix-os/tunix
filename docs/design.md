@@ -34,7 +34,9 @@ Three priorities guide implementation decisions:
 
 BIOS and UEFI GRUB load the same Multiboot2 kernel. Bootstrap validates CPU
 features before entering optimized C++, establishes protected higher-half
-mappings and prepares per-CPU entry state. The common Zen 3 / Tiger Lake
+mappings and prepares per-CPU entry state. A small fixed stub selects the
+[kernel image placement](x86-execution.md#kernel-placement) before handing
+off to the relocated kernel. The common Zen 3 / Tiger Lake
 feature baseline includes CET shadow stacks. Ordinary kernel and IRQ code
 uses general registers; handlers using SIMD explicitly preserve extended state.
 KPTI gives userspace a restricted page-table root. PCID is optional, so the
@@ -60,12 +62,19 @@ The scheduler and fast clock share responsibility for keeping thread time
 monotonic across migration. See [scheduler policy](scheduler-model.md),
 [interactive scheduling](scheduler-interactive.md) and [fast clocks](fast-clock.md).
 
-The VM owns page lifetime across faults, fork, mapping changes and I/O. A frame
-whose mapping was removed can be reused once the required TLB invalidations
-complete. Spare RAM can hold reclaimable file pages. Under pressure, clean
-file pages can be evicted and eligible anonymous pages can use compressed
-backing. See [page ownership and compression](vm-pages.md) and the
-[file cache](vm-cache.md).
+A new [address space](process-address-space.md#executable-layout-and-aslr)
+gets independent placement for images, heap, mappings and stacks. Dense
+access can use 64 KiB batches and 2 MiB translations. Sparse faults start
+small. The VM waits for TLB invalidations before reusing a frame. Under
+pressure, it can reclaim [file cache](vm-cache.md) and
+[compress individual pages](vm-pages.md) after splitting a large mapping.
+
+Applications can launch [confined workers](confinement.md) with specific
+files, libraries and service authority. A supervisor can combine these
+restrictions with [application and job budgets](workload-resources.md).
+Eligible [socket pairs](unix-direct.md) carry traffic through shared pages
+even after exec. See [multiprocess measurements](platform-qualification.md)
+for the costs of this design under load.
 
 ## Filesystems and storage
 
