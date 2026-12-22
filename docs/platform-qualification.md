@@ -95,6 +95,30 @@ stripe through QEMU and sends Alt+F4. A missing stripe or close request
 fails the run. This checks composition independently of callback delivery.
 Physical display latency remains unmeasured.
 
+## Full desktop check
+
+Use a disposable [demo image](../README.md). The demo target recreates
+its disk on each launch. Run the following inside the guest after a
+graphical login.
+
+```sh
+sysctl vm.thp.enabled
+workload run --memory-max 128M -- workload show
+workload run --memory-max 128M -- confine --no-network --read-only-paths -- /usr/bin/id
+```
+
+The 2026-12-22 run used four KVM vCPUs, 8 GiB of RAM, the Quickshell
+session and a fresh 16 GiB ext4 image. External networking and host
+forwarding were disabled.
+
+| Check | Observed result |
+| --- | --- |
+| Production boot | Both kernel slides active, `vm.thp.enabled = 2`, graphical login and terminal ready. |
+| Resource account and identity | `memory.max=134217728`. GNU `id` ran with the original UID. |
+| File creation as root | `confine --read-only-paths` denied `touch` on a new temporary path. No file appeared. Unrestricted `touch` succeeded on the same path. |
+| In-guest GCC 15.2 | A program built against the installed headers verified its network ceiling, mapped a 2 MiB memory file, applied `MADV_HUGEPAGE` and read the final byte back by descriptor. |
+| Shutdown | Services retired, filesystems closed cleanly and `demo-check` passed. |
+
 ## Ryzen 9950X KVM results
 
 Production LTO with native MWAITX, Q35 and AMD IOMMU. Two vCPUs used
