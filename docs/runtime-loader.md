@@ -17,6 +17,14 @@ relocations and GNU SHSTK properties, as in the `child.elf` rule in
 fixtures export libc from the executable; SDK applications use shared libc.
 Plugins must not bundle an independent libc runtime.
 
+### Inspecting a loaded image
+
+The `dl_iterate_phdr` callback can inspect `PT_DYNAMIC` with the types in
+`<link.h>` and `<elf.h>`. Tunix leaves address entries in the dynamic
+table in link-time form. Add `dlpi_addr` once to `p_vaddr` and to each
+`d_ptr`. Sizes, flags and symbol indices need no adjustment. Copy information
+you need to keep, or retain a library handle beyond the callback.
+
 ## Lookup and admission
 
 | Call or flag | Lookup and visibility |

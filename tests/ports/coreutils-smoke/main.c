@@ -107,11 +107,11 @@ static void contents(const char* path, const char* text) {
     CHECK(n == (ssize_t)strlen(text) && !memcmp(data, text, (size_t)n) && !close(fd));
 }
 
-static void filesystem_query(void) {
+static void filesystem_query(const char* filesystem) {
     struct statvfs before, after;
     CHECK(!statvfs(".", &before) && before.f_bsize && before.f_frsize == before.f_bsize &&
           before.f_blocks > before.f_bfree && before.f_bavail <= before.f_bfree &&
-          before.f_files >= before.f_ffree && !strcmp(before.f_fstypename, "ext2"));
+          before.f_files >= before.f_ffree && !strcmp(before.f_fstypename, filesystem));
     int fd = open(".", O_RDONLY | O_DIRECTORY);
     CHECK(fd >= 0 && !fstatvfs(fd, &after) && after.f_fsid == before.f_fsid &&
           !(after.f_flag & ST_RDONLY));
@@ -126,7 +126,9 @@ static void filesystem_query(void) {
     }
     int status;
     CHECK(waitpid(child, &status, 0) == child && !status && !close(fd));
-    RUN("stat", 0, "ext2\n", "-f", "-c", "%T", ".");
+    char expected[sizeof(before.f_fstypename) + 1];
+    snprintf(expected, sizeof(expected), "%s\n", filesystem);
+    RUN("stat", 0, expected, "-f", "-c", "%T", ".");
     RUN("stat", 0, "5\n", "-c", "%s", "words");
     puts("Coreutils filesystem observations and scoped FD rights passed");
 }
@@ -206,7 +208,8 @@ static void files(void) {
     RUN("cp", 1, NULL, "missing", "missing-copy");
     RUN("rm", 1, NULL, "missing");
     RUN("sync", 0, "", "words");
-    RUN("sync", 1, NULL, "--file-system", "words");
+    RUN("sync", 0, "", "--file-system", "words");
+    RUN("sync", 1, NULL, "--file-system", "missing");
     RUN("sync", 1, NULL, "--data");
     RUN("sync", 1, NULL, "--help-invalid");
     puts("Coreutils file, link, mode, ACL, timestamp and error paths passed");
@@ -299,7 +302,8 @@ static void large_copy(void) {
     puts("Coreutils binary 8-MiB copy, dd and split verification passed");
 }
 
-int main(void) {
+int main(int argc, char** argv) {
+    CHECK(argc == 2 && (!strcmp(argv[1], "ext2") || !strcmp(argv[1], "ext4")));
     CHECK(!setenv("LC_ALL", "C", 1) && !setenv("TZ", "UTC0", 1));
     CHECK(!setenv("PATH", "/usr/bin:/bin", 1));
     CHECK(!mkdir("/home/coreutils-test", 0700) && !chdir("/home/coreutils-test"));
@@ -321,7 +325,7 @@ int main(void) {
     printf("Coreutils installed profile startup passed: commands=%zu\n",
            sizeof(commands) / sizeof(commands[0]));
     fflush(stdout);
-    filesystem_query();
+    filesystem_query(argv[1]);
     directories();
     files();
     text_tools();

@@ -107,8 +107,35 @@ extern "C" void loader_tests() {
         check(size >= sizeof(*image), "iteration record");
         if (strcmp(image->dlpi_name, "/lib/libloader.so"))
             return 0;
-        check(!dlclose(value) && !events[2] && image->dlpi_tls_modid &&
-              image->dlpi_phnum && image->dlpi_phdr, "callback pins its cohort");
+        check(!dlclose(value) && !events[2] && image->dlpi_tls_modid && image->dlpi_phnum &&
+                  image->dlpi_phdr,
+              "callback pins its cohort");
+        // Gnulib and other consumers walk the public dynamic table while
+        // the iteration pin is the only thing keeping this image mapped.
+        const ElfW(Rela)* jumps = nullptr;
+        size_t bytes = 0;
+        for (unsigned i = 0; i < image->dlpi_phnum; ++i) {
+            const auto& segment = image->dlpi_phdr[i];
+            if (segment.p_type != PT_DYNAMIC)
+                continue;
+            auto* tags = reinterpret_cast<const ElfW(Dyn)*>(image->dlpi_addr + segment.p_vaddr);
+            for (size_t j = 0; j < segment.p_memsz / sizeof(*tags) && tags[j].d_tag != DT_NULL;
+                 ++j) {
+                if (tags[j].d_tag == DT_JMPREL)
+                    jumps =
+                        reinterpret_cast<const ElfW(Rela)*>(image->dlpi_addr + tags[j].d_un.d_ptr);
+                if (tags[j].d_tag == DT_PLTRELSZ)
+                    bytes = tags[j].d_un.d_val;
+            }
+        }
+        check(jumps && bytes && bytes % sizeof(*jumps) == 0, "public dynamic relocation table");
+        bool imported_function = false;
+        for (size_t i = 0; i < bytes / sizeof(*jumps); ++i) {
+            const auto r = jumps[i].r_info;
+            if (ELF64_R_TYPE(r) == R_X86_64_JUMP_SLOT && ELF64_R_SYM(r) != SHN_UNDEF)
+                imported_function = true;
+        }
+        check(imported_function, "public ELF relocation fields");
         return 45;
     }, indirect_handle) == 45 && events[2] == 1, "iteration releases the last module pin");
     memset(events, 0, sizeof(events));

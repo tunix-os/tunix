@@ -163,7 +163,7 @@ def exercise_busybox(qmp, serial):
     line('exit')
 
 
-def exercise_sdk_shell(qmp, serial, *, benchmark=False, pressure=False, coreutils=False,
+def exercise_sdk_shell(qmp, serial, *, benchmark=False, pressure=False, coreutils_fs=None,
                        utilities=False, utilities_benchmark=False, bash=False, pipe_benchmark=False, toolchain=False, native_build=False, native_product=None, htop=False, dg_run=False, maintainer=False, compiler_install=False, rebuilt_ed=False):
     """Execute installed SDK programs through real shell input; never on Linux."""
     commands = [('sdk-launch', 'SDK image startup:')] if benchmark else [
@@ -232,8 +232,8 @@ def exercise_sdk_shell(qmp, serial, *, benchmark=False, pressure=False, coreutil
         commands.append(('sdk-smoke --pipe-benchmark', 'SDK pipe benchmark passed'))
     if pressure and not native_product:
         commands = [("sdk-pressure", "SDK pressure roundtrip passed:")]
-    if coreutils:
-        commands = [("coreutils-smoke", "Coreutils native command suite passed:")]
+    if coreutils_fs:
+        commands = [(f"coreutils-smoke {coreutils_fs}", "Coreutils native command suite passed:")]
     if utilities:
         commands = [("wave3-smoke", "Wave3 native utility suite passed:"),
                     ("wave3-static", "Wave3 static codec archives passed")]
@@ -1068,7 +1068,8 @@ def run(args):
                                     observed = wave4_fixture.exercise(qmp, serial, uefi=args.uefi)
                                 else:
                                     observed = exercise_sdk_shell(qmp, serial, benchmark=args.sdk_benchmark,
-                                                                  pressure=args.sdk_pressure, coreutils=args.coreutils,
+                                                                  pressure=args.sdk_pressure,
+                                                                  coreutils_fs=args.root_fs if args.coreutils else None,
                                                                   utilities=args.utilities,
                                                                   utilities_benchmark=args.utilities_benchmark, toolchain=args.toolchain_probes, native_build=args.native_build, native_product=args.native_product, dg_run=args.dg_run, maintainer=args.maintainer_tools, compiler_install=args.compiler_install, rebuilt_ed=args.rebuilt_ed)
                                 if args.sdk_benchmark and args.native_product in ('inotify', 'gvfs', 'userfs', 'vm'):
