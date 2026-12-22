@@ -188,6 +188,27 @@ The RFB refresh control is about 30 ms. This checks for large
 responsiveness regressions. Small changes are within the variation of
 the virtual display. The Geany replay also passed during a parallel build.
 
+### File and network checks
+
+The same pinned 8 GiB profile used an ext4 volume on emulated NVMe.
+`benchmark-storage` checked the files after shutdown. The HTTP fixture
+served a 64 MiB file over QEMU NAT, checked a DNS request, a chunked
+response and a truncated transfer, then verified the persistent disk
+and ran `e2fsck`. Both boots used the same kernel. These fixtures use
+link-time addresses for diagnostic counters, so KASLR was disabled.
+
+| Operation | Disabled | Automatic |
+| --- | ---: | ---: |
+| 160 MiB write and sync, second file | 40.78 ms | 42.73 ms |
+| Remove first 160 MiB file | 2.82 ms | 4.15 ms |
+| HTTP discard, two transfers | 337 / 259 ms | 323 / 244 ms |
+| HTTP direct writes, two transfers | 267 / 350 ms | 271 / 326 ms |
+| HTTP 64 KiB buffered writes, two transfers | 339 / 252 ms | 351 / 250 ms |
+
+These short runs check end-to-end behavior. They are too variable for
+a throughput ranking. Use the [storage benchmark](storage-benchmark.md)
+for sustained I/O and repeat transfers on the intended network device.
+
 ### Host backing and zero-fill
 
 `HOST_THP=off` starts only the emulator with Linux transparent huge pages
