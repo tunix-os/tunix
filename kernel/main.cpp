@@ -124,6 +124,12 @@ extern "C" [[noreturn]] void x86_cet_start(void (*continuation)(void*), void* ar
 #endif
     kernel::console::write("tunix: interrupt and kthread bring-up complete\n");
     kernel::diagnostic::checkpoint("21 userspace startup");
+    if (TUNIX_USER_ASLR) {
+        if (!kernel::random::wait_initial_seed())
+            kernel::debug::panic("random", "no trusted seed for userspace ASLR");
+    } else {
+        KLOG(warning, "user", "ASLR disabled by build configuration");
+    }
 #if TUNIX_HARDWARE_SURVEY
     kernel::diagnostic::seal();
 #endif

@@ -1,3 +1,4 @@
+#include <tunix/vm.h>
 #include <tunix.h>
 #include <string.h>
 #include <stdlib.h>
@@ -493,8 +494,8 @@ constexpr size_t thread_bytes = (sizeof(ThreadData) + 4095) & ~size_t(4095);
 
 ThreadData* data(Control* c) {
     if (!c->loader_tls) {
-        auto* storage =
-            mmap(nullptr, thread_bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        auto* storage = mmap(nullptr, thread_bytes, PROT_READ | PROT_WRITE,
+                             MAP_PRIVATE | MAP_ANONYMOUS | TU_MAP_TLS, -1, 0);
         if (storage == MAP_FAILED)
             return nullptr;
         c->loader_tls = storage;
@@ -520,8 +521,8 @@ void* tls_address(unsigned i, size_t offset) {
     tunix::tls::Area area;
     if (!area.prepare(0, object.tls->memory_bytes, alignment))
         return nullptr;
-    auto* mapping =
-        mmap(nullptr, area.bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    auto* mapping = mmap(nullptr, area.bytes, PROT_READ | PROT_WRITE,
+                         MAP_PRIVATE | MAP_ANONYMOUS | TU_MAP_TLS, -1, 0);
     if (mapping == MAP_FAILED)
         return nullptr;
     auto* address = reinterpret_cast<void*>(area.pointer(uintptr_t(mapping)));

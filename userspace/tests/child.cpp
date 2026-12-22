@@ -18,6 +18,9 @@
 #include <tunix/affinity.h>
 #include <sys/time.h>
 #include <unistd.h>
+#include <tunix/jit.h>
+#include <sys/prctl.h>
+#include "vm_layout.hpp"
 
 extern "C" int shared_answer();
 extern "C" void loader_tests();
@@ -56,6 +59,21 @@ bool equal(const char* a, const char* b) {
 }
 
 extern "C" int main(int argc, char** argv, char** envp) {
+#if TUNIX_SELF_TESTS
+    if (argc == 2 && equal(argv[1], "--vm-layout")) {
+        auto* heap = malloc(8192);
+        auto* area = mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_ANONYMOUS | MAP_PRIVATE, -1, 0);
+        auto* code = tunix_jit_allocate(4096);
+        uintptr_t shadow = 0;
+        asm volatile("rdsspq %0" : "+r"(shadow));
+        if (area == MAP_FAILED || !heap || code == MAP_FAILED || prctl(PR_GET_THP_DISABLE) != 3)
+            return 93;
+        ExecLayout layout{getauxval(AT_ENTRY), getauxval(AT_BASE), uintptr_t(linked_function),
+                          uintptr_t(&argc), uintptr_t(&executable_tls), shadow, uintptr_t(heap),
+                          uintptr_t(area), getauxval(TU_AT_CHECKED_COPY_V1), uintptr_t(code)};
+        return write(3, &layout, sizeof(layout)) == sizeof(layout) ? 0 : 92;
+    }
+#endif
     if (argc == 1 && !*argv[0] && !argv[1] && envp[0] && equal(envp[0], "EXEC_EMPTY=1") && !envp[1])
         return 0;
     if (argc == 2 && equal(argv[1], "exec-large-environment")) {

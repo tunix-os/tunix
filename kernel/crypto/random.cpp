@@ -142,6 +142,17 @@ bool ready() {
     return __atomic_load_n(&published, __ATOMIC_ACQUIRE);
 }
 
+bool wait_initial_seed() {
+    if (ready())
+        return true;
+    if (!has_seed && !has_random)
+        return false;
+    // Allow ten normal 100 ms collection intervals. A broken entropy
+    // provider should fail boot visibly instead of hanging before init.
+    return seeded_queue.wait([](void*) { return ready(); }, nullptr,
+                             clock::now() + 1000000000ull) == thread::WaitResult::ready;
+}
+
 bool initialize() {
     uint32_t a, b, c, d;
     asm volatile("cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d) : "a"(1), "c"(0));

@@ -5,6 +5,9 @@ namespace kernel::random {
 /// Start bounded hardware collection before userspace. No insecure fallback.
 bool initialize();
 bool ready();
+/// Boot thread only. If the first hardware sample was short, let the
+/// collector retry before publishing a production user address space.
+bool wait_initial_seed();
 /// Nonblocking internal request in ordinary kernel context (never IRQ/NMI).
 /// Caller handles an unseeded generator explicitly; at most 4096 resident bytes.
 bool bytes(void*, size_t);

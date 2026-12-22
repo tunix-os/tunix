@@ -5,6 +5,7 @@ namespace kernel::cap_profile { struct Generation; struct RemoteSession; }
 #include <kernel/cpu_bitmap.hpp>
 #include <kernel/wait.hpp>
 #include <kernel/user_regions.hpp>
+#include <kernel/user_layout.hpp>
 #include <kernel/vfs_image.hpp>
 
 namespace kernel::vfs {
@@ -83,7 +84,7 @@ struct Space {
     uint64_t stream_sink[2]{};  ///< Immutable zero and private discard frames for retired streams.
     size_t stream_aliases[2]{}; ///< Retired leaves per sink, under the VM topology lock.
     unsigned live_service_mappings = 0; ///< Topology lock; excludes inert retired rings.
-    uintptr_t hint = 0x10000000;
+    UserLayout layout;
     size_t page_count = 0; ///< Resident leaf references, including inactive PROT_NONE.
     size_t paged_count = 0; ///< Nonpresent owned aliases; includes resident backing in peer spaces.
     size_t mmio_pages = 0; ///< Topology-exclusive; excludes DMA RAM and terminal RAM.
@@ -191,7 +192,6 @@ void retain_space(Space& space);
  */
 bool share_process_space(Space& space);
 void release_space(Space& space); // Last reference requires all CPUs off this root.
-uint64_t layout_random();         // Fortuna when ready; early boot retains a non-cryptographic fallback.
 /**
  * Every lazy region retains the immutable image through split/fork/unmap.
  */
@@ -239,7 +239,8 @@ long thp_control(Space&, bool set, uint64_t disable = 0, uint64_t flags = 0);
 long advise_range(Space&, uintptr_t address, size_t bytes, unsigned advice);
 long memory_lock(Space&, uint64_t operation, uintptr_t address, size_t bytes, uint64_t limit);
 bool map(Space& space, uintptr_t address, size_t bytes, unsigned permissions);
-uintptr_t map_anonymous(Space& space, uintptr_t hint, size_t bytes, unsigned permissions);
+uintptr_t map_anonymous(Space& space, uintptr_t hint, size_t bytes, unsigned permissions,
+                        Arena arena = Arena::mapping);
 /** Thread context. Validate policy and exact draft ownership under topology.
  * Returns a query result, address, zero or a negative Tunix errno. */
 long jit_control(Space&, unsigned operation, uintptr_t address, size_t bytes, uint32_t uid);
@@ -247,7 +248,8 @@ long jit_control(Space&, unsigned operation, uintptr_t address, size_t bytes, ui
 /// Snapshot usable main stack bytes, including growth up to the nearest mapping or limit.
 bool main_stack_extent(Space&, uintptr_t& base, size_t& bytes);
 
-long map_anonymous_checked(Space& space, uintptr_t hint, size_t bytes, unsigned permissions);
+long map_anonymous_checked(Space& space, uintptr_t hint, size_t bytes, unsigned permissions,
+                           Arena arena = Arena::mapping);
 struct SharedCharge;
 /// Reserve pinned RAM against the real UID and system wired-memory budgets.
 /// Thread context. Returns null on pressure. Release the same count only

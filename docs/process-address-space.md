@@ -161,15 +161,32 @@ Anonymous and regular ext4, ext2 or FAT32 `mmap`, `munmap`, and `mprotect`, incl
 PROT_NONE, are supported. File mappings also support `msync`; see
 [permission and synchronization limits](vm-cache.md).
 
-The loader checks ELF sizes, ranges, alignment, segment permissions, and entry.
-ET_EXEC and ET_DYN/PIE are supported. The kernel handles static relative
-relocations and PT_TLS, and maps PT_INTERP through the immutable VFS. Main images,
-the interpreter, library mappings, stack and bootstrap TLS use layout randomization;
-ET_EXEC text retains its specified address.
+### Executable layout and ASLR
 
-Layout choices use Fortuna when initialized,
-with a non-cryptographic mixed atomic sequence/TSC fallback for early boot fixtures.
-See [secure randomness](random.md) for source trust and readiness limits.
+Exec validates ELF geometry, segment permissions and entry. It allocates a
+new address space and draws the layout from [Fortuna](random.md) before
+publishing it. Fork keeps existing addresses and cursor state. A mapping hint
+can select a valid gap without changing future automatic placement.
+
+| Mapping | Placement |
+| --- | --- |
+| Main program | ET_DYN/PIE gets a randomized load bias. ET_EXEC retains its linked addresses. |
+| Interpreter and libraries | A separate interpreter bias and a fresh start per DSO. Searches honor PT_LOAD alignment and fall back to the whole user range. |
+| Heap | mallocng metadata, groups and large allocations use a dedicated anonymous mapping cursor. Allocating from an existing group needs no extra syscall or entropy draw. |
+| Ordinary mappings | Independent first-fit cursor. Large anonymous ranges prefer 2 MiB alignment. |
+| Stack and TLS | Randomized main stack ceiling. Thread stacks, CET shadow stacks and TLS use independent cursors. Guards and stack limits still apply. |
+| JIT and kernel helpers | Separate code-draft and read-only helper placement. Publication and write/execute policy are unchanged. |
+
+Each general starting window has 31 variable page bits before alignment.
+The main stack has 28. Alignment, occupied gaps and request size can reduce
+the possible positions. Windows are placement preferences, so a reservation
+can span them. When a range retires, only its own automatic cursor reuses
+the hole. This keeps thread churn from creating an unbounded trail of
+empty ancestor tables.
+
+`USER_ASLR=0` makes layout starts deterministic for debugging. The standard
+build requires an admitted seed before user startup. `test-userspace`
+compares independent execs over a private pipe without printing addresses.
 
 Stacks supply argc, argv, envp, AT_PAGESZ, AT_ENTRY, AT_PHDR, AT_PHENT, AT_PHNUM
 and AT_BASE. The native auxiliary vector also supplies the exec-time managed
@@ -278,7 +295,7 @@ PCID does not validate active PCID.
 
 VM and loader foundations are implemented with explicit limits. Next
 extensions include shorter topology leases,
-multiple retained PCID pairs per CPU, and a stronger ASLR generator/seed source.
+and multiple retained PCID pairs per CPU.
 The current PCID pair is safely reused at each scheduling admission; it does not
 retain translations for inactive processes. The N100 now provides active-PCID
 execution coverage; retaining multiple pairs remains a separate optimization.

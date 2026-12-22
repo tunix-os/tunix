@@ -122,6 +122,7 @@ test-userspace test-user-irqs:
 	  --require 'userspace: VM rollback/COW OOM passed' \
 	  --require 'userspace: service binding allocation/rollback matrix passed' \
 	  --require 'userspace: demand paging/KPTI/ELF validation passed' \
+	  --require 'userspace: exec address placement and inherited THP controls passed' \
 	  --require 'userspace: native VM advice, folios and fork policies passed' \
 	  --require 'userspace: parallel demand/COW faults passed' \
 	  --require 'userspace: fork/COW/faults/wait passed' \
@@ -2134,7 +2135,7 @@ $(BUILD_DIR)/tests/fortuna_test: tests/fortuna_test.cpp kernel/crypto/fortuna.cp
 
 .PHONY: test-random-unseeded
 test-random-unseeded:
-	$(MAKE) disk check-gpr BUILD_DIR="$(BUILD_DIR)/random-unseeded" SELF_TESTS=0 SCHED_DEBUG=0 BUSYBOX=0 BASH=0 USER_EXTRA_CPPFLAGS=-DTUNIX_RANDOM_UNSEEDED_TEST=1
+	$(MAKE) disk check-gpr BUILD_DIR="$(BUILD_DIR)/random-unseeded" SELF_TESTS=0 SCHED_DEBUG=0 BUSYBOX=0 BASH=0 USER_ASLR=0 RANDOM_UNSEEDED_TEST=1
 	$(PYTHON) tools/smoke.py --qemu "$(QEMU)" --disk "$(BUILD_DIR)/random-unseeded/images/tunix.img" --cpu 'host,migratable=off,-rdseed,-rdrand' --cpus 2 --timeout 60 --expect 'userspace: unseeded random refusal, poll, write and signal tests passed' --require 'Fortuna RDSEED=0 RDRAND=0 fallback=0 seeded=0'
 
 test: test-libc-network

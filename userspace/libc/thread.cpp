@@ -5,6 +5,7 @@
 #include "wait_internal.hpp"
 #include <tunix/sync.h>
 #include <tunix/stack.h>
+#include <tunix/vm.h>
 #include <tunix/mount_namespace.h>
 #include <tunix/service.h>
 #include <tunix/affinity.h>
@@ -231,11 +232,11 @@ bool publish(Control* c) {
     return true;
 }
 
-void* mapping(size_t bytes, unsigned protection = PROT_READ | PROT_WRITE) {
+void* mapping(size_t bytes, unsigned protection = PROT_READ | PROT_WRITE, unsigned arena = 0) {
     if (fail_allocation())
         return nullptr;
-    const auto p = tunix_syscall6(TU_MMAP, 0, bytes, protection, MAP_PRIVATE | MAP_ANONYMOUS,
-                                  uintptr_t(-1), 0);
+    const auto p = tunix_syscall6(TU_MMAP, 0, bytes, protection,
+                                  MAP_PRIVATE | MAP_ANONYMOUS | arena, uintptr_t(-1), 0);
 #if TUNIX_SELF_TESTS || TUNIX_PERF_TESTS
     if (p >= 0) {
         mapped_bytes += bytes;
@@ -307,7 +308,7 @@ Control* allocate_tls() {
     tunix::tls::Area area;
     if (!area.prepare(layout->extent, sizeof(Control), alignment))
         return nullptr;
-    auto* storage = mapping(area.bytes);
+    auto* storage = mapping(area.bytes, PROT_READ | PROT_WRITE, TU_MAP_TLS);
     if (!storage)
         return nullptr;
     auto* c = new (reinterpret_cast<void*>(area.pointer(uintptr_t(storage)))) Control{};
@@ -424,7 +425,7 @@ bool allocate_stack(Control* c, const Attribute& a, void*& top) {
     const size_t size = (a.size + page - 1) & ~(page - 1);
     const size_t guard = (a.guard + page - 1) & ~(page - 1);
     c->stack_bytes = size + guard;
-    c->stack_mapping = mapping(c->stack_bytes, PROT_NONE);
+    c->stack_mapping = mapping(c->stack_bytes, PROT_NONE, TU_MAP_STACK);
     if (!c->stack_mapping)
         return false;
     const auto bottom = uintptr_t(c->stack_mapping) + guard;

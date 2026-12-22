@@ -4,6 +4,7 @@
 /* Also expose the anonymous mapping flags to configure-time feature probes. */
 #define MAP_ANONYMOUS TU_MAP_ANONYMOUS
 #define MAP_ANON MAP_ANONYMOUS
+#define MAP_STACK TU_MAP_STACK
 #define POSIX_MADV_NORMAL TU_FADV_NORMAL
 #define POSIX_MADV_RANDOM TU_FADV_RANDOM
 #define POSIX_MADV_SEQUENTIAL TU_FADV_SEQUENTIAL

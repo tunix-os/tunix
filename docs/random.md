@@ -42,10 +42,12 @@ Trust in the CPU source is a policy assumption. Tunix has no persistent seed fil
 | `arc4random*` | Obtains kernel output. | No-error-return functions fail closed on unrecoverable errors. `arc4random_uniform` uses rejection sampling. Libc keeps no secret stream state that raw fork, fork, exec or shared-VM callers could duplicate. |
 | `/dev/random`, `/dev/urandom` | Support `O_NONBLOCK` and poll. | Read with `read` or `readv`. Writes mix supplemental bytes without establishing readiness. The devices expose neither secret generator state nor a seek position. |
 
-Libc allocator cookies and `mkstemp` now request secure randomness. VM layout
-selection uses Fortuna when ready; early boot VM fixtures retain the documented
-non-cryptographic fallback. Layout unpredictability is therefore not an
-unconditional boot guarantee.
+Libc allocator cookies, `mkstemp` and [user ASLR](process-address-space.md#executable-layout-and-aslr)
+use Fortuna. Before init, a short first sample can be retried by the collector
+for up to one second. Default builds stop visibly if there is no trusted seed.
+The unseeded negative test explicitly disables address randomization. Kernel
+VM fixtures created before seed admission have deterministic starts and
+cannot enter an ordinary production user image.
 
 ## Acceleration and validation
 

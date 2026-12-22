@@ -3,6 +3,12 @@
 /* Additive process VM interfaces. */
 enum { TU_MADVISE = 28 };
 
+/* Mutually exclusive anonymous mmap placement preferences. They confer no
+ * rights and do not restrict the size or address of a reservation. */
+#define TU_MAP_STACK 0x20000
+#define TU_MAP_HEAP 0x1000000
+#define TU_MAP_TLS 0x2000000
+
 /* Native advice can discard private bytes. POSIX advice remains nondestructive. */
 #define TU_MADV_NORMAL 0
 #define TU_MADV_RANDOM 1

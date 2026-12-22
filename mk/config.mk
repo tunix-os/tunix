@@ -12,6 +12,11 @@ endif
 CPPFLAGS += -DTUNIX_HARDWARE_SURVEY=$(HARDWARE_SURVEY)
 ROOT_BOOT_TEST ?= 0
 USER_TEST ?= 0
+USER_ASLR ?= 1
+ifeq ($(filter $(USER_ASLR),0 1),)
+$(error USER_ASLR must be 0 or 1)
+endif
+CPPFLAGS += -DTUNIX_USER_ASLR=$(USER_ASLR)
 ROOT_DISK ?= 0
 ROOT_TRANSPORT ?= ahci
 ifeq ($(filter $(ROOT_TRANSPORT),ahci nvme usb),)

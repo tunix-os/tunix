@@ -12,6 +12,9 @@
 #define realloc __tunix_realloc_impl
 #define free __tunix_free_impl
 #define aligned_alloc __tunix_aligned_alloc_impl
+/* Keep metadata, size-class groups and direct allocations on the same
+ * independently randomized cursor without a syscall on the malloc fast path. */
+#define mmap(a, n, p, f, d, o) mmap(a, n, p, (f) | TU_MAP_HEAP, d, o)
 #define PAGESIZE 4096
 #define MT 1
 #define RDLOCK_IS_EXCLUSIVE 1

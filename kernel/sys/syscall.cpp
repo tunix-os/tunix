@@ -718,10 +718,20 @@ long dispatch(x86::InterruptFrame& frame) {
                        ? ipc::shared_map(int(e), a, b, unsigned(c), frame.r9)
                        : -TU_ENOTSUP;
         }
-        if (d != (TU_MAP_PRIVATE | TU_MAP_ANONYMOUS) || int64_t(e) != -1 || frame.r9 ||
-            (c & ~7ull) || (c & 6) == 6)
+        if (int64_t(e) != -1 || frame.r9 || (c & ~7ull) || (c & 6) == 6)
             return -TU_EINVAL;
-        return map_anonymous_checked(*p.space, a, b, unsigned(c));
+        switch (d) {
+        case TU_MAP_PRIVATE | TU_MAP_ANONYMOUS:
+            return map_anonymous_checked(*p.space, a, b, unsigned(c));
+        case TU_MAP_PRIVATE | TU_MAP_ANONYMOUS | TU_MAP_HEAP:
+            return map_anonymous_checked(*p.space, a, b, unsigned(c), Arena::heap);
+        case TU_MAP_PRIVATE | TU_MAP_ANONYMOUS | TU_MAP_STACK:
+            return map_anonymous_checked(*p.space, a, b, unsigned(c), Arena::stack);
+        case TU_MAP_PRIVATE | TU_MAP_ANONYMOUS | TU_MAP_TLS:
+            return map_anonymous_checked(*p.space, a, b, unsigned(c), Arena::tls);
+        default:
+            return -TU_EINVAL;
+        }
     case TU_MUNMAP:
         if (!b || b > top - bottom - 4095 || (a & 4095) ||
             !valid_range(a, (b + 4095) & ~uint64_t(4095)))

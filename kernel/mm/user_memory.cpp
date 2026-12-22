@@ -122,6 +122,7 @@ void release_shared_pages(SharedPage* pages) {
 struct Backing {
     unsigned references = 1;
     size_t bytes;
+    Arena arena = Arena::none; ///< Return unmapped holes to the matching placement cursor.
     bool anonymous = false; ///< Ordinary private mmap. Excludes ELF, stack and JIT setup.
     vfs::Image image{};
     const uint8_t* data = nullptr;
@@ -2379,19 +2380,45 @@ bool transfer(Space& space, uintptr_t address, void* buffer, size_t bytes, bool 
 }
 }
 
-uint64_t layout_random() {
-    uint64_t secure;
-    if (random::bytes(&secure, sizeof(secure)))
-        return secure;
-    // Early boot fixtures may precede entropy admission. No security claim for this fallback.
-    static uint64_t sequence = 0x9e3779b97f4a7c15ull;
-    uint32_t low, high;
-    asm volatile("rdtsc" : "=a"(low), "=d"(high));
-    auto value = __atomic_fetch_add(&sequence, 0x9e3779b97f4a7c15ull, __ATOMIC_RELAXED) ^
-                 (uint64_t(high) << 32 | low);
-    value = (value ^ (value >> 30)) * 0xbf58476d1ce4e5b9ull;
-    value = (value ^ (value >> 27)) * 0x94d049bb133111ebull;
-    return value ^ (value >> 31);
+namespace {
+// Four-level x86 user addresses span 128 TiB. Each starting point has
+// 31 bits of page offset entropy before ELF or large-page alignment.
+// These windows are search preferences, never reservations or limits.
+constexpr uintptr_t window = (top + memory::page_size) / 16;
+static_assert(!(window & (window - 1)) && unsigned(Arena::count) < 15);
+
+uintptr_t placement(Arena group, uint64_t entropy) {
+    return unsigned(group) * window + (entropy & (window - memory::page_size));
+}
+
+uintptr_t find_mapping(Space& space, uintptr_t hint, size_t bytes, Arena arena,
+                       size_t alignment = memory::page_size) {
+    const auto requested = hint & ~uintptr_t(4095);
+    const auto start = hint && valid_range(requested, bytes) ? requested : space.layout[arena].next;
+    auto at = space.regions.find_aligned_gap(start, top, bytes, alignment);
+    if (!at)
+        at = space.regions.find_aligned_gap(bottom, top, bytes, alignment);
+    return at;
+}
+
+void placed(Space& space, Region& region, Arena arena, uintptr_t hint = 0) {
+    // A deliberate low address must never reset the next heap/mmap search.
+    if (hint)
+        return;
+    region.backing->arena = arena;
+    auto& cursor = space.layout[arena];
+    cursor.next = region.end < top ? region.end : cursor.start;
+}
+}
+
+void UserLayout::initialize() {
+    uint64_t bits[unsigned(Arena::count)]{};
+    seeded = TUNIX_USER_ASLR && random::bytes(bits, sizeof(bits));
+    for (unsigned i = 1; i < unsigned(Arena::count); ++i) {
+        auto& cursor = cursors[i];
+        cursor.start = cursor.next = placement(Arena(i), bits[i]);
+    }
+    stack_ceiling = stack_top - (bits[0] & (window / 8 - memory::page_size));
 }
 
 bool valid_range(uintptr_t address, size_t bytes) {
@@ -2505,7 +2532,7 @@ void promote_background() {
     thp::background();
 }
 
-Space* create_space() {
+static Space* allocate_space(bool fresh) {
     auto* storage = memory::allocate(sizeof(Space), alignof(Space));
     if (!storage)
         return nullptr;
@@ -2515,7 +2542,8 @@ Space* create_space() {
         memory::deallocate(space);
         return nullptr;
     }
-    space->hint = 0x1000000000ull + ((layout_random() & 0xffff) << 12);
+    if (fresh)
+        space->layout.initialize();
     space->root = new_table();
     if (!space->root) {
         space->~Space();
@@ -2536,6 +2564,10 @@ Space* create_space() {
     for (unsigned i = 256; i < 512; ++i)
         destination[i] = source[i];
     return space;
+}
+
+Space* create_space() {
+    return allocate_space(true);
 }
 
 namespace {
@@ -2587,7 +2619,7 @@ bool splits_attachment(const Space& space, uintptr_t begin, uintptr_t end) {
 
 static Space* fork_space_attempt(Space& parent, uintptr_t inherited_shadow, SharedObject*& retry,
                                  Backing*& file_retry, owned::Ref& waiting) {
-    auto* child = create_space();
+    auto* child = allocate_space(false);
     if (!child)
         return nullptr;
     bool ok;
@@ -2609,7 +2641,7 @@ static Space* fork_space_attempt(Space& parent, uintptr_t inherited_shadow, Shar
         // This also completes partial write-protection when preparation fails.
         // The child cannot run before the parent's writable TLB entries drain.
         smp::shootdown(nullptr, 0, true, &parent.active_cpus);
-        child->hint = parent.hint;
+        child->layout = parent.layout;
         child->image_code_only = parent.image_code_only;
         child->jit_disabled = parent.jit_disabled;
         child->checked_copy = parent.checked_copy;
@@ -3132,12 +3164,7 @@ long map_image_view(Space& space, uintptr_t hint, size_t bytes, unsigned permiss
         uintptr_t mapped = 0;
         {
             Guard guard(space, false, false, SpaceWait::lock_policy);
-            auto address = hint ? hint & ~uintptr_t(4095) : space.hint;
-            if (!valid_range(address, bytes))
-                address = space.hint;
-            auto chosen = space.regions.find_gap(address, top, bytes);
-            if (!chosen && address > bottom)
-                chosen = space.regions.find_gap(bottom, address, bytes);
+            const auto chosen = find_mapping(space, hint, bytes, Arena::mapping);
             if (!chosen) {
                 release_region(region);
                 return -TU_ENOMEM;
@@ -3150,7 +3177,7 @@ long map_image_view(Space& space, uintptr_t hint, size_t bytes, unsigned permiss
                     return -TU_EAGAIN;
                 }
                 insert_region(space, *region);
-                space.hint = chosen + bytes < top ? chosen + bytes : bottom;
+                placed(space, *region, Arena::mapping, hint);
                 ++space.generation;
                 mapped = chosen;
             }
@@ -3242,7 +3269,12 @@ long map_library(Space& space, const vfs::Image& image) {
         }
         cursor = end;
     }
-    const auto start = 0x2000000000ull + ((layout_random() & 0xffff) << 21);
+    // A fresh DSO draw is independent of the main executable, interpreter
+    // and mapping cursor. Reuse the normal loader alignment checks.
+    uint64_t bits = 0;
+    if (space.layout.seeded && !random::bytes(&bits, sizeof(bits)))
+        return -TU_EAGAIN;
+    const auto start = placement(Arena::library, bits);
     FutureMapping publication(space);
     for (;;) {
         bool retry = false;
@@ -3251,7 +3283,7 @@ long map_library(Space& space, const vfs::Image& image) {
             Guard guard(space, false, false, SpaceWait::lock_policy);
             auto base = space.regions.find_aligned_gap(start, top, layout.bytes, layout.alignment);
             if (!base)
-                base = space.regions.find_aligned_gap(bottom, start, layout.bytes, layout.alignment);
+                base = space.regions.find_aligned_gap(bottom, top, layout.bytes, layout.alignment);
             if (!base) {
                 cancel();
                 return -TU_ENOMEM;
@@ -4247,12 +4279,7 @@ static long map_file_attempt(Space& space, uintptr_t hint, size_t bytes, unsigne
         policy_wait = true;
         return -TU_EAGAIN;
     }
-    auto address = hint ? hint & ~uintptr_t(4095) : space.hint;
-    if (!valid_range(address, bytes))
-        address = space.hint;
-    auto chosen = space.regions.find_gap(address, top, bytes);
-    if (!chosen && address > bottom)
-        chosen = space.regions.find_gap(bottom, address, bytes);
+    const auto chosen = find_mapping(space, hint, bytes, Arena::mapping);
     if (!chosen)
         return -TU_ENOMEM;
     auto* r = new_region(chosen, chosen + bytes, permissions);
@@ -4275,7 +4302,7 @@ static long map_file_attempt(Space& space, uintptr_t hint, size_t bytes, unsigne
     }
     insert_region(space, *r);
     ++space.generation;
-    space.hint = chosen + bytes < top ? chosen + bytes : bottom;
+    placed(space, *r, Arena::mapping, hint);
     return long(chosen);
 }
 
@@ -4566,12 +4593,7 @@ static long map_shared_attempt(Space& space, uintptr_t hint, size_t bytes, unsig
     if (permissions & ~allowed)
         return -TU_EACCES;
     Guard guard(space, false, false, SpaceWait::lock_policy);
-    auto address = hint ? hint & ~uintptr_t(4095) : space.hint;
-    if (!valid_range(address, bytes))
-        address = space.hint;
-    auto chosen = space.regions.find_gap(address, top, bytes);
-    if (!chosen && address > bottom)
-        chosen = space.regions.find_gap(bottom, address, bytes);
+    const auto chosen = find_mapping(space, hint, bytes, Arena::mapping);
     if (!chosen)
         return -TU_ENOMEM;
     if (attachment && hint && chosen != hint)
@@ -4631,7 +4653,7 @@ static long map_shared_attempt(Space& space, uintptr_t hint, size_t bytes, unsig
     if (entry)
         publish_attachment(space, *entry);
     ++space.generation;
-    space.hint = chosen + bytes < top ? chosen + bytes : bottom;
+    placed(space, *region, Arena::mapping, hint);
     return long(chosen);
 }
 
@@ -4673,7 +4695,6 @@ bool create_main_stack(Space& space, uintptr_t high, uint64_t limit) {
     insert_region(space, *stack);
     space.main_stack_top = high;
     space.main_stack_low = high - bytes;
-    space.hint = high; // Preserve the loader's allocation frontier above its stack.
     ++space.generation;
     return true;
 }
@@ -4772,31 +4793,23 @@ static bool may_compile(const Space& space, uint32_t uid) {
 }
 
 static long map_private(Space& space, uintptr_t hint, size_t bytes, unsigned permissions,
-                        bool draft, uint32_t uid) {
+                        bool draft, uint32_t uid, Arena arena) {
     if (space.image_code_only && (permissions & execute))
         return -TU_EACCES;
     if (!bytes || bytes > top - bottom - 4095 || !permissions_valid(permissions))
         return -TU_EINVAL;
     bytes = (bytes + 4095) & ~size_t(4095);
     FutureMapping publication(space);
-    uintptr_t chosen;
+    uintptr_t chosen = 0;
     {
         Guard guard(space, false, false, SpaceWait::lock_policy);
         if (draft && !may_compile(space, uid))
             return -TU_EACCES;
-        auto address = hint ? hint & ~uintptr_t(4095) : space.hint;
-        if (!valid_range(address, bytes))
-            address = space.hint;
-        chosen = 0;
-        if (!hint && !draft && bytes >= pmd::bytes && !space.thp_disabled) {
-            chosen = space.regions.find_aligned_gap(address, top, bytes, pmd::bytes);
-            if (!chosen && address > bottom)
-                chosen = space.regions.find_aligned_gap(bottom, address, bytes, pmd::bytes);
-        }
+        if (!hint && (arena == Arena::mapping || arena == Arena::heap) &&
+            bytes >= pmd::bytes && !space.thp_disabled)
+            chosen = find_mapping(space, hint, bytes, arena, pmd::bytes);
         if (!chosen)
-            chosen = space.regions.find_gap(address, top, bytes);
-        if (!chosen && address > bottom)
-            chosen = space.regions.find_gap(bottom, address, bytes);
+            chosen = find_mapping(space, hint, bytes, arena);
         if (!chosen)
             return -TU_ENOMEM;
         auto* region = new_region(chosen, chosen + bytes, permissions);
@@ -4828,18 +4841,19 @@ static long map_private(Space& space, uintptr_t hint, size_t bytes, unsigned per
         }
         insert_region(space, *region);
         ++space.generation;
-        space.hint = chosen + bytes < top ? chosen + bytes : bottom;
+        placed(space, *region, arena, hint);
     }
     return publication.finish(long(chosen));
 }
 
-long map_anonymous_checked(Space& space, uintptr_t hint, size_t bytes, unsigned permissions) {
-    return map_private(space, hint, bytes, permissions, false, 0);
+long map_anonymous_checked(Space& space, uintptr_t hint, size_t bytes, unsigned permissions,
+                           Arena arena) {
+    return map_private(space, hint, bytes, permissions, false, 0, arena);
 }
 
 long jit_control(Space& space, unsigned operation, uintptr_t address, size_t bytes, uint32_t uid) {
     if (operation == TU_JIT_ALLOCATE)
-        return address ? -TU_EINVAL : map_private(space, 0, bytes, read | write, true, uid);
+        return address ? -TU_EINVAL : map_private(space, 0, bytes, read | write, true, uid, Arena::jit);
 
     Guard guard(space);
     if (operation == TU_JIT_QUERY || operation == TU_JIT_DISABLE) {
@@ -4904,8 +4918,9 @@ long jit_control(Space& space, unsigned operation, uintptr_t address, size_t byt
     return 0;
 }
 
-uintptr_t map_anonymous(Space& space, uintptr_t hint, size_t bytes, unsigned permissions) {
-    const auto address = map_anonymous_checked(space, hint, bytes, permissions);
+uintptr_t map_anonymous(Space& space, uintptr_t hint, size_t bytes, unsigned permissions,
+                        Arena arena) {
+    const auto address = map_anonymous_checked(space, hint, bytes, permissions, arena);
     return address < 0 ? 0 : uintptr_t(address);
 }
 
@@ -4971,8 +4986,11 @@ static bool unmap_locked(Space& space, uintptr_t address, size_t bytes, bool sha
         // Reuse freed VA before extending the allocation frontier. Ancestor
         // tables remain published for nonfaulting futex readers, so monotonically
         // advancing the hint would accumulate empty tables during thread churn.
-        if (region->begin < space.hint)
-            space.hint = region->begin;
+        if (auto arena = region->backing->arena; arena != Arena::none) {
+            auto& cursor = space.layout[arena];
+            if (region->begin < cursor.next)
+                cursor.next = region->begin;
+        }
         // Ancestor table pages stay allocated until space exit for IRQ-masked
         // futex readers. Region/backing references can retire after leaf flushes.
         space.regions.remove(region->begin);
@@ -5126,12 +5144,12 @@ uintptr_t map_shadow_stack(Space& space) {
     bool ok = true;
     {
         Guard guard(space);
-        base = space.regions.find_gap(space.hint, top, shadow_reservation_bytes);
-        if (!base)
-            base = space.regions.find_gap(bottom, top, shadow_reservation_bytes);
+        base = find_mapping(space, 0, shadow_reservation_bytes, Arena::shadow);
         if (!base || !map_locked(space, base, shadow_reservation_bytes, read, true))
             return 0;
-        space.regions.find(base)->kind = RegionKind::shadow_stack;
+        auto& region = *space.regions.find(base);
+        region.kind = RegionKind::shadow_stack;
+        placed(space, region, Arena::shadow);
         const uintptr_t end = base + 4096 + shadow_stack_bytes;
         for (auto address = end - shadow_initial_bytes; address < end; address += 4096) {
             if (!install_shadow_page(space, *space.regions.find(base), address)) {
@@ -5250,7 +5268,7 @@ bool install_clock_page(Space& space) {
     if (space.clock_page)
         return false;
     const size_t bytes = 4096 + clock::user_page().extra_floor_bytes;
-    const auto address = space.regions.find_gap(space.hint, top, bytes);
+    const auto address = find_mapping(space, 0, bytes, Arena::helper);
     if (!address)
         return false;
     auto* region = new_region(address, address + bytes, read);
@@ -5273,6 +5291,7 @@ bool install_clock_page(Space& space) {
     }
     insert_region(space, *region);
     space.page_count += bytes / 4096;
+    placed(space, *region, Arena::helper);
     space.clock_page = address;
     ++space.generation;
     return true;
@@ -5286,7 +5305,7 @@ bool install_copy_helper(Space& space) {
     const auto bytes = uintptr_t(user_copy_end) - uintptr_t(user_copy_start);
     if (space.checked_copy || !bytes || bytes > 4096)
         return false;
-    const auto address = space.regions.find_gap(space.hint, top, 4096);
+    const auto address = find_mapping(space, 0, 4096, Arena::helper);
     if (!address)
         return false;
     auto* region = new_region(address, address + 4096, read | execute);
@@ -5296,6 +5315,7 @@ bool install_copy_helper(Space& space) {
     region->backing->data = reinterpret_cast<const uint8_t*>(user_copy_start);
     region->backing->file_bytes = bytes;
     insert_region(space, *region);
+    placed(space, *region, Arena::helper);
     space.checked_copy = address;
     ++space.generation;
     return true;
@@ -6082,10 +6102,11 @@ bool demand_self_test() {
         return false;
     // Churn reuses the freed frontier and its published ancestors, without
     // exposing data or protection keys from the preceding mapping incarnation.
+    const auto start = space->layout[Arena::mapping].start;
     for (unsigned i = 0; i < 32; ++i) {
         const auto reused = map_anonymous(*space, 0, 4096, read | write);
         word = 99;
-        if (reused != base || !copy_from(*space, &word, reused, sizeof(word)) || word ||
+        if (reused != start || !copy_from(*space, &word, reused, sizeof(word)) || word ||
             ((*leaf(*space, reused) >> 59) & 15))
             return false;
         word = i + 1;

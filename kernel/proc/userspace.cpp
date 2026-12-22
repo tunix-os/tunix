@@ -689,11 +689,11 @@ bool load_object(Space& space, const Image& image, Loaded& result, bool interpre
             return false;
         // The replacement space is unpublished: avoid main/interpreter overlap
         // without taking a second VM lock or relying on a random collision rate.
-        const auto start = 0x2000000000ull + ((layout_random() & 0xffff) << 21);
+        const auto start = space.layout[interpreter ? Arena::interpreter : Arena::executable].start;
         span = (span + 4095) & ~uintptr_t(4095);
         result.bias = space.regions.find_aligned_gap(start, top, span, alignment);
         if (!result.bias)
-            result.bias = space.regions.find_aligned_gap(bottom, start, span, alignment);
+            result.bias = space.regions.find_aligned_gap(bottom, top, span, alignment);
         if (!result.bias)
             return false;
     }
@@ -907,6 +907,12 @@ Space* load(const Image& image, x86::InterruptFrame& frame, uintptr_t& tls,
             *load_error = -TU_ENOMEM;
         return nullptr;
     }
+    if (TUNIX_USER_ASLR && !space->layout.seeded) {
+        if (load_error)
+            *load_error = -TU_EAGAIN;
+        release_space(*space);
+        return nullptr;
+    }
     // Role images, credential transitions and capability profiles all enter
     // through admitted ELF code. Dropping a profile at fork cannot lift this.
     space->jit_disabled = disable_jit;
@@ -975,7 +981,7 @@ Space* load(const Image& image, x86::InterruptFrame& frame, uintptr_t& tls,
              !tunix::tls::aligned_size(main.tls->memory_bytes, alignment, extent)) ||
             !bootstrap.prepare(extent, 4096, alignment))
             goto fail;
-        const auto tls_base = map_anonymous(*space, 0, bootstrap.bytes, read | write);
+        const auto tls_base = map_anonymous(*space, 0, bootstrap.bytes, read | write, Arena::tls);
         if (!tls_base)
             goto fail;
         tls = bootstrap.pointer(tls_base);
@@ -988,7 +994,7 @@ Space* load(const Image& image, x86::InterruptFrame& frame, uintptr_t& tls,
         size_t descriptor_bytes;
         if (!tunix::tls::page_storage(template_bytes, sizeof(layout), descriptor_bytes))
             goto fail;
-        space->tls_layout = map_anonymous(*space, 0, descriptor_bytes, read | write);
+        space->tls_layout = map_anonymous(*space, 0, descriptor_bytes, read | write, Arena::tls);
         if (!space->tls_layout)
             goto fail;
         if (main.tls) {
@@ -1026,7 +1032,7 @@ Space* load(const Image& image, x86::InterruptFrame& frame, uintptr_t& tls,
         frame.cs = x86::user_code_selector;
         frame.ss = x86::user_data_selector;
         frame.rflags = 0x202;
-        frame.rsp = stack_top - ((layout_random() & 0xffff) << 12);
+        frame.rsp = space->layout.stack_ceiling;
         if (!create_main_stack(*space, frame.rsp, stack_limit)) {
             if (load_error)
                 *load_error = stack_limit < 4096 ? -TU_E2BIG : -TU_ENOMEM;

@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <unistd.h>
 #include <errno.h>
+#include "vm_layout.hpp"
 
 #if TUNIX_SELF_TESTS
 namespace {
@@ -15,6 +16,41 @@ void check(bool condition, unsigned line = __builtin_LINE()) {
 }
 
 constexpr size_t page = 4096, span = 512 * page;
+
+void layouts() {
+    ExecLayout initial{};
+    bool changed[ExecLayout::count]{};
+    for (unsigned i = 0; i < 6; ++i) {
+        int stream[2];
+        check(pipe(stream) == 0);
+        const auto child = fork();
+        check(child >= 0);
+        if (!child) {
+            close(stream[0]);
+            if (dup2(stream[1], 3) != 3 || prctl(PR_SET_THP_DISABLE, 1ul, 2ul, 0ul, 0ul))
+                _exit(91);
+            char* args[]{const_cast<char*>("child"), const_cast<char*>("--vm-layout"), nullptr};
+            execv("/bin/child", args);
+            _exit(90);
+        }
+        close(stream[1]);
+        ExecLayout current{};
+        auto bytes = read(stream[0], &current, sizeof(current));
+        close(stream[0]);
+        int status = 0;
+        check(waitpid(child, &status, 0) == child && !status && bytes == sizeof(current));
+        if (!i)
+            initial = current;
+        for (unsigned j = 0; j < ExecLayout::count; ++j) {
+            check(current.address[j]);
+            changed[j] |= (current.address[j] >> 12) != (initial.address[j] >> 12);
+        }
+    }
+    for (auto varied : changed)
+        check(varied == bool(TUNIX_USER_ASLR));
+    check(prctl(PR_GET_THP_DISABLE) == 0);
+    puts("userspace: exec address placement and inherited THP controls passed");
+}
 
 void advice() {
     auto* base = static_cast<unsigned char*>(
@@ -84,6 +120,7 @@ void advice() {
 extern "C" void vm_tests() {
 #if TUNIX_SELF_TESTS
     advice();
+    layouts();
     puts("userspace: native VM advice, folios and fork policies passed");
 #endif
 }
