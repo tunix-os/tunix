@@ -35,7 +35,7 @@ long control(unsigned operation, uintptr_t address) {
         vfs::File* file = nullptr;
         if (auto error = vfs::get(*process.files, unsigned(request.descriptor), 0, file))
             return error;
-        if (local_socket::matches(*file))
+        if (local_socket::matches(*file) || ipc::direct::anonymous(*file))
             request.interface = TU_INTERFACE_UNIX;
         else
             for (auto* pool : pools)
@@ -122,7 +122,7 @@ FilesChange::~FilesChange() {
 }
 
 DescriptionChange::DescriptionChange(vfs::File& file) {
-    if (local_socket::matches(file)) {
+    if (local_socket::matches(file) || ipc::direct::anonymous(file)) {
         local_ = &file;
         return;
     }

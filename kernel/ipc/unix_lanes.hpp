@@ -14,7 +14,8 @@ namespace wire = tunix::local;
 struct Pair;
 struct Binding;
 
-/// The descriptor's exact connecting or accepting image may enroll once.
+/// A pathname connection names its connecting and accepting images.
+/// An anonymous stream selects each owner on first exclusive enrollment.
 /// Other FD owners can use ordinary syscalls on the same stream.
 struct Owner {
     uint64_t process, image;
@@ -74,6 +75,7 @@ struct Pair {
     Pages notification;
     Lane lanes[2];
     PollSource* events{};
+    PollSource* peer_events{}; ///< Separate directional interest for socketpair peers.
     bool retired{};
     uint32_t uid{};
 
@@ -107,7 +109,12 @@ struct Interest {
 /// capacity owned by this UID was freed. Never wait on another pair's lifecycle.
 bool recover_window_pages(uint32_t uid, unsigned pages);
 
-// Private transport hooks, only for a checked pathname socket's pinned lane.
+// Private transport hooks. Only a pinned ordinary stream socket is eligible.
+/// Does the open description represent an anonymous SOCK_STREAM socketpair?
+bool anonymous(const vfs::File&);
+/// Install the optional shared stream on first demand. Thread context, pinned
+/// endpoint. Failure leaves both directions usable via ordinary syscalls.
+Pair* offer(vfs::File&, unsigned& side);
 Pair* prepare(vfs::File& transport, uint32_t uid);
 Pair* pair(vfs::File& transport, unsigned& side);
 void inspect(vfs::File& transport, tunix_unix_stream_info& info);

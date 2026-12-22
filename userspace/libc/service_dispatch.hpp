@@ -30,6 +30,7 @@ struct Result {
 struct Offer {
     unsigned interface;
     void* control;
+    bool retry = false; ///< A temporary duplicate (e.g. fork/exec) can leave on the next call.
 };
 
 struct Adapter {
@@ -75,6 +76,8 @@ template <const auto& Adapters, Offer (*Enroll)(unsigned)> class Dispatcher {
 
     static uintptr_t probe(unsigned fd) {
         const auto offer = Enroll(fd);
+        if (offer.retry)
+            return 0;
         const auto address = uintptr_t(offer.control);
         if (!address || (address & tag))
             return negative;

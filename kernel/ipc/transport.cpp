@@ -501,6 +501,20 @@ struct Duplex : Transport {
     direct::Pair* direct_pair{};
 };
 
+// The pair exists independently of enrollment. A persistent event watcher
+// can therefore subscribe before either process makes its first libc call.
+// No shared pages or lane metadata are required for an idle socketpair.
+struct StreamPair : Duplex {
+    thread::Mutex setup;
+    PollSource peer_events;
+    uint32_t creator_uid{};
+    bool offered = true;
+};
+
+bool stream_pair(const Transport& transport) {
+    return transport.socket_pair && transport.kind == TransportKind::stream;
+}
+
 struct NamedPipe : Transport {
     Queue queue;
     PipeBacking backing;
@@ -524,10 +538,16 @@ bool nonblocking(vfs::File& file, unsigned flags = 0) {
            __atomic_load_n(&file.flags, __ATOMIC_ACQUIRE) & TU_O_NONBLOCK;
 }
 
+void notify(Transport& transport) {
+    transport.events.notify();
+    if (stream_pair(transport))
+        static_cast<StreamPair&>(transport).peer_events.notify();
+}
+
 void changed(Transport& transport, Queue& queue) {
     queue.readable.wake_all();
     queue.writable.wake_all();
-    transport.events.notify();
+    notify(transport);
 }
 
 void discard_closed(Queue& queue) {
@@ -745,7 +765,7 @@ long read_data(vfs::File& file, vfs::Transfer& transfer, size_t bytes, unsigned 
                 // Consuming bytes makes room for writers. Reader admission was
                 // released above; sleepers waiting for data need no wake here.
                 queue.writable.wake_all();
-                transport.events.notify();
+                notify(transport);
             }
             discard_closed(queue);
             if (!copied)
@@ -772,17 +792,25 @@ long read_data(vfs::File& file, vfs::Transfer& transfer, size_t bytes, unsigned 
             return 0;
         if (nonblocking(file, flags))
             return -TU_EAGAIN;
-        direct::Interest armed(queue.lane ? &queue.lane->destination->readers : nullptr);
+
+        // An anonymous stream may acquire its first lane between arming
+        // and sleep. Re-arm against the new signals before parking again.
+        struct ReadWait {
+            Endpoint& endpoint;
+            direct::Lane* observed;
+        } wait{endpoint, __atomic_load_n(&queue.lane, __ATOMIC_ACQUIRE)};
+
+        direct::Interest armed(wait.observed ? &wait.observed->destination->readers : nullptr);
         user::InterruptWait registration(queue.readable);
         const auto result = queue.readable.wait(
             [](void* pointer) {
-                auto& endpoint = *static_cast<Endpoint*>(pointer);
+                auto& [endpoint, observed] = *static_cast<ReadWait*>(pointer);
                 auto& queue = *endpoint.input;
                 LockedIrq guard(queue.lock);
-                return queue.has_bytes() || queue.reader_closed ||
+                return observed != queue.lane || queue.has_bytes() || queue.reader_closed ||
                        (queue.writer_closed && endpoint.transport->kind != TransportKind::datagram);
             },
-            &endpoint, UINT64_MAX, true);
+            &wait, UINT64_MAX, true);
         if (result == thread::WaitResult::interrupted)
             return -TU_EINTR;
         if (result != thread::WaitResult::ready)
@@ -802,15 +830,17 @@ long wait_writable(Queue& queue, unsigned needed, unsigned record_overhead = 0) 
     struct Query {
         Queue& queue;
         unsigned needed, overhead;
-    } query{queue, needed, record_overhead};
+        direct::Lane* observed;
+    } query{queue, needed, record_overhead, __atomic_load_n(&queue.lane, __ATOMIC_ACQUIRE)};
 
-    direct::Interest armed(queue.lane ? &queue.lane->source->writers : nullptr);
+    direct::Interest armed(query.observed ? &query.observed->source->writers : nullptr);
     user::InterruptWait registration(queue.writable);
     const auto result = queue.writable.wait(
         [](void* pointer) {
-            auto& [queue, needed, overhead] = *static_cast<Query*>(pointer);
+            auto& [queue, needed, overhead, observed] = *static_cast<Query*>(pointer);
             LockedIrq guard(queue.lock);
-            return queue.reader_closed || queue.writer_closed || queue.room() >= needed ||
+            return observed != queue.lane || queue.reader_closed || queue.writer_closed ||
+                   queue.room() >= needed ||
                    (overhead && needed - record_header_bytes > queue.capacity() - overhead);
         },
         &query, UINT64_MAX, true);
@@ -906,7 +936,7 @@ long write_large_record(vfs::File& file, Endpoint& endpoint, vfs::Transfer& tran
         if (accepted) {
             free_chunks(*queue.accounting, idle);
             queue.readable.wake_all();
-            transport.events.notify();
+            notify(transport);
             return long(bytes);
         }
         if (broken)
@@ -1029,7 +1059,7 @@ long write_data(vfs::File& file, vfs::Transfer& transfer, size_t bytes, unsigned
         }
         done += sent;
         queue.readable.wake_all();
-        transport.events.notify();
+        notify(transport);
         if (thread::interruption_pending())
             return long(done);
     }
@@ -1061,7 +1091,11 @@ unsigned ready(vfs::File& file) {
 }
 
 PollSource* source(vfs::File& file) {
-    return &static_cast<Endpoint*>(file.context)->transport->events;
+    auto& endpoint = *static_cast<Endpoint*>(file.context);
+    auto& transport = *endpoint.transport;
+    if (stream_pair(transport) && &endpoint == &transport.endpoints[1])
+        return &static_cast<StreamPair&>(transport).peer_events;
+    return &transport.events;
 }
 
 void stat(vfs::File& file, tunix_stat& out) {
@@ -1479,7 +1513,7 @@ void revoke_private_transport(vfs::File& file) {
 }
 
 long create_transport(unsigned flags, TransportKind kind, vfs::File* (&files)[2],
-                      SocketMemoryBudget* accounting) {
+                      SocketMemoryBudget* accounting, bool anonymous_pair) {
     files[0] = files[1] = nullptr;
     if (flags & ~(TU_O_NONBLOCK | TU_O_CLOEXEC))
         return -TU_EINVAL;
@@ -1488,11 +1522,12 @@ long create_transport(unsigned flags, TransportKind kind, vfs::File* (&files)[2]
     const bool pipe = kind == TransportKind::pipe;
     if (!pipe && !accounting)
         accounting = &copied_transport_accounting;
-    const auto bytes = pipe ? sizeof(Pipe) : sizeof(Duplex);
+    const bool standalone = anonymous_pair && kind == TransportKind::stream;
+    const auto bytes = pipe ? sizeof(Pipe) : standalone ? sizeof(StreamPair) : sizeof(Duplex);
     const auto allocation = bytes + 2 * sizeof(vfs::File);
     if (accounting && !accounting->charge(allocation))
         return -TU_ENFILE;
-    auto* storage = memory::allocate(bytes, alignof(Duplex));
+    auto* storage = memory::allocate(bytes, alignof(StreamPair));
     if (!storage) {
         if (accounting)
             accounting->uncharge(allocation);
@@ -1514,7 +1549,10 @@ long create_transport(unsigned flags, TransportKind kind, vfs::File* (&files)[2]
         forward = &single->queue;
         forward->pipe = &single->backing;
     } else {
-        auto* duplex = new (storage) Duplex{};
+        auto* duplex =
+            standalone ? static_cast<Duplex*>(new (storage) StreamPair{}) : new (storage) Duplex{};
+        if (standalone)
+            static_cast<StreamPair*>(duplex)->creator_uid = authority.user.real;
         common = duplex;
         for (auto& queue : duplex->queues) {
             queue.accounting = accounting;
@@ -1529,6 +1567,7 @@ long create_transport(unsigned flags, TransportKind kind, vfs::File* (&files)[2]
     transport.uid = authority.user.effective;
     transport.gid = authority.group.effective;
     transport.kind = kind;
+    transport.socket_pair = anonymous_pair;
     tunix_login_peer login{};
     if (!pipe)
         user::login_peer_snapshot(process, login);
@@ -1572,9 +1611,16 @@ direct::Pair* direct::prepare(vfs::File& file, uint32_t uid) {
     auto* link = direct::Pair::create(uid, transport.events);
     if (!link)
         return nullptr;
-    // Neither endpoint is visible yet. Both directions keep their original
-    // queue locks, readiness source, wait queues and socket buffer limits.
-    transport.direct_pair = link;
+    // Pathname connections prepare before publication. Anonymous endpoints
+    // can already have waiters, half closes and credential requirements.
+    // Preserve each queue's state, including any older kernel prefix.
+    if (stream_pair(transport)) {
+        link->peer_events = &static_cast<StreamPair&>(transport).peer_events;
+        auto& first = link->signals().end[0];
+        auto& second = link->signals().end[1];
+        transport.events.waiter_counters(&first.poll_read, &first.poll_write);
+        link->peer_events->waiter_counters(&second.poll_read, &second.poll_write);
+    }
     for (unsigned i = 0; i < 2; ++i) {
         auto& queue = transport.queues[i];
         auto& lane = link->lanes[i];
@@ -1583,9 +1629,32 @@ direct::Pair* direct::prepare(vfs::File& file, uint32_t uid) {
         lane.writable = &queue.writable;
         lane.used = &queue.used;
         lane.limit = &queue.peer_limit;
+        LockedIrq guard(queue.lock);
         lane.source->limit = queue.peer_limit;
-        queue.lane = &lane;
+        lane.credentials = queue.passcred;
+        lane.closed = queue.reader_closed || queue.writer_closed;
+        __atomic_store_n(&queue.lane, &lane, __ATOMIC_RELEASE);
     }
+    __atomic_store_n(&transport.direct_pair, link, __ATOMIC_RELEASE);
+    if (stream_pair(transport))
+        link->notify(); // Re-arm any waiters predating installation.
+    return link;
+}
+
+bool direct::anonymous(const vfs::File& file) {
+    return transport_file(file) &&
+           stream_pair(*static_cast<const Endpoint*>(file.context)->transport);
+}
+
+direct::Pair* direct::offer(vfs::File& file, unsigned& side) {
+    auto& transport = *static_cast<Endpoint*>(file.context)->transport;
+    auto& stream = static_cast<StreamPair&>(transport);
+    if (!stream.setup.lock())
+        return nullptr;
+    auto* link = pair(file, side);
+    if (stream.offered && !link)
+        link = prepare(file, stream.creator_uid);
+    stream.setup.unlock();
     return link;
 }
 
@@ -1594,7 +1663,8 @@ direct::Pair* direct::pair(vfs::File& file, unsigned& side) {
     if (endpoint.transport->kind != TransportKind::stream)
         return nullptr;
     side = unsigned(&endpoint != endpoint.transport->endpoints);
-    return static_cast<Duplex&>(*endpoint.transport).direct_pair;
+    return __atomic_load_n(&static_cast<Duplex&>(*endpoint.transport).direct_pair,
+                           __ATOMIC_ACQUIRE);
 }
 
 vfs::File*& transport_pending_link(vfs::File& file) {
@@ -1641,10 +1711,9 @@ long create_pair(uintptr_t address, unsigned flags, TransportKind kind) {
     const bool data_only = kind == TransportKind::stream && (flags & TU_SOCK_DATA_ONLY);
     if (data_only)
         flags &= ~TU_SOCK_DATA_ONLY;
-    const auto error = create_transport(flags, kind, files);
+    const auto error = create_transport(flags, kind, files, nullptr, true);
     if (error)
         return error;
-    static_cast<Endpoint*>(files[0]->context)->transport->socket_pair = true;
     if (data_only)
         files[0]->operations = files[1]->operations = &leaf_operations;
 
@@ -1795,6 +1864,65 @@ void set_transport_send_buffer(vfs::File& file, unsigned bytes, bool unpublished
         changed(*endpoint.transport, *endpoint.output);
 }
 
+// Only anonymous streams use this entry. Listener policy and credentials
+// for pathname sockets remain with the local socket wrapper.
+static long stream_option(vfs::File& file, int option, uintptr_t value, uintptr_t length,
+                          bool set) {
+    auto& endpoint = *static_cast<Endpoint*>(file.context);
+    auto& stream = static_cast<StreamPair&>(*endpoint.transport);
+    auto& space = *user::current_task()->process->space;
+    int state = 0;
+    if (set) {
+        if (option == TU_SO_STREAM_INFO)
+            return -TU_ENOPROTOOPT;
+        if (length != sizeof(state))
+            return -TU_EINVAL;
+        if (!user::copy_from(space, &state, value, sizeof(state)))
+            return -TU_EFAULT;
+        if (option == TU_SO_PASSCRED) {
+            set_transport_passcred(file, state != 0);
+            return 0;
+        }
+        if (state != 0 && state != 1)
+            return -TU_EINVAL;
+        if (!stream.setup.lock())
+            return -TU_EINTR;
+        const bool available = !stream.direct_pair;
+        if (available)
+            stream.offered = state;
+        stream.setup.unlock();
+        return available ? 0 : -TU_EBUSY;
+    }
+
+    tunix_unix_stream_info info{};
+    const void* data = &state;
+    uint32_t bytes = sizeof(state);
+    if (option == TU_SO_PASSCRED) {
+        LockedIrq guard(endpoint.input->lock);
+        state = endpoint.input->passcred;
+    } else {
+        if (!stream.setup.lock())
+            return -TU_EINTR;
+        state = stream.offered;
+        stream.setup.unlock();
+        if (option == TU_SO_STREAM_INFO) {
+            info.eligible = state;
+            direct::inspect(file, info);
+            data = &info;
+            bytes = sizeof(info);
+        }
+    }
+    uint32_t supplied;
+    if (!user::copy_from(space, &supplied, length, sizeof(supplied)))
+        return -TU_EFAULT;
+    if (supplied < bytes)
+        bytes = supplied;
+    return (!bytes || user::copy_to(space, value, data, bytes)) &&
+                   user::copy_to(space, length, &bytes, sizeof(bytes))
+               ? 0
+               : -TU_EFAULT;
+}
+
 long socket_option(int descriptor, int level, int option, uintptr_t value, uintptr_t length,
                    bool set) {
     auto& process = *user::current_task()->process;
@@ -1812,6 +1940,10 @@ long socket_option(int descriptor, int level, int option, uintptr_t value, uintp
         }
         if (socket(transport)) {
             result = -TU_ENOPROTOOPT;
+            if (level == TU_SOL_SOCKET && stream_pair(transport) &&
+                (option == TU_SO_DIRECT_IO || option == TU_SO_STREAM_INFO ||
+                 option == TU_SO_PASSCRED))
+                result = stream_option(*file, option, value, length, set);
             if (set && level == TU_SOL_SOCKET && option == TU_SO_SNDBUF) {
                 int requested;
                 if (length < sizeof(requested))

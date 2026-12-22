@@ -1,11 +1,27 @@
 # Direct Unix stream I/O {#unix_direct}
 
-A pathname `AF_UNIX` listener can let ordinary socket clients exchange bytes
-through shared pages. File descriptors, pathname lookup, access checks,
+Local `SOCK_STREAM` endpoints can exchange bytes through shared pages.
+Anonymous pairs offer this automatically. A pathname listener can opt in. File descriptors, pathname lookup, access checks,
 credentials and descriptor passing keep their [usual semantics](ipc.md#pathname-unix-sockets).
 The [desktop buses](desktop-bus.md) use this path.
 
-## Opt in at the listener
+## Anonymous pairs and process launch
+
+Use `socketpair(AF_UNIX, SOCK_STREAM, 0, fds)`. A launcher can fork, close
+opposite ends and exec a worker. The first eligible use of each end binds
+the current process and image. An idle pair allocates no shared pages.
+The same rules apply to transferable `TU_SOCK_DATA_ONLY` pairs, which can
+never carry ancillary FDs.
+
+| Stage | Contract |
+| --- | --- |
+| Before enrollment | Either end can select kernel queues by setting `SO_TUNIX_DIRECT_IO` to zero. Changing the offer once setup begins returns `EBUSY`. |
+| First use | One descriptor slot, including outstanding transfers, must own this end. A temporary duplicate leaves libc free to retry. Kernel I/O and polling pins do not count as slots. |
+| One end enrolled | Both directions use the kernel. If this owner leaves before activation, its mappings become inert and staging pages are discarded. A fresh owner may enroll. |
+| Both enrolled | Each direction waits for any older kernel prefix to drain. Existing poll and epoll watches and blocked readers follow the transition. |
+| After activation | A new alias uses mediated I/O. Withdrawal of an owner ends direct access for the connection. Both sides can drain previously accepted data. |
+
+## Opt in at a pathname listener
 
 ```c
 #include <sys/socket.h>
@@ -98,15 +114,15 @@ A failed enrollment leaves the ordinary socket usable.
 | [Wired IPC budgets](ipc.md#shared-backing-futex-identity-and-synchronization) | Physical pages charged once to the connecting real UID and the system |
 | [Service mapping budgets](service-dispatch.md) | Live aliases, per-address-space inert backing and retained mapping history |
 
-Enrollment verifies the original process incarnation, exec image, FD rights,
+Enrollment verifies the selected process incarnation, exec image, FD rights,
 address space and descriptor table. Normal pthreads can share a binding.
 
 | Descriptor or process change | Direct access |
 | --- | --- |
-| `dup` or descriptor received through `SCM_RIGHTS` | Only one FD in the original connecting or accepting process can enroll. Additional descriptors use mediated I/O on the same stream. |
+| `dup` or descriptor received through `SCM_RIGHTS` | One FD per endpoint may enroll. A pathname connection also requires the original connecting or accepting image. Other descriptors use mediated I/O. |
 | Private fork, including a raw syscall | The parent's binding stays live. The child has inert mappings and uses the inherited FD through the kernel. |
 | A different process shares the VM or descriptor table | Both endpoints fall back to the kernel before the new owner runs. |
-| Owner execs, closes the enrolled FD or narrows its rights | The old connection cannot enroll again. An inherited FD can still drain bytes and perform permitted I/O. A new connection can negotiate fresh mappings. |
+| Owner execs, closes the enrolled FD or narrows its rights | An active connection cannot enroll again. An inherited FD can still drain bytes and perform permitted I/O. A new connection can negotiate fresh mappings. |
 
 On withdrawal the kernel closes publication, removes the binding from both
 indexes and invalidates all of its aliases in one TLB synchronization.

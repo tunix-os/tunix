@@ -27,6 +27,7 @@
 #include <tunix/event.h>
 #include <tunix/network_service.h>
 #include <tunix/service_io.h>
+#include <tunix/checked_copy.h>
 #include "service_dispatch.hpp"
 #include "socket_direct.hpp"
 #include "thread_internal.hpp"
@@ -1015,7 +1016,15 @@ ssize_t recvfrom(int fd, void* bytes, size_t count, int flags, struct sockaddr* 
 }
 
 int socketpair(int domain, int type, int protocol, int descriptors[2]) {
-    return call(TU_SOCKETPAIR, domain, type, protocol, pointer(descriptors));
+    const auto result = call(TU_SOCKETPAIR, domain, type, protocol, pointer(descriptors));
+    // Either FD may reuse a number previously cached as an ordinary file.
+    // Copyout succeeded in the kernel. A concurrent unmap cannot undo it.
+    int fresh[2];
+    if (!result && !tunix_copy_checked(fresh, descriptors, sizeof(fresh))) {
+        __tunix_service_reset(fresh[0]);
+        __tunix_service_reset(fresh[1]);
+    }
+    return result;
 }
 
 ssize_t send(int fd, const void* data, size_t bytes, int flags) {

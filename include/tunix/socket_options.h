@@ -6,7 +6,8 @@
 
 /** Opt a pathname AF_UNIX stream listener into direct data transfer on
  * future connections. Pass int 0 or 1 before listen. Both endpoints keep
- * ordinary file descriptors. Unsupported clients can always use syscalls. */
+ * ordinary file descriptors. Anonymous stream pairs offer this by default.
+ * Set to 0 before either end enrolls to select kernel queues for the pair. */
 #define TU_SO_DIRECT_IO 0x545501
 /** Read a tunix_unix_stream_info snapshot on a connected stream. */
 #define TU_SO_STREAM_INFO 0x545502

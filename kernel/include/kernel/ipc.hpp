@@ -92,7 +92,7 @@ struct ReceivedControl {
 /** Returns two owning endpoint references. The caller publishes or drops both.
  * A supplied budget funds the pair and its payload for the pair's lifetime. */
 long create_transport(unsigned flags, TransportKind kind, vfs::File* (&files)[2],
-                      SocketMemoryBudget* = nullptr);
+                      SocketMemoryBudget* = nullptr, bool anonymous_pair = false);
 /// Intrusive link owned by a native listener until an unpublished endpoint is accepted.
 vfs::File*& transport_pending_link(vfs::File&);
 unsigned listen_backlog(unsigned requested);

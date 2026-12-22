@@ -14,7 +14,7 @@ constexpr const tunix::dispatch::Adapter* adapters[]{
 tunix::dispatch::Offer enroll(unsigned fd) {
     tunix_service_binding b{1, sizeof(b), TU_INTERFACE_FD, 0, int32_t(fd), 0, 0, 0, 0, 0};
     if (tunix_service_binding_control(TU_BINDING_ENROLL, &b))
-        return {};
+        return {0, nullptr, errno == EAGAIN};
     return {b.interface, reinterpret_cast<void*>(b.control)};
 }
 

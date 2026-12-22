@@ -283,8 +283,23 @@ void stop(Binding& b) {
         if (!identities.remove(b.identity_node) || !descriptors.remove(b.descriptor_node))
             debug::panic("local-stream", "binding not indexed");
     }
-    link.retired = true;
+    // Only a never-activated anonymous offer can be picked up by a new
+    // image. It cannot contain accepted direct bytes. Retire every old
+    // alias before discarding staging, including peer-controlled cursors.
+    const bool dormant = link.peer_events && !link.retired && !link.sides[1 - b.side].binding;
     __atomic_store_n(&b.view().open, 0u, __ATOMIC_RELEASE);
+    if (dormant) {
+        link.sides[b.side].binding = nullptr;
+        link.sides[b.side].owner = {};
+        __atomic_sub_fetch(&b.files->service_bindings, 1u, __ATOMIC_RELEASE);
+        b.release(true);
+        for (unsigned i = 0; i < 2; ++i) {
+            link.sides[i].progress.release();
+            link.lanes[i].payload[0].release();
+        }
+        return;
+    }
+    link.retired = true;
     for (auto& side : link.sides)
         if (side.binding)
             __atomic_store_n(&side.binding->view().active, 0u, __ATOMIC_RELEASE);
@@ -318,10 +333,26 @@ long enroll(user::Process& process, unsigned fd, uintptr_t output) {
     Pin pin;
     if (auto error = vfs::get(files, fd, TU_RIGHT_READ | TU_RIGHT_WRITE, pin.file))
         return error;
-    if (!local_socket::matches(*pin.file))
+    if (__atomic_load_n(&process.dying, __ATOMIC_ACQUIRE) ||
+        __atomic_load_n(&files.process_owners, __ATOMIC_ACQUIRE) != 1 ||
+        __atomic_load_n(&process.space->process_owners, __ATOMIC_ACQUIRE) != 1)
         return -TU_ENOTSUP;
-    auto& socket = *static_cast<local_socket::Socket*>(pin.file->context);
-    {
+    const bool standalone = anonymous(*pin.file);
+    if (standalone) {
+        pin.link = pair(*pin.file, pin.side);
+        if (!pin.link) {
+            // Fork/exec launchers commonly hold a duplicate until the
+            // child is ready. A temporary refusal must be retryable.
+            if (__atomic_load_n(&pin.file->slots, __ATOMIC_ACQUIRE) != 1)
+                return -TU_EAGAIN;
+            pin.link = offer(*pin.file, pin.side);
+            if (!pin.link)
+                return -TU_ENOTSUP;
+        }
+    } else {
+        if (!local_socket::matches(*pin.file))
+            return -TU_ENOTSUP;
+        auto& socket = *static_cast<local_socket::Socket*>(pin.file->context);
         LockedIrq guard(socket.lock);
         if (!socket.lane || !(pin.link = pair(*socket.lane, pin.side)))
             return -TU_ENOTSUP;
@@ -329,12 +360,17 @@ long enroll(user::Process& process, unsigned fd, uintptr_t output) {
     auto& link = *pin.link;
     Guard guard(link.lifecycle);
     auto& side = link.sides[pin.side];
-    if (link.retired || side.owner.process != process.incarnation ||
-        side.owner.image != process.image_epoch ||
-        __atomic_load_n(&process.dying, __ATOMIC_ACQUIRE) ||
-        __atomic_load_n(&files.process_owners, __ATOMIC_ACQUIRE) != 1 ||
-        __atomic_load_n(&process.space->process_owners, __ATOMIC_ACQUIRE) != 1)
+    if (link.retired)
         return -TU_ENOTSUP;
+    if (standalone && !side.binding) {
+        // slots counts installed FDs and admitted transfers across every
+        // table. Poll, checked I/O and temporary kernel pins do not count.
+        if (__atomic_load_n(&pin.file->slots, __ATOMIC_ACQUIRE) != 1)
+            return -TU_EAGAIN;
+    } else if (side.owner.process != process.incarnation ||
+               side.owner.image != process.image_epoch) {
+        return -TU_ENOTSUP;
+    }
     // Descriptor zero needs an exact lookup too. Store fd+1 in the index.
     const auto description = key(&files, uint64_t(fd) + 1);
     if (side.binding)
@@ -381,6 +417,8 @@ long enroll(user::Process& process, unsigned fd, uintptr_t output) {
         b->release(true);
         return error;
     }
+    if (standalone)
+        side.owner = {process.incarnation, process.image_epoch};
     side.binding = b;
     __atomic_add_fetch(&files.service_bindings, 1u, __ATOMIC_RELEASE);
     {
@@ -525,6 +563,16 @@ void retire(vfs::Files& files, int descriptor) {
 }
 
 void publish_flags(vfs::File& file) {
+    if (anonymous(file)) {
+        unsigned side;
+        if (auto* link = pair(file, side)) {
+            LockedIrq guard(*link->lanes[side].lock);
+            const auto flags = __atomic_load_n(&file.flags, __ATOMIC_ACQUIRE);
+            __atomic_store_n(&link->signals().end[side].nonblocking,
+                             unsigned(bool(flags & TU_O_NONBLOCK)), __ATOMIC_RELEASE);
+        }
+        return;
+    }
     auto& socket = *static_cast<local_socket::Socket*>(file.context);
     // Changes through any descriptor must reach the mapping owner. Reload
     // after locking so concurrent F_SETFL calls cannot republish old flags.

@@ -349,6 +349,8 @@ Contended reader reservations park on a targeted queue instead of yield polling.
 
 Pairs support `SOCK_NONBLOCK` and `SOCK_CLOEXEC` at creation. The
 [transfer boundaries](#transfer-boundaries) above distinguish streams and records.
+Stream pairs offer [direct I/O](unix-direct.md) on demand, including
+across a fork and exec handoff. Packets retain kernel record queues.
 
 | Operation or flag | Effect |
 | --- | --- |
@@ -358,7 +360,7 @@ Pairs support `SOCK_NONBLOCK` and `SOCK_CLOEXEC` at creation. The
 | `MSG_TRUNC` on packet receive | Report original record length even when the destination is short. |
 | Empty packet | An empty send queues a record. Receive can consume it; a zero-length `read` remains a no-op. |
 | `shutdown(SHUT_WR)` | Half-close all duplicates of the endpoint. The peer drains queued stream bytes and observes EOF; incoming replies remain available. |
-| `getsockopt` | Supports `SO_TYPE`, `SO_ERROR` and creation-time `SO_PEERCRED`. Socket options and shutdown require `TU_RIGHT_SOCKET_CONTROL`. |
+| `getsockopt` | Supports `SO_TYPE`, `SO_ERROR` and creation-time `SO_PEERCRED`. Streams also support `SO_PASSCRED`, `SO_TUNIX_DIRECT_IO` and `SO_TUNIX_STREAM_INFO`. Socket options and shutdown require `TU_RIGHT_SOCKET_CONTROL`. |
 
 Unsupported flags return `ENOTSUP`. The socket-pair interface lacks
 `MSG_WAITALL`, urgent data and socket timeouts. Datagram peer loss has

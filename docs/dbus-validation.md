@@ -104,10 +104,17 @@ connected sockets. It warmed each connection, rotated the run order and
 took the median of seven batches of 4,096 transfers. These numbers exclude
 broker routing, connection setup and peer scheduling.
 
-| Bytes per transfer | Socketpair | Pathname, mediated | Pathname, direct |
-| --- | ---: | ---: | ---: |
-| 64 | 1,817 ns | 1,908 ns | 75 ns |
-| 4,096 | 2,123 ns | 2,204 ns | 117 ns |
+| Bytes | Pair, direct | Pair, mediated | Pathname, direct | Pathname, mediated |
+| ---: | ---: | ---: | ---: | ---: |
+| 64 | 76 ns | 2,013 ns | 76 ns | 2,067 ns |
+| 4,096 | 125 ns | 2,196 ns | 116 ns | 2,346 ns |
+| 65,536 | 1,269 ns | 8,233 ns | 1,256 ns | 8,485 ns |
+
+`test-unix-sockets UNIX_SOCKET_BENCHMARK=1` compares four connections.
+These measurements used two KVM vCPUs in one LLC on the 9950X, LTO,
+8 GiB, BIOS and AMD-Vi. The pair control disables the offer before first
+use. Each transfer includes a write and a read of the same hot bytes.
+Separate worker tests cover exec handoff and wakeups.
 
 ### Latency and throughput
 

@@ -657,12 +657,18 @@ static int offer_stream(void) {
     return listener;
 }
 
+static int anonymous_streams;
+
 static void direct_pair(int pair[2]) {
-    int server = offer_stream();
-    pair[0] = socket(AF_UNIX, SOCK_STREAM, 0);
-    CHECK(pair[0] >= 0 && connect(pair[0], address(&service), sizeof(service)) == 0);
-    pair[1] = accept(server, NULL, NULL);
-    CHECK(pair[1] >= 0 && unlink(service.sun_path) == 0 && close(server) == 0);
+    if (anonymous_streams) {
+        CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, pair) == 0);
+    } else {
+        int server = offer_stream();
+        pair[0] = socket(AF_UNIX, SOCK_STREAM, 0);
+        CHECK(pair[0] >= 0 && connect(pair[0], address(&service), sizeof(service)) == 0);
+        pair[1] = accept(server, NULL, NULL);
+        CHECK(pair[1] >= 0 && unlink(service.sun_path) == 0 && close(server) == 0);
+    }
     char byte;
     for (int i = 0; i < 2; ++i) {
         CHECK(stream_info(pair[i]).eligible);
@@ -757,6 +763,50 @@ static void image_lifetime(const char *executable) {
     // until it exits before draining the direct and then mediated bytes.
     CHECK(!stream_info(rx).active && read(rx, &c, 1) == 1 && c == 'a');
     CHECK(read(rx, &c, 1) == 1 && c == 'b' && !read(rx, &c, 1) && !close(rx));
+}
+
+// Start with a duplicate and a pre-existing poll watch. Neither enrolment
+// nor an exec in the other process may lose queued bytes or readiness.
+static void inherited_pair(const char *executable) {
+    int streams[2], ready[2];
+    CHECK(!socketpair(AF_UNIX, SOCK_STREAM, 0, streams) && !pipe(ready));
+    // Abandon a dormant offer on exec. The parent never acquires a
+    // mapping to the child's payload, even though it held a duplicate.
+    enroll_unix(streams[1]);
+    int child = fork();
+    CHECK(child >= 0);
+    if (!child) {
+        CHECK(!close(streams[0]) && !close(ready[1]));
+        char c;
+        CHECK(read(ready[0], &c, 1) == 1 && !close(ready[0]));
+        char number[16];
+        snprintf(number, sizeof number, "%d", streams[1]);
+        execl(executable, executable, "--pair-worker", number, (char *)NULL);
+        _exit(1);
+    }
+    int tx = streams[0], alias = dup(tx);
+    CHECK(alias >= 0 && !close(streams[1]) && !close(ready[0]));
+    int events = epoll_create1(EPOLL_CLOEXEC);
+    struct epoll_event e = {.events = EPOLLIN, .data.fd = tx};
+    CHECK(events >= 0 && !epoll_ctl(events, EPOLL_CTL_ADD, tx, &e));
+    CHECK(write(tx, "p", 1) == 1 && !stream_info(tx).active);
+    CHECK(!close(alias) && write(ready[1], "!", 1) == 1 && !close(ready[1]));
+    CHECK(epoll_wait(events, &e, 1, 5000) == 1 && e.events & EPOLLIN);
+    char c;
+    CHECK(read(tx, &c, 1) == 1 && c == 'r' && stream_info(tx).active);
+    CHECK(!epoll_wait(events, &e, 1, 0));
+    CHECK(write(tx, "d", 1) == 1 && stream_info(tx).sent == 1);
+    CHECK(epoll_wait(events, &e, 1, 5000) == 1 && e.events & EPOLLIN);
+    wait_child(child);
+    CHECK(read(tx, &c, 1) == 1 && c == 'q' && !read(tx, &c, 1));
+    CHECK(!close(events) && !close(tx));
+
+    CHECK(!socketpair(AF_UNIX, SOCK_STREAM, 0, streams));
+    int zero = 0;
+    CHECK(!setsockopt(streams[0], SOL_SOCKET, SO_TUNIX_DIRECT_IO, &zero, sizeof zero));
+    CHECK(!stream_info(streams[1]).eligible);
+    CHECK(write(streams[1], "s", 1) == 1 && read(streams[0], &c, 1) == 1 && c == 's');
+    CHECK(!stream_info(streams[1]).active && !close(streams[0]) && !close(streams[1]));
 }
 
 static void direct_credentials(void) {
@@ -1182,7 +1232,8 @@ static uint64_t monotonic_ns(void) {
 }
 
 static uint64_t connected_copies(const int peers[2], size_t bytes) {
-    unsigned char source[4096], received[4096];
+    static unsigned char source[65536], received[65536];
+    CHECK(bytes <= sizeof source);
     memset(source, 0x5a, bytes);
     // Both endpoints run on the same task. This isolates the established
     // copy/dispatch path from peer scheduling and endpoint setup time.
@@ -1205,7 +1256,8 @@ static int compare_samples(const void *left, const void *right) {
 }
 
 static void compare_connected_streams(void) {
-    int peers[3][2];
+    enum { paths = 4 };
+    int peers[paths][2];
     int listener = socket(AF_UNIX, SOCK_STREAM, 0);
     peers[1][0] = socket(AF_UNIX, SOCK_STREAM, 0);
     CHECK(listener >= 0 && peers[1][0] >= 0);
@@ -1216,27 +1268,45 @@ static void compare_connected_streams(void) {
     CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, peers[0]) == 0);
 
     direct_pair(peers[2]);
-    const size_t sizes[] = {64, 4096};
+    CHECK(!socketpair(AF_UNIX, SOCK_STREAM, 0, peers[3]));
+    const int no = 0;
+    CHECK(!setsockopt(peers[3][0], SOL_SOCKET, SO_TUNIX_DIRECT_IO, &no, sizeof no));
+    // Give each kernel queue enough room to measure one 64 KiB write.
+    const int send = 65536;
+    for (unsigned j = 0; j < paths; ++j)
+        CHECK(!setsockopt(peers[j][0], SOL_SOCKET, SO_SNDBUF, &send, sizeof send));
+    const size_t sizes[] = {64, 4096, 65536};
     for (unsigned i = 0; i < sizeof(sizes) / sizeof(*sizes); ++i) {
-        uint64_t samples[3][7];
+        uint64_t samples[paths][7];
         for (unsigned sample = 0; sample < 7; ++sample) {
-            for (unsigned offset = 0; offset < 3; ++offset) {
-                const unsigned path = (sample + offset) % 3;
+            for (unsigned offset = 0; offset < paths; ++offset) {
+                const unsigned path = (sample + offset) % paths;
                 samples[path][sample] = connected_copies(peers[path], sizes[i]);
             }
         }
-        for (unsigned path = 0; path < 3; ++path)
+        for (unsigned path = 0; path < paths; ++path)
             qsort(samples[path], 7, sizeof(samples[path][0]), compare_samples);
-        printf("unix sockets: bytes=%zu socketpair_ns=%llu pathname_ns=%llu direct_ns=%llu transfers=4096\n",
-               sizes[i], (unsigned long long)samples[0][3], (unsigned long long)samples[1][3],
-               (unsigned long long)samples[2][3]);
+        printf("unix sockets: bytes=%zu socketpair_ns=%llu pathname_ns=%llu direct_ns=%llu "
+               "mediated_pair_ns=%llu transfers=4096\n", sizes[i],
+               (unsigned long long)samples[0][3], (unsigned long long)samples[1][3],
+               (unsigned long long)samples[2][3], (unsigned long long)samples[3][3]);
     }
     CHECK(stream_info(peers[2][0]).sent && !stream_info(peers[2][0]).kicks);
-    for (unsigned i = 0; i < 3; ++i)
+    CHECK(stream_info(peers[0][0]).sent && !stream_info(peers[0][0]).kicks);
+    CHECK(!stream_info(peers[3][0]).active);
+    for (unsigned i = 0; i < paths; ++i)
         CHECK(close(peers[i][0]) == 0 && close(peers[i][1]) == 0);
 }
 
 int main(int argc, char **argv) {
+    if (argc == 3 && !strcmp(argv[1], "--pair-worker")) {
+        int fd = atoi(argv[2]);
+        char c;
+        CHECK(read(fd, &c, 1) == 1 && c == 'p' && write(fd, "r", 1) == 1);
+        CHECK(read(fd, &c, 1) == 1 && c == 'd' && stream_info(fd).active);
+        CHECK(write(fd, "q", 1) == 1 && stream_info(fd).sent == 1);
+        return 0;
+    }
     if (argc == 3 && !strcmp(argv[1], "--inherited-stream")) {
         int fd = atoi(argv[2]);
         CHECK(!stream_info(fd).eligible && write(fd, "b", 1) == 1 && !close(fd));
@@ -1309,12 +1379,16 @@ int main(int argc, char **argv) {
     byte_stream_pair();
     stream_or_packet(SOCK_STREAM);
     stream_or_packet(SOCK_SEQPACKET);
-    direct_exchange();
-    process_lifetime();
+    for (anonymous_streams = 1; anonymous_streams >= 0; --anonymous_streams) {
+        direct_exchange();
+        process_lifetime();
+        direct_credentials();
+        direct_readiness();
+        competing_writers();
+    }
+    anonymous_streams = 0;
+    inherited_pair(argv[0]);
     image_lifetime(argv[0]);
-    direct_credentials();
-    direct_readiness();
-    competing_writers();
     cold_file();
     direct_pressure();
     active_peers();

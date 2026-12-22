@@ -173,5 +173,7 @@ void Pair::notify() const {
         lane.writable->wake_all();
     }
     events->notify();
+    if (peer_events)
+        peer_events->notify();
 }
 } // namespace kernel::ipc::direct
