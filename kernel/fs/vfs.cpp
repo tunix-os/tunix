@@ -915,6 +915,19 @@ static long resolve_view_locked(const MountTopology* views, const Path& base, co
         return -TU_ENAMETOOLONG;
     if (confined && *name == '/')
         return -TU_EPERM;
+    if (views && views->rooted() && *name != '/') {
+        // Namespace isolation freezes attachment policy, not directory
+        // ancestry on shared media. Another process may have moved cwd or
+        // a saved dirfd outside our root. Recheck under this walk's lease.
+        if (views->contains(base.view())) {
+            if (!views->beneath(views->root(), base))
+                return -TU_EXDEV;
+        } else {
+            // An explicitly delegated, external directory still allows
+            // confined relative opens, never .. or absolute symlink jumps.
+            confined = true;
+        }
+    }
     if (secure && *name != '/')
         return -TU_EACCES;
     auto trusted = [](const Node& node) {
@@ -1151,6 +1164,8 @@ long path_scoped_locked(const MountTopology& views, const Path& node, char* outp
     size_t cursor = limit - 1;
     output[cursor] = 0;
     const auto root_path = views.root();
+    if (views.rooted() && !views.beneath(root_path, node))
+        return -TU_ENOENT;
     for (auto part = node; !part.same_location(root_path);) {
         if (!__atomic_load_n(&part->linked, __ATOMIC_ACQUIRE))
             return -TU_ENOENT;

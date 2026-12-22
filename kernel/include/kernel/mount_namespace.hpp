@@ -60,6 +60,10 @@ enum class MountPropagation { private_mount, shared, slave, shared_slave };
  */
 long namespace_propagation(MountNamespace&, const Path&, MountPropagation, const Path& master = {});
 
+/// Workers detach from propagation. A subtree also changes the namespace
+/// root to a visible directory and requires cwd to be the very same path.
+enum class MountClone { inherit, detached, subtree };
+
 /**
  * Outputs must start empty. Failure leaves them empty and source state intact.
  * Capture is coherent; a source edit during preparation yields EAGAIN. Detached
@@ -68,7 +72,7 @@ long namespace_propagation(MountNamespace&, const Path&, MountPropagation, const
  */
 long clone_mount_namespace(MountNamespace&, const Path& root, const Path& cwd,
                            MountNamespace*& result, Path& new_root, Path& new_cwd,
-                           uint32_t creator_uid = 0, bool detached = false);
+                           uint32_t creator_uid = 0, MountClone mode = MountClone::inherit);
 /// Boot default for the initial user namespace's per-effective-UID limit.
 size_t mount_namespace_uid_default();
 

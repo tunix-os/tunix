@@ -92,11 +92,32 @@ struct Pin {
 };
 }
 
-long confinement::private_filesystem(Process& child, Process& parent, int fd) {
+long confinement::private_filesystem(Process& child, Process& parent, const tunix_worker& request) {
+    const auto fd = request.mounts;
+    const auto subtree = bool(request.flags & TU_WORKER_ROOT_FD);
     Pin pin;
     auto* source = child.filesystem; // prepare_process already took a coherent snapshot
-    if (fd != TU_NS_CURRENT) {
-        if (parent.capability_mode || !allows(parent, TU_ALLOW_PATHS))
+    if (fd != TU_NS_CURRENT && (parent.capability_mode || !allows(parent, TU_ALLOW_PATHS)))
+        return -TU_EPERM;
+    if (subtree) {
+        // An ambient root cannot encode narrower per-operation rights.
+        // Retain the exact directory and let the snapshot validate its view.
+        const uint64_t required =
+            TU_RIGHT_ALL &
+            ~((request.allowed & TU_ALLOW_MUTATE_PATHS) ? uint64_t(0) : path_mutations);
+        if (auto error = vfs::get(*parent.files, fd, required, pin.file))
+            return error;
+        const auto& path = pin.file->entry;
+        if (!path || !vfs::directory(*path))
+            return -TU_ENOTDIR;
+        if (!path.view() || path->node->mount->filesystem->deferred)
+            return -TU_ENOTSUP;
+        if (!vfs::permitted(*path->node, child.credentials, 1))
+            return -TU_EACCES;
+    } else if (fd != TU_NS_CURRENT) {
+        // A nested launcher may narrow its root again, never replace
+        // that boundary with a wider namespace received over IPC.
+        if (source->root.view() && source->root.view()->directory_root)
             return -TU_EPERM;
         if (auto error = vfs::get(*parent.files, fd, TU_RIGHT_IOCTL, pin.file))
             return error;
@@ -110,9 +131,11 @@ long confinement::private_filesystem(Process& child, Process& parent, int fd) {
     auto* result = create_fs_context();
     if (!result)
         return -TU_ENOMEM;
-    const auto error = vfs::clone_mount_namespace(*source->mounts, source->root, source->cwd,
-                                                  result->mounts, result->root, result->cwd,
-                                                  child.credentials.user.effective, true);
+    const auto& root = subtree ? pin.file->entry : source->root;
+    const auto error = vfs::clone_mount_namespace(
+        *source->mounts, root, subtree ? root : source->cwd, result->mounts, result->root,
+        result->cwd, child.credentials.user.effective,
+        subtree ? vfs::MountClone::subtree : vfs::MountClone::detached);
     if (error) {
         release_fs_context(result);
         return error;

@@ -56,12 +56,19 @@ public:
     }
 
     Path root() const;
+
+    /// A worker selected a directory as the absolute path boundary.
+    bool rooted() const {
+        return root_ && root_->directory_root;
+    }
+
     bool may_cover_child(const Path& parent, uint64_t inode) const;
     Path cross(const Path&) const;
     Path parent(const Path&) const;
     Path visible(const Path&) const; // Covered name for a published mount root.
     /// Check visible ancestry under the topology and backing ancestry leases.
-    bool beneath(const Path& boundary, const Path& target) const;
+    /// visible_only rejects hidden or unlinked pre-existing directory pins.
+    bool beneath(const Path& boundary, const Path& target, bool visible_only = false) const;
 
 private:
     ObjectIndex identities_, covers_, covered_inodes_, backings_;

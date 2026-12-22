@@ -11,6 +11,12 @@ struct Process;
 namespace confinement {
 struct Sources;
 
+// The same rights stripped from a read-only ambient open can be absent
+// when that directory is used as a new read-only root in a nested launch.
+constexpr uint64_t path_mutations = TU_RIGHT_WRITE | TU_RIGHT_MAP_WRITE | TU_RIGHT_METADATA |
+                                    TU_RIGHT_CREATE | TU_RIGHT_UNLINK | TU_RIGHT_LINK |
+                                    TU_RIGHT_RENAME;
+
 /// One isolated worker and all its ordinary forks. Kernel references to a
 /// zombie keep the identity, never its library leases or namespace alive.
 struct Domain {
@@ -29,7 +35,7 @@ void leave(Domain&); ///< Last live member unlinks IPC names and releases librar
 void put(Domain&);   ///< Release the identity after registry and observation pins retire.
 long library(Process&, const char* path);
 bool admitted(const Process&, const vfs::File&);
-long private_filesystem(Process&, Process& parent, int source);
+long private_filesystem(Process&, Process& parent, const tunix_worker&);
 int32_t parent_id(Process&);
 }
 }

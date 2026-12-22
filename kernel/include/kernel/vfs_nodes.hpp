@@ -128,6 +128,7 @@ struct MountView {
     fsnotify::Mark* retired_marks = nullptr; ///< Last view takes the backing list in O(1).
     MountView* retirement_next = nullptr; ///< Private batch link after publication is withdrawn.
     uint64_t propagation = 0; ///< Active group token, ancestry writer protected; cleared on detach.
+    bool directory_root = false; ///< Immutable subtree boundary on a private namespace root.
     bool published_once = false; ///< Ancestry writer protected; never republish a retired view.
 };
 

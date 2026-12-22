@@ -520,9 +520,10 @@ long namespace_path(MountNamespace& space, const Path& path, char* output, size_
 
 long clone_mount_namespace(MountNamespace& source, const Path& root, const Path& cwd,
                            MountNamespace*& result, Path& new_root, Path& new_cwd,
-                           uint32_t creator_uid, bool detached) {
-    if (result || new_root || new_cwd || &new_root == &new_cwd || !root || !cwd ||
-        !directory(*root) || !directory(*cwd))
+                           uint32_t creator_uid, MountClone mode) {
+    const bool subtree = mode == MountClone::subtree;
+    if ((subtree && !root.same_location(cwd)) || result || new_root || new_cwd ||
+        &new_root == &new_cwd || !root || !cwd || !directory(*root) || !directory(*cwd))
         return -TU_EINVAL;
     struct CloneEntry {
         Path original;
@@ -545,6 +546,20 @@ long clone_mount_namespace(MountNamespace& source, const Path& root, const Path&
     uint64_t captured_epoch, revision;
     unsigned count = 0, new_groups = 0;
     size_t root_index = SIZE_MAX, cwd_index = SIZE_MAX;
+    ObjectIndex captured;
+    // The root view can start inside a backing. Only its direct attachment
+    // points need a directory ancestry walk. Deeper mounts follow the
+    // selected parent by identity, avoiding a walk up every mount chain.
+    const auto in_subtree = [&](const MountView& view) {
+        if (&view == root.view())
+            return true;
+        if (!view.covered || !captured.find(view.covered.view()->identity))
+            return false;
+        return view.covered.view() != root.view() || source.topology.beneath(root, view.covered);
+    };
+    const auto visible_root = [&] {
+        return source.topology.beneath(source.topology.root(), root, true);
+    };
     {
         NamespaceRead ancestry;
         Read topology(source);
@@ -554,11 +569,15 @@ long clone_mount_namespace(MountNamespace& source, const Path& root, const Path&
         revision = source.topology.revision();
         if (captured_epoch == UINT64_MAX)
             return -TU_ENOSPC;
-        ObjectIndex captured;
+        if (subtree && !visible_root())
+            return -TU_EXDEV;
         for (auto* view = source.topology.first(); view; view = view->published_next) {
+            if (subtree && !in_subtree(*view))
+                continue;
             auto& entry = entries[count];
-            entry.original = Path(*view, view->root);
-            if (view->covered) {
+            const bool anchor = subtree && view == root.view();
+            entry.original = anchor ? root : Path(*view, view->root);
+            if (!anchor && view->covered) {
                 const auto* parent = captured.find(view->covered.view()->identity);
                 if (!parent)
                     debug::panic("mount-namespace", "snapshot lost parent");
@@ -568,7 +587,7 @@ long clone_mount_namespace(MountNamespace& source, const Path& root, const Path&
                 debug::panic("mount-namespace", "duplicate snapshot identity");
             // A worker must never join propagation peers, even transiently
             // between cloning and publication of its isolated mount view.
-            entry.group = detached ? 0 : view->propagation;
+            entry.group = mode == MountClone::inherit ? view->propagation : 0;
             if (const auto* group = mount_detail::graph.get(entry.group)) {
                 entry.shared = group->shared;
                 entry.master = group->master;
@@ -593,11 +612,13 @@ long clone_mount_namespace(MountNamespace& source, const Path& root, const Path&
         auto& entry = entries[i];
         auto* original = entry.original.view();
         Path covered;
-        if (original->covered)
+        if (i)
             covered = Path(*prepared.views[entry.parent], original->covered.get());
-        prepared.views[i] = allocate_view(Path(original->root), covered, original->restrictions);
-        if (!prepared.views[i])
+        auto* view = allocate_view(entry.original, covered, original->restrictions);
+        if (!view)
             return -TU_ENOMEM;
+        view->directory_root = !i && (subtree || original->directory_root);
+        prepared.views[i] = view;
         if (!entry.shared && entry.master && !entry.storage.prepare())
             return -TU_ENOMEM;
     }
@@ -610,6 +631,16 @@ long clone_mount_namespace(MountNamespace& source, const Path& root, const Path&
         if (source.topology.revision() != revision ||
             mount_detail::epoch != captured_epoch)
             return -TU_EAGAIN;
+        // A backing rename can change which mounts lie below the directory
+        // without advancing either topology counter. Check both inclusion
+        // and exclusion before publishing any view.
+        if (subtree) {
+            if (!visible_root())
+                return -TU_EAGAIN;
+            for (auto* view = source.topology.first(); view; view = view->published_next)
+                if (in_subtree(*view) != bool(captured.find(view->identity)))
+                    return -TU_EAGAIN;
+        }
         if (!mount_detail::graph.can_create(new_groups))
             return -TU_ENOSPC;
         // Destination is still private. Preallocated, parent-ordered insertions

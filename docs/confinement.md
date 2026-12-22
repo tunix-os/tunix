@@ -93,6 +93,25 @@ set first. The broker may close its files after spawn. Ordinary path opens
 remain subject to the ceiling. Replacing a pathname cannot redirect the
 source. Each image still passes ELF, shadow stack and segment checks.
 
+### Choosing a directory as the worker's root
+
+Set `TU_WORKER_ROOT_FD` in `flags` and pass the directory FD in `mounts`.
+Grant `TU_ALLOW_PATHS`. The directory becomes both `/` and the initial
+working directory. A supervisor can keep the program and its libraries
+outside this tree and supply them via the image grants above.
+
+| Rule | Result |
+| --- | --- |
+| Admission | Choose a searchable directory in the caller's visible mount view. Detached, hidden and foreign paths are rejected. A userspace filesystem cannot supply the root anchor. |
+| Rights | The source FD must have the rights the worker can derive via ambient lookup, including transfer. A worker without `TU_ALLOW_MUTATE_PATHS` may omit the mutation rights. |
+| Lookup | Absolute symlinks restart at the selected root. `..` at the root stays there. A working directory moved outside the tree gives `EXDEV` on relative walks and `ENOENT` on `getcwd`. An absolute `chdir("/")` restores a reachable working directory. |
+| Additional grants | An explicitly supplied external directory FD permits confined relative operations within its own rights. It cannot be made the working directory. File descriptions, device access and hard links need separate consideration when preparing the tree. |
+| Nesting | A nested worker may inherit this root or select a visible directory beneath it. It cannot substitute another mount namespace. |
+
+The [mount snapshot](mount-namespaces.md) retains descendant mounts and
+their restrictions. Concurrent renames that change the set during preparation
+can return `EAGAIN`. Files and subsequent changes to them remain shared.
+
 ### Isolation and lifetime
 
 | Operation | Visibility |

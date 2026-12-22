@@ -177,9 +177,7 @@ long file_syscall(int operation, uint64_t a, uint64_t b, uint64_t c, uint64_t d,
     const bool capability =
         capability_mode(process) || !confinement::allows(process, TU_ALLOW_PATHS);
     const bool ambient_writes = confinement::allows(process, TU_ALLOW_MUTATE_PATHS);
-    constexpr uint64_t changes = TU_RIGHT_WRITE | TU_RIGHT_MAP_WRITE | TU_RIGHT_METADATA |
-                                 TU_RIGHT_CREATE | TU_RIGHT_UNLINK | TU_RIGHT_LINK |
-                                 TU_RIGHT_RENAME;
+    constexpr uint64_t changes = confinement::path_mutations;
     const auto mask = creation_mask(process);
     bool secure;
     {
@@ -866,6 +864,10 @@ long file_syscall(int operation, uint64_t a, uint64_t b, uint64_t c, uint64_t d,
             return -TU_ENOTDIR;
         if (!vfs::permitted(*pin.file->node, credentials(process), 1))
             return -TU_EACCES;
+        if (const auto& root = process.filesystem->root;
+            root.view() && root.view()->directory_root &&
+            !vfs::namespace_beneath(*mounts, root, pin.file->entry))
+            return -TU_EXDEV;
         set_directory(process, pin.file->entry);
         return 0;
     case TU_FSTAT: {

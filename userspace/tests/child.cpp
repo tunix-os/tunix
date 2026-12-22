@@ -64,6 +64,10 @@ bool equal(const char* a, const char* b) {
 
 extern "C" int main(int argc, char** argv, char** envp) {
 #if TUNIX_SELF_TESTS
+    if (argc == 2 && equal(argv[1], "--nested-root"))
+        return worker_test::nested_root();
+    if (argc == 2 && equal(argv[1], "--root-worker"))
+        return worker_test::rooted();
     if (argc == 2 && equal(argv[1], "--budget-worker"))
         return worker_test::job();
     if (argc == 2 && equal(argv[1], "--isolated-worker"))

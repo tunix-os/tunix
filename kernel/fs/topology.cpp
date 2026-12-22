@@ -94,7 +94,8 @@ MountView* MountTopology::covering(const Path& path) const {
 long MountTopology::insert(MountView& view) {
     if ((view.restrictions & ~mount_restriction_mask) || !view.root || !view.backing ||
         !view.identity || view.root->node->mount != view.backing ||
-        view.backing->root != view.root || (view.root->node->mode & TU_S_IFMT) != TU_S_IFDIR)
+        (view.directory_root ? bool(root_ || view.covered) : view.backing->root != view.root) ||
+        (view.root->node->mode & TU_S_IFMT) != TU_S_IFDIR)
         return -TU_EINVAL;
     if (view.published_once)
         return -TU_EBUSY;
@@ -241,7 +242,7 @@ Path MountTopology::parent(const Path& path) const {
     return path.within(path->parent);
 }
 
-bool MountTopology::beneath(const Path& boundary, const Path& target) const {
+bool MountTopology::beneath(const Path& boundary, const Path& target, bool visible_only) const {
     if (!boundary || !target || !contains(boundary.view()) || !contains(target.view()))
         return false;
     auto* view = target.view();
@@ -249,6 +250,9 @@ bool MountTopology::beneath(const Path& boundary, const Path& target) const {
     // The pinned topology owns each covered path. The backing ancestry leases
     // keep parent links stable, so this walk needs no temporary path pins.
     while (entry) {
+        if (visible_only && (!__atomic_load_n(&entry->linked, __ATOMIC_ACQUIRE) ||
+                             covers_.find(key(uintptr_t(view), uintptr_t(entry)))))
+            return false;
         if (view == boundary.view() && entry == boundary.get())
             return true;
         if (entry == view->root) {

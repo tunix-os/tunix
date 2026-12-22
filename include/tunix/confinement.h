@@ -55,13 +55,18 @@ struct tunix_worker_library {
     uint32_t reserved;
 };
 
+/** Use a directory in the caller's visible tree for / and the initial working
+ * directory. Includes descendant mounts and their restrictions. Requires PATHS
+ * and full FD rights except mutation rights for a read-only ambient view. */
+#define TU_WORKER_ROOT_FD (1u << 0)
+
 struct tunix_worker {
     uint32_t version, size;
     uint64_t allowed;
     int32_t executable;  /**< O_EXEC descriptor of a native ELF image. */
     int32_t interpreter; /**< O_EXEC interpreter, -1 for a static image. */
-    int32_t mounts;      /**< -1 for current, otherwise a namespace with COPY and JOIN. */
-    uint32_t flags;      /**< Zero. */
+    int32_t mounts;      /**< -1 for current, a COPY+JOIN namespace, or a directory with ROOT_FD. */
+    uint32_t flags;      /**< Zero or TU_WORKER_ROOT_FD. */
     char* const* argv;
     char* const* environment; /**< NULL for an empty environment. */
     const struct tunix_worker_fd* descriptors;

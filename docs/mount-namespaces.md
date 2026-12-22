@@ -18,6 +18,13 @@ copies attachments, not file contents. Writes through separate views still reach
 shared backing. Root/cwd remapping uses attachment identity, never path strings.
 Detached or foreign clone inputs return EXDEV; unreachable getcwd returns ENOENT.
 
+A [confined worker](confinement.md) can take a private snapshot starting at
+a directory FD. Only the selected root and visible descendant attachments
+are published. Backing renames can move an attachment into or out of the
+selected subtree without changing the namespace revision. The clone checks
+membership again under the publication lock. Relative walks recheck saved
+directory ancestry while holding the same leases used for lookup.
+
 Namespaces and attachment records allocate on demand under the kernel metadata
 byte budget. Detached views remain charged while paths retain them.
 `fs.mount-max` defaults to 100,000 published attachments per namespace, matching
@@ -144,5 +151,6 @@ regression coverage. Existing 9950X validation covers these profiles, concurrent
 publication during paused walks and shared-backing rename exclusion; it does not
 establish throughput or physical-hardware behavior.
 
-Generic mounts/backends, recursive bind/overlay, chroot, per-thread views and private
-proc metadata remain extensions, not unfinished stages of the implemented API.
+The worker launch API fixes the root before execution. General-purpose
+`chroot`, recursive bind/overlay mounts and per-thread views remain outside
+this interface.

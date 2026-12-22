@@ -20,6 +20,65 @@ constexpr uint64_t access = TU_ALLOW_NAMED_IPC | TU_ALLOW_CHILDREN;
 constexpr uint64_t channel = TU_RIGHT_READ | TU_RIGHT_WRITE | TU_RIGHT_POLL | TU_RIGHT_STAT;
 constexpr char name[] = "/worker-test";
 
+// The executable and library are outside the new /dev root, so reaching
+// this code also verifies that explicit image grants still work.
+inline int rooted() {
+    char path[32];
+    if (!getcwd(path, sizeof(path)) || strcmp(path, "/"))
+        return 81;
+    const char* names[]{"null", "/null", "/../../null"};
+    for (auto name : names) {
+        const int fd = open(name, O_RDONLY);
+        if (fd < 0 || close(fd))
+            return 82;
+    }
+    if (chdir("../../..") || !getcwd(path, sizeof(path)) || strcmp(path, "/"))
+        return 83;
+    if (open("/bin/child", O_RDONLY) >= 0 || errno != ENOENT ||
+        open("../bin/child", O_RDONLY) >= 0 || errno != ENOENT)
+        return 84;
+    // FD 7 is explicitly delegated from the original namespace.
+    const int fd = openat(7, "null", O_RDONLY);
+    if (fd < 0 || close(fd) || openat(7, "../bin/child", O_RDONLY) >= 0 || errno != EPERM)
+        return 85;
+    if (!fchdir(7) || errno != EXDEV)
+        return 86;
+
+    // Narrow the read-only /dev root to /dev/disk. The first worker's
+    // own directory opens have already lost every mutation right.
+    char program[] = "child", option[] = "--nested-root";
+    char* arguments[]{program, option, nullptr};
+    tunix_worker_library lib{"/lib/libtest.so", 10, 0};
+    tunix_worker request{TU_CONFINEMENT_VERSION,
+                         sizeof(tunix_worker),
+                         TU_ALLOW_PATHS,
+                         8,
+                         9,
+                         open("/disk", O_DIRECTORY | O_RDONLY),
+                         TU_WORKER_ROOT_FD,
+                         arguments,
+                         nullptr,
+                         nullptr,
+                         0,
+                         &lib,
+                         1,
+                         nullptr};
+    if (request.mounts < 0)
+        return 87;
+    const auto child = tunix_worker_spawn(&request);
+    int status;
+    if (child <= 0 || waitpid(child, &status, 0) != child || status)
+        return 88;
+    return 0;
+}
+
+inline int nested_root() {
+    const int fd = open("/by-uuid", O_DIRECTORY | O_RDONLY);
+    if (fd < 0 || close(fd) || open("../null", O_RDONLY) >= 0 || errno != ENOENT)
+        return 89;
+    return 0;
+}
+
 inline uint64_t cpu_time() {
     timespec t{};
     if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t))

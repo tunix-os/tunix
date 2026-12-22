@@ -48,7 +48,9 @@ long spawn_worker(Process& parent, uintptr_t address, uintptr_t policy) {
             return -TU_EFAULT;
     } else if (request.size != prefix)
         return -TU_EINVAL;
-    if (request.version != TU_CONFINEMENT_VERSION || request.flags ||
+    if (request.version != TU_CONFINEMENT_VERSION || (request.flags & ~TU_WORKER_ROOT_FD) ||
+        ((request.flags & TU_WORKER_ROOT_FD) &&
+         (request.mounts < 0 || !(request.allowed & TU_ALLOW_PATHS))) ||
         (request.allowed & ~TU_ALLOW_ALL) || request.interpreter < -1 ||
         (request.interpreter == -1 && request.library_count))
         return -TU_EINVAL;
@@ -106,7 +108,7 @@ long spawn_worker(Process& parent, uintptr_t address, uintptr_t policy) {
     child.ceiling = request.allowed;
     if (request.allowed & (TU_ALLOW_NETWORK | TU_ALLOW_RESOLVE))
         child.network_context = parent.network_context;
-    if (auto error = confinement::private_filesystem(child, parent, request.mounts))
+    if (auto error = confinement::private_filesystem(child, parent, request))
         return error;
     const auto slots = child.resource_limits.nofile.current;
     if (request.descriptor_count > slots)

@@ -134,10 +134,75 @@ void clone_test() {
     require(!namespace_unlink(c, "shared", true));
 }
 
+void subtree_test() {
+    auto a = namespace_root(91), b = namespace_root(92), c = namespace_root(93);
+    auto scope = directory_at(a, a, "scope", 2);
+    auto nested = directory_at(a, scope, "nested", 3);
+    directory_at(a, nested, "volume", 4);
+    directory_at(a, a, "outside", 5);
+    directory_at(b, b, "leaf", 2);
+    MountNamespace *source = nullptr, *copy = nullptr;
+    require(!create_mount_namespace(a, source, mount_nosuid));
+    auto root = namespace_root(*source);
+    Path base, hidden, cover, outer, attached;
+    require(!namespace_resolve(*source, root, "scope", base));
+    require(!namespace_resolve(*source, root, "outside", hidden));
+    require(!namespace_attach(*source, hidden, c, outer));
+    require(!namespace_resolve(*source, root, "scope/nested/volume", cover));
+    require(!namespace_attach(*source, cover, b, attached, mount_readonly));
+
+    Path worker, cwd, point, leaf, found;
+    auto clone = [&](const Path& directory) {
+        return clone_mount_namespace(*source, directory, directory, copy, worker, cwd, 0,
+                                     MountClone::subtree);
+    };
+    require(clone(hidden) == -TU_EXDEV && !copy && !worker && !cwd);
+    require(!clone(base) && worker.same_location(cwd));
+    require(mount_namespace_usage().views == 5);
+    require(!namespace_resolve(*copy, cwd, "../../..", found) && found.same_location(worker));
+    require(namespace_resolve(*copy, cwd, "/outside", found) == -TU_ENOENT);
+    require(!namespace_resolve(*copy, cwd, "nested", point));
+    require(!namespace_resolve(*copy, cwd, "/nested/volume/leaf", leaf));
+    require((mount_restrictions(leaf) & (mount_nosuid | mount_readonly)) ==
+            (mount_nosuid | mount_readonly));
+    require(!namespace_resolve(*copy, leaf, "../../..", found) && found.same_location(worker));
+
+    // A sibling namespace can move a whole branch containing a mount.
+    // Neither a saved directory nor an attached child may ascend out of /.
+    char name[64];
+    require(!namespace_rename(scope, "nested", a, "moved"));
+    require(namespace_resolve(*copy, point, "../outside", found) == -TU_EXDEV);
+    require(namespace_resolve(*copy, leaf, "..", found) == -TU_EXDEV);
+    require(namespace_path(*copy, leaf, name, sizeof(name)) == -TU_ENOENT);
+    require(!namespace_resolve(*copy, point, "/", found) && found.same_location(worker));
+    require(!namespace_rename(a, "moved", scope, "new"));
+    require(namespace_path(*copy, leaf, name, sizeof(name)) > 0 && equal(name, "/new/volume/leaf"));
+    release(copy);
+    release(source);
+    require(!namespace_unlink(b, "leaf", true));
+    require(!namespace_unlink(nested, "volume", true));
+    require(!namespace_unlink(scope, "new", true));
+    require(!namespace_unlink(a, "scope", true));
+    require(!namespace_unlink(a, "outside", true));
+}
+
 void policy_test() {
     MountNamespace* restricted = nullptr;
     require(!create_mount_namespace(vfs::root(), restricted, mount_noexec | mount_nosuid));
     auto root = namespace_root(*restricted);
+    // Embedded poweroff points to /bin/shutdown. In a /bin-rooted worker
+    // that absolute target is absent even though /shutdown is present.
+    Path bin, rooted, cwd, target;
+    MountNamespace* inside = nullptr;
+    require(!namespace_resolve(*restricted, root, "/bin", bin));
+    require(!namespace_resolve(*restricted, bin, "poweroff", target));
+    require(
+        !clone_mount_namespace(*restricted, bin, bin, inside, rooted, cwd, 0, MountClone::subtree));
+    require(namespace_resolve(*inside, cwd, "poweroff", target) == -TU_ENOENT);
+    require(!namespace_resolve(*inside, cwd, "/shutdown", target));
+    require(mount_restrictions(target) & mount_noexec);
+    release(inside);
+
     auto* files = create_files();
     require(files);
     Image executable;
@@ -248,6 +313,8 @@ void mount_namespace_test() {
     const auto before = namespace_statistics();
     require(!mount_namespace_usage().namespaces && !mount_namespace_usage().views);
     clone_test();
+    require(!mount_namespace_usage().namespaces && !mount_namespace_usage().views);
+    subtree_test();
     require(!mount_namespace_usage().namespaces && !mount_namespace_usage().views);
     clone_race_test();
     require(!mount_namespace_usage().namespaces && !mount_namespace_usage().views);

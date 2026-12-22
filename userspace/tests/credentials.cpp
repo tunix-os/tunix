@@ -120,6 +120,39 @@ void budget_job(tunix_worker request) {
     }
 }
 
+void directory_worker(tunix_worker request, int directory) {
+    char program[] = "child", option[] = "--root-worker";
+    char* arguments[]{program, option, nullptr};
+    request.argv = arguments;
+    request.flags = TU_WORKER_ROOT_FD;
+    request.mounts = directory;
+    check(tunix_worker_spawn(&request) < 0 && errno == EINVAL, "directory root requires paths");
+    request.allowed = TU_ALLOW_PATHS;
+    request.mounts = TU_NS_CURRENT;
+    check(tunix_worker_spawn(&request) < 0 && errno == EINVAL, "root flag requires a directory FD");
+    request.mounts = open("/dev/null", O_RDONLY);
+    check(request.mounts >= 0 && tunix_worker_spawn(&request) < 0 && errno == ENOTDIR,
+          "refuse non-directory root");
+    close(request.mounts);
+    request.mounts = dup(directory);
+    check(request.mounts >= 0 && !tunix_fd_rights_limit(request.mounts, TU_RIGHT_LOOKUP) &&
+              tunix_worker_spawn(&request) < 0 && errno == EPERM,
+          "never amplify a directory grant");
+    close(request.mounts);
+    constexpr auto exec = TU_RIGHT_EXEC | TU_RIGHT_TRANSFER;
+    tunix_worker_fd grants[]{
+        {directory, 7, TU_RIGHT_READ | TU_RIGHT_LOOKUP | TU_RIGHT_CHDIR},
+        {request.executable, 8, exec},
+        {request.interpreter, 9, exec},
+        {request.libraries[0].source, 10,
+         TU_RIGHT_READ | TU_RIGHT_STAT | TU_RIGHT_MAP_READ | TU_RIGHT_TRANSFER}};
+    request.allowed |= TU_ALLOW_EXEC | TU_ALLOW_CHILDREN;
+    request.descriptors = grants;
+    request.descriptor_count = sizeof(grants) / sizeof(grants[0]);
+    request.mounts = directory;
+    collect(tunix_worker_spawn(&request));
+}
+
 void isolated_spawn() {
     using namespace worker_test;
     const int image = open("/bin/child", O_EXEC | O_CLOEXEC);
@@ -167,6 +200,7 @@ void isolated_spawn() {
     grants[1].rights = UINT64_MAX;
     check(tunix_worker_spawn(&request) < 0 && errno == EPERM, "reject rights expansion");
     grants[1].rights = channel;
+    directory_worker(request, directory);
     budget_job(request);
     const int semaphore = semget(key, 1, IPC_CREAT | IPC_EXCL | 0600);
     check(semaphore >= 0, "parent IPC fixture");

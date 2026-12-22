@@ -634,7 +634,8 @@ Path namespace_backing(uint64_t device) {
     for (auto* space = mount_detail::first_space; space; space = space->next)
         for (auto* view = space->topology.first(); view; view = view->published_next)
             if (view->backing->device == device)
-                return Path(view->root);
+                // A worker attachment may begin below the filesystem root.
+                return Path(view->backing->root);
     return {};
 }
 }
