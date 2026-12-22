@@ -141,8 +141,8 @@ $(BUILD_DIR)/userspace/init.elf: $(BUILD_DIR)/userspace/tests/mount_control.o $(
 $(BUILD_DIR)/userspace/tests/shared.o: userspace/tests/shared.cpp $(BUILD_DIR)/userspace/flags mk/userspace.mk
 	@mkdir -p "$(@D)"
 	$(CXX) $(USER_FLAGS) -fPIC -Iuserspace/include -Iinclude -MMD -MP -c "$<" -o "$@"
-$(BUILD_DIR)/userspace/libtest.so: $(BUILD_DIR)/userspace/tests/shared.o
-	+$(USER_LD) -z shstk -shared --hash-style=sysv -z now -z relro -soname libtest.so -o "$@" "$<"
+$(BUILD_DIR)/userspace/libtest.so: $(BUILD_DIR)/userspace/tests/shared.o userspace/tests/shared.versions
+	+$(USER_LD) -z shstk -shared --hash-style=gnu -z pack-relative-relocs --version-script=userspace/tests/shared.versions -z now -z relro -soname libtest.so -o "$@" "$<"
 $(BUILD_DIR)/userspace/ld.so: $(BUILD_DIR)/userspace/ldso/main.o $(BUILD_DIR)/userspace/ldso/entry.o $(BUILD_DIR)/userspace/libc/syscalls.o $(BUILD_DIR)/userspace/libc/memory_bootstrap.o
 	+$(USER_LD) -z shstk -pie --no-dynamic-linker -z now -z relro --gc-sections -o "$@" $(filter %.o,$^)
 $(BUILD_DIR)/userspace/child.elf: $(BUILD_DIR)/userspace/tests/compat.o $(BUILD_DIR)/userspace/tests/loader.o $(BUILD_DIR)/userspace/tests/child.o $(USER_COMMON) $(BUILD_DIR)/userspace/libtest.so
@@ -433,7 +433,7 @@ $(BUILD_DIR)/userspace/tests/loader_shared.o: userspace/tests/loader_shared.cpp 
 	@mkdir -p "$(@D)"
 	$(CXX) $(USER_FLAGS) -fPIC -Iuserspace/include -Iinclude -MMD -MP -c "$<" -o "$@"
 $(BUILD_DIR)/userspace/libloader.so: $(BUILD_DIR)/userspace/tests/loader_shared.o $(BUILD_DIR)/userspace/libtest.so
-	+$(USER_LD) -z shstk -shared --hash-style=sysv -z now -z relro -soname libloader.so -o "$@" "$<" -L$(BUILD_DIR)/userspace -ltest
+	+$(USER_LD) -z shstk -shared --hash-style=gnu -z pack-relative-relocs -z now -z relro -soname libloader.so -o "$@" "$<" -L$(BUILD_DIR)/userspace -ltest
 -include $(BUILD_DIR)/userspace/tests/loader.d $(BUILD_DIR)/userspace/tests/loader_shared.d
 
 # Source-port adapters remain separate from libc. Applications may opt into the

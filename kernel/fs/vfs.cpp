@@ -1221,7 +1221,7 @@ long path(const Path& node, char* output, size_t capacity, MountNamespace* space
 }
 
 long image(const Path& base, const char* name, Image& output,
-           const security::Credentials* credentials, bool secure, MountNamespace* space) {
+           const security::Credentials* credentials, bool secure, MountNamespace* space, Path* resolved) {
     Path entry;
     {
         NamespaceRead topology(space, base);
@@ -1237,6 +1237,8 @@ long image(const Path& base, const char* name, Image& output,
     fsnotify::location(entry, TU_IN_OPEN);
     fsnotify::location(entry, TU_IN_ACCESS);
     fsnotify::location(entry, TU_IN_CLOSE_NOWRITE);
+    if (resolved)
+        *resolved = static_cast<Path&&>(entry);
     return 0;
 }
 

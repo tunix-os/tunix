@@ -2,6 +2,7 @@
 #include <tunix/service_adapter.h>
 #include <tunix/service_io.h>
 #include <dlfcn.h>
+#include <link.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <string.h>
@@ -68,7 +69,16 @@ extern "C" void compatibility_tests();
 extern "C" void loadable_adapter_tests(int);
 
 extern "C" int shared_ifunc();
+extern "C" int loader_version();
 extern "C" void loader_tests() {
+    using Query = int (*)();
+    check(loader_version() == 23, "startup version requirement");
+    auto old = reinterpret_cast<Query>(dlvsym(RTLD_DEFAULT, "loader_version", "TUNIX_TEST_1"));
+    auto next = reinterpret_cast<Query>(dlsym(RTLD_NEXT, "loader_version"));
+    check(old && old() == 17 && next && next() == 23 &&
+          !dlvsym(RTLD_DEFAULT, "loader_version", "missing") && dlerror(),
+          "symbol versions and NEXT");
+    check(!dlopen("libloader.so", RTLD_NOLOAD | RTLD_NOW) && dlerror(), "no load on miss");
     check(shared_ifunc() == 83, "startup IFUNC call");
     auto* indirect_handle = dlopen("libloader.so", RTLD_NOW | RTLD_GLOBAL);
     check(indirect_handle, "IFUNC library load");
@@ -81,16 +91,47 @@ extern "C" void loader_tests() {
           "IFUNC lookup after refusal");
     auto local = reinterpret_cast<int (*)()>(dlsym(RTLD_DEFAULT, "loader_local_ifunc"));
     check(local && local() == 91, "IFUNC default-scope lookup");
-    check(!dlclose(indirect_handle) && events[2] == 1, "IFUNC library retirement");
+    auto present = dlopen("libloader.so", RTLD_LAZY | RTLD_NOLOAD);
+    check(present && !dlclose(present), "NOLOAD holds existing module");
+    auto imported = reinterpret_cast<Query>(dlsym(indirect_handle, "loader_imported_version"));
+    Dl_info address{};
+    link_map* mapping = nullptr;
+    const Elf64_Phdr* headers = nullptr;
+    check(imported && imported() == 23 && dladdr(reinterpret_cast<void*>(imported), &address) &&
+              address.dli_sname && !strcmp(address.dli_sname, "loader_imported_version") &&
+              !dlinfo(indirect_handle, RTLD_DI_LINKMAP, &mapping) && mapping &&
+              mapping->l_addr == uintptr_t(address.dli_fbase) &&
+              dlinfo(indirect_handle, RTLD_DI_PHDR, &headers) > 0 && headers,
+          "address, link map and program headers");
+    check(dl_iterate_phdr([](dl_phdr_info* image, size_t size, void* value) {
+        check(size >= sizeof(*image), "iteration record");
+        if (strcmp(image->dlpi_name, "/lib/libloader.so"))
+            return 0;
+        check(!dlclose(value) && !events[2] && image->dlpi_tls_modid &&
+              image->dlpi_phnum && image->dlpi_phdr, "callback pins its cohort");
+        return 45;
+    }, indirect_handle) == 45 && events[2] == 1, "iteration releases the last module pin");
     memset(events, 0, sizeof(events));
     check(!dlopen("missing-library.so", RTLD_NOW) && dlerror() && !dlerror(),
           "missing/error consumption");
-    check(!dlopen("libloader.so", RTLD_LAZY) && dlerror(), "unsupported lazy binding");
-    // The native interpreter is a valid mapped ELF but lacks the SysV symbol
-    // graph required of a runtime DSO. Repeated late rejection must roll back
-    // all staging slots; the following valid load still has full capacity.
+    check(!dlopen("libloader.so", RTLD_LAZY | RTLD_NOW) && dlerror(), "conflicting flags");
+    // The native interpreter is itself an executable PIE. Repeated late
+    // rejections must release staging storage and leave handles usable.
     for (unsigned retry = 0; retry < 70; ++retry)
         check(!dlopen("ld-tunix.so", RTLD_NOW) && dlerror(), "late staging rollback");
+    const auto retained = fork();
+    check(retained >= 0, "nodelete fork");
+    if (!retained) {
+        auto* module = dlopen("libloader.so", RTLD_LAZY | RTLD_NODELETE);
+        check(module && !dlclose(module) && !events[2], "retained module");
+        module = dlopen("libloader.so", RTLD_NOW | RTLD_NOLOAD);
+        check(module && !dlclose(module) && events[1] == 1, "no reinitialization");
+        _exit(0);
+    }
+    int retained_status;
+    check(waitpid(retained, &retained_status, 0) == retained && WIFEXITED(retained_status) &&
+              !WEXITSTATUS(retained_status), "nodelete child");
+    puts("userspace: GNU hash/RELR/versions and pinned loader enumeration passed");
     const auto confined = fork();
     check(confined >= 0, "confined loader fork");
     if (!confined) {

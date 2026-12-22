@@ -323,7 +323,7 @@ bool directory(const Node& node);
 bool directory(const Dentry& entry);
 long image(const Path& base, const char* path, Image&,
            const security::Credentials* credentials = nullptr, bool secure = false,
-           MountNamespace* space = nullptr);
+           MountNamespace* space = nullptr, Path* resolved = nullptr);
 void stat(const Node& node, tunix_stat& output);
 void stat(const Dentry& entry, tunix_stat& output);
 long information(const Path&, tunix_fs_info&);

@@ -1166,7 +1166,7 @@ uint32_t observe_arguments(char (&out)[TU_PROCESS_INFO_ARGS], const Arguments& a
 }
 
 long resolve_scripts(Process& p, const security::Credentials& authority, const char* name,
-                     Image& image, Arguments& args, AccountLaunch* launch = nullptr) {
+                     Image& image, Arguments& args, vfs::Path& resolved, AccountLaunch* launch) {
     // Account switches open scripts through read-only image descriptors.
     // Ordinary exec retains the caller's interpreter and pathname semantics.
     char script_name[256]{};
@@ -1227,7 +1227,7 @@ long resolve_scripts(Process& p, const security::Credentials& authority, const c
             continue;
         }
         if (auto error = vfs::image(current_directory(p), script_name, image, &authority, false,
-                                    p.filesystem->mounts))
+                                    p.filesystem->mounts, &resolved))
             return error;
     }
     return 0;
@@ -1235,13 +1235,15 @@ long resolve_scripts(Process& p, const security::Credentials& authority, const c
 
 long initial_stack(Space& space, x86::InterruptFrame& frame, const Arguments& args,
                    const security::Credentials& identity = {}, bool secure = false,
-                   uint64_t limit = ResourceLimits::default_stack) {
+                   uint64_t limit = ResourceLimits::default_stack, const char* executable = nullptr) {
     // A single exec-time draw also serves protected DSOs loaded later. Fork
     // retains the guard because the child inherits active protected frames.
     uint64_t seed[2];
     const bool seeded = random::bytes(seed, sizeof(seed));
     const auto seed_address = frame.rsp - (seeded ? sizeof(seed) : 0);
-    const auto strings = seed_address - args.used;
+    const auto path_bytes = executable ? string_bytes(executable) : 0;
+    const auto path_address = seed_address - path_bytes;
+    const auto strings = path_address - args.used;
     const uintptr_t auxv[] = {
         6, 4096,                       // AT_PAGESZ
         9, space.image_entry,          // AT_ENTRY, including when ld.so starts first
@@ -1253,6 +1255,7 @@ long initial_stack(Space& space, x86::InterruptFrame& frame, const Arguments& ar
         13, identity.group.real, 14, identity.group.effective,
         seeded ? 25u : 1u, seeded ? seed_address : 0, // AT_RANDOM or AT_IGNORE
         23, secure,                    // AT_SECURE is a kernel decision.
+        31, executable ? path_address : 0, // AT_EXECFN comes from the pinned image path.
         TU_AT_CHECKED_COPY_V1, space.checked_copy,
         TU_AT_ROBUST_UNLOCK_V1, robust_unlock_helper(space),
         tunix::loader::auxiliary, 0,   // Filled by the native interpreter.
@@ -1271,6 +1274,7 @@ long initial_stack(Space& space, x86::InterruptFrame& frame, const Arguments& ar
     if (frame.rsp < space.main_stack_low && !grow_main_stack(space, frame.rsp, limit))
         return -TU_ENOMEM;
     if ((seeded && !copy_to(space, seed_address, seed, sizeof(seed))) ||
+        (path_bytes && !copy_to(space, path_address, executable, path_bytes)) ||
         !copy_to(space, strings, args.data, args.used) ||
         !copy_to(space, frame.rsp + pointers * sizeof(uintptr_t), auxv, sizeof(auxv)))
         return -TU_ENOMEM;
@@ -2182,6 +2186,7 @@ long execute_image(x86::InterruptFrame& frame, uintptr_t path, uintptr_t argv, u
                     !handoff->listener->admits(authority.user.effective)))
         return -TU_EPERM;
     char name[TU_PATH_MAX] = "fd-exec";
+    vfs::Path resolved;
     Image image;
     bool pinned = false;
     if (launch) {
@@ -2204,7 +2209,7 @@ long execute_image(x86::InterruptFrame& frame, uintptr_t path, uintptr_t argv, u
         else if (auto error = string(*p.space, path, name, sizeof(name)))
             return error;
         if (auto error =
-                vfs::image(current_directory(p), name, image, &authority, false, p.filesystem->mounts))
+                vfs::image(current_directory(p), name, image, &authority, false, p.filesystem->mounts, &resolved))
             return error;
     }
     const auto limit = main_stack_limit(*p.space);
@@ -2231,7 +2236,7 @@ long execute_image(x86::InterruptFrame& frame, uintptr_t path, uintptr_t argv, u
 
     if (!from_fd && !generation)
         if (auto error =
-                resolve_scripts(p, launch ? launch->target : authority, name, image, args, launch))
+                resolve_scripts(p, launch ? launch->target : authority, name, image, args, resolved, launch))
             return error;
     if (launch && (launch->peer.flags & TU_ACCOUNT_PTY))
         if (auto error = launch->monitor(image))
@@ -2262,7 +2267,24 @@ long execute_image(x86::InterruptFrame& frame, uintptr_t path, uintptr_t argv, u
     if (!space)
         return load_error;
     space->thp_disabled = unsigned(thp_control(*p.space, false));
-    if (auto error = initial_stack(*space, replacement, args, identity.credentials, identity.secure, limit)) {
+    // Save the invocation name before reusing the path buffer. Only a
+    // reachable VFS path in this namespace can establish an ELF origin.
+    char observed_name[sizeof(p.observed_name)]{};
+    const char* command = name;
+    for (const char* at = name; *at; ++at)
+        if (*at == '/')
+            command = at + 1;
+    unsigned observed = 0;
+    for (; observed + 1 < sizeof(observed_name) && command[observed]; ++observed)
+        observed_name[observed] = command[observed];
+    observed_name[observed] = 0;
+    const char* executable = nullptr;
+    if (resolved && !identity.secure && !confined && space->interpreter_base &&
+        vfs::path(resolved, name, sizeof(name), p.filesystem->mounts) > 0)
+        executable = name;
+    resolved.reset();
+    if (auto error = initial_stack(*space, replacement, args, identity.credentials, identity.secure,
+                                    limit, executable)) {
         release_space(*space);
         return error;
     }
@@ -2366,14 +2388,7 @@ long execute_image(x86::InterruptFrame& frame, uintptr_t path, uintptr_t argv, u
     retire_posix_timers(p);
     __atomic_add_fetch(&p.image_epoch, uint64_t(1), __ATOMIC_RELEASE);
     retire_callbacks(p);
-    const char* command = name;
-    for (const char* at = name; *at; ++at)
-        if (*at == '/')
-            command = at + 1;
-    unsigned observed = 0;
-    for (; observed + 1 < sizeof(p.observed_name) && command[observed]; ++observed)
-        p.observed_name[observed] = command[observed];
-    p.observed_name[observed] = 0;
+    __builtin_memcpy(p.observed_name, observed_name, sizeof(observed_name));
     __builtin_memcpy(p.observed_args, observed_args, sizeof(observed_args));
     p.observed_args_flags = observed_flags;
     if (replacement_files) {

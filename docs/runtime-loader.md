@@ -11,7 +11,7 @@ Libc is a startup dependency and uses initial-exec TLS for its own fast paths;
 runtime plugins retain global-dynamic TLS. Existing bundled dynamic fixtures
 still supply libc from their executable and must not link a second runtime.
 
-Build a native dynamic PIE with exported application symbols, SysV hash tables, eager
+Build a native dynamic PIE with exported application symbols, SysV or GNU hash tables, eager
 relocations and GNU SHSTK properties, as in the `child.elf` rule in
 `mk/userspace.mk`. Build plugins with `-fPIC` and the same native ABI. Legacy
 fixtures export libc from the executable; SDK applications use shared libc.
@@ -21,26 +21,44 @@ Plugins must not bundle an independent libc runtime.
 
 | Call or flag | Lookup and visibility |
 | --- | --- |
-| `RTLD_NOW` | Required for runtime loading. |
+| `RTLD_NOW` or `RTLD_LAZY` | Specify one. Tunix binds eagerly for both so it can finish RELRO before constructors. |
+| `RTLD_NOLOAD` | Acquire an existing object or fail without opening a file. |
+| `RTLD_NODELETE`, `DF_1_NODELETE` | Retain the object and its dependencies through process exit. Reopening preserves initialized state. |
 | `RTLD_LOCAL` | Default visibility. The object does not gain global visibility from this flag. |
 | `RTLD_GLOBAL` | Publish the object and its declared dependency closure. |
 | `dlopen(NULL, RTLD_NOW)` | Return a handle for the main/global scope. |
 | `dlsym(RTLD_DEFAULT, name)` | Search the global scope in load order, even when registry slots have been reused. |
 | `dlsym(handle, name)` for an ordinary object | Search the object first, then its declared dependencies breadth-first. |
+| `dlsym(RTLD_NEXT, name)` | Start after the calling image in load order. Include its declared local dependencies when the caller is local. |
+| `dlvsym(handle, name, version)` | Match the exact version, including hidden non-default versions. Ordinary lookup uses the default definition. |
+| `dladdr(address, info)` | Identify the image, plus a matching exported dynamic symbol when available. |
+| `dlinfo(handle, request, out)` | Query the base namespace, public link map, program headers, TLS module ID or current thread's existing TLS block. |
+| `dl_iterate_phdr(callback, data)` | Visit a pinned snapshot in load order. Stop on a nonzero callback result. |
 
-Startup DSOs can declare `DF_1_NODELETE` because the startup closure stays
-mapped until process exit. The runtime loader refuses an object that requests
-permanent retention with that flag.
+Include `<link.h>` for program-header traversal. The loader releases its gate before
+a callback. Closing a handle during traversal cannot unmap the snapshot.
+A concurrent fork from a different thread can return `EAGAIN` during traversal.
+Names, link maps and program headers are borrowed. Keep a live handle when
+using them after a lookup or callback.
 
 Relocation provider pins preserve lifetime without adding names to ordinary
 handle lookup. An exported pointer holds no lifetime reference of its own.
 This lookup contract covers a subset of ELF interposition.
 
-`DT_NEEDED` uses basenames searched in `/lib`, then `/usr/lib`. Only ENOENT on
-the first path permits fallback; admission and permission failures are retained.
-Runtime dlopen also accepts explicit absolute module paths in the caller's
-filesystem view. No environment paths or arbitrary directories are searched
-automatically.
+### Dependency search
+
+1. Match a loaded dependency by name. An explicit absolute `dlopen` uses its selected path.
+2. For a direct `DT_NEEDED` basename, try the requester's `DT_RUNPATH` in order.
+   Entries must be `$ORIGIN` or descendants such as `${ORIGIN}/support`.
+   Empty entries, dot traversal and other substitutions are invalid.
+3. Try `/lib` and then `/usr/lib`. Only `ENOENT` permits fallback.
+
+Ordinary dynamic exec publishes the resolved VFS path in `AT_EXECFN`.
+Scripts use the final interpreter. An anonymous descriptor launch cannot
+invent an origin from the argument vector. Dependencies use their own
+selected directories. The search is non-transitive. Secure execution
+and [capability profiles](capability-profiles.md) reject private paths.
+The loader never searches environment variables.
 
 Image sources use
 `O_TUNIX_IMAGE_SOURCE`, preserving filesystem permission checks and a stable
@@ -66,15 +84,14 @@ Cross-process `CLONE_VM` peers cannot operate another process's loader registry.
 
 ### Interpreter search and symbol publication
 
-The interpreter and libc use the same SysV hash lookup for startup,
-runtime relocations and `dlsym`. Each computes the name hash once and probes
-one bucket per eligible object in scope order. Each image has a private index
-bound to its mapping, outside the interpreter-to-libc handoff ABI.
+The interpreter and libc share one checked symbol index. Each import computes
+its hash pair once. GNU bloom filters can reject a library before reading its
+symbol table. Existing SysV images use bounded chains. Version identifiers
+belong to their image, so binding compares the referenced names across images.
 
-Binding checks the table extent and symbol count. A lookup bounds every index,
-chain length and string comparison. A corrupt chain fails the lookup. A valid
-miss advances to the next object. The interpreter separately records which
-relocation tables need a second IFUNC pass.
+Packed `DT_RELR` runs adjust writable words once, before ordinary RELA processing.
+Relocations and resolvers run in separate passes. Text becomes executable before
+IFUNC callbacks and RELRO is sealed before constructors.
 
 The interpreter publishes a read-only startup graph through native auxv tag
 `0x54550003`, separate from startup TLS and checked-copy tags. Startup objects
@@ -116,11 +133,12 @@ and handle identities never wrap or reuse; exhaustion returns an error. Runtime
 TLS caches only modules the current thread touches. Cache hits check the shared
 unload generation, and the next lookup after an unload reclaims stale blocks.
 
-Unsupported features are rejected: lazy binding, `RTLD_NEXT`, `RTLD_NODELETE`,
-`dlmopen`, GNU-unique symbols, symbol versions, GNU-hash-only libraries,
-REL/RELR, text relocations, preinit arrays, RPATH/RUNPATH and cyclic `DT_NEEDED`
-initialization. New runtime modules cannot require initial-exec TLS offsets;
-global-dynamic TLS is supported. Existing startup TLS offsets remain fixed.
+### Limits
+
+The loader has one namespace. It rejects GNU-unique symbol bindings, REL,
+text relocations, preinit arrays, transitive RPATH and cyclic dependency
+initialization. New runtime modules use global-dynamic TLS. Startup TLS
+offsets stay fixed.
 
 ## Demand-paged images
 

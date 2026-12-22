@@ -257,6 +257,11 @@ The [tpkg artifact cache](tpkg.md) keeps verified binary packages across build
 directories. `make ports-plan` explains the current demo selection. Staging
 checks the producer request, imported symbols and consumed build files.
 A change to a library's implementation can leave its dynamic clients intact.
+The public interface records exact symbol versions. A default definition also
+serves unversioned references. A library reached via an [origin-relative
+search](runtime-loader.md#dependency-search) can ship privately in the same
+package. Its external dependencies remain visible to the solver. Private
+libraries never supply system-wide SONAMEs.
 Source builds and port tests use exact build keys.
 
 Each source build snapshots the SDK and selected inputs into a private sysroot.

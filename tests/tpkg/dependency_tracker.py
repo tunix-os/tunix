@@ -358,6 +358,9 @@ def choices():
 
 
 def contracts():
+    assert abi.private_paths('(RUNPATH)  [${ORIGIN}/lib:$ORIGIN]') == ['lib', '']
+    for invalid in ('', '.', '/lib', '$ORIGIN:', '$ORIGIN/../lib', '$ORIGIN//lib', '$OTHER'):
+        refused(lambda: abi.private_paths(f'(RUNPATH) [{invalid}]'), 'private RUNPATH')
     provider = dict(name='tool', package_version='1.10', package_epoch=1, package_revision=3)
     for rule in ('tool>0:9', 'tool>=1:1.10-3', 'tool=1:1.10', 'tool<1:1.10-4',
                  'tool<=1:1.010-3', 'tool>1:1.10~rc1'):

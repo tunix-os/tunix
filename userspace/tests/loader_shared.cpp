@@ -163,3 +163,6 @@ extern "C" auto loader_local_resolver() -> int (*)() {
 }
 
 extern "C" int loader_local_ifunc() __attribute__((ifunc("loader_local_resolver")));
+
+extern "C" int loader_version();
+extern "C" int loader_imported_version() { return loader_version(); }

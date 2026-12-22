@@ -150,6 +150,29 @@ inline const char* dependency_name(const Object& object) {
     return object.name;
 }
 
+/// New images append the selected pathname after any long dependency name.
+/// A v1 header without this extension still supports fixed system search.
+inline const char* selected_path(const Object& image) {
+    const char* name = dependency_name(image);
+    if (*name == '/')
+        return name;
+    auto bytes = image.extended_name_bytes;
+    if (!image.phdr || !bytes)
+        return name;
+    const auto* stored = reinterpret_cast<const char*>(image.phdr + image.count);
+    if (!image.name[0]) {
+        while (bytes && *stored) {
+            ++stored;
+            --bytes;
+        }
+        if (bytes) {
+            ++stored;
+            --bytes;
+        }
+    }
+    return bytes && *stored == '/' && !stored[bytes - 1] ? stored : name;
+}
+
 inline size_t header_bytes(unsigned count, size_t extended_name_bytes) {
     return (count * sizeof(Phdr) + extended_name_bytes + 4095) & ~size_t(4095);
 }
@@ -167,6 +190,69 @@ inline bool range(const Object& object, uintptr_t address, size_t bytes, unsigne
             bytes <= p.memory_bytes - (relative - p.address))
             return true;
     }
+    return false;
+}
+
+/// Read-only GNU hash layout. Only the exported tail of .dynsym is hashed.
+/// No fields are added to Object, which crosses the interpreter/libc ABI.
+struct GnuHash {
+    const uint64_t* bloom = nullptr;
+    const uint32_t *buckets = nullptr, *chains = nullptr;
+    uint32_t count = 0, first = 0, mask = 0, shift = 0;
+
+    bool bind(const Object& image, uintptr_t address, size_t& symbols) {
+        if (address % 8 || !range(image, address, 16))
+            return false;
+        const auto* header = reinterpret_cast<const uint32_t*>(address);
+        count = header[0];
+        first = header[1];
+        const size_t words = header[2];
+        shift = header[3];
+        const size_t bytes = 16 + words * 8 + size_t(count) * 4;
+        if (!count || !first || !words || (words & (words - 1)) || shift >= 32 ||
+            !range(image, address, bytes))
+            return false;
+        mask = words - 1;
+        bloom = reinterpret_cast<const uint64_t*>(header + 4);
+        buckets = reinterpret_cast<const uint32_t*>(bloom + words);
+        chains = buckets + count;
+        // A nonempty bucket gives the first index of a contiguous run.
+        // Only the final run needs to be scanned to recover the symbol count.
+        size_t last = 0;
+        for (size_t i = 0; i < count; ++i) {
+            if (buckets[i] && buckets[i] < first)
+                return false;
+            if (buckets[i] > last)
+                last = buckets[i];
+        }
+        if (!last) {
+            // Some linkers emit symoffset=1 for an executable with imports
+            // alone. Their string table immediately follows the symbol table.
+            const auto begin = uintptr_t(image.symbols), end = uintptr_t(image.strings);
+            symbols = first;
+            if (end > begin && (end - begin) % sizeof(Symbol) == 0 &&
+                (end - begin) / sizeof(Symbol) > symbols)
+                symbols = (end - begin) / sizeof(Symbol);
+            // An empty table has no chain backing, even when imports follow.
+            first = symbols;
+            return symbols <= UINT32_MAX;
+        }
+        for (; last < UINT32_MAX; ++last) {
+            if (!range(image, address, bytes + (last - first + 1) * 4))
+                return false;
+            if (chains[last - first] & 1) {
+                symbols = last + 1;
+                return true;
+            }
+        }
+        return false;
+    }
+};
+
+inline bool nodelete(const Object& image) {
+    for (size_t i = 0; i < image.dynamic_count && image.dynamic[i].tag; ++i)
+        if (image.dynamic[i].tag == 0x6ffffffb)
+            return image.dynamic[i].value & 8;
     return false;
 }
 
@@ -212,7 +298,7 @@ inline bool inspect(Object& output, size_t& extent, const char*& error,
         }
     }
     VERIFY(object.dynamic, "missing dynamic table");
-    uintptr_t hash = 0;
+    uintptr_t hash = 0, gnu = 0;
     bool terminated = false;
     for (size_t i = 0; i < object.dynamic_count; ++i) {
         const auto d = object.dynamic[i];
@@ -221,8 +307,13 @@ inline bool inspect(Object& output, size_t& extent, const char*& error,
             break;
         }
         switch (d.tag) {
+        case 0x6ffffef5: // DT_GNU_HASH
+            VERIFY(!gnu && d.value <= UINTPTR_MAX - object.base, "GNU hash address");
+            gnu = object.base + d.value;
+            break;
         case 4:
-            hash = (object.base + d.value);
+            VERIFY(!hash && d.value <= UINTPTR_MAX - object.base, "SysV hash address");
+            hash = object.base + d.value;
             break;
         case 5:
             object.strings = reinterpret_cast<const char*>((object.base + d.value));
@@ -257,34 +348,36 @@ inline bool inspect(Object& output, size_t& extent, const char*& error,
         case 30:
             VERIFY(!(d.value & ~uint64_t(8 | 16)), "unsupported dynamic flags");
             break;
-        case 0x6ffffffb: { // DT_FLAGS_1: NOW, PIE and startup NODELETE.
-            // Startup objects already remain mapped until exit. Runtime
-            // inspection still rejects a permanent module-retention request.
-            const uint64_t allowed = 1 | 0x08000000 | (phase == LoadPhase::startup ? 8 : 0);
+        case 0x6ffffffb: { // DT_FLAGS_1: NOW, NODELETE, PIE.
+            const uint64_t allowed = 1 | 8 | (phase == LoadPhase::startup ? 0x08000000 : 0);
             VERIFY(!(d.value & ~allowed), "unsupported loader flags");
             break;
         }
-        case 15: // RPATH/RUNPATH and symbolic binding are outside the fixed /lib policy.
+        case 15: // DT_RPATH has transitive search semantics.
         case 16:
-        case 29:
         case 32: // Preinit arrays require a separate startup phase.
         case 33:
         case 17:
+        case 18:
+        case 19:
         case 22:
-        case 35:
-        case 36:
-        case 0x6ffffff0:
-        case 0x6ffffffe:
-        case 0x6ffffffc:
-            return error = "unsupported relocation/version format", false;
+            return error = "unsupported dynamic format", false;
         default:
             break;
         }
     }
-    VERIFY(terminated && object.symbols && object.strings && hash && !(hash % alignof(uint32_t)) &&
-               range(object, hash, 8),
-           "dynamic metadata");
-    object.symbol_count = reinterpret_cast<const uint32_t*>(hash)[1];
+    VERIFY(terminated && object.symbols && object.strings && (hash || gnu), "dynamic metadata");
+    if (hash) {
+        VERIFY(!(hash % alignof(uint32_t)) && range(object, hash, 8), "SysV hash range");
+        object.symbol_count = reinterpret_cast<const uint32_t*>(hash)[1];
+    }
+    if (gnu) {
+        GnuHash index;
+        size_t count = 0;
+        VERIFY(index.bind(object, gnu, count) && (!hash || count == object.symbol_count),
+               "GNU hash geometry");
+        object.symbol_count = count;
+    }
     VERIFY(!(uintptr_t(object.symbols) % alignof(Symbol)) &&
                !(uintptr_t(object.rela) % alignof(Rela)) &&
                !(uintptr_t(object.plt) % alignof(Rela)) &&

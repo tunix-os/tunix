@@ -30,7 +30,7 @@ static void symbol_index() {
     SymbolTable table;
     const Symbol* match;
     const auto lookup = [&](const char* name) {
-        return table.find(image, name, elf_hash(name), match);
+        return table.find(image, name, SymbolHash(name), match);
     };
 
     assert(elf_hash("printf") == 0x77905a6);

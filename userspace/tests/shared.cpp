@@ -42,3 +42,9 @@ extern "C" auto shared_ifunc_resolve() -> int (*)() {
 }
 
 extern "C" int shared_ifunc() __attribute__((ifunc("shared_ifunc_resolve")));
+
+// Exercise default and exact-version lookup with the real native linker.
+extern "C" __attribute__((used)) int loader_version_old() { return 17; }
+extern "C" __attribute__((used)) int loader_version_new() { return 23; }
+asm(".symver loader_version_old,loader_version@TUNIX_TEST_1");
+asm(".symver loader_version_new,loader_version@@TUNIX_TEST_2");

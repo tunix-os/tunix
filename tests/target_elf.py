@@ -10,7 +10,9 @@ def readelf(path, *options):
 
 def check_image(path):
     report = readelf(path, '--program-headers', '--dynamic', '--notes')
-    for marker in ('SHSTK', 'GNU_RELRO', 'GNU_STACK', '(HASH)', 'BIND_NOW'):
+    if '(HASH)' not in report and '(GNU_HASH)' not in report:
+        raise SystemExit(f'{path} lacks a dynamic symbol index')
+    for marker in ('SHSTK', 'GNU_RELRO', 'GNU_STACK', 'BIND_NOW'):
         if marker not in report:
             raise SystemExit(f'{path} lacks {marker}')
     for line in report.splitlines():

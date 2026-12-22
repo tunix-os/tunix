@@ -4,11 +4,13 @@
 #include <stdlib.h>
 #include <sys/auxv.h>
 #include <dlfcn.h>
+#include <pthread.h>
 #include <tunix/service.h>
 #include <tunix/loader_handoff.hpp>
 #include "thread_internal.hpp"
 #include "../ldso/load.hpp"
 #include "../ldso/relocation.hpp"
+#include "../ldso/relr.hpp"
 #include "../ldso/protection.hpp"
 #include "../ldso/callbacks.hpp"
 #include "../ldso/registry.hpp"
@@ -43,13 +45,18 @@ void finish_process();
 // The loader lock never covers application constructors/finalizers. Futex
 // publication also lets unrelated callers wait for a constructing incarnation.
 void lock() {
-    while (__atomic_exchange_n(&gate, 1u, __ATOMIC_ACQUIRE))
-        tunix_syscall6(TU_FUTEX, uintptr_t(&gate), TU_FUTEX_WAIT | TU_FUTEX_PRIVATE, 1, 0, 0, 0);
+    uint32_t unlocked = 0;
+    if (__atomic_compare_exchange_n(&gate, &unlocked, 1u, false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
+        return;
+    // A contended owner inherits the wake obligation. The common uncontended
+    // open, symbol lookup and unwind paths need no wake syscall.
+    while (__atomic_exchange_n(&gate, 2u, __ATOMIC_ACQUIRE))
+        tunix_syscall6(TU_FUTEX, uintptr_t(&gate), TU_FUTEX_WAIT | TU_FUTEX_PRIVATE, 2, 0, 0, 0);
 }
 
 void unlock() {
-    __atomic_store_n(&gate, 0u, __ATOMIC_RELEASE);
-    tunix_syscall6(TU_FUTEX, uintptr_t(&gate), TU_FUTEX_WAKE | TU_FUTEX_PRIVATE, 1, 0, 0, 0);
+    if (__atomic_exchange_n(&gate, 0u, __ATOMIC_RELEASE) == 2)
+        tunix_syscall6(TU_FUTEX, uintptr_t(&gate), TU_FUTEX_WAKE | TU_FUTEX_PRIVATE, 1, 0, 0, 0);
 }
 
 void changed() {
@@ -79,11 +86,70 @@ uint64_t self() {
     return pthread_self();
 }
 
+Registry::Module *first_module, *last_module;
+uint64_t additions, removals;
+
+void publish(Registry::Module& m) {
+    m.link = {m.image.base, const_cast<char*>(selected_path(m.image)),
+              reinterpret_cast<Elf64_Dyn*>(const_cast<Dynamic*>(m.image.dynamic)),
+              nullptr, last_module ? &last_module->link : nullptr};
+    m.previous = last_module;
+    if (last_module) {
+        last_module->next = &m;
+        last_module->link.l_next = &m.link;
+    } else {
+        first_module = &m;
+    }
+    last_module = &m;
+    ++additions;
+}
+
+void unpublish(Registry::Module& m) {
+    if (m.previous) {
+        m.previous->next = m.next;
+        m.previous->link.l_next = m.next ? &m.next->link : nullptr;
+    } else {
+        first_module = m.next;
+    }
+    if (m.next) {
+        m.next->previous = m.previous;
+        m.next->link.l_prev = m.previous ? &m.previous->link : nullptr;
+    } else {
+        last_module = m.previous;
+    }
+    ++removals;
+}
+
+bool visible(const Registry::Module& m) {
+    return m.phase == Registry::Phase::ready ||
+           (m.phase == Registry::Phase::initializing && m.owner == self());
+}
+
+Registry::Module* owner(uintptr_t pc) {
+    for (auto* m = first_module; m; m = m->next)
+        if (visible(*m) && range(m->image, pc, 1, 0))
+            return m;
+    return nullptr;
+}
+
 int named(const char* text) {
-    for (unsigned i = 1; i < registry.size(); ++i)
-        if (registry.module(i).phase != Registry::Phase::empty &&
-            !strcmp(dependency_name(object_at(i)), text))
+    for (auto i = 1u; i < registry.size(); ++i) {
+        if (registry.module(i).phase == Registry::Phase::empty)
+            continue;
+        const auto& image = object_at(i);
+        if (*text == '/') {
+            if (!strcmp(selected_path(image), text))
+                return int(i);
+            continue;
+        }
+        const auto* key = dependency_name(image);
+        if (!strncmp(key, "/lib/", 5))
+            key += 5;
+        else if (!strncmp(key, "/usr/lib/", 9))
+            key += 9;
+        if (!strcmp(text, key))
             return int(i);
+    }
     return -1;
 }
 
@@ -134,6 +200,7 @@ bool initialize() {
     for (unsigned i = 0; i < startup_count; ++i) {
         auto& module = registry.module(i);
         module.permanent = module.global = true;
+        publish(module);
         module.phase = Registry::Phase::initializing;
         if (!registry.ready(i))
             _exit(127);
@@ -206,6 +273,7 @@ void reclaim() {
     while (auto* module = retiring) {
         retiring = module->retiring;
         const auto slot = module->slot;
+        unpublish(*module);
         release_image(slot);
         if (!registry.retire(slot, module->identity))
             _exit(127);
@@ -287,13 +355,18 @@ bool find_symbol(unsigned source, unsigned index, Registry::Mark scope, Definiti
         result.value = uintptr_t(__tls_get_addr);
         return true;
     }
-    const auto hash = elf_hash(text);
+    const char* version;
+    if (!registry.module(source).symbols.versions.version(from, index, version)) {
+        reason = "symbol version index";
+        return false;
+    }
+    const SymbolHash hash(text);
     for (unsigned i = 0; i < registry.size(); ++i) {
         if (!registry.contains(scope, i))
             continue;
         const auto& module = registry.module(i);
         const Symbol* symbol;
-        if (!module.symbols.find(module.image, text, hash, symbol)) {
+        if (!module.symbols.find(module.image, text, hash, symbol, version)) {
             reason = "symbol hash chain";
             return false;
         }
@@ -319,7 +392,7 @@ bool find_symbol(unsigned source, unsigned index, Registry::Mark scope, Definiti
 }
 
 bool stage_one(const char* text, Vector<unsigned>& created, int& result, const char*& reason,
-               bool explicit_path = false) {
+               bool explicit_path = false, const Object* parent = nullptr) {
     result = named(text);
     if (result >= 0) {
         const auto& module = registry.module(result);
@@ -342,7 +415,9 @@ bool stage_one(const char* text, Vector<unsigned>& created, int& result, const c
     }
     // Runtime global-dynamic TLS does not change the fixed startup offsets.
     size_t extent = 0;
-    if (!load(text, object_at(result), extent, reason, explicit_path))
+    const Search search{parent, reinterpret_cast<const char*>(getauxval(AT_EXECFN)),
+                        getauxval(AT_SECURE) != 0};
+    if (!load(text, object_at(result), extent, reason, explicit_path, LoadPhase::runtime, search))
         return false;
     if (!registry.module(result).symbols.bind(object_at(result))) {
         reason = "symbol hash table";
@@ -366,7 +441,7 @@ bool stage(const char* path, Vector<unsigned>& created, int& root, const char*& 
                 reason = "dependency name";
                 return false;
             }
-            if (!stage_one(dependency, created, target, reason))
+            if (!stage_one(dependency, created, target, reason, false, &object))
                 return false;
             if (!registry.depend(slot, unsigned(target))) {
                 reason = "dependency edge allocation";
@@ -503,20 +578,22 @@ ThreadData* data(Control* c) {
     return static_cast<ThreadData*>(c->loader_tls);
 }
 
-void* tls_address(unsigned i, size_t offset) {
+void* tls_address(unsigned i, size_t offset, bool allocate = true) {
     const auto& object = object_at(i);
     auto* c = caller();
     if (!c || !object.tls || offset >= object.tls->memory_bytes)
         return nullptr;
     if (i < startup_count)
         return reinterpret_cast<void*>(uintptr_t(c) - object.tls_offset + offset);
-    auto* state = data(c);
+    auto* state = allocate ? data(c) : static_cast<ThreadData*>(c->loader_tls);
     if (!state)
         return nullptr;
     const auto identity = tls_identity(i);
     state->refresh();
     if (const auto* block = state->find(identity))
         return static_cast<char*>(block->memory) + offset;
+    if (!allocate)
+        return nullptr;
     const auto alignment = object.tls->alignment ? object.tls->alignment : 1;
     tunix::tls::Area area;
     if (!area.prepare(0, object.tls->memory_bytes, alignment))
@@ -545,8 +622,11 @@ extern "C" void* dlopen(const char* path, int flags) {
     error(nullptr);
     if (!allowed())
         return nullptr;
-    if (!(flags & RTLD_NOW) || (flags & ~(RTLD_NOW | RTLD_GLOBAL))) {
-        error("only eager RTLD_NOW with LOCAL or GLOBAL is supported");
+    // RTLD_LAZY permits deferral. Native objects always bind eagerly so PLT
+    // permissions can be sealed before any constructor runs.
+    if (!!(flags & RTLD_LAZY) == !!(flags & RTLD_NOW) ||
+        (flags & ~(RTLD_NOW | RTLD_LAZY | RTLD_GLOBAL | RTLD_NOLOAD | RTLD_NODELETE))) {
+        error("invalid loader flags");
         return nullptr;
     }
     lock();
@@ -557,10 +637,6 @@ extern "C" void* dlopen(const char* path, int flags) {
         return nullptr;
     }
     const char* text = path;
-    if (text && !strncmp(text, "/lib/", 5) && !strchr(text + 5, '/'))
-        text += 5;
-    else if (text && !strncmp(text, "/usr/lib/", 9) && !strchr(text + 9, '/'))
-        text += 9;
     int root = path ? named(text) : 0;
     while (root >= 0 && (registry.module(root).phase == Registry::Phase::finalizing ||
                          (registry.module(root).phase == Registry::Phase::initializing &&
@@ -572,6 +648,11 @@ extern "C" void* dlopen(const char* path, int flags) {
         }
         await_change();
         root = path ? named(text) : 0;
+    }
+    if (root < 0 && (flags & RTLD_NOLOAD)) {
+        error("object is not resident");
+        unlock();
+        return nullptr;
     }
     Vector<unsigned> created, order;
     const char* reason = nullptr;
@@ -590,7 +671,16 @@ extern "C" void* dlopen(const char* path, int flags) {
         auto resolver = [&](unsigned index, Definition& out, const char*& why) {
             return find_symbol(i, index, scope, out, why);
         };
-        okay = relocate(object, object.rela, object.rela_bytes, tls_identity(i), false,
+        if (!module.symbols.versions.satisfied(object, [](const char* file) {
+                const int j = named(file);
+                return j < 0 ? nullptr : &object_at(j);
+            })) {
+            reason = "missing dependency version";
+            okay = false;
+            break;
+        }
+        okay = relocate_packed(object, reason) &&
+               relocate(object, object.rela, object.rela_bytes, tls_identity(i), false,
                         resolver, reason) &&
                relocate(object, object.plt, object.plt_bytes, tls_identity(i), false, resolver,
                         reason) &&
@@ -636,6 +726,15 @@ extern "C" void* dlopen(const char* path, int flags) {
         unlock();
         return nullptr;
     }
+    // No failure path can roll back a module after this point. Retention
+    // pins its dependency graph but still permits process-exit finalization.
+    for (auto i : created) {
+        auto& module = registry.module(i);
+        module.nodelete = nodelete(module.image);
+        publish(module);
+    }
+    if (flags & RTLD_NODELETE)
+        registry.module(root).nodelete = true;
     if (flags & RTLD_GLOBAL) {
         const auto promoted = search_scope(unsigned(root), false);
         for (unsigned i = 0; i < registry.size(); ++i)
@@ -655,12 +754,12 @@ extern "C" void* dlopen(const char* path, int flags) {
     return reinterpret_cast<void*>(handle);
 }
 
-extern "C" void* dlsym(void* handle, const char* text) {
+static void* lookup_symbol(void* handle, const char* text, const char* version, uintptr_t pc) {
     error(nullptr);
     if (!allowed())
         return nullptr;
-    if (!text || handle == RTLD_NEXT) {
-        error("invalid symbol request or unsupported RTLD_NEXT");
+    if (!text) {
+        error("invalid symbol request");
         return nullptr;
     }
     lock();
@@ -668,7 +767,13 @@ extern "C" void* dlsym(void* handle, const char* text) {
         unlock();
         return nullptr;
     }
-    const int root = handle ? registry.lookup(uintptr_t(handle)) : 0;
+    const auto* after = handle == RTLD_NEXT ? owner(pc) : nullptr;
+    if (handle == RTLD_NEXT && !after) {
+        error("unknown RTLD_NEXT caller");
+        unlock();
+        return nullptr;
+    }
+    const int root = handle && !after ? registry.lookup(uintptr_t(handle)) : 0;
     if (root < 0) {
         error("stale or invalid loader handle");
         unlock();
@@ -680,6 +785,10 @@ extern "C" void* dlsym(void* handle, const char* text) {
         registry.expand(scope, true);
     } else {
         public_scope(scope);
+        if (after && !after->global) {
+            registry.mark(scope, after->slot);
+            registry.expand(scope, true);
+        }
     }
     Vector<unsigned> order;
     bool allocated = true;
@@ -701,29 +810,23 @@ extern "C" void* dlsym(void* handle, const char* text) {
                     break;
                 }
     } else {
-        for (unsigned i = 0; allocated && i < registry.size(); ++i)
-            if (registry.contains(scope, i))
-                allocated = order.push(i);
-        if (allocated && order.count > 1)
-            qsort(order.data, order.count, sizeof(unsigned), [](const void* a, const void* b) {
-                const auto lhs = registry.module(*static_cast<const unsigned*>(a)).identity;
-                const auto rhs = registry.module(*static_cast<const unsigned*>(b)).identity;
-                return lhs < rhs ? -1 : lhs != rhs;
-            });
+        for (auto* m = after ? after->next : first_module; allocated && m; m = m->next)
+            if (registry.contains(scope, m->slot))
+                allocated = order.push(m->slot);
     }
     if (!allocated) {
         error("symbol scope allocation");
         unlock();
         return nullptr;
     }
-    const auto hash = elf_hash(text);
+    const SymbolHash hash(text);
     for (auto i : order) {
         const auto& module = registry.module(i);
         if (module.phase != Registry::Phase::ready &&
             !(module.phase == Registry::Phase::initializing && module.owner == self()))
             continue;
         const Symbol* symbol;
-        if (!module.symbols.find(module.image, text, hash, symbol)) {
+        if (!module.symbols.find(module.image, text, hash, symbol, version)) {
             error("symbol hash chain");
             unlock();
             return nullptr;
@@ -753,6 +856,164 @@ extern "C" void* dlsym(void* handle, const char* text) {
     error("symbol not found");
     unlock();
     return nullptr;
+}
+
+extern "C" __attribute__((noinline)) void* dlsym(void* handle, const char* text) {
+    return lookup_symbol(handle, text, nullptr, uintptr_t(__builtin_return_address(0)));
+}
+
+extern "C" __attribute__((noinline)) void* dlvsym(void* handle, const char* text,
+                                                const char* version) {
+    if (!version || !*version) {
+        error("missing symbol version");
+        return nullptr;
+    }
+    return lookup_symbol(handle, text, version, uintptr_t(__builtin_return_address(0)));
+}
+
+namespace {
+struct Visit {
+    Registry::Module* module;
+    dl_phdr_info info;
+};
+
+size_t traversals;
+thread_local size_t local_traversals;
+
+// pthread_exit/cancellation can bypass the caller's automatic destructors.
+// A snapshot holds actual module references, including dependency pins.
+void release_visit(void* data) {
+    auto& entries = *static_cast<Storage<Visit>*>(data);
+    lock();
+    for (auto& item : entries)
+        --item.module->references;
+    --local_traversals;
+    --traversals;
+    entries.clear();
+    reclaim();
+    unlock();
+}
+
+static_assert(sizeof(Elf64_Phdr) == sizeof(Phdr) && sizeof(Elf64_Dyn) == sizeof(Dynamic));
+}
+
+extern "C" int dl_iterate_phdr(int (*callback)(dl_phdr_info*, size_t, void*), void* data) {
+    if (!callback || !allowed())
+        return -1;
+    if (!getauxval(auxiliary)) {
+        // Static PIE has no dynamic registry. Its program headers remain
+        // valid for the lifetime of the process, including during unwind.
+        dl_phdr_info main{};
+        main.dlpi_phdr = reinterpret_cast<const Elf64_Phdr*>(getauxval(AT_PHDR));
+        main.dlpi_phnum = getauxval(AT_PHNUM);
+        main.dlpi_name = "";
+        main.dlpi_adds = 1;
+        for (unsigned i = 0; i < main.dlpi_phnum; ++i)
+            if (main.dlpi_phdr[i].p_type == PT_PHDR)
+                main.dlpi_addr = uintptr_t(main.dlpi_phdr) - main.dlpi_phdr[i].p_vaddr;
+        return main.dlpi_phdr ? callback(&main, sizeof(main), data) : 0;
+    }
+    Storage<Visit> entries;
+    lock();
+    if (!initialize()) {
+        unlock();
+        return -1;
+    }
+    for (auto* m = first_module; m; m = m->next) {
+        if (!visible(*m))
+            continue;
+        auto& image = m->image;
+        dl_phdr_info info{image.base, selected_path(image),
+                          reinterpret_cast<const Elf64_Phdr*>(image.phdr),
+                          Elf64_Half(image.count), additions, removals,
+                          image.tls ? tls_identity(m->slot) : 0, tls_address(m->slot, 0, false)};
+        if (m->references == UINT32_MAX || !entries.push({m, info})) {
+            entries.clear();
+            unlock();
+            errno = ENOMEM;
+            return -1;
+        }
+    }
+    for (auto& item : entries)
+        ++item.module->references;
+    ++traversals;
+    ++local_traversals;
+    unlock();
+
+    int result = 0;
+    pthread_cleanup_push(release_visit, &entries);
+    for (auto& item : entries)
+        if ((result = callback(&item.info, sizeof(item.info), data)))
+            break;
+    pthread_cleanup_pop(1);
+    return result;
+}
+
+extern "C" int dlinfo(void* handle, int request, void* out) {
+    error(nullptr);
+    if (!allowed() || !out)
+        return -1;
+    lock();
+    const auto slot = registry.lookup(uintptr_t(handle));
+    if (slot < 0) {
+        error("stale or invalid loader handle");
+        unlock();
+        return -1;
+    }
+    auto& m = registry.module(slot);
+    int result = 0;
+    switch (request) {
+    case RTLD_DI_LMID:
+        *static_cast<Lmid_t*>(out) = LM_ID_BASE;
+        break;
+    case RTLD_DI_LINKMAP:
+        *static_cast<link_map**>(out) = &m.link;
+        break;
+    case RTLD_DI_TLS_MODID:
+        *static_cast<size_t*>(out) = m.image.tls ? tls_identity(slot) : 0;
+        break;
+    case RTLD_DI_TLS_DATA:
+        *static_cast<void**>(out) = tls_address(slot, 0, false);
+        break;
+    case RTLD_DI_PHDR:
+        *static_cast<const Elf64_Phdr**>(out) = reinterpret_cast<const Elf64_Phdr*>(m.image.phdr);
+        result = m.image.count;
+        break;
+    default:
+        result = -1;
+        error("unsupported dlinfo request");
+    }
+    unlock();
+    return result;
+}
+
+extern "C" int dladdr(const void* address, Dl_info* info) {
+    if (!info || !allowed())
+        return 0;
+    lock();
+    const auto pc = uintptr_t(address);
+    const auto* m = initialize() ? owner(pc) : nullptr;
+    if (!m) {
+        unlock();
+        return 0;
+    }
+    const auto& image = m->image;
+    *info = {selected_path(image), reinterpret_cast<void*>(image.base), nullptr, nullptr};
+    for (size_t i = 1; i < image.symbol_count; ++i) {
+        const auto& symbol = image.symbols[i];
+        if (!symbol.section || symbol.section == 0xfff1 || !(symbol.info >> 4) ||
+            (symbol.info & 15) == 6 || symbol.value > pc - image.base)
+            continue;
+        const auto start = image.base + symbol.value;
+        if (start < uintptr_t(info->dli_saddr) || (symbol.size ? pc - start >= symbol.size : pc != start))
+            continue;
+        if (const char* text = name(image, symbol.name)) {
+            info->dli_sname = text;
+            info->dli_saddr = reinterpret_cast<void*>(start);
+        }
+    }
+    unlock();
+    return 1;
 }
 
 extern "C" bool __tunix_loader_adapter_caller() {
@@ -918,6 +1179,10 @@ extern "C" void __tunix_loader_thread_discard(Control* c) {
 // might themselves be waiting for this caller. The caller holds no libc locks.
 extern "C" int __tunix_loader_prefork() {
     lock();
+    if (traversals != local_traversals) {
+        unlock();
+        return EAGAIN;
+    }
     if (__atomic_load_n(&owner_pid, __ATOMIC_ACQUIRE) &&
         __atomic_load_n(&owner_pid, __ATOMIC_RELAXED) != getpid()) {
         unlock();

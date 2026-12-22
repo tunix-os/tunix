@@ -187,7 +187,9 @@ def main():
     if linking and partial:
         command += ['-no-pie']
     elif linking:
-        command += ['-Wl,-z,shstk,-z,now,-z,relro,-z,max-page-size=4096,--hash-style=sysv']
+        command += ['-Wl,-z,shstk,-z,now,-z,relro,-z,max-page-size=4096']
+        if not any('--hash-style' in arg for arg in args):
+            command += ['-Wl,--hash-style=sysv']
         if shared:
             command += ['-shared', '-fPIC']
         elif dynamic:

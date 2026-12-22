@@ -205,10 +205,10 @@ def audit_payload(payload, *, efi_modules=False):
                 continue
             stream.seek(0)
             header = stream.read(64)
+        relative = path.relative_to(payload)
         if len(header) == 64 and header[16:18] == b'\x01\x00':
             # A development object is link input. It must never be installed as
             # an executable or admitted by the runtime ELF policy.
-            relative = path.relative_to(payload)
             firmware = (efi_modules and relative.parent == Path('usr/lib/grub/x86_64-efi')
                         and (relative.suffix == '.mod' or relative.name == 'kernel.img'))
             development = relative.parts[:2] == ('usr', 'lib') and relative.suffix == '.o'
@@ -229,8 +229,11 @@ def audit_payload(payload, *, efi_modules=False):
         report = subprocess.check_output(['readelf', '-hlndWr', str(path)], text=True)
         if 'DYN ' not in report or 'SHSTK' not in report:
             raise ValueError('package ELF must be native PIE/shared with SHSTK: ' + str(path))
-        if any(marker in report for marker in ('libc.so.6', 'ld-linux', '(VERNEED)', '(VERDEF)', '(RPATH)', '(RUNPATH)', 'R_X86_64_COPY')):
+        if any(marker in report for marker in ('libc.so.6', 'ld-linux', '(RPATH)', '(TEXTREL)', 'R_X86_64_COPY')):
             raise ValueError('host or unsupported ELF ABI in package: ' + str(path))
+        paths = abi.private_paths(report)
+        if paths and (path.stat().st_mode & 0o6000 or relative.parts[:3] == ('usr', 'libexec', 'drivers')):
+            raise ValueError('privileged image with private RUNPATH: ' + str(path))
         if '(SYMBOLIC)' in report or re.search(r'\(FLAGS\).*\bSYMBOLIC\b', report):
             raise ValueError('unsupported symbolic-binding policy in package: ' + str(path))
         if 'INTERP' in report and '/lib/ld-tunix.so' not in report:

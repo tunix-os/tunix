@@ -194,22 +194,16 @@ page count for `sysconf(_SC_PHYS_PAGES)`, including in capability mode.
 Static TLS uses x86 variant II before FS:0; the bootstrap TCB preserves
 self/errno at offsets 0/8.
 
-The native interpreter grows its startup records from the acyclic dependency
-graph and loads dependencies from `/lib` and `/usr/lib`. It validates ELF64/SysV
-symbol and RELA table extents,
-resolves symbols eagerly, applies RELATIVE/64/GLOB_DAT/JUMP_SLOT and classic TLS
-relocations and userspace IFUNC resolvers, installs TLS, enforces segment W^X and GNU_RELRO, and runs dependency
-constructors/finalizers. Compiler global-dynamic TLS uses its __tls_get_addr;
-local/initial-exec offsets use the same startup layout.
+Ordinary dynamic launches supply a resolved `AT_EXECFN` when the executable has
+a reachable pathname. The [native loader](runtime-loader.md) admits the startup
+dependency graph and validates SysV and GNU symbol tables, symbol versions,
+RELA and packed RELR. It completes ordinary relocations before IFUNC resolution,
+enforces W^X and RELRO, installs TLS and invokes dependency constructors.
 
-It rejects text relocations,
-REL/RELR, symbol versions and unsupported relocation types. GNU-hash-only
-libraries, audit/interposition controls, preinit arrays,
-cyclic dependency initialization and general ELF/Linux ABI compatibility remain
-outside this contract. Executable segments and file-backed library pages use
-the kernel's demand-backed image API.
-Runtime `dlopen`/`dlsym`/`dlclose`, dynamic TLS and reclamation after application
-quiescence are described in [runtime-loader.md](runtime-loader.md).
+Executable segments and file-backed library pages share the kernel's demand-backed
+image API. Loader snapshots pin a mapped image across callbacks. Runtime unloading
+also requires application quiescence for raw function pointers.
+
 See [exec argument accounting](disk-exec.md#argument-and-interpreter-scripts)
 for the stack-derived argument and environment allowance.
 

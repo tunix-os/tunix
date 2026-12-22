@@ -111,6 +111,58 @@ int main() {
     auto object = fresh();
     inspect(object);
     assert(object.symbol_count == 2 && object.tls_offset == 4);
+    // A valid GNU chain, its bloom filter and packed relative relocations
+    // are all decoded from file-backed metadata, without ELF section headers.
+    for (const auto* invalid : {"", ".", "/x", "$ORIGIN/", "$ORIGIN/..", "$ORIGIN//lib",
+                                "$ORIGIN:.", "$ORIGIN:", "$ORIGIN/$LIB", "$ORIGIN/./foo"})
+        assert(!valid_runpath(invalid));
+    assert(valid_runpath("$ORIGIN:${ORIGIN}/private/lib"));
+    {
+        const auto saved = dynamic[0];
+        dynamic[0] = {0x6ffffef5, 512};
+        auto* table = reinterpret_cast<uint32_t*>(bytes + 512);
+        table[0] = table[1] = table[2] = 1;
+        table[3] = 6;
+        const SymbolHash h("value");
+        auto* bloom = reinterpret_cast<uint64_t*>(table + 4);
+        *bloom = (1ull << (h.gnu & 63)) | (1ull << ((h.gnu >> 6) & 63));
+        table[6] = 1;
+        table[7] = h.gnu | 1;
+        auto gnu = fresh();
+        inspect(gnu);
+        SymbolTable index;
+        const Symbol* match = nullptr;
+        assert(gnu.symbol_count == 2 && index.bind(gnu) &&
+               index.find(gnu, "value", h, match) && match == symbols + 1);
+        table[6] = 2;
+        assert(!index.find(gnu, "value", h, match));
+        table[6] = 1;
+        table[7] = 0;
+        gnu = fresh();
+        rejected([&] { inspect(gnu); });
+        table[7] = h.gnu | 1;
+        table[2] = 3;
+        rejected([&] { inspect(gnu); });
+        dynamic[0] = saved;
+    }
+    {
+        auto* relr = reinterpret_cast<uint64_t*>(bytes + 1024);
+        auto* slots = reinterpret_cast<uint64_t*>(bytes + 1152);
+        slots[0] = 7;
+        relr[0] = 1152;
+        relr[1] = 1 | 2 | 8;
+        dynamic[4] = {35, 16};
+        dynamic[5] = {36, 1024};
+        dynamic[6] = {37, 8};
+        const char* why = nullptr;
+        assert(relocate_packed(object, why) && slots[0] == uintptr_t(bytes) + 7 &&
+               slots[1] == uintptr_t(bytes) && !slots[2] && slots[3] == uintptr_t(bytes));
+        for (auto invalid : {3u, 1024u, 4096u, 1154u}) {
+            relr[0] = invalid;
+            assert(!relocate_packed(object, why));
+        }
+        dynamic[4] = dynamic[5] = dynamic[6] = {};
+    }
     // Startup mappings already live until exit, unlike runtime modules.
     dynamic[4] = {0x6ffffffb, 8}; // DT_FLAGS_1, DF_1_NODELETE
     auto startup = fresh();
@@ -118,8 +170,7 @@ int main() {
     auto runtime = fresh();
     size_t runtime_tls = 0;
     const char* reason = nullptr;
-    assert(!tunix::loader::inspect(runtime, runtime_tls, reason));
-    assert(reason && !strcmp(reason, "unsupported loader flags"));
+    assert(tunix::loader::inspect(runtime, runtime_tls, reason) && nodelete(runtime));
     dynamic[4] = {};
     // Compiler drivers export enough names to exceed the old one-MiB
     // .dynstr cap. Admission follows the containing readable segment.
@@ -197,7 +248,7 @@ int main() {
             break; // Missing dynamic table.
         case 6:
             dynamic[0].tag = 0x6ffffff0;
-            break; // Unsupported symbol versions.
+            break; // VERSYM cannot replace the symbol hash.
         }
         rejected([&] { inspect(candidate); });
         dynamic[0] = saved;

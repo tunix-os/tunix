@@ -7,8 +7,10 @@ libsdktest.so: library.c
 	$(CC) $(CFLAGS) -shared -Wl,-soname,libsdktest.so -o $@ $<
 plugin.so: plugin.c
 	$(CC) $(CFLAGS) -shared -o $@ $<
-sdk-smoke: main.c libsdktest.so
-	$(CC) $(CFLAGS) -Wl,--export-dynamic -o $@ $< -L. -lsdktest -pthread -ldl
+libsdkprivate.so: private.c private.map
+	$(CC) $(CFLAGS) -shared -Wl,--hash-style=gnu,-z,pack-relative-relocs,--version-script=private.map,-soname,$@ -o $@ $<
+sdk-smoke: main.c libsdktest.so libsdkprivate.so
+	$(CC) $(CFLAGS) -Wl,--export-dynamic,--hash-style=gnu,-z,pack-relative-relocs,-rpath,'$$ORIGIN/support' -o $@ $< -L. -lsdktest -lsdkprivate -pthread -ldl
 sdk-exec: exec.c
 	$(CC) $(CFLAGS) -o $@ $< -ldl
 sdk-pressure: pressure.c
@@ -26,6 +28,7 @@ sdk-relocations: relocations.c
 sdk-static: static.c
 	$(CC) -static-pie -o $@ $<
 install: all
+	install -Dm755 libsdkprivate.so $(DESTDIR)$(PREFIX)/bin/support/libsdkprivate.so
 	install -d $(DESTDIR)$(PREFIX)/bin $(DESTDIR)$(PREFIX)/lib/sdk-test $(DESTDIR)$(PREFIX)/lib/pkgconfig
 	install -m755 sdk-exec sdk-relocations sdk-smoke sdk-static sdk-leaf sdk-launch sdk-reclaim sdk-compression sdk-pressure $(DESTDIR)$(PREFIX)/bin/
 	install -m755 libsdktest.so $(DESTDIR)$(PREFIX)/lib/

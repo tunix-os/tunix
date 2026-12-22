@@ -17,12 +17,13 @@
 
 #include "load.hpp"
 #include "relocation.hpp"
+#include "relr.hpp"
 #include "symbol_index.hpp"
 #include "protection.hpp"
 
 // Native ELF64 interpreter: demand-allocated startup graph, eager relocations and static
 // TLS. Runtime loading lives in libc; both use checked staging/relocation helpers.
-// No environment search paths, lazy binding or symbol versions.
+// No environment search paths or lazy binding.
 namespace {
 using namespace tunix::loader;
 
@@ -123,7 +124,7 @@ void inspect(Object& object) {
     require(okay, error);
 }
 
-void needed(const char* name) {
+void needed(const char* name, Search search = {}) {
     for (unsigned i = 1; i < object_count; ++i)
         if (equal(name, dependency_name(objects[i])))
             return;
@@ -133,7 +134,7 @@ void needed(const char* name) {
     const char* error = nullptr;
     Object object;
     const bool okay = tunix::loader::load(name, object, tls_bytes, error, false,
-                                         tunix::loader::LoadPhase::startup);
+                                         tunix::loader::LoadPhase::startup, search);
     require(okay, error);
     objects[object_count++] = object;
 }
@@ -163,7 +164,7 @@ SymbolIndex symbol_index(const Object& object) {
     return index;
 }
 
-Definition resolve(Object& source, unsigned index) {
+Definition resolve(Object& source, unsigned index, uint64_t id = 0) {
     require(index < source.symbol_count, "symbol index");
     const auto& requested = source.symbols[index];
     if (requested.section && ((requested.info >> 4) == 0 || (requested.other & 3)))
@@ -172,11 +173,15 @@ Definition resolve(Object& source, unsigned index) {
     const auto* name = string(source, requested.name);
     if (equal(name, "__tls_get_addr"))
         return {nullptr, nullptr, uintptr_t(__tunix_tls_get_addr)};
-    const auto hash = elf_hash(name);
+    const SymbolHash hash(name);
+    const char* version = nullptr;
+    if (id)
+        require(indices[id - 1].table.versions.version(source, index, version),
+                "symbol version index");
     for (unsigned i = 0; i < object_count; ++i) {
         auto& object = objects[i];
         const Symbol* found;
-        require(indices[i].table.find(object, name, hash, found), "symbol hash chain");
+        require(indices[i].table.find(object, name, hash, found, version), "symbol hash chain");
         if (found)
             return {&object, found,
                     found->section == 0xfff1 ? found->value : pointer(object, found->value)};
@@ -196,7 +201,7 @@ void relocate(Object& object, const Rela* entries, size_t bytes, bool indirect =
     const bool okay = tunix::loader::relocate(
         object, entries, bytes, id, true,
         [&](unsigned index, tunix::loader::Definition& out, const char*& reason) {
-            const auto found = resolve(object, index);
+            const auto found = resolve(object, index, id);
             if (!found.object) {
                 out.value = found.value;
                 return true;
@@ -339,6 +344,7 @@ extern "C" uintptr_t link_image(uintptr_t* stack) {
     ++cursor;
     uintptr_t entry = 0;
     uint64_t cpu_features = 0;
+    Search search;
     uintptr_t* layout_slot = nullptr;
     uintptr_t* loader_slot = nullptr;
     require(objects.ensure(1), "main ELF record allocation");
@@ -346,6 +352,10 @@ extern "C" uintptr_t link_image(uintptr_t* stack) {
     main = {};
     object_count = 1;
     for (unsigned i = 0; i < 32 && cursor[0]; ++i, cursor += 2) {
+        if (cursor[0] == 23)
+            search.secure = cursor[1] != 0;
+        if (cursor[0] == 31)
+            search.executable = reinterpret_cast<const char*>(cursor[1]);
         if (cursor[0] == TU_AT_CPU_FEATURES_V1)
             cpu_features = cursor[1];
         if (cursor[0] == tunix::loader::auxiliary)
@@ -369,11 +379,14 @@ extern "C" uintptr_t link_image(uintptr_t* stack) {
         }
     require(found, "PT_PHDR required");
     inspect(main);
+    const char* paths;
+    require(runpath(main, search.secure, paths), "unsupported main RUNPATH");
     for (unsigned i = 0; i < object_count; ++i) {
         const auto object = objects[i]; // needed() can move the record array.
+        search.parent = &object;
         for (size_t j = 0; j < object.dynamic_count && object.dynamic[j].tag; ++j)
             if (object.dynamic[j].tag == 1)
-                needed(string(object, object.dynamic[j].value));
+                needed(string(object, object.dynamic[j].value), search);
     }
     require(layout_slot && *layout_slot, "TLS auxiliary vector");
     const auto* bootstrap = reinterpret_cast<const tunix::tls::Layout*>(*layout_slot);
@@ -405,27 +418,39 @@ extern "C" uintptr_t link_image(uintptr_t* stack) {
         indices[i] = symbol_index(objects[i]);
     for (unsigned i = 0; i < object_count; ++i) {
         auto& object = objects[i];
+        const char* packed_error = nullptr;
+        require(indices[i].table.versions.satisfied(object, [](const char* file) -> const Object* {
+            for (unsigned j = 1; j < object_count; ++j)
+                if (equal(file, dependency_name(objects[j])))
+                    return &objects[j];
+            return nullptr;
+        }), "missing dependency version");
+        if (!relocate_packed(object, packed_error))
+            fail(packed_error);
         relocate(object, object.rela, object.rela_bytes, false, &indices[i].relocation_pending[0]);
         relocate(object, object.plt, object.plt_bytes, false, &indices[i].relocation_pending[1]);
     }
     // Publish the reserved libc capability word after ordinary relocations,
     // before IFUNC executes. It is independent of TLS/constructor startup.
+    const SymbolHash cpu_name("__tunix_cpu_features"), tls_name("__tls_get_addr");
     for (unsigned i = 0; i < object_count; ++i) {
         const auto& object = objects[i];
-        for (size_t j = 1; j < object.symbol_count; ++j) {
-            const auto& symbol = object.symbols[j];
-            if (symbol.section && equal(string(object, symbol.name), "__tunix_cpu_features")) {
-                const auto address = pointer(object, symbol.value);
-                require(symbol.size == sizeof(cpu_features) && range(object, address, 8, 6),
-                        "CPU capability symbol");
-                memcpy(reinterpret_cast<void*>(address), &cpu_features, sizeof(cpu_features));
-            }
-            if (!runtime_tls_resolver && symbol.section && (symbol.info & 15) == 2 &&
-                !(symbol.other & 3) && equal(string(object, symbol.name), "__tls_get_addr")) {
-                const auto address = pointer(object, symbol.value);
-                require(range(object, address, 1, 5), "runtime TLS resolver");
-                runtime_tls_resolver = reinterpret_cast<void* (*)(const size_t*)>(address);
-            }
+        const auto& table = indices[i].table;
+        const Symbol* symbol;
+        require(table.find(object, "__tunix_cpu_features", cpu_name, symbol), "CPU symbol chain");
+        if (symbol) {
+            const auto address = pointer(object, symbol->value);
+            require(symbol->size == sizeof(cpu_features) && range(object, address, 8, 6),
+                    "CPU capability symbol");
+            memcpy(reinterpret_cast<void*>(address), &cpu_features, sizeof(cpu_features));
+        }
+        if (runtime_tls_resolver)
+            continue;
+        require(table.find(object, "__tls_get_addr", tls_name, symbol), "TLS resolver chain");
+        if (symbol && (symbol->info & 15) == 2) {
+            const auto address = pointer(object, symbol->value);
+            require(range(object, address, 1, 5), "runtime TLS resolver");
+            runtime_tls_resolver = reinterpret_cast<void* (*)(const size_t*)>(address);
         }
     }
     for (unsigned i = 0; i < object_count; ++i) {

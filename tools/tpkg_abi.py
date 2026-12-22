@@ -21,7 +21,25 @@ def revision(recipe):
     return value
 
 
-def _dynamic(path):
+def private_paths(report):
+    """The loader only searches descendants of the requesting image's directory."""
+    entries = re.findall(r'\(RUNPATH\).*?\[([^]]*)\]', report)
+    if not entries:
+        return []
+    if len(entries) != 1:
+        raise ValueError('duplicate native RUNPATH')
+    paths = []
+    for value in entries[0].split(':'):
+        origin, *parts = value.split('/')
+        if origin not in ('$ORIGIN', '${ORIGIN}') or any(
+                part in ('', '.', '..') or '$' in part or any(ord(c) < 32 for c in part)
+                for part in parts):
+            raise ValueError('unsupported private RUNPATH: ' + value)
+        paths.append('/'.join(parts))
+    return paths
+
+
+def _dynamic(path, search=None):
     # Use the dynamic table and hash chains, even for stripped images with
     # no section headers. Never run a guest program or use the host's ldd.
     report = subprocess.check_output(
@@ -29,6 +47,8 @@ def _dynamic(path):
         env=dict(os.environ, LC_ALL='C'), text=True)
     needed = re.findall(r'\(NEEDED\).*?\[([^]]+)\]', report)
     soname = re.search(r'\(SONAME\).*?\[([^]]+)\]', report)
+    if search is not None:
+        search.extend(private_paths(report))
     exports = {}
     imports = set()
     for line in report.splitlines():
@@ -36,6 +56,9 @@ def _dynamic(path):
         if len(fields) != 8 or not fields[0].endswith(':') or not fields[0][:-1].isdigit():
             continue
         _, _, size, kind, binding, visibility, section, name = fields
+        # readelf annotates versioned undefined names with a local index.
+        # A default export satisfies both exact and unversioned requests.
+        name = re.sub(r' \([0-9]+\)$', '', name)
         if binding == 'LOCAL' or visibility not in ('DEFAULT', 'PROTECTED'):
             continue
         if section == 'UND':
@@ -46,6 +69,9 @@ def _dynamic(path):
             kind += str(int(size, 0))
         elif kind == 'IFUNC':
             kind = 'FUNC'
+        if '@@' in name:
+            exports[name.split('@@', 1)[0]] = kind
+            name = name.replace('@@', '@', 1)
         exports[name] = kind
     return soname[1] if soname else None, needed, exports, sorted(imports)
 
@@ -87,7 +113,7 @@ def _resolves(files, alias, target):
 def scan(root, files):
     """Inspect each distinct ELF once. Modules outside the loader's search
     path can import libraries, but do not provide a system-wide SONAME."""
-    images = []
+    images, private, searches = [], {}, {}
     for name, entry in files.items():
         if entry['kind'] != 'file' or 'hardlink' in entry or name.startswith('usr/lib/debug/'):
             continue
@@ -96,7 +122,9 @@ def scan(root, files):
             header = stream.read(18)
         if header[:4] != b'\x7fELF' or header[16:18] != b'\x03\x00':
             continue
-        soname, needed, exports, imports = _dynamic(path)
+        searches[name] = []
+        soname, needed, exports, imports = _dynamic(path, searches[name])
+        private[name] = (needed, exports)
         path = PurePosixPath(name)
         if path.parent.as_posix() not in ('lib', 'usr/lib'):
             soname = None
@@ -109,6 +137,34 @@ def scan(root, files):
         if soname or needed:
             images.append(dict(path=name, soname=soname, needed=needed,
                                exports=exports if soname else {}, imports=imports))
+    # Fold only dependencies actually supplied in this package into its
+    # contract. External dependencies of a private library must still resolve.
+    for image in images:
+        if not searches[image['path']]:
+            continue
+        imports = set(image['imports'])
+        external, seen = [], set()
+        queue = deque([(image['path'], image['needed'])])
+        while queue:
+            path, dependencies = queue.popleft()
+            for library in dependencies:
+                if library in seen:
+                    continue
+                seen.add(library)
+                for suffix in searches[path]:
+                    candidate = posixpath.join(posixpath.dirname(path), suffix, library)
+                    if candidate not in files:
+                        continue
+                    target = next((f for f in private if _resolves(files, candidate, f)), None)
+                    if not target:
+                        raise ValueError('invalid private dependency: ' + candidate)
+                    children, exports = private[target]
+                    imports.difference_update(exports)
+                    queue.append((target, children))
+                    break
+                else:
+                    external.append(library)
+        image.update(needed=external, imports=sorted(imports))
     return images
 
 

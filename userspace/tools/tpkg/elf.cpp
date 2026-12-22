@@ -6,6 +6,8 @@
 #include <tunix/driver_contract.hpp>
 #include <sys/stat.h>
 #include <tunix/elf_properties.hpp>
+#include <tunix/loader_object.hpp>
+#include <tunix/loader_path.hpp>
 #include <unistd.h>
 
 using tunix::elf::little;
@@ -65,10 +67,17 @@ extern "C" int tpkg_inspect_image(int fd, const char* path, mode_t mode,
                        length > 6 && !strcmp(path + length - 6, ".debug");
     const uint64_t table = little(header + 32, 8);
     const unsigned stride = little(header + 54, 2), count = little(header + 56, 2);
-    if (count > 128 || !tunix::elf::shadow_stack_property_read(read, bytes, table, count, stride))
+    if (!tunix::loader::valid_program_header_count(count) ||
+        !tunix::elf::shadow_stack_property_read(read, bytes, table, count, stride))
         return false;
 
-    Program loads[128]{};
+    struct Programs {
+        Program* rows;
+        ~Programs() { free(rows); }
+    } programs{static_cast<Program*>(calloc(count, sizeof(Program)))};
+    auto* loads = programs.rows;
+    if (!loads)
+        return false;
     unsigned nloads = 0;
     Program dynamic{};
     for (unsigned i = 0; i < count; ++i) {
@@ -87,8 +96,11 @@ extern "C" int tpkg_inspect_image(int fd, const char* path, mode_t mode,
         }
         if (p.type == 1)
             loads[nloads++] = p;
-        if (p.type == 2)
+        if (p.type == 2) {
+            if (dynamic.size || !p.size)
+                return false;
             dynamic = p;
+        }
         if (p.type == 3) {
             static constexpr char interp[] = "/lib/ld-tunix.so";
             char name[sizeof(interp)];
@@ -103,54 +115,78 @@ extern "C" int tpkg_inspect_image(int fd, const char* path, mode_t mode,
     if (debug)
         return true;
 
-    uint64_t strings = 0, string_bytes = 0, needed[256];
-    unsigned nneeded = 0;
-    if (dynamic.size > 65536 || dynamic.size % 16)
+    if (dynamic.size % 16)
         return false;
-    for (uint64_t at = 0; at < dynamic.size; at += 16) {
-        uint8_t entry[16];
-        if (!read(dynamic.offset + at, entry, sizeof(entry)))
-            return false;
-        auto tag = little(entry, 8), value = little(entry + 8, 8);
-        if (!tag)
-            break;
-        switch (tag) {
-        case 1: // DT_NEEDED
-            if (driver || nneeded == 256)
+    // Stream the actual table twice. Neither the number of dependencies nor
+    // the length of the dynamic table is limited by stack scratch capacity.
+    uint64_t strings = 0, string_bytes = 0;
+    bool needed = false, runpath = false;
+    auto entries = [&](auto visit) {
+        uint8_t page[4096];
+        for (uint64_t start = 0; start < dynamic.size;) {
+            size_t size = dynamic.size - start;
+            if (size > sizeof(page))
+                size = sizeof(page);
+            if (!read(dynamic.offset + start, page, size))
                 return false;
-            needed[nneeded++] = value;
-            break;
-        case 5: strings = value; break;
-        case 10: string_bytes = value; break;
-        case 16: // DT_SYMBOLIC
-        case 0x6ffffffc: // DT_VERDEF
-        case 0x6ffffffe: // DT_VERNEED
-            return false;
-        case 30:
-            if (value & 2) // DF_SYMBOLIC
-                return false;
+            for (size_t i = 0; i < size; i += 16) {
+                const auto tag = little(page + i, 8);
+                if (!tag)
+                    return true;
+                if (!visit(tag, little(page + i + 8, 8)))
+                    return false;
+            }
+            start += size;
         }
-    }
-    if (!nneeded)
+        return !dynamic.size;
+    };
+    if (!entries([&](uint64_t tag, uint64_t value) {
+            switch (tag) {
+            case 1: needed = true; return !driver;
+            case 5: strings = value; break;
+            case 10: string_bytes = value; break;
+            case 15: // RPATH
+            case 16: // SYMBOLIC
+            case 22: // TEXTREL
+                return false;
+            case 29:
+                // Capability profiles require the closed system search path.
+                if (runpath || driver || dependency || (mode & 06000))
+                    return false;
+                runpath = true;
+                break;
+            case 30: return !(value & 6); // DF_SYMBOLIC, DF_TEXTREL
+            }
+            return true;
+        }))
+        return false;
+    if (!needed && !runpath)
         return true;
     for (unsigned i = 0; i < nloads; ++i) {
         const auto& load = loads[i];
         if (!segment_contains(load, strings, string_bytes))
             continue;
-        for (unsigned j = 0; j < nneeded; ++j) {
-            char name[256];
-            if (needed[j] >= string_bytes)
+        return entries([&](uint64_t tag, uint64_t value) {
+            if (tag != 1 && tag != 29)
+                return true;
+            if (value >= string_bytes)
                 return false;
-            uint64_t size = string_bytes - needed[j];
-            if (size > sizeof(name))
-                size = sizeof(name);
-            if (!read(load.offset + (strings - load.address) + needed[j], name, size) ||
-                !memchr(name, 0, size) || !*name || strchr(name, '/') || !strcmp(name, "libc.so.6"))
+            char name[4096];
+            size_t size = string_bytes - value;
+            const auto limit = tag == 1 ? 256u : sizeof(name);
+            if (size > limit)
+                size = limit;
+            if (!read(load.offset + (strings - load.address) + value, name, size) ||
+                !memchr(name, 0, size) || !*name)
+                return false;
+            if (tag == 29)
+                return tunix::loader::valid_runpath(name);
+            if (strchr(name, '/') || !strcmp(name, "libc.so.6"))
                 return false;
             if (dependency)
                 dependency(context, name);
-        }
-        return true;
+            return true;
+        });
     }
     return false;
 }

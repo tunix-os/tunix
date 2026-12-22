@@ -1,0 +1,1 @@
+PRIVATE_1 { global: private_value; local: *; };

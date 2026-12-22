@@ -150,3 +150,21 @@ typedef struct {
 typedef struct {
     Elf32_Word n_namesz, n_descsz, n_type;
 } Elf32_Nhdr, Elf64_Nhdr;
+
+typedef struct {
+    Elf64_Sxword d_tag;
+    union {
+        Elf64_Xword d_val;
+        Elf64_Addr d_ptr;
+    } d_un;
+} Elf64_Dyn;
+
+typedef struct {
+    Elf64_Word st_name;
+    unsigned char st_info, st_other;
+    Elf64_Half st_shndx;
+    Elf64_Addr st_value;
+    Elf64_Xword st_size;
+} Elf64_Sym;
+
+typedef Elf64_Xword Elf64_Relr;

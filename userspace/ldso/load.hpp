@@ -2,6 +2,7 @@
 #include <tunix/abi.h>
 #include <tunix/image_layout.hpp>
 #include <tunix/loader_object.hpp>
+#include <tunix/loader_path.hpp>
 #include <tunix/elf_properties.hpp>
 #include <errno.h>
 
@@ -16,6 +17,30 @@ namespace tunix::loader {
         }                                                                                          \
     } while (0)
 
+struct Search {
+    const Object* parent = nullptr;
+    const char* executable = nullptr;
+    bool secure = false;
+};
+
+inline bool runpath(const Object& object, bool secure, const char*& path) {
+    path = nullptr;
+    for (size_t i = 0; i < object.dynamic_count && object.dynamic[i].tag; ++i) {
+        const auto d = object.dynamic[i];
+        if (d.tag != 29)
+            continue;
+        if (secure || path || d.value >= object.string_bytes)
+            return false;
+        size_t end = d.value;
+        while (end < object.string_bytes && object.strings[end])
+            ++end;
+        path = object.strings + d.value;
+        if (end == object.string_bytes || !valid_runpath(path))
+            return false;
+    }
+    return true;
+}
+
 /** Stage an immutable image without publishing a partial object on failure.
  * Open returns an owned descriptor or -1 with errno. Basename lookup falls
  * through to /usr/lib only for ENOENT. Explicit absolute paths are permitted
@@ -23,16 +48,17 @@ namespace tunix::loader {
  */
 template <class Open>
 bool load_with_source(const char* name, Object& output, size_t& extent, const char*& error,
-                      Open open_source, bool explicit_path = false, LoadPhase phase = LoadPhase::runtime) {
+                      Open open_source, bool explicit_path = false, LoadPhase phase = LoadPhase::runtime,
+                      Search search = {}) {
     error = nullptr;
     const auto length = strlen(name);
     const bool absolute = explicit_path && name[0] == '/';
     VERIFY(length && (absolute ? length < TU_PATH_MAX : length <= TU_NAME_MAX), "dependency name");
     for (size_t i = 0; i < length; ++i)
         VERIFY(absolute || name[i] != '/', "dependency path");
-    char path[sizeof("/usr/lib/") + TU_NAME_MAX] = "/lib/";
-    if (!absolute)
-        memcpy(path + 5, name, length + 1);
+    VERIFY(absolute || name[0] != '.' || (length > 1 && (length != 2 || name[1] != '.')),
+           "dependency component");
+    char path[TU_PATH_MAX];
 
     // Keep provisional resources outside the live graph. Startup failure still
     // terminates the process; the same staging ownership supports recoverable
@@ -61,13 +87,47 @@ bool load_with_source(const char* name, Object& output, size_t& extent, const ch
         }
     } staged;
 
-    int fd = staged.fd = open_source(absolute ? name : path);
-    // Only absence permits falling through: permissions and image-admission
-    // failures on an existing /lib object must remain visible to the caller.
-    if (fd < 0 && !absolute && errno == ENOENT) {
-        memcpy(path, "/usr/lib/", 9);
-        memcpy(path + 9, name, length + 1);
-        fd = staged.fd = open_source(path);
+    int& fd = staged.fd;
+    if (absolute) {
+        fd = open_source(name);
+    } else {
+        const char* paths = nullptr;
+        if (search.parent)
+            VERIFY(runpath(*search.parent, search.secure, paths), "dependency RUNPATH");
+        if (paths) {
+            auto* origin = selected_path(*search.parent);
+            if (!*origin)
+                origin = search.executable;
+            VERIFY(origin && origin[0] == '/', "unavailable image origin");
+            size_t directory = 0;
+            for (size_t i = 0; origin[i]; ++i)
+                if (origin[i] == '/')
+                    directory = i;
+            const auto attempt = [&](const char* suffix, size_t bytes) {
+                if (fd >= 0)
+                    return true;
+                if (directory + bytes + length + 2 > sizeof(path))
+                    return false;
+                memcpy(path, origin, directory);
+                memcpy(path + directory, suffix, bytes);
+                path[directory + bytes] = '/';
+                memcpy(path + directory + bytes + 1, name, length + 1);
+                fd = open_source(path);
+                return fd >= 0 || errno == ENOENT;
+            };
+            VERIFY(origin_paths(paths, attempt), "private dependency path or access");
+        }
+        // Only absence permits fallback. Preserve denial on an existing file.
+        if (fd < 0) {
+            memcpy(path, "/lib/", 5);
+            memcpy(path + 5, name, length + 1);
+            fd = open_source(path);
+        }
+        if (fd < 0 && errno == ENOENT) {
+            memcpy(path, "/usr/lib/", 9);
+            memcpy(path + 9, name, length + 1);
+            fd = open_source(path);
+        }
     }
     VERIFY(fd >= 0, "dependency open");
     struct stat status;
@@ -109,7 +169,9 @@ bool load_with_source(const char* name, Object& output, size_t& extent, const ch
     // Keep a private, read-only header copy; it does not depend on PT_PHDR.
     // Keep short names in the v1 handoff. Longer names share the header
     // mapping and have exactly the same read-only lifetime.
-    object.extended_name_bytes = length >= sizeof(object.name) ? length + 1 : 0;
+    const size_t extra = length >= sizeof(object.name) ? length + 1 : 0;
+    const size_t path_bytes = absolute ? 0 : strlen(path) + 1;
+    object.extended_name_bytes = extra + path_bytes;
     staged.header_bytes = header_bytes(object.count, object.extended_name_bytes);
     auto* headers = static_cast<Phdr*>(
         mmap(nullptr, staged.header_bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
@@ -117,10 +179,12 @@ bool load_with_source(const char* name, Object& output, size_t& extent, const ch
     VERIFY(headers != MAP_FAILED, "header allocation");
     memcpy(headers, phdr, elf.phnum * sizeof(Phdr));
     object.phdr = headers;
-    if (object.extended_name_bytes)
+    if (extra)
         memcpy(headers + object.count, name, length + 1);
     else
         memcpy(object.name, name, length + 1);
+    if (path_bytes)
+        memcpy(reinterpret_cast<char*>(headers + object.count) + extra, path, path_bytes);
 #ifdef TUNIX_LDSO_TEST
     for (unsigned i = 0; i < object.count; ++i)
         if (phdr[i].type == 1)
@@ -129,15 +193,19 @@ bool load_with_source(const char* name, Object& output, size_t& extent, const ch
     munmap(const_cast<uint8_t*>(file), bytes);
     staged.file = MAP_FAILED;
     VERIFY(!mprotect(headers, staged.header_bytes, PROT_READ), "header protection");
-    if (!inspect(object, extent, error, phase))
+    auto next = extent;
+    if (!inspect(object, next, error, phase))
         return false;
+    const char* paths;
+    VERIFY(runpath(object, search.secure, paths), "unsupported RUNPATH");
+    extent = next;
     output = object;
     staged.committed = true;
     return true;
 }
 
 inline bool load(const char* name, Object& output, size_t& extent, const char*& error,
-                 bool explicit_path = false, LoadPhase phase = LoadPhase::runtime) {
+                 bool explicit_path = false, LoadPhase phase = LoadPhase::runtime, Search search = {}) {
     return load_with_source(name, output, extent, error, [](const char* path) {
 #ifdef TUNIX_LDSO_TEST
         constexpr unsigned image_flag = 0;
@@ -146,7 +214,7 @@ inline bool load(const char* name, Object& output, size_t& extent, const char*& 
         constexpr unsigned image_flag = O_TUNIX_IMAGE_SOURCE;
 #endif
         return open(path, O_RDONLY | O_CLOEXEC | image_flag);
-    }, explicit_path, phase);
+    }, explicit_path, phase, search);
 }
 
 #undef VERIFY

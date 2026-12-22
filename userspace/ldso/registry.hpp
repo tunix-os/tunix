@@ -3,6 +3,7 @@
 #include <stddef.h>
 #include <stdlib.h>
 #include <new>
+#include <link.h>
 #include <tunix/internal/object_index.hpp>
 #include "callbacks.hpp"
 #include "symbol_index.hpp"
@@ -32,7 +33,11 @@ public:
 
     struct Module {
         Phase phase = Phase::empty;
-        bool permanent = false, global = false;
+        bool permanent = false, global = false, nodelete = false;
+        // The public link_map is observational. Never trust its links for
+        // loader ownership or callbacks, even within the calling process.
+        link_map link{};
+        Module *previous = nullptr, *next = nullptr;
         uint8_t traversal = 0;
         unsigned slot = 0;
         uint64_t identity = 0, owner = 0, initialized = 0;
@@ -236,7 +241,7 @@ public:
         auto live = new_mark();
         for (auto* item : modules_)
             if (item->phase != Phase::empty &&
-                (item->permanent || item->references || item->tls_destructors ||
+                (item->permanent || item->nodelete || item->references || item->tls_destructors ||
                  item->phase != Phase::ready))
                 mark(live, item->slot);
         expand(live, false);

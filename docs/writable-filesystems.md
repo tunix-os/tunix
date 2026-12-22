@@ -89,7 +89,7 @@ opens require absolute, symlink-free paths whose components are root-owned and
 not group-class/other writable (including ACL mask authority). The
 [runtime loader](runtime-loader.md) searches `/lib` and `/usr/lib` and permits
 trusted library aliases in the final component of an image-source open.
-It rejects RPATH/RUNPATH. Set-ID scripts cannot elevate privileges.
+Secure execution rejects RPATH/RUNPATH. Set-ID scripts cannot elevate privileges.
 
 ## FAT32 policy
 
