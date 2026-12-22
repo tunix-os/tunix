@@ -180,8 +180,15 @@ does not prevent growth in place or a shrink that keeps its page.
 Relocation prepares only the occupied part of a sparse reservation. It moves
 reverse mappings and compressed locators without copying data. The VM stages
 translations until all old TLB entries retire, preserving COW, protection
-keys and the page's original permissions. The allocator can use this same path
-for [large allocations](libc-runtime.md).
+keys and the page's original permissions. Moving one shared mapping leaves
+the object's other aliases in place. Later truncate and pageout operations
+find the moved pages at their new addresses. The allocator can use this same
+path for [large allocations](libc-runtime.md).
+
+`test-userspace` moves an advised memory-file alias before fork, then checks
+writes, shrink, regrowth and pageout through both mappings. `benchmark-vm`
+moves a private ext4 mapping containing both a COW page and borrowed cache
+pages before truncating the file.
 
 ### Executable layout and ASLR
 

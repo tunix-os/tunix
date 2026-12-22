@@ -232,6 +232,17 @@ void shared_folios() {
     a[span - 1] = 70;
     a[span] = 41;
     check(b[0] == 24 && b[span - 1] == 70 && b[span] == 41);
+
+    // Move one alias before fork. Child writes, object-wide truncation and
+    // subsequent pageout must all follow the moved pages at their new VA.
+    auto* dest = static_cast<unsigned char*>(
+        mmap(nullptr, 2 * span, PROT_NONE, MAP_ANONYMOUS | MAP_PRIVATE, -1, 0));
+    check(dest != MAP_FAILED);
+    check(mremap(b, 2 * span, 2 * span, MREMAP_MAYMOVE | MREMAP_FIXED, dest) == dest);
+    unsigned char sample;
+    check(mincore(b, page, &sample) == -1 && errno == ENOMEM);
+    b = dest;
+    check(b[0] == 24 && b[span - 1] == 70 && b[span] == 41);
     auto child = fork();
     check(child >= 0);
     if (!child) {

@@ -260,8 +260,15 @@ static void file_folios(void) {
         CHECK(!msync((void*)c, length, MS_SYNC) && !fsync(fd));
         CHECK(a[1] == 527 && b[1] == 293 && a[span / 8] == 747 && b[span / 8] == 747);
         if (i + 1 == trials * modes) {
+            // Move a mix of a private COW page and borrowed cache pages.
+            // The other mappings stay put while truncate revokes all aliases.
+            void* dest = mmap(NULL, length, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+            CHECK(dest != MAP_FAILED);
+            CHECK(mremap((void*)b, length, length, MREMAP_FIXED | MREMAP_MAYMOVE, dest) == dest);
+            b = dest;
+            CHECK(b[1] == 293 && b[span / 8] == 747);
             CHECK(!ftruncate(fd, offset + span + 1));
-            CHECK(a[span / 8] == (747 & 255));
+            CHECK(a[span / 8] == (747 & 255) && b[span / 8] == (747 & 255) && b[1] == 293);
             CHECK(!ftruncate(fd, offset + length));
             CHECK(a[span / 4] == 0 && b[span / 4] == 0 && c[span / 4] == 0);
         }
