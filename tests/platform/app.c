@@ -53,7 +53,7 @@ enum role { content, graphics, network };
 
 enum phase { warmup, ping, bulk, mixed, phases };
 
-static const unsigned rounds[phases] = {128, 4096, 256, 1024};
+static const unsigned rounds[phases] = {128, 4096, 256, tile_frames * tile_period};
 static const char* names[phases] = {"warmup", "ping", "bulk", "mixed"};
 static const char* roles[] = {"content", "graphics", "network"};
 static const int seals = F_SEAL_WRITE | F_SEAL_GROW | F_SEAL_SHRINK | F_SEAL_SEAL;
@@ -149,7 +149,7 @@ static size_t message_size(enum phase phase, unsigned sequence) {
     if (phase == bulk)
         return large;
     if (phase == mixed && !(sequence % 16))
-        return sequence % 64 ? page : large;
+        return sequence % tile_period ? page : large;
     return small;
 }
 
@@ -287,7 +287,7 @@ static int worker(enum role role) {
     for (enum phase phase = warmup; phase < phases; ++phase) {
         const uint64_t start = read_clock(CLOCK_THREAD_CPUTIME_ID);
         for (unsigned i = 0; i < rounds[phase]; ++i) {
-            if (phase == mixed && i % 64 == 0) {
+            if (phase == mixed && i % tile_period == 0) {
                 int file = pass(channel, -1, 'F');
                 CHECK(fcntl(file, F_GET_SEALS) == seals && !close(file));
             }
@@ -297,8 +297,8 @@ static int worker(enum role role) {
             if (phase == mixed) {
                 const unsigned offset = i * page;
                 CHECK(view[offset] == (unsigned char)i);
-                if (!(i % 64)) {
-                    reload(role, 1 + i / 64);
+                if (!(i % tile_period)) {
+                    reload(role, 1 + i / tile_period);
                     if (udp >= 0)
                         exchange(udp, i);
                     void* temp = mmap(NULL, bytes, rw, flags, -1, 0);
@@ -464,13 +464,13 @@ static void* requests(void* context) {
         const size_t size = message_size(run_phase, i);
         send_data[0] = (unsigned char)i;
         send_data[size - 1] = (unsigned char)(i + 9);
-        const int draw = run_phase == mixed && peer->role == graphics && !(i % 64);
-        const unsigned frame = 1 + i / 64;
+        const int draw = run_phase == mixed && peer->role == graphics && !(i % tile_period);
+        const unsigned frame = 1 + i / tile_period;
         const unsigned slot = frame % slots;
         if (display && draw)
             display->prepare(slot);
         const uint64_t begin = now();
-        if (run_phase == mixed && !(i % 64))
+        if (run_phase == mixed && !(i % tile_period))
             pass(peer->fd, app_data, 'F');
         transfer(peer->fd, send_data, size, 1);
         transfer(peer->fd, reply, size, 0);

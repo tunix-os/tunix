@@ -6,6 +6,8 @@
 // Use two non-overlapping slots in a size-sealed file. The supervisor waits
 // for release before allowing the worker to touch a previously submitted slot.
 enum {
+    tile_frames = 16,
+    tile_period = 64,
     tile_width = 320,
     tile_height = 180,
     tile_pixels = tile_width * tile_height,

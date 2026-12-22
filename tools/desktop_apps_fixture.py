@@ -250,8 +250,9 @@ def platform(desktop):
     desktop.saw_tile = False
     while time.monotonic() < deadline:
         _, _, frame = desktop.frame()
-        if bytes((46, 188, 119)) * 200 in frame:
+        if not desktop.saw_tile and bytes((46, 188, 119)) * 200 in frame:
             desktop.saw_tile = True
+            desktop.keyboard.key('alt-f4')
         if bytes((18, 201, 151)) * 30 in frame:
             return
         time.sleep(.02)

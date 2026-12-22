@@ -89,10 +89,11 @@ starts after one successful round and checks that another round finishes.
 
 Only the parent opens a Wayland connection. The renderer writes a new
 frame into one of two shared slots. The client waits for buffer release
-before reuse. The fixture requires 16 frame callbacks and a visible pixel
-pattern captured independently through QEMU. A callback alone cannot
-prove that the contents reached the screen. The screen check verifies a
-rendered frame, without estimating physical display latency.
+before reuse. The fixture requires 16 frame callbacks. After the timed
+phase, the client holds the last frame until the host sees its distinctive
+stripe through QEMU and sends Alt+F4. A missing stripe or close request
+fails the run. This checks composition independently of callback delivery.
+Physical display latency remains unmeasured.
 
 ## Ryzen 9950X KVM results
 

@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 #include <wayland-client.h>
 
 #define REQUIRE(condition)                                                                         \
@@ -85,7 +86,9 @@ static void presented(void* data, struct wl_callback* frame, uint32_t time) {
 }
 
 static void dispatch(void) {
-    REQUIRE(wl_display_dispatch(display) >= 0 && !closing);
+    REQUIRE(wl_display_dispatch(display) >= 0);
+    // A close request may share the final callback's dispatch batch.
+    REQUIRE(!closing || frames + 1 >= tile_frames);
 }
 
 static void connect_display(int fd) {
@@ -148,6 +151,13 @@ static void submit(unsigned slot) {
 }
 
 static void disconnect_display(void) {
+    REQUIRE(frames == tile_frames);
+    // The host sends Alt+F4 once it has observed the final stripe. Holding
+    // that frame after timing avoids a race with slow host screenshots.
+    alarm(30);
+    while (!closing)
+        dispatch();
+    alarm(0);
     xdg_toplevel_destroy(top);
     xdg_surface_destroy(role);
     wl_surface_destroy(surface);

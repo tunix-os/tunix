@@ -5,7 +5,7 @@ all: platform-probe platform-draw.so platform-tvvt.so
 platform-probe: app.c presentation.h
 	$(CC) $(CFLAGS) $(WARN) -fPIC -pthread -pie app.c $(LDFLAGS) -o $@
 
-platform-draw.so: module.c
+platform-draw.so: module.c presentation.h
 	$(CC) $(CFLAGS) $(WARN) -fPIC -shared -Wl,-soname,$@ module.c $(LDFLAGS) -o $@
 
 platform-tvvt.so: desktop.c presentation.h xdg-shell-client.h xdg-shell-protocol.c
