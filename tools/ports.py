@@ -231,7 +231,7 @@ def audit_payload(payload, *, efi_modules=False):
             raise ValueError('package ELF must be native PIE/shared with SHSTK: ' + str(path))
         if any(marker in report for marker in ('libc.so.6', 'ld-linux', '(RPATH)', '(TEXTREL)', 'R_X86_64_COPY')):
             raise ValueError('host or unsupported ELF ABI in package: ' + str(path))
-        paths = abi.private_paths(report)
+        paths = abi.private_paths(report, relative)
         if paths and (path.stat().st_mode & 0o6000 or relative.parts[:3] == ('usr', 'libexec', 'drivers')):
             raise ValueError('privileged image with private RUNPATH: ' + str(path))
         if '(SYMBOLIC)' in report or re.search(r'\(FLAGS\).*\bSYMBOLIC\b', report):

@@ -57,8 +57,10 @@ This lookup contract covers a subset of ELF interposition.
 
 1. Match a loaded dependency by name. An explicit absolute `dlopen` uses its selected path.
 2. For a direct `DT_NEEDED` basename, try the requester's `DT_RUNPATH` in order.
-   Entries must be `$ORIGIN` or descendants such as `${ORIGIN}/support`.
-   Empty entries, dot traversal and other substitutions are invalid.
+   Entries accept `$ORIGIN` or descendants such as `${ORIGIN}/support`.
+   A program in `bin` or `sbin` may also specify `$ORIGIN/../lib/<package>`
+   and descendants. The loader consumes that prefix before lookup. Empty
+   entries, other dot traversal and other substitutions are invalid.
 3. Try `/lib` and then `/usr/lib`. Only `ENOENT` permits fallback.
 
 Ordinary dynamic exec publishes the resolved VFS path in `AT_EXECFN`.
@@ -67,6 +69,12 @@ invent an origin from the argument vector. Dependencies use their own
 selected directories. The search is non-transitive. Secure execution
 and [capability profiles](capability-profiles.md) reject private paths.
 The loader never searches environment variables.
+
+For example, link `/usr/bin/example` with `-Wl,-rpath,'$ORIGIN/../lib/example'`
+in a shell. Install its private DSOs under `/usr/lib/example` in the same
+package. For a Make recipe double the dollar sign. [tpkg](tpkg.md)
+follows the package's own links and accounts for the external dependencies
+of those libraries without exposing their SONAMEs to unrelated packages.
 
 Image sources use
 `O_TUNIX_IMAGE_SOURCE`, preserving filesystem permission checks and a stable

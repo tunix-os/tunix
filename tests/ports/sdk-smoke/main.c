@@ -198,7 +198,7 @@ int main(int argc, char** argv) {
     CHECK(private_value() == 58 && dlvsym(RTLD_DEFAULT, "private_value", "PRIVATE_1"));
     Dl_info info;
     CHECK(dladdr((void*)private_value, &info) &&
-          !strcmp(info.dli_fname, "/usr/bin/support/libsdkprivate.so"));
+          !strcmp(info.dli_fname, "/usr/lib/sdk-test/libsdkprivate.so"));
     if (argc == 2 && !strcmp(argv[1], "--pipe-benchmark")) {
         for (unsigned i = 0; i < 5; ++i)
             CHECK(!pipe_benchmark());

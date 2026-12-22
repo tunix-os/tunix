@@ -359,7 +359,16 @@ def choices():
 
 def contracts():
     assert abi.private_paths('(RUNPATH)  [${ORIGIN}/lib:$ORIGIN]') == ['lib', '']
-    for invalid in ('', '.', '/lib', '$ORIGIN:', '$ORIGIN/../lib', '$ORIGIN//lib', '$OTHER'):
+    sibling = '(RUNPATH) [$ORIGIN/../lib/application]'
+    assert abi.private_paths(sibling, 'usr/bin/application') == ['../lib/application']
+    refused(lambda: abi.private_paths(sibling, 'usr/share/app'), 'private RUNPATH')
+    files = {'usr/lib/demo/libx.so': dict(kind='link', target='libx.so.1'),
+             'usr/lib/demo/libx.so.1': dict(kind='file', hardlink='usr/lib/demo/libx.so.1.0')}
+    assert abi._resolve(files, 'usr/lib/demo/libx.so') == 'usr/lib/demo/libx.so.1.0'
+    files['usr/lib/demo/libx.so.1'] = dict(kind='link', target='libx.so')
+    assert abi._resolve(files, 'usr/lib/demo/libx.so') is None
+    for invalid in ('', '.', '/lib', '$ORIGIN:', '$ORIGIN/../lib', '$ORIGIN//lib',
+                    '$ORIGIN/../lib/', '$ORIGIN/../lib/../test', '$ORIGIN/../share/app', '$OTHER'):
         refused(lambda: abi.private_paths(f'(RUNPATH) [{invalid}]'), 'private RUNPATH')
     provider = dict(name='tool', package_version='1.10', package_epoch=1, package_revision=3)
     for rule in ('tool>0:9', 'tool>=1:1.10-3', 'tool=1:1.10', 'tool<1:1.10-4',

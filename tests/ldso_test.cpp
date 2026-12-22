@@ -117,6 +117,15 @@ int main() {
                                 "$ORIGIN:.", "$ORIGIN:", "$ORIGIN/$LIB", "$ORIGIN/./foo"})
         assert(!valid_runpath(invalid));
     assert(valid_runpath("$ORIGIN:${ORIGIN}/private/lib"));
+    assert(valid_runpath("$ORIGIN/../lib/example", "/usr/bin/example"));
+    assert(!valid_runpath("$ORIGIN/../lib/example", "/usr/share/example"));
+    assert(!valid_runpath("$ORIGIN/../lib/example/.."));
+    assert(!valid_runpath("$ORIGIN/../lib/"));
+    assert(!valid_runpath("$ORIGIN/../lib"));
+    size_t prefix = 0;
+    assert(origin_prefix("/usr/bin/example", true, prefix) && prefix == 4);
+    assert(origin_prefix("/bin/example", true, prefix) && prefix == 0);
+    assert(origin_prefix("usr/sbin/example", true, prefix) && prefix == 3);
     {
         const auto saved = dynamic[0];
         dynamic[0] = {0x6ffffef5, 512};

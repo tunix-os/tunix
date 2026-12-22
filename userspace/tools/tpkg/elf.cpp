@@ -180,7 +180,7 @@ extern "C" int tpkg_inspect_image(int fd, const char* path, mode_t mode,
                 !memchr(name, 0, size) || !*name)
                 return false;
             if (tag == 29)
-                return tunix::loader::valid_runpath(name);
+                return tunix::loader::valid_runpath(name, path);
             if (strchr(name, '/') || !strcmp(name, "libc.so.6"))
                 return false;
             if (dependency)

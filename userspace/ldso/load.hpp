@@ -99,11 +99,10 @@ bool load_with_source(const char* name, Object& output, size_t& extent, const ch
             if (!*origin)
                 origin = search.executable;
             VERIFY(origin && origin[0] == '/', "unavailable image origin");
-            size_t directory = 0;
-            for (size_t i = 0; origin[i]; ++i)
-                if (origin[i] == '/')
-                    directory = i;
-            const auto attempt = [&](const char* suffix, size_t bytes) {
+            const auto attempt = [&](const char* suffix, size_t bytes, bool sibling) {
+                size_t directory;
+                if (!origin_prefix(origin, sibling, directory))
+                    return false;
                 if (fd >= 0)
                     return true;
                 if (directory + bytes + length + 2 > sizeof(path))

@@ -21,8 +21,8 @@ def revision(recipe):
     return value
 
 
-def private_paths(report):
-    """The loader only searches descendants of the requesting image's directory."""
+def private_paths(report, requester=None):
+    """Mirror loader_path.hpp, including bin/../lib/<package> installs."""
     entries = re.findall(r'\(RUNPATH\).*?\[([^]]*)\]', report)
     if not entries:
         return []
@@ -31,9 +31,14 @@ def private_paths(report):
     paths = []
     for value in entries[0].split(':'):
         origin, *parts = value.split('/')
+        checked = parts
+        if len(parts) > 2 and parts[:2] == ['..', 'lib']:
+            if requester and PurePosixPath(requester).parent.name not in ('bin', 'sbin'):
+                raise ValueError('unsupported private RUNPATH for ' + str(requester))
+            checked = parts[2:]
         if origin not in ('$ORIGIN', '${ORIGIN}') or any(
                 part in ('', '.', '..') or '$' in part or any(ord(c) < 32 for c in part)
-                for part in parts):
+                for part in checked):
             raise ValueError('unsupported private RUNPATH: ' + value)
         paths.append('/'.join(parts))
     return paths
@@ -48,7 +53,7 @@ def _dynamic(path, search=None):
     needed = re.findall(r'\(NEEDED\).*?\[([^]]+)\]', report)
     soname = re.search(r'\(SONAME\).*?\[([^]]+)\]', report)
     if search is not None:
-        search.extend(private_paths(report))
+        search.extend(private_paths(report, path))
     exports = {}
     imports = set()
     for line in report.splitlines():
@@ -95,7 +100,7 @@ def runtime_interface(library):
     return public_interface(images)
 
 
-def _resolves(files, alias, target):
+def _resolve(files, alias):
     """Resolve SONAME links in the package namespace, never on the host."""
     seen = set()
     while alias not in seen:
@@ -104,10 +109,10 @@ def _resolves(files, alias, target):
         if not entry:
             break
         if entry['kind'] != 'link':
-            return entry.get('hardlink', alias) == target
+            return entry.get('hardlink', alias)
         path = posixpath.join('/', posixpath.dirname(alias), entry['target'])
         alias = posixpath.normpath(path).lstrip('/')
-    return False
+    return None
 
 
 def scan(root, files):
@@ -132,7 +137,7 @@ def scan(root, files):
             # ld records the basename when a library has no DT_SONAME.
             soname = path.name
         if soname and ('/' in soname or soname in ('.', '..') or
-                       not _resolves(files, str(path.parent / soname), name)):
+                       _resolve(files, str(path.parent / soname)) != name):
             raise ValueError(f'invalid SONAME in {name}')
         if soname or needed:
             images.append(dict(path=name, soname=soname, needed=needed,
@@ -152,11 +157,14 @@ def scan(root, files):
                     continue
                 seen.add(library)
                 for suffix in searches[path]:
-                    candidate = posixpath.join(posixpath.dirname(path), suffix, library)
+                    candidate = posixpath.normpath(
+                        posixpath.join(posixpath.dirname(path), suffix, library))
                     if candidate not in files:
                         continue
-                    target = next((f for f in private if _resolves(files, candidate, f)), None)
-                    if not target:
+                    # Follow a package symlink chain once per requested
+                    # object, regardless of the number of other images.
+                    target = _resolve(files, candidate)
+                    if target not in private:
                         raise ValueError('invalid private dependency: ' + candidate)
                     children, exports = private[target]
                     imports.difference_update(exports)
