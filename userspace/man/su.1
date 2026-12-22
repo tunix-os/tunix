@@ -1,0 +1,37 @@
+.Dd December 22, 2026
+.Dt SU 1
+.Os Tunix
+.Sh NAME
+.Nm su
+.Nd start another account's shell
+.Sh SYNOPSIS
+.Nm
+.Op Fl l | Fl | Fl -login
+.Op Ar user
+.Op Fl c Ar command
+.Sh DESCRIPTION
+Authenticate the target account and run its configured shell.
+The default target is root.
+Except for root callers this requires the target password.
+A locked password prevents password authentication.
+On systems with locked root, an administrator can use sudo -i instead.
+.Pp
+Use -l, a single dash or --login to start a login shell.
+Failure to enter the target home cancels a login shell.
+Use -c or --command after the account name to pass one command string to the
+target
+shell.
+Quote it to defer expansion to that shell.
+Exit the new shell to return to the original session.
+.Sh EXIT STATUS
+Returns the command's status or 128 plus the terminating signal.
+Admission errors normally return 1 and usage errors return 2.
+.Sh EXAMPLES
+.Bd -literal -offset indent
+su - timothy
+su timothy -c 'id && pwd'
+.Ed
+.Sh SEE ALSO
+.Xr login 1 ,
+.Xr passwd 1 ,
+.Xr sudo 8

@@ -1,0 +1,68 @@
+.Dd December 22, 2026
+.Dt PS 1
+.Os Tunix
+.Sh NAME
+.Nm ps
+.Nd list processes using native process snapshots
+.Sh SYNOPSIS
+.Nm
+.Op Fl aAdefl
+.Op Fl p Ar pids
+.Op Fl g Ar sessions
+.Op Fl G Ar groups
+.Op Fl u Ar users
+.Op Fl U Ar users
+.Op Fl t Ar terminals
+.Op Fl o Ar format ...
+.Sh DESCRIPTION
+By default list processes with the caller's effective UID and controlling
+terminal.
+Without a terminal this selects terminal-less processes of that UID.
+Explicit selections combine by union.
+Separate list entries with commas or quoted spaces.
+.Sh OPTIONS
+.Bl -tag -width Ds
+.It Fl A , Fl e
+Select all visible processes.
+.It Fl a
+Select processes attached to terminals except session leaders.
+.It Fl d
+Select all except session leaders.
+.It Fl p Ar list
+Select process IDs.
+.It Fl g Ar list
+Select session IDs, not process group IDs.
+.It Fl G Ar list
+Select real groups.
+.It Fl u Ar list , Fl U Ar list
+Select effective or real users respectively.
+.It Fl t Ar list
+Select terminal basenames or /dev/ paths.
+.It Fl f , Fl l
+Request full or long output respectively.
+.It Fl o Ar format
+Choose columns.
+Append =heading to change a header.
+The remainder of that argument is the heading.
+Repeat this option for additional columns.
+Empty headings on every column suppress the header row.
+.El
+.Sh OUTPUT
+Identity fields are pid, ppid, pgid, sid, uid, gid, user, ruser, group and
+rgroup.
+Other fields include tty, comm, args, stat, nlwp, nice, pri, addr, wchan,
+flags, stime, etime, time, pcpu, vsz and rss.
+Memory sizes are KiB.
+CPU percentage is a lifetime average with one CPU equal to 100%.
+A dash indicates unavailable data and a question mark indicates no terminal.
+.Sh EXIT STATUS
+Returns 0 for selected output, 1 for no matches or runtime failure and 2 for
+invalid usage.
+.Sh EXAMPLES
+.Bd -literal -offset indent
+ps -A -o pid,ppid,user,rss,comm
+ps -p $$ -o pid= -o args=
+.Ed
+.Sh SEE ALSO
+.Xr top 1 ,
+.Xr workload 1

@@ -89,28 +89,6 @@ temporary disk images and reviewed ACS storage fixtures, never host block device
 other transport and verifies root selection and unchanged peer bytes.
 Evidence is retained under `build/power-results`.
 
-The production TVVT demo also passed S5 from its zsh PTY. A runit finish hook
-and an ordinary process's SIGTERM handler wrote markers in that order.
-`e2fsck -fn` accepted the resulting image.
-
-BIOS and OVMF/KVM reset/S5 are qualified. Native N100 reset and S5 were also
-validated on 2026-10-30 through the USB shell: reboot returned to Linux without
-manual intervention; shutdown removed video and the user confirmed physical
-power-off, then powered it back on into Linux. The N100 uses the FADT-declared
-byte reset at `0xcf9` with value `0x06`. See [hardware evidence](n100-hardware.md).
-The native payload uses an embedded root, so it does not qualify native storage
-flush or other firmware reset-register implementations.
-
-The N100 NVMe read-only probe also completed normal controller SHN/SHST shutdown
-and returned to Linux through the `reboot` command. This does not qualify native
-filesystem writes or their flush durability; see [the hardware report](n100-hardware.md).
-
-A later explicit native persistence profile also qualified writable ext2 close,
-NVMe flush/shutdown and ACPI reboot on the N100. Text and a 1.85-MB executable
-survived a subsequent Tunix boot; Linux independently checked exact bytes, the
-clean state and offline e2fsck. This qualifies orderly reboot persistence, not
-power-loss recovery or writable S5. See [the native write report](n100-hardware.md).
-
 ## Physical power button
 
 Fixed ACPI power-button events and `Notify(0x80)` from a device matching

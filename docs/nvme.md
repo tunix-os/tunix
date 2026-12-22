@@ -20,7 +20,6 @@ Domains enroll blocked before interrupt remapping. The native VT-d path instead
 consumes a retained whole-platform handoff, including shared groups. It rejects any
 reserved DMA range for the storage requester and normally publishes read-only geometry.
 The explicit persistence profile below admits only a verified partition write window.
-Native qualification status is recorded in [the hardware report](n100-hardware.md).
 
 Startup checks the CAP/VS register profile, 4-KiB host pages, conventional NVM
 command set and doorbell bounds. VS must report 1.1 or later for driver startup; later major revisions pass the same capability checks. Identify validates queue-entry sizes, transfer
@@ -88,8 +87,7 @@ no SIMD state requirement; MMIO retains volatile register access. There is no
 borrowed-buffer or zero-copy contract.
 
 Runtime `vm.storage_profile` enables bounded CPU/wall, staging-copy, queue and
-completion diagnostics. See [the storage attribution report](storage-measurements.md#v157-nvme-layer-attribution)
-for measurement limits and the current upstream filesystem/VM bottlenecks.
+completion diagnostics. See [storage benchmarks](storage-benchmark.md).
 Having multiple queue pairs does not imply a caller keeps them occupied.
 
 ### Flush ordering across queues
@@ -126,13 +124,6 @@ The shared cache pipeline negotiates commands against geometry and its prepaid
 scratch capacity. Bulk requests use ordinary credits. If allocation is refused,
 it splits the unsubmitted page spans into at most 64-KiB reserved requests; it
 never replays accepted work. See [cache contracts](vm-cache.md).
-
-Queue sharding, larger DMA arenas and remote completion vectors are qualified in
-QEMU/KVM. The [November 7 N100 run](n100-hardware.md#canonical-cache-io-follow-up-qualification-2026-11-07)
-also exercised the then-current four-queue, 256-KiB configuration through a 4-GiB
-create/overwrite/read workload and verified persistence after clean reboot.
-This is qualification of that board/controller, not general NVMe hardware coverage
-or physical power-loss testing.
 
 ## Failure and power contracts
 

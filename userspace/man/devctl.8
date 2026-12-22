@@ -1,0 +1,61 @@
+.Dd December 22, 2026
+.Dt DEVCTL 8
+.Os Tunix
+.Sh NAME
+.Nm devctl
+.Nd inspect devices, follow hotplug events and reload device rules
+.Sh SYNOPSIS
+.Nm Cm list Op Ar kind
+.Nm Cm tree
+.Nm Cm info Ar id | path
+.Nm Cm drivers
+.Nm Cm monitor Op Ar kind
+.Nm Cm reload
+.Nm Cm settle
+.Sh DESCRIPTION
+Use the native device catalog to match hardware to nodes and drivers.
+Hardware kinds are pci, usb, input, disk and partition.
+Use policy to select rule events.
+.Sh COMMANDS
+.Bl -tag -width Ds
+.It Cm list Op Ar kind
+List device IDs, canonical paths and states.
+A ready device can lack a class driver.
+.It Cm tree
+Show parent-child relationships.
+Follow a partition to its disk or an input interface to its USB device.
+.It Cm info Ar id | path
+Look up a numeric ID or /dev/ path.
+Inspect current rules, parent, driver candidate and available media
+identifiers.
+.It Cm drivers
+Compare the PCI provider's candidate with the rule preference and active
+binding.
+.It Cm monitor Op Ar kind
+Print future events until interrupted.
+After lost history the tool reports the gap and prints a fresh snapshot.
+.It Cm reload
+Request a rule reload and wait for the result.
+Requires machine administration rights.
+One invalid rule rejects the entire replacement.
+.It Cm settle
+Wait for policy processing through the sequence seen on entry.
+Later hotplug events can still arrive.
+.El
+.Pp
+After an interrupted reload, use settle and inspect the result before
+retrying.
+Changing a driver preference does not replace a running driver.
+.Sh EXAMPLES
+.Bd -literal -offset indent
+devctl tree
+devctl list partition
+devctl monitor usb
+sudo devctl reload
+devctl settle
+.Ed
+.Sh SEE ALSO
+.Xr lsblk 1 ,
+.Xr lspci 1 ,
+.Xr lsusb 1 ,
+.Xr device-rules 5

@@ -14,7 +14,9 @@ The userspace runtime follows the
 compiles them with native userspace flags. It is also part of `make test`.
 Init exercises the runtime in `tests/service_execution.cpp` under `SELF_TESTS`.
 `SERVICE_DEMO=1` selects the reference demo at boot. Normal startup launches
-the signed terminal and eligible NIC services separately.
+the signed terminal, network and input services separately from device
+drivers. See [service identity](../../docs/service-identity.md) for role
+admission and [NIC drivers](../../docs/nic.md) for network device ownership.
 
 `Config::transform_dependency` optionally forwards transforms through an exclusively
 borrowed, connected client. The dispatcher owns eight bounded continuations while

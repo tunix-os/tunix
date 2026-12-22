@@ -1,0 +1,23 @@
+.Dd December 22, 2026
+.Dt GROUPMOD 8
+.Os Tunix
+.Sh NAME
+.Nm groupmod
+.Nd rename a local group
+.Sh SYNOPSIS
+.Nm Fl n Ar new-name Ar group
+.Sh DESCRIPTION
+Rename an existing group through the account service.
+Specify the new name first with -n or --new-name.
+The numeric GID and group members stay the same.
+Existing group ownership on disk therefore needs no rewrite.
+Update scripts that refer to the old name.
+Administrative authority is required.
+.Sh EXAMPLES
+.Bd -literal -offset indent
+groupmod -n team staff
+.Ed
+.Sh SEE ALSO
+.Xr groupadd 8 ,
+.Xr groupdel 8 ,
+.Xr usermod 8

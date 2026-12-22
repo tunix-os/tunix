@@ -1,0 +1,41 @@
+.Dd December 22, 2026
+.Dt SETFACL 1
+.Os Tunix
+.Sh NAME
+.Nm setfacl
+.Nd replace or remove access control lists
+.Sh SYNOPSIS
+.Nm
+.Op Fl d
+.Fl -set Ar acl file ...
+.Nm Fl b | k Ar file ...
+.Sh DESCRIPTION
+Supply a complete comma-separated list.
+Use u:: for the owner, g:: for the owning group and o:: for others.
+Specify named entries with a numeric ID between colons.
+Set permissions with r, w and x in order, replacing absent permissions with
+a dash.
+Include m:: to bound permissions for named users and group entries.
+.Sh OPTIONS
+.Bl -tag -width Ds
+.It Fl -set Ar acl
+Replace the whole list.
+Omitted named entries are lost.
+.It Fl d
+With --set, change the directory default for subsequently created children.
+.It Fl b
+Replace the access list with base entries derived from the current mode.
+.It Fl k
+Remove the default list.
+.El
+.Pp
+Record the original ACL first.
+Changes to earlier operands survive a later failure.
+.Sh EXAMPLES
+.Bd -literal -offset indent
+getfacl report.txt
+setfacl --set u::rw-,u:2000:r--,g::r--,m::r--,o::--- report.txt
+getfacl report.txt
+.Ed
+.Sh SEE ALSO
+.Xr getfacl 1

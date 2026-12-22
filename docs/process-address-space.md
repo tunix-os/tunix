@@ -263,8 +263,6 @@ admission invalidates tag 1 before reuse; entry/exit can then use no-flush loads
 Both tags are invalidated on shootdown. INVPCID is required and also serves
 context-0 flushes when PCID is absent. Multiple cached process
 pairs and generation-based retention across scheduling remain future optimization.
-Past PCID/CET/boot qualification is recorded in
-[historical notes](historical_notes.md#cpu-boot-and-pthread-bring-up).
 
 Ordinary kernel and IRQ code stays GPR-only. Switches eagerly preserve full
 enabled extended state and TLS, including AVX-512 when available. Exec restores

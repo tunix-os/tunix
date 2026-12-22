@@ -1,29 +1,31 @@
-# Userland profiles and roadmap {#userland_waves}
+# Installed software and recovery tools {#userland_waves}
 
-The demo disk includes the native ports below. The embedded recovery image keeps its own BusyBox tools. [Ports and SDK](ports.md) describes how to build from source. [tpkg](tpkg.md) describes binary packages and installation.
+The embedded recovery image supplies a BusyBox shell and tools even when the
+disk root cannot start. For the full userland, boot the [demo](../README.md)
+or a prepared disk. Check the installed version with `tpkg info NAME` and
+the owning package with `tpkg owner /absolute/path`.
 
-| Wave | User-facing result |
+| Task | Guide |
 | --- | --- |
-| 1–3 | [SDK](ports.md), [GNU coreutils](coreutils-port.md), [archive and text tools](archive-tools.md) |
-| 4–5 | [Terminal libraries and zsh](terminal-userland.md), [Vim](vim-port.md) |
-| 6 | [OpenSSL, certificate trust, curl and wget](https-ports.md) |
-| 6.5 | Local accounts and authenticated console sessions |
-| 7 | Upstream less, GNU ed and selected util-linux tools |
-| 8 | @subpage native_toolchain_plan "Self-hosting GNU C and C++ toolchain" |
-| 9 | CMake/CTest, htop, FAT32 and ext2 tools, x86-64 UEFI GRUB |
-| 10 | System identification, device names, kernel log display and memory reporting |
+| Read manuals | [man and GNU Info](ports.md#reading-manuals) |
+| Use the shell and editor | [Terminal libraries and zsh](terminal-userland.md), [Vim](vim-port.md) |
+| Work with files | [GNU coreutils](coreutils-port.md), [archive and text tools](archive-tools.md) |
+| Download files and log in remotely | [HTTPS](https-ports.md), [OpenSSH](openssh.md) |
+| Build software inside Tunix | [GNU toolchain](native-toolchain.md), [CMake](#building-cmake-projects) |
+| Cross-compile or distribute software | [Ports and SDK](ports.md), [tpkg](tpkg.md) |
+| Run graphical applications | [Desktop session](tvvt.md), [D-Bus](desktop-bus.md), [file manager](file-manager.md) |
 
-## Wave 6.5: local accounts and login
+## Local accounts and login
 
 Fresh normal images provision an administrator and lock direct root login. Demo prompts for root with an empty password. Existing installations keep their accounts. For the four virtual terminals, account switching and the limits of PAM-like policy, see [accounts and console logins](multi-user.md).
 
-## Wave 7: pager, editor and scoped storage
+## Pager, editor and scoped storage
 
 Use ordinary VFS permissions to edit a disk-image file. To edit a native disk, libfdisk stages a proposed table and submits one validated commit using a descriptor from `storage-srv`. Authentication runs through `user-srv`. Data I/O remains in kernel VFS/cache/block code.
 
 See [pager, editor and disk utilities](wave7-tools.md) for the port and disposable BIOS/UEFI tests. [Scoped storage authority](storage-capabilities.md) defines grants, session lifetime and what a tool may retry.
 
-## Wave 9 — native development and installation tools
+## Native development and installation tools
 
 The demo ext4 root ships CMake 4.5.0, htop 3.5.3, dosfstools 4.2,
 e2fsprogs 1.47.4 and GRUB 2.14. Development tools and htop are in
@@ -32,14 +34,14 @@ e2fsprogs 1.47.4 and GRUB 2.14. Development tools and htop are in
 `make -j32 demo-prebuilts`. Use `make -j32 demo-offline` to boot a fresh
 root from that saved package lock.
 
-| Stage | Demo component | Qualification |
-| --- | --- | --- |
-| 9.1 | Prebuilt demo lock and package objects outside the build tree | `make demo-prebuilts` exports the current selection. `make demo-offline` replays it. |
-| 9.2 | htop using native process and system observations | `make test-htop` drives the interactive UI through a PTY. |
-| 9.3 | CMake and CTest with the Unix Makefiles generator | `make test-cmake` rebuilds CMake with native GCC/G++ and runs a mixed-language project. |
-| 9.4 | dosfstools with a partition-relative storage descriptor | `make test-dosfstools` runs the upstream cases and checks a mounted file on 512-byte and 4-KiB NVMe namespaces. |
-| 9.5 | Ext2 format, inspection, labeling and repair | `make test-e2fsprogs` checks repair statuses, ACLs, directory indexing and interoperability with host e2fsprogs. |
-| 9.6 | GRUB utilities and x86-64 EFI modules | `make test-grub-install` prepares a second disk inside Tunix, detaches the source, resets OVMF variables and boots the new installation. |
+| Demo component | Qualification |
+| --- | --- |
+| Prebuilt demo lock and package objects outside the build tree | `make demo-prebuilts` exports the current selection. `make demo-offline` replays it. |
+| htop using native process and system observations | `make test-htop` drives the interactive UI through a PTY. |
+| CMake and CTest with the Unix Makefiles generator | `make test-cmake` rebuilds CMake with native GCC/G++ and runs a mixed-language project. |
+| dosfstools with a partition-relative storage descriptor | `make test-dosfstools` runs the upstream cases and checks a mounted file on 512-byte and 4-KiB NVMe namespaces. |
+| Ext2 format, inspection, labeling and repair | `make test-e2fsprogs` checks repair statuses, ACLs, directory indexing and interoperability with host e2fsprogs. |
+| GRUB utilities and x86-64 EFI modules | `make test-grub-install` prepares a second disk inside Tunix, detaches the source, resets OVMF variables and boots the new installation. |
 
 The filesystem tools take ordinary image paths or partition targets named `tunix:diskNpM` or `tunix:<filesystem-uuid>`.
 Disk selectors require the calling session's storage-srv capability. Format
@@ -49,10 +51,15 @@ See [FAT32](fat32.md), [ext2](ext2.md), [ext4](ext4.md) and [storage authority](
 
 ### Building CMake projects
 
-The demo package supplies CMake 4.5.0, CTest and their matching modules. On
-Tunix, use `cmake -S . -B build -G 'Unix Makefiles'`, then `cmake --build
-build -j 24` on the 24-vCPU development guest. CMake detects the native GCC
-and G++ and can execute configure probes. The host SDK supplies
+Run inside Tunix from the project directory. Adjust the job count to the guest.
+
+```sh
+cmake -S . -B build -G 'Unix Makefiles'
+cmake --build build -j 24
+ctest --test-dir build
+```
+
+CMake detects the native GCC and G++ and can execute configure probes. The host SDK supplies
 `cmake/tunix-toolchain.cmake` for cross builds.
 
 It finds target headers and
@@ -88,7 +95,7 @@ partition descriptor. EFI installation writes ordinary files on the mounted
 volumes. The installed kernel must select its intended root device and
 partition in its boot profile.
 
-## Wave 10 — system tools and observation
+## System tools and observation
 
 | Tool | What the user sees |
 | --- | --- |

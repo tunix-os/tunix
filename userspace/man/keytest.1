@@ -1,0 +1,22 @@
+.Dd December 22, 2026
+.Dt KEYTEST 1
+.Os Tunix
+.Sh NAME
+.Nm keytest
+.Nd check input through the current terminal
+.Sh SYNOPSIS
+.Nm
+.Sh DESCRIPTION
+Read standard input in chunks of at most 256 bytes and echo each chunk with
+a received marker.
+In canonical mode, type some text, use Backspace to edit it and press Enter.
+Press Ctrl+D on an empty line to finish.
+The special input __test__ is reserved for automated terminal tests.
+Use ordinary text for manual testing.
+.Sh EXAMPLES
+.Bd -literal -offset indent
+keytest
+.Ed
+.Sh SEE ALSO
+.Xr ptyrun 1 ,
+.Xr tvvtt 1

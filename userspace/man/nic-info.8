@@ -1,0 +1,43 @@
+.Dd December 22, 2026
+.Dt NIC-INFO 8
+.Os Tunix
+.Sh NAME
+.Nm nic-info
+.Nd inspect a delegated Ethernet driver endpoint
+.Sh SYNOPSIS
+.Nm
+.Op Fl -stats | Fl -counters | Fl -rx-latency
+.Nm Fl -rx-pressure Op Cm on | off
+.Nm Fl -moderation Op Ar value
+.Sh DESCRIPTION
+With no arguments show the MAC address and maximum frame size.
+The launcher must supply the inherited directory descriptor named by
+.Ev TUNIX_ETHERNET_FD .
+Use ip link for routine inspection from an ordinary shell.
+Availability of the following diagnostics depends on the driver and caller.
+.Sh OPTIONS
+.Bl -tag -width Ds
+.It Fl -stats
+Show link state, speed, duplex, completion, drop, interrupt and wait
+counters.
+.It Fl -counters
+Read hardware counters including missed receives.
+These can differ from software drops.
+.It Fl -rx-latency
+Show receive starvation durations and queue scan counters.
+.It Fl -rx-pressure Op Cm on | off
+Inspect queue scans with and without receive credits or change pressure
+diagnostics.
+.It Fl -moderation Op Ar value
+Inspect or set the RTL8168H interrupt moderation register.
+This is a raw 16-bit value, not a time in microseconds.
+Record the previous value before testing.
+.El
+.Sh EXAMPLES
+.Bd -literal -offset indent
+nic-info --stats
+nic-info --counters
+.Ed
+.Sh SEE ALSO
+.Xr devctl 8 ,
+.Xr ip 8

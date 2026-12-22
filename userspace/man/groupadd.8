@@ -1,0 +1,34 @@
+.Dd December 22, 2026
+.Dt GROUPADD 8
+.Os Tunix
+.Sh NAME
+.Nm groupadd
+.Nd allocate a local group
+.Sh SYNOPSIS
+.Nm
+.Op Fl fr
+.Ar group
+.Sh DESCRIPTION
+Create an ordinary group with an automatically assigned GID starting at
+1000.
+Administrative authority is required.
+Fresh installations already include the admin system group.
+.Sh OPTIONS
+.Bl -tag -width Ds
+.It Fl r , Fl -system
+Allocate a system group.
+IDs below 100 are reserved for core components.
+.It Fl f , Fl -force
+Treat an already existing group as success.
+This does not modify its GID.
+.El
+.Sh EXAMPLES
+.Bd -literal -offset indent
+groupadd -f staff
+usermod -aG staff timothy
+.Ed
+.Sh SEE ALSO
+.Xr groupdel 8 ,
+.Xr groupmod 8 ,
+.Xr useradd 8 ,
+.Xr usermod 8

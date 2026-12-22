@@ -1,0 +1,44 @@
+.Dd December 22, 2026
+.Dt TVVT-SETTINGS 1
+.Os Tunix
+.Sh NAME
+.Nm tvvt-settings ,
+.Nm tunix-appearance
+.Nd customize the desktop and manage local system settings
+.Sh SYNOPSIS
+.Nm Op Fl -page Ar page
+.Sh DESCRIPTION
+Open TVVT Settings in the active graphical session.
+Use --page to jump to a category.
+.Sh SETTINGS PAGES
+.Bl -tag -width Ds
+.It Cm desktop
+Choose the desktop appearance, accent, panel and window styles, icons,
+cursor and lock appearance.
+.It Cm terminal
+Adjust the terminal font, color and scrollback settings.
+.It Cm launcher
+Configure launcher behavior.
+.It Cm shortcuts
+Edit compositor and terminal key bindings.
+.It Cm sharing
+Review screen sharing controls.
+.It Cm datetime
+Configure date, time, time zone, clock display and network time.
+.It Cm users
+Manage local accounts, passwords and administrator membership.
+.El
+.Pp
+Unlock protected settings using your own administrator password.
+Root can unlock directly.
+Unlocking one operation does not elevate the desktop.
+.Sh EXAMPLES
+.Bd -literal -offset indent
+tvvt-settings --page shortcuts
+tvvt-settings --page users
+.Ed
+.Sh SEE ALSO
+.Xr tvvt-shell 1 ,
+.Xr tvvt-wc 1 ,
+.Xr tvvtt 1 ,
+.Xr usermod 8

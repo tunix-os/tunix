@@ -5,7 +5,7 @@ backing.
 
 ## Names, mounts and authority
 
-- @subpage md_docs_2vfs "VFS, device nodes, and keyboard input"
+- @subpage md_docs_2vfs "VFS and device nodes"
 - @subpage md_docs_2vfs-foundations "VFS ownership and cache foundations"
 - @subpage md_docs_2mount-filesystems "Mount administration, fstab and disk space"
 - @subpage md_docs_2mount-namespaces "Process mount namespaces"
@@ -24,13 +24,12 @@ backing.
 ## Disk formats and booting from disk
 
 - @subpage md_docs_2ext4 "ext4 disk layout, journaling and recovery"
-- @subpage md_docs_2ext4-validation "ext4 interoperability and performance"
+- @subpage md_docs_2ext4-validation "Testing ext4 interoperability"
 - @subpage md_docs_2ext2 "ext2"
 - @subpage md_docs_2fat32 "FAT32"
 - @subpage md_docs_2writable-filesystems "Writable filesystems and disk root"
 - @subpage md_docs_2disk-exec "Executables from ext4 and ext2"
 
-## Reproducing and interpreting measurements
+## Benchmarking storage
 
 - @subpage md_docs_2storage-benchmark "Storage-only measurements"
-- @subpage md_docs_2storage-gap "Investigating the 4-GiB performance gap"

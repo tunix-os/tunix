@@ -231,51 +231,6 @@ runs only inactive-resize workloads for comparison against a pre-resize kernel;
 mode 3 also measures live transactions. Refill/IPC coordination is outside each
 resize sample. These are end-to-end VM timings, not isolated instruction costs.
 
-## Recorded qualification (2026-11-03)
-
-On the Ryzen 9 9950X, the focused production suite passed with 1, 4 and 16 KVM
-vCPUs and with four-vCPU OVMF. The regular userspace suite, full host tests and
-GPR audit passed. Required MWAITX service execution recorded 2,033 worker and
-2,880 dispatcher hardware attempts with zero PAUSE fallbacks; AUTO and masked
-fallback profiles passed independently. Production service-stream BIOS and UEFI
-regressions passed. One stream UEFI attempt stalled before OVMF selected a boot
-device; an identical retry passed. The new focused UEFI target explicitly supplies
-512 MiB after its initial 128-MiB runner default proved insufficient for GRUB.
-
-A paired baseline comparison used commit 1de9c8e with only the measurement harness
-added, versus the resize implementation. Three boots per version were interleaved
-on two vCPUs pinned to host CPUs 1/2, with helpers 0/8/16/24, validated common TSC
-and verified affinity. Builds and other test VMs were stopped during measurements.
-Median times across fifteen batches per version were:
-
-| Inactive-resize workload | Baseline | Resize implementation | Change |
-| --- | ---: | ---: | ---: |
-| 4-KiB resident kernel copy through /dev/zero | 2.526 us | 2.562 us | +1.4% |
-| Shared map, first fault and unmap | 2.943 us | 3.034 us | +3.1% |
-
-These include syscall/VFS/VM work and code-layout effects, not solely the added
-admission check. Live resize samples measure a shrink-to-zero/grow pair after
-refilling all mappings; peers are parked during the measured interval. Median
-microseconds per pair across three boots (32 pairs per sample):
-
-| Resident pages per space | 1 space | 2 spaces | 4 spaces |
-| --- | ---: | ---: | ---: |
-| 1 | 3.87 | 4.38 | 5.60 |
-| 16 | 5.87 | 7.64 | 10.28 |
-| 256 | 70.89 | 86.05 | 124.18 |
-
-The benchmark qualifies walking/reclamation cost for this workload; it is not a
-measurement of worst-case active remote writers or saturated system latency.
-Bootstrap assertions separately check targeted shootdown and removed-leaf counts.
-An additional split-LLC screening run pinned vCPUs to 1/9. Its five-batch median
-resident-copy times were 2.550/2.567 us (baseline/current), and mapping/fault/unmap
-2.950/2.957 us. One boot per version is screening evidence, not a second repeated
-performance comparison.
-
-Raw logs, verified affinity reports, baseline harness patch, image hashes and
-summary JSON are retained in build/shared-resize-results. This is AMD/KVM
-qualification, not physical Intel PCID/WAITPKG coverage.
-
 ## Scope boundaries
 
 Use `ftruncate` to resize a memory file. Use

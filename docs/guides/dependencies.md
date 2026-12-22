@@ -3,6 +3,7 @@
 Tunix-specific integration notes for maintained dependencies. These pages do
 not include the upstream implementations in the API reference.
 
+- @subpage md_docs_2crypto-provenance "Cryptographic source provenance"
 - @subpage md_third__party_2lz4_2README_8tunix "LZ4 block codec"
 - @subpage md_third__party_2uacpi_2README_8tunix "uACPI in tunix"
 - @subpage md_third__party_2monocypher_2README_8tunix "Monocypher integration"

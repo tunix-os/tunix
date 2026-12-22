@@ -1,0 +1,40 @@
+.Dd December 22, 2026
+.Dt TVVT-SHELL 1
+.Os Tunix
+.Sh NAME
+.Nm tvvt-shell
+.Nd control the Quickshell panel for TVVT
+.Sh SYNOPSIS
+.Nm Fl -status
+.Nm Fl -style Cm orbit | bloom | vector
+.Nm Fl -select Cm quickshell | waybar | none | default
+.Sh DESCRIPTION
+The compositor launches the panel on a private Wayland connection.
+Running it with no arguments requires that connection.
+Use the control commands from a terminal in the session.
+.Sh OPTIONS
+.Bl -tag -width Ds
+.It Fl -status
+Ask the running Quickshell panel for its status.
+.It Fl -style Ar style
+Send a style change to the running panel.
+Use TVVT Settings for appearance preferences.
+.It Fl -select Ar panel
+Save the next login's panel choice.
+The value none omits the panel.
+The value default removes the account override.
+.El
+.Sh FILES
+.Pa ~/.config/tvvt-wc/panel
+stores the selection under XDG_CONFIG_HOME when set.
+An explicit TVVT_PANEL environment value takes precedence at login.
+.Sh EXAMPLES
+.Bd -literal -offset indent
+tvvt-shell --status
+tvvt-shell --style vector
+tvvt-shell --select quickshell
+.Ed
+.Sh SEE ALSO
+.Xr startwayland 1 ,
+.Xr tvvt-settings 1 ,
+.Xr tvvt-wc 1

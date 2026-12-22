@@ -1,0 +1,124 @@
+.Dd December 22, 2026
+.Dt IP 8
+.Os Tunix
+.Sh NAME
+.Nm ip
+.Nd inspect and configure the active network provider
+.Sh SYNOPSIS
+.Nm Op Fl j
+.Cm link | addr | route | neigh
+.Op Cm show
+.Nm Op Fl j
+.Fl 6 Cm addr | route
+.Op Cm show Op Cm dev Ar interface
+.Nm Cm link set Ar interface Cm up | down
+.Nm Op Fl 6
+.Cm addr add | del Ar address/prefix Cm dev Ar interface
+.Nm Op Fl 6
+.Cm route add | del Ar prefix
+.Op Cm via Ar gateway
+.Cm dev Ar interface
+.Op Cm metric Ar number
+.Nm Cm neigh flush
+.Nm Op Fl 6
+.Cm dhcp Ar action interface
+.Nm Op Fl 6
+.Cm dns Ar action Op Ar argument ...
+.Sh DESCRIPTION
+Inspect or change the network selected for this process.
+The default address family is IPv4.
+Inspection and configuration require separate rights.
+Changes affect the running provider.
+Use interfaces(5) and resolver.conf(5) for persistent settings.
+.Pp
+Start with ip link to discover names.
+An interface marked UP is administratively enabled.
+Check address and route state separately before assuming connectivity.
+Use -j or --json for machine-readable inventory.
+.Sh LINKS AND ROUTING
+.Bl -tag -width Ds
+.It Cm link
+Show interface names, administrative state, MTU, MAC addresses and traffic
+counters.
+Use link set to change administrative state.
+.It Cm addr
+Show addresses.
+Add or delete an address with its prefix length.
+IPv6 duplicate address detection may still be in progress after an add
+succeeds.
+.It Cm route
+Show or edit routes.
+Supply a network with prefix length or the word default.
+Specify the outgoing interface even with a gateway.
+Include the original metric when removing a route.
+.It Cm neigh
+Show learned IPv4 neighbors.
+The flush command clears neighbor caches across all admitted links.
+.El
+.Sh LEASES
+Use dhcp show with an interface name to inspect a lease.
+Use renew to start renewal or discovery.
+Use release to withdraw the lease.
+These operations are asynchronous.
+Releasing a lease may interrupt remote access.
+.Pp
+For DHCPv6 use -6 and one of show, renew, release, auto, off, info or
+addresses.
+The auto policy follows router advertisements.
+The info policy requests configuration only.
+The addresses policy requests address assignment.
+Default routers are learned independently.
+.Sh DNS
+Both address families share resolver policy.
+Server indices start at zero.
+Quote IPv6 endpoints with brackets when specifying a port.
+.Bl -tag -width Ds
+.It Cm show
+Inspect the upstreams, options and domain rules.
+.It Cm set Ar endpoint ...
+Replace the server list and clear domain rules.
+Use IPv4[:port], IPv6 or [IPv6]:port.
+.It Cm clear
+Remove upstreams and rules.
+.It Cm bind Ar index Cm dev Ar interface
+Restrict the indexed server to one link.
+.It Cm route Ar domain Op Ar index ...
+Route matching names to the selected upstreams.
+A failure in the matched scope stays in that scope.
+.It Cm search Ar domain Op Ar index ...
+Add a suffix for relative lookups, optionally selecting upstreams.
+.It Cm routes-clear
+Remove domain rules without removing servers.
+.It Cm option Ar name value
+Set one resolver option.
+Fields ending in _ns use nanoseconds.
+.It Cm load Op Ar file
+Read /etc/network/resolver.conf or the specified policy file.
+.It Cm import-resolv Op Ar file
+Import a nameserver-only resolv.conf, by default /etc/resolv.conf.
+.It Cm export-resolv
+Print nameserver lines.
+Refuse to discard scopes, custom ports or domain rules that cannot be
+represented.
+.El
+.Pp
+After an unconfirmed change, inspect the current state before retrying.
+Use the discovered interface name in place of en525400123456 below.
+.Sh EXAMPLES
+.Bd -literal -offset indent
+ip link
+ip -j addr
+ip -6 route show
+ip dhcp show en525400123456
+ip dns show
+ip addr add 192.0.2.8/24 dev en525400123456
+ip route add default via 192.0.2.1 dev en525400123456
+.Ed
+.Sh SEE ALSO
+.Xr resolve 1 ,
+.Xr interfaces 5 ,
+.Xr resolver.conf 5 ,
+.Xr ifdown 8 ,
+.Xr ifquery 8 ,
+.Xr ifup 8 ,
+.Xr nic-info 8

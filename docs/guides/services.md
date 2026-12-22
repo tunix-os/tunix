@@ -8,7 +8,7 @@ Authority, transport protocols and lifecycle rules for isolated services. For a 
 - @subpage capability_profiles "Administrator-approved capability profiles"
 - @subpage md_docs_2service-execution "Service execution contract and implementation scope"
 - @subpage md_docs_2service-authority-audit "Service dispatch authority audit"
-- @subpage core_integration_audit "Core services and libc integration audit"
+- @subpage core_integration_audit "Service ownership across fork, exec and restart"
 
 ## IPC, dispatch and dependent services
 
@@ -20,14 +20,14 @@ Authority, transport protocols and lifecycle rules for isolated services. For a 
 - @subpage md_docs_2checked-copy "Recoverable userspace copies"
 - @subpage md_docs_2service-events "Shared events and descriptor waiting"
 - @subpage md_docs_2service-dependencies "Bounded asynchronous service dependencies"
-- @subpage md_docs_2service-benchmark "Whole-service baseline"
+- @subpage md_docs_2service-benchmark "Benchmarking service calls"
 
 ## Network workers and NIC transport
 
 - @subpage md_docs_2network-runtime "Network owner-runtime foundations"
 - @subpage md_userspace_2services_2network_2nic-contract "NIC SQ/CQ v1 private contract"
 - @subpage md_docs_2nic-notifications "NIC directional shared notifications"
-- @subpage md_docs_2network-benchmark "Network scaling measurements"
+- @subpage md_docs_2network-benchmark "Benchmarking network scaling"
 
 ## Socket calls and data transfer
 

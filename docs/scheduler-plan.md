@@ -5,8 +5,7 @@ FIFO remains available for experiments; shared-LLC EEVDF (H2) is integrated as a
 opt-in, bounded comparison. The topology, accounting, integration and qualification
 stages are complete within their documented scope. [Accounting models](scheduler-model.md)
 define the precise policy; [comparison workflow](scheduler-comparison.md) defines
-measurement and current follow-ups. Superseded alternatives and measured selection
-rationale live in [historical notes](historical_notes.md#scheduler-selection-and-rejected-alternatives).
+measurement and current follow-ups.
 
 ## Current policy
 
@@ -61,11 +60,6 @@ mutex keeps waiters by effective priority and arrival order. Timeout,
 interruption and unlock remove the corresponding contribution. The graph
 lock is shared by priority-inherit mutexes. Ordinary and priority-protect
 mutexes use their existing independent paths.
-
-The Ryzen 9950X synchronization benchmark used two KVM vCPUs pinned to cores
-1 and 2, full LTO, AUTO waits with qualified MWAITX, two warmups and nine
-samples. The table shows median elapsed time per lock/unlock pair before and
-after in-place priority changes. Two-thread rows show aggregate throughput.
 
 | Mutex workload | Threads | Baseline ns/pair | In-place ns/pair |
 | --- | ---: | ---: | ---: |

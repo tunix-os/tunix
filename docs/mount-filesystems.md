@@ -208,11 +208,3 @@ replay and a journaled change to the root selector. See the
 
 `test-boot-fsck[-uefi]` additionally starts with unclean ext2 and FAT32 volumes and exercises the embedded checkers. `test-root-recovery[-uefi]` checks dirty-root repair and persistence. It also verifies that pass-zero and mismatched-root refusals preserve both disks.
 All fixtures operate on regular temporary files and never format host disks.
-
-The 2026-11-14 Ryzen/KVM qualification passed Intel and AMD IOMMU fixtures,
-BIOS/UEFI mounts, LTO/non-LTO builds, host sanitizers, required MWAITX and
-AUTO/masked service execution, and ext2-root BIOS/UEFI reboot/shutdown/button
-regressions. Read-only ext2/FAT32 lifetime fixtures also passed with unchanged
-host disk hashes. The shared-page test injects both a refused fence and a refused
-owner release, verifying retry without poisoning and catalog withdrawal before
-raw ownership resumes.

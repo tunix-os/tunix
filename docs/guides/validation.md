@@ -1,26 +1,19 @@
-# Hardware validation and diagnostics {#guide_validation}
+# Testing and diagnostics {#guide_validation}
 
-Dated qualification and reproducible diagnostic procedures. Physical results
-apply to the recorded board/profile; virtual coverage does not qualify other
-hardware.
+Run one VM at a time. Check the [build profiles](../development.md) before
+comparing runs. Virtual devices exercise protocol behavior. Test firmware
+handoff and physical DMA isolation on the target machine.
 
-## Boot and processor qualification
+## Boot and processor checks
 
 - @subpage md_docs_2diagnostic-uefi "Physical preflight UEFI profile"
-- @subpage md_docs_2amd-validation "AMD return qualification (2026-10-26)"
-- @subpage md_docs_2intel-validation "Intel return validation (2026-10-29)"
-- @subpage md_docs_2n100-hardware "N100 physical-platform preparation"
-- @subpage md_docs_2n100-handoff-work "N100 physical handoff checkpoint"
+- @subpage md_docs_2amd-validation "AMD host and MWAITX checks"
+- @subpage md_docs_2intel-validation "Intel host and WAITPKG checks"
+- @subpage md_docs_2hardware-survey-usb "Building a hardware survey USB"
 
-## Network and storage measurements
+## Application, memory and SDK tests
 
-- @subpage md_docs_2rtl8169-throughput "N100 NIC throughput and CPU attribution"
-- @subpage md_docs_2rtl8169-receive "N100 wired receive-path measurements"
-- @subpage md_docs_2storage-measurements "Storage optimization measurements by stage"
-
-## Runtime and SDK qualification
-
-- @subpage platform_qualification "Multiprocess application qualification"
-- @subpage dbus_validation "D-Bus and desktop qualification"
-- @subpage vm_compression_validation "Compressed paging qualification"
-- @subpage ports_validation "Ports and native SDK qualification"
+- @subpage platform_qualification "Testing multiprocess applications"
+- @subpage dbus_validation "Testing desktop IPC"
+- @subpage vm_compression_validation "Testing memory pressure and page policy"
+- @subpage ports_validation "Testing ports and the SDK"

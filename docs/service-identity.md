@@ -548,17 +548,6 @@ a grant-free launch. The quarantined role slot and 8 KiB remain charged after
 The ordinary retirement suite still checks delayed DMA, missing reuse proof,
 manager loss and cleanup through the legacy test adapter.
 
-The N100 stage-4 qualification passed the full host suite and GPR audit, BIOS/OVMF
-controlled hardware and quarantine tests, group refusal, multifunction exclusion,
-two-unit VT-d and the ordinary BIOS retirement suite. Pinned two-vCPU WAITPKG
-service runs recorded 2,032 worker hardware attempts on BIOS and 1,787 on OVMF,
-both with zero PAUSE fallback and common-TSC/CPL3 qualification. AUTO and explicitly
-masked fallback passed; the latter recorded zero hardware attempts. Local logs,
-serial/fixture evidence, hashes and affinity reports are indexed under
-`build/service-grant-evidence/`. These are functional VM results; physical handoff,
-AMD-Vi, global protected endpoint issuance and manager delegation remain outside
-this qualification.
-
 ## First real-device interface
 
 The same compiled launch and private supervision path now supports the signed

@@ -4,28 +4,6 @@ IG0 establishes an offline reference for the Intel driver. The Linux collector
 reads PCI sysfs, DRM connectors and i915 debugfs, discovering each card by its
 bound driver and DRM minor. It does not map registers or change display state.
 
-## N100 reference
-
-Collected 2026-12-10 on Ubuntu kernel `7.0.0-48-generic`, build
-`#48-Ubuntu`, with the Linkr HDMI sink connected.
-
-| Input | Observed result |
-| --- | --- |
-| PCI and IP | Intel `8086:46d1`, PCI revision 00, display version 13 stepping D0, GT stepping A0. Linux exposed pipes A, B and C. |
-| PCI resources | BAR0 begins at `0x6000000000` and spans 16 MiB. BAR2 begins at `0x4000000000` and spans 256 MiB. GGC `0x02c1` selects an 8 MiB GGTT window starting at `0x6000800000`. |
-| Board routing | VBT version 1.0, BDB 256, 40-byte child records. Of ten slots, two were populated. Handle 4 routes HDMI-B to DDC pin 2. Handle 1 routes HDMI-A to DDC pin 1. Both have device type `0x60d2`. IGT 2.3 and the replay independently decoded the same VBT bytes. |
-| Live KMS | HDMI-A-1 disconnected. HDMI-A-2 connected to DDI A / PHY A, pipe A. Primary plane 1A used XR30 with modifier `0x0100000000000008`. |
-| Active mode | Linkr’s first EDID detailed timing and i915’s adjusted mode agreed on 1920×1080, 148.5 MHz pixel clock, totals 2200×1125 and 60 Hz. |
-| Loaded firmware | DMC `i915/adlp_dmc.bin` 2.20, GuC `i915/tgl_guc_70.bin` 70.49.4, HuC `i915/tgl_huc.bin` 7.9.3. These are observations about the Linux installation. |
-
-**Tunix firmware handoff, captured independently.** The retained native Tunix
-USB boot log reports an 800×600×32 GOP framebuffer at `0x4000000000`, pitch
-3,200 bytes. A separate Linux EFI boot-parameter survey reported 1920×1080
-at that address with pitch 7,680. The previous Tunix GGTT survey counted
-16,384 present entries with zero outside the admitted reservation and zero
-missing framebuffer pages. The scanout backend reads the live plane on
-each boot. [Native Tunix qualification](n100-hardware.md)
-
 ## Reproduce
 
 Run the collector on an i915 Linux system with debugfs mounted and readable.
@@ -82,10 +60,7 @@ The aperture encoding follows the [Intel MSAC register description](https://edc.
 The GGTT and PCI ID references are listed above. The companion IDs follow
 the [coreboot PCI catalog](https://github.com/coreboot/coreboot/blob/main/src/include/device/pci_ids.h).
 
-On the physical N100, Tunix reached a working USB shell with firmware scanout
-intact. The GGTT at `0x6000800000` was 8 MiB with 16,384 present entries.
-There was one scoped RMRR and zero outside, unsupported or missing framebuffer
-entries. The host tests exercise relocated BARs, a second GPU ID, different
+The host tests exercise relocated BARs, a second GPU ID, different
 GGMS/MSAC values and split or invalid reservations. Physical qualification
 currently covers the N100 configuration. Each individual RMRR must fit a
 reserved descriptor in both boot maps. Additional Intel display IP families
@@ -124,13 +99,6 @@ at startup. The driver must allocate a framebuffer-sized surface, write
 through the CPU alias, retire it, and reject stale and malformed operations
 before reporting ready.
 
-The physical N100 passed the qualification build with VT-d and interrupt
-remapping active. `ps` showed the supervised Intel driver after the tested
-binding had retired. An ordinary shell invocation of its service entry exited
-with status 77. The firmware console remained available through the probe and
-clean reboot. QEMU production scanout also passed on virtual VT-d and AMD-Vi
-with the VirGL profile enabled.
-
 ## IG3 inherited scanout
 
 The Intel backend looks for an enabled primary plane on a pipe enabled by the
@@ -152,15 +120,6 @@ v6.12 i915, especially `skl_plane_get_hw_state`,
 `skl_get_initial_plane_config` and the plane arm sequence in
 `skl_universal_plane.c` (MIT). The Tunix port changes only the address while
 the existing plane remains enabled. [Pinned i915 plane code](https://github.com/torvalds/linux/blob/v6.12/drivers/gpu/drm/i915/display/skl_universal_plane.c)
-
-The N100 used pipe A, 1920×1080 and a 7,680-byte pitch. The test pattern
-appeared on HDMI at the new GGTT offset, and the firmware picture returned
-after the test. Terminal-srv subsequently drew the interactive shell through
-the Intel output. A separate ext2-root boot authenticated the disk-installed
-driver, started the TVVT Pixman desktop and rendered typed text at the native
-mode. Exiting the desktop returned to the text console. This qualifies the
-inherited mode on that machine. Physical evidence for other Intel display
-families and operation at newly selected modes remains for later stages.
 
 ## IG4 native timing selection
 
@@ -200,19 +159,6 @@ The host tests use a real EDID and reordered VBT children, as well as synthetic
 4:3, 5:4 and ultrawide timings. The GMBUS replay exercises device loss,
 reconnection, segment addressing and a stalled bus. Run `make -j32 test-intel-modes`.
 
-On the N100, the production driver enumerated 23 timings from the Linkr sink.
-Linkr captured the live console at 1280×800 (16:10) and 1600×1200 (4:3).
-The console reported 160×50 and 200×75 cells respectively. An out-of-range
-mode index returned a stale-identity error and the next valid switch succeeded.
-A separate checked binding switched to 1280×720 at 74.25 MHz and restored GOP.
-
-The final firmware-free boot repeated the invalid request and switched
-1600×1200 → 1920×1080 → 1280×800 in one terminal session. Host replay verified
-loss and return handling. A physical HDMI cable cycle on the N100 produced
-DDC loss and recovery events 10.06 seconds apart. Linkr captured the same
-1280×800 console after reconnect, and the live session then switched to
-1600×1200 and back to 1280×800.
-
 ## IG5 recovery and presentation cost
 
 The private Intel display contract revision 4 adds `ARM_DIRTY`. Each binding
@@ -240,76 +186,3 @@ cache-line bytes targeted by writeback, time in writeback, total arm time,
 and frame-counter intervals. A latch more than one frame counter increment
 after submission is recorded as late. These are driver observations rather
 than panel or application-to-photon measurements.
-
-On the N100, a kill from the 1280×800 USB shell restored the 1920×1080 firmware
-timing and replacement driver. A separate warm boot with the pending-flip
-fixture logged the kill at 6.293991 s, firmware restoration at 6.387967 s,
-and the replacement latch at 6.604619 s. Linkr keyboard input still reached
-the shell. Both virtio 2D/VirGL production and self-test boots passed with
-VT-d and AMD-Vi.
-
-### Native desktop and paired writeback measurement
-
-The N100 booted the UUID-selected writable NVMe ext2 root with the Intel
-scanout driver, TVVT, Waybar and the graphical login. USB keyboard input
-opened the shell and launched the GTK Appearance window. The Realtek driver
-acquired its address by DHCP. A 1 MiB HTTP transfer from the wired host
-matched its source SHA-256.
-
-A single-character terminal update alternated every 80 ms with Waybar and the
-rest of the desktop running. The two samples below use increments between
-128 completed flips per treatment, alternating on the same 1920×1080 output.
-The arm interval includes writeback and verified displacement of the previous
-surface.
-
-To reproduce the comparison on the instrumented NVMe build, start the Waybar
-desktop and record the current `intel-display: fixture:` counters from
-`dmesg`. Repeatedly overwrite the same terminal cell with two alternating
-characters, 80 ms apart. Measure the change between counter reports for each
-treatment after the desktop has settled. Divide the byte and time deltas by
-the corresponding flip-count delta. Keep the same mode throughout the sample.
-
-| Per treatment | Full-image | Dirty span |
-| --- | ---: | ---: |
-| Mean bytes targeted by cache writeback per flip | 8,294,400 | 152,583 |
-| Mean writeback interval per flip | 506.8 µs | 11.9 µs |
-| Mean total arm interval per flip | 27.55 ms | 27.14 ms |
-| Late latches in the 128-flip sample | 0 | 0 |
-| Display kernel entries per submitted flip | 1 | 1 |
-| Pixel copies per damaged pixel | 2 | 2 |
-
-Each treatment uses eight copied bytes per pixel in the submitted damage
-regions, including the maintenance copy into the displaced surface. For a
-1920×1080 full repaint that is 16,588,800 bytes copied. Cache writeback covers
-the back buffer's merged span across consecutive updates, so its byte count
-differs from bytes copied. The extra frame counter advance for confirmed
-retirement still dominates the arm interval.
-
-In a separate ten-second idle desktop interval with both treatments enabled,
-`intel-gpu-drv` used 0.38 ms of user CPU and 25.08 ms of kernel CPU, about
-0.255% of one N100 core. TVVT and Waybar used about 1.7 ms each. This
-measurement includes cursor and panel activity.
-
-A warm reboot returned to Linux. Offline e2fsck passed and Linux verified the
-transfer's checksum from the Tunix partition. The disposable fatal fixture
-then selected 1600×1200 at 60 Hz. Linkr captured the 1600×1200 signal and read
-`[panic] intel-display: fixture: fatal banner on native scanout` in the last
-five lines. This exercised physical output without a serial link or a return
-to the 1920×1080 firmware mode.
-
-The first physical restart reached the writable NVMe root and accepted a
-USB login. The on-disk driver records came from a different development
-signing domain than the installed EFI image. Tunix refused those drivers and
-left the firmware console available. Linux then installed the EFI image,
-driver binaries, and signed records from one build and verified their hashes.
-An S5 shutdown followed by an RTC wake showed the firmware POST and booted
-that installation to graphical login. The USB keyboard opened TVVT with
-Waybar at 1920×1080. The NVMe root retained the previous transfer's checksum,
-and the Realtek interface obtained its DHCP lease and transferred the same
-1 MiB file again. The boot log confirmed admission of both disk drivers and
-the Intel plane latch at the active timing.
-
-A ten-second idle sample on the production dirty-span path used 1.22 ms of
-user CPU and 21.64 ms of kernel CPU in `intel-gpu-drv`, or 0.229% of one core.
-The earlier 0.255% sample alternates full and dirty-span writeback and serves
-as context for this sample.

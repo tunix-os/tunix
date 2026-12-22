@@ -9,10 +9,6 @@ remain optional and off by default. Both H1 and H2 are integrated. Their
 accounting and ownership contracts are in [scheduler-model.md](scheduler-model.md);
 [scheduler-plan.md](scheduler-plan.md) lists current scope and remaining work.
 
-Past candidate comparisons and default-selection rationale are consolidated in
-[historical notes](historical_notes.md#final-amd-scheduler-comparisons). They
-predate later task scaling and are not N100 performance evidence.
-
 ## Host placement and measurement protocol
 
 On the four-core N100, use two vCPUs and run VMs sequentially without concurrent
@@ -198,99 +194,7 @@ idle pulls scan queued, movable tasks. If each sibling has one running task,
 a newly idle physical core can therefore go unused until another scheduling
 event. CPU-local request tuning is described in [interactive scheduling](scheduler-interactive.md).
 
-### SMT placement measurements
-
-A Ryzen 9950X KVM screen compared two separate cores (1,2) with both threads
-of one core (1,17), all in one LLC. Two sequential boots per placement ran
-in A/B/B/A order with helpers on 0,8,16,24. Guest masks and host affinity were
-verified. Ranges span the two boot medians of three measured samples each.
-Rates count benchmark loop operations per second using each case's elapsed time.
-
-| Workload | Separate cores | SMT siblings |
-| --- | ---: | ---: |
-| Sustained dependent scalar, Gop/s | 1.687–1.700 | 1.531–1.540 |
-| Sequential reads, Gop/s | 5.771–5.833 | 4.041–4.046 |
-| Shared-buffer dependent reads, Mop/s | 38.1–38.6 | 37.6–38.1 |
-| Alternating wait-queue handoff, p99 µs | 4.05–4.23 | 4.09–4.34 |
-
-In a separate four-vCPU boot on 1,17,2,18, alternating handoff p99 was
-4.22 µs between siblings and 3.93 µs between cores in the same LLC.
-
-This measures the cost of sharing execution resources under forced placement.
-A policy comparison needs at least two cores with SMT exposed so the guest can
-choose. A busy push now prefers a completely idle physical core when two sampled,
-allowed destinations are idle and local. The bounded peer set and useful-move
-threshold stay intact. Physical core occupancy influences placement; scheduled
-time and EEVDF weight retain their current meaning.
-
-With `kern.sched.smt=2`, an idle CPU on a wholly unused SMT core can ask a
-busy sibling pair in its LLC for work. It samples at most four logical CPUs
-once per idle episode, rate-limited to one search per 5 ms. A donor advertising
-eligible work receives a coalesced reschedule IPI. Its idle continuation
-checks the destination, affinity, migration pins, source sibling occupancy
-and cooldown after saving the stack.
-
-Only a yielding task may migrate this
-way. A successful move delays ordinary balancing of that task for 50 ms so
-short foreground wakeups do not immediately undo it. Affinity enforcement
-continues to operate during the cooldown. Searches use approximate snapshots;
-there is no periodic tick or guarantee of finding every opportunity.
-
-The four-vCPU extended fixture starts two compute workers on one sibling pair,
-then lets either use CPU 0 when the coordinator parks. Two sequential 9950X
-KVM boots used pins 1,17,2,18 and helpers 0,8,16,24; each boot interleaved
-four trials per setting. During 200 ms of computation, mode 1 never moved a
-worker to CPU 0. With mode 2 the median first arrival was 9.05–9.10 µs and
-work rose from 325 million to 345 million scalar iterations (about 6.1%).
-The counts describe this deliberately imbalanced workload.
-
-With a foreground timer waking 20 times at 120 Hz on CPU 0, mode 2 gained
-about 5.9% in background work. Median worst foreground lateness per trial
-rose from 18.5–19.0 to 23.4–23.8 µs. Median remote IPIs rose from 1 to 11,
-and worker migrations from 0 to 7. An initial 5 ms migration cooldown had
-produced roughly 40 migrations per trial. These tradeoffs are why requesting
-a running sibling remains opt-in. Raw per-trial data are under `smt-spread`
-in the scheduler benchmark report.
-
-### Sharing an SMT core between threads of one process
-
-The extended scheduler benchmark includes `smt-pair` trials on four SMT2 cores
-in one LLC (eight vCPUs, consecutive sibling pairs). Four kernel process owners
-each run two compute threads. In the paired placement each core runs both threads
-of one owner. The mixed placement rotates the second worker of each pair to the
-next core. Both layouts occupy all eight logical CPUs. The CPU 0 coordinator
-measures lateness against 119 absolute 120 Hz wake deadlines during each
-one-second throughput window, following a 100 ms warmup.
-
-Each worker follows a randomized cycle with one dependent read per 64-byte line.
-In the shared workload, a process's two threads read one 768 KiB table at
-different offsets. In the control each worker reads a private table of the
-same size. On the 9950X the physical core has 1 MiB of shared L2. The fixture
-retains its tables and process owners across placements and alternates paired
-and mixed trials in A/B/B/A order. Per-trial results include total reads,
-wake p99 and maximum lateness. Pinning here fixes the experimental treatment;
-ordinary Tunix applications retain scheduler-managed placement.
-
-On the 9950X, three sequential full-LTO KVM boots rotated guest-to-host
-assignments across cores 1–4 and siblings 17–20, with helpers on 0,8,16,24.
-All three passed guest/host topology and affinity checks. Ranges below span
-the three boot medians; each median represents four trials per placement and
-workload. Lateness is the CPU 0 timer's within-trial p99, in microseconds.
-
-| Per-worker lookup data | Mixed, billion reads/s | Paired, billion reads/s | Mixed lateness | Paired lateness |
-| --- | ---: | ---: | ---: | ---: |
-| Shared by both process threads | 1.047–1.063 | 2.115–2.131 | 58.6–63.8 | 56.9–57.9 |
-| Private to each thread | 1.043–1.056 | 1.034–1.044 | 37.9–90.1 | 93.5–100.1 |
-
-Pairing improved shared-table throughput by 100–102% and reduced private-table
-throughput by 0.7–1.1% in the matched boots. The private-table latency cost
-varied substantially. The results support testing same-process identity as a
-final placement tie-break once every physical core has work. Actual thread
-placement frequency, migration costs and end-to-end application latency still
-need measurement with the dynamic policy. These trials used kernel process
-owners and measured completed reads, without hardware cache-miss counters.
-
-#### Process-local SMT tie breaking
+### Process-local SMT tie breaking
 
 The default CPU-local scheduler now refines initial placement and already
 useful pushes with a same-process tie-break. Initial placement first selects
@@ -311,31 +215,6 @@ logical CPUs. Partners arrive in rotated owner order. The guest makes each
 placement through ordinary thread admission. `paired` records the sysctl setting;
 `matches` counts actual colocation at first dispatch. Trials use the same lookup
 and timer measurements as the fixed-placement control.
-
-On two sequential 9950X boots (reversed host assignments on the second),
-all 64 partner starts with the tie-break enabled matched their owners, versus
-zero of 64 with it disabled. Medians from the two boots were 2.111–2.119
-billion reads/s enabled versus 1.045–1.054 billion disabled on shared tables.
-Private tables measured 1.057 billion enabled versus 1.060–1.063 billion
-disabled. The corresponding median within-trial timer p99 on private tables
-rose from 27–44 µs to 91 µs. This controlled workload measures a placement
-opportunity; the hit rate depends on the workload and arrival order.
-
-The controlled suite adds `imbalanced`: one pinned compute worker per CPU plus
-one additional mobile worker per CPU, initially published on CPU 0 and then
-allowed everywhere. All run to a common 200-ms deadline. This exposes service
-imbalance even when every CPU is already busy. Compare per-thread scheduled
-service as well as aggregate operations: good aggregate throughput can hide
-workers receiving very different shares. Existing workloads and raw samples
-remain unchanged. Assistance counters record attempts, peer/thread inspections,
-pushes, known cross-LLC pushes and balance deadline expirations; parser checks
-reject missing counters or violations of aggregate inspection bounds.
-
-The busy-queue boot regression starts a pinned non-yielding runner on every
-other CPU before creating extra CPU-0 work. It requires work to escape CPU 0
-while those destination runners are still busy. It repeats with mobile threads
-restricted to CPU 0 and the last CPU. Host tests cover sparse/64-bit peer masks,
-bounded rotations and candidate-specific destination coverage.
 
 ## H2 and extended comparison contracts
 
@@ -359,18 +238,3 @@ coverage at 1/4/16/32 CPUs, sparse APIC IDs, optional group hints, forced refere
 xAPIC/countdown/HLT, XSAVEC/SMT and production ring 3. Use a fresh
 `SCHED_QUALIFICATION_OUTPUT` directory. Run the same matrix for H1 after shared
 scheduler changes. Oversubscribed functional boots are not performance evidence.
-
-## Remaining experiments
-
-- H2 affinity-change allocation, unnecessary relocation, fan-in overhead and
-  lock/event costs, preserving accepted handoffs and exact accounting.
-- Broader process-hint evidence, including streaming regressions and overloaded
-  sharing groups, before enabling hints by default.
-- SMT/heterogeneous capacity weighting and NUMA, each requiring its own model
-  and hardware qualification. Equal logical capacity is the current assumption.
-- Longer sustained workload/tail studies and explicit instrumentation-cost
-  comparisons. Request adaptation and service handoff remain separate proposals.
-
-Keep per-thread service distributions and unrelated-work progress alongside
-aggregate throughput. A shorter maximum runnable wait in one fixture is neither
-a global fairness proof nor a hard latency bound.

@@ -119,10 +119,3 @@ editing/completion/job control. Host scanner and math differential tests check
 against independent Linux libc/libm implementations; those host libraries never
 enter target binaries. Runtime/dispatch changes also require the normal native
 userspace and hardware-helper/AUTO/masked service regression profiles.
-
-The Ryzen/KVM qualification covers BIOS and UEFI with development flags and with
-`SELF_TESTS=0 SCHED_DEBUG=0 USER_LTO=1 KERNEL_LTO=1`. Both display paths pass real
-keyboard, editing, suspend/resume and color checks. Native userspace, SDK,
-GNU utilities, BusyBox/Bash, USB shells with Intel/AMD IOMMU emulation and
-required MWAITX/AUTO/masked service profiles also pass. These are functional VM
-results, not physical N100 or throughput qualification.

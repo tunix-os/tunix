@@ -1,0 +1,67 @@
+.Dd December 22, 2026
+.Dt TVVT-WC 1
+.Os Tunix
+.Sh NAME
+.Nm tvvt-wc ,
+.Nm tunix-desktop
+.Nd manage TVVT windows, workspaces and displays
+.Sh SYNOPSIS
+.Nm
+.Op Fl -local-session Op Fl -gpu
+.Op Fl -no-terminal
+.Op Fl -socket Ar name
+.Op Fl -panel Ar path
+.Nm Fl -defaults
+.Nm Fl -check-config Ar file
+.Sh DESCRIPTION
+Run the TVVT Wayland compositor.
+Use startwayland from a console login to set up the runtime directory and
+session bus.
+Inside a Wayland desktop the default backend creates a nested session.
+Each monitor has independent workspaces and an optional persistent terminal.
+Move a window to the trailing empty workspace to create another.
+.Sh OPTIONS
+.Bl -tag -width Ds
+.It Fl -local-session
+Request the physical seat from a foreground console login.
+.It Fl -gpu
+Request accelerated rendering with --local-session.
+.It Fl -no-terminal
+Omit the Big Terminal background.
+.It Fl -socket Ar name
+Choose the Wayland socket name in the private runtime directory.
+.It Fl -panel Ar path
+Launch the absolute panel executable with a private connection.
+.It Fl -defaults
+List built-in keyboard shortcuts and exit.
+.It Fl -check-config Ar file
+Validate a shortcut configuration without starting the desktop.
+.El
+.Sh DEFAULT KEYS
+.Bl -tag -width Ds
+.It Sy Super+Space , Super+Enter , Super+E
+Open the launcher, a terminal window or the home directory.
+.It Sy Alt+Tab , Alt+F4
+Switch windows or request that the focused window close.
+.It Sy Super+W , Super+Escape
+Toggle the overview or raise and lower the Big Terminal.
+.It Sy Super+PageUp , Super+PageDown
+Change workspace.
+Hold Shift as well to move the focused window.
+.It Sy Super+L , Super+Shift+Q
+Lock the session or log out.
+.El
+.Sh FILES
+.Pa ~/.config/tvvt-wc/shortcuts.conf
+holds account bindings under the XDG configuration directory.
+.Sh EXAMPLES
+.Bd -literal -offset indent
+tvvt-wc --defaults
+tvvt-wc --check-config ~/.config/tvvt-wc/shortcuts.conf
+.Ed
+.Sh SEE ALSO
+.Xr startwayland 1 ,
+.Xr tvvt-settings 1 ,
+.Xr tvvt-shell 1 ,
+.Xr tvvtt 1 ,
+.Xr twc 1

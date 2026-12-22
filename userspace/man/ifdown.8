@@ -1,0 +1,30 @@
+.Dd December 22, 2026
+.Dt IFDOWN 8
+.Os Tunix
+.Sh NAME
+.Nm ifdown
+.Nd disable a configured network interface
+.Sh SYNOPSIS
+.Nm
+.Op Fl -interfaces Ar file
+.Ar interface | Fl a
+.Sh DESCRIPTION
+Read the named interface from /etc/network/interfaces or the alternate
+--interfaces file.
+Use -a or --all to disable all automatic entries.
+Configuration authority is required.
+.Pp
+Disabling a link preserves its static configuration.
+It can immediately disconnect remote sessions.
+Use ip link set to change the state of a link absent from the file.
+.Sh EXAMPLES
+.Bd -literal -offset indent
+ifquery --list
+ifdown en525400123456
+ip link
+.Ed
+.Sh SEE ALSO
+.Xr interfaces 5 ,
+.Xr ifquery 8 ,
+.Xr ifup 8 ,
+.Xr ip 8

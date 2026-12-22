@@ -1,0 +1,49 @@
+.Dd December 22, 2026
+.Dt LSPCI 1
+.Os Tunix
+.Sh NAME
+.Nm lspci
+.Nd list and filter discovered PCI functions
+.Sh SYNOPSIS
+.Nm
+.Op Fl Dnv
+.Op Fl i Ar file
+.Op Fl s Ar slot
+.Op Fl d Ar id
+.Nm Fl -json
+.Sh DESCRIPTION
+Display PCI functions with local class, vendor and device names.
+Unrecognized identifiers appear numerically.
+A listed function may be reserved for diagnostics or lack a driver.
+.Sh OPTIONS
+.Bl -tag -width Ds
+.It Fl D
+Always show the PCI domain.
+.It Fl n
+Use numeric identifiers.
+Repeat as -nn to show names and numbers together.
+.It Fl v
+Request extra information including diagnostic status and available parent
+information.
+.It Fl i Ar file
+Read names from this pci.ids database instead of /usr/share/pci.ids.
+.It Fl s Ar slot
+Match [[domain:]bus:]slot[.function] in hexadecimal.
+.It Fl d Ar id
+Match vendor:device[:class[:interface]] in hexadecimal.
+Empty fields or quoted asterisks match any value.
+.It Fl -json
+Print structured records.
+Use alone.
+.El
+.Pp
+Both filters must match when supplied together.
+.Sh EXAMPLES
+.Bd -literal -offset indent
+lspci -Dnnv
+lspci -s 00:02.0
+lspci -d 8086:
+.Ed
+.Sh SEE ALSO
+.Xr lsusb 1 ,
+.Xr devctl 8

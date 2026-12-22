@@ -506,8 +506,7 @@ immutable single-record views consume exact epoch/record/policy selectors;
 independent manager-process delegation and additional physical providers remain gates.
 Passing this pure model cannot substitute for VFS/VM/IRQ integration or hardware
 retirement evidence. General grant policy, physical qualification and AMD-Vi
-completion remain explicit gates. Selected past validation is consolidated in
-[historical notes](historical_notes.md#device-protection-and-emulator-qualification).
+completion remain explicit gates.
 
 ## Userspace driver IRQ API
 

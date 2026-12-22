@@ -48,6 +48,18 @@ See the [GParted manual](https://gparted.org/display-doc.php?name=help-manual).
 first boot, then checks the larger root, USB keyboard login, persistence across
 reboot and clean power-off.
 
+## What belongs in the guide
+
+Document supported behavior, authority, failure modes and how to verify a
+change. Include a hardware detail when it explains a specific constraint
+or a narrowly matched workaround. Give commands with prerequisites and
+expected outcomes so readers can repeat the checks on another machine.
+
+Keep captures, per-boot numbers and survey inventories under `BUILD_DIR`.
+When a measurement determines a default, explain the tradeoff and how to
+retest it. Remove completed checklists once the contract is documented.
+Preserve upstream attribution and source pins.
+
 ## Documentation build
 
 Install Doxygen (`sudo apt install doxygen` on Debian/Ubuntu), then run `make docs`
@@ -79,8 +91,7 @@ link can select Doxygen's source-file listing instead of the rendered guide.
 Choose tests for the changed contract, then run VM tests sequentially. Architecture
 changes require qualified hardware-wait, AUTO and masked fallback profiles. Pinned
 performance VMs must not compete with builds/stress. CPUID advertisement alone is
-not execution evidence; hardware reports and exact test commands live in the
-AMD/Intel and subsystem guides.
+not execution evidence; see [AMD](amd-validation.md) and [Intel](intel-validation.md) for host checks.
 
 Choose the smallest guest that exercises the change. Use at least 8 GiB for
 normal performance runs and reserve small guests for explicit pressure tests.
@@ -95,6 +106,4 @@ normal performance runs and reserve small guests for explicit pressure tests.
 For documentation-only edits, build Doxygen, inspect diagnostics and check links.
 For comment/formatting changes, verify that non-comment source tokens are unchanged.
 Document caller context, ownership, units, errors and invalidation where readers
-need them. Avoid comments that merely repeat a function name. Keep completed
-contracts in subsystem guides, dated measurements in validation reports and only
-unfinished designs in plans; Git retains superseded implementation timelines.
+need them. Avoid comments that merely repeat a function name.

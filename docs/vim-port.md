@@ -109,12 +109,6 @@ Qualify both development and `SELF_TESTS=0 SCHED_DEBUG=0 USER_LTO=1 KERNEL_LTO=1
 profiles. Changes to libc/runtime also require native userspace/SDK, terminal and
 required hardware/AUTO/masked service regressions.
 
-The `:terminal` extension passed Ryzen 9950X/KVM BIOS and UEFI qualification on
-2026-11-14, with development builds and full kernel/userspace LTO production
-builds. This includes zsh/ZLE, all three xterm terminfo entries and actual VGA/GOP
-text/color checks. Small JSON reports live under `build/vim-pty-evidence`; screenshots
-are deleted after verification. Physical N100 execution was not part of this run.
-
 The Ryzen 9950X/KVM production qualification used two guest CPUs and a 1-GiB
 guest with the default buffered ext2/AHCI path. Representative unpinned samples:
 

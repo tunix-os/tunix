@@ -1,0 +1,58 @@
+.Dd December 22, 2026
+.Dt INTERFACES 5
+.Os Tunix
+.Sh NAME
+.Nm interfaces
+.Nd configure interfaces for network startup
+.Sh SYNOPSIS
+.Pa /etc/network/interfaces
+.Sh DESCRIPTION
+At boot, ifup -a applies automatic entries after network service startup.
+Use ip link to learn the admitted names.
+The loopback interface is lo.
+Ethernet names consist of en followed by twelve hexadecimal MAC digits.
+A replacement card can have a different name.
+.Pp
+Write auto followed by one or more names to select automatic interfaces.
+Start a stanza with iface, the name, the family and the method.
+Give each family its own stanza.
+.Ss IPv4 methods
+.Bl -tag -width Ds
+.It Cm inet loopback
+Configure lo.
+.It Cm inet dhcp
+Obtain settings asynchronously.
+Omit address and gateway directives.
+.It Cm inet static
+Supply address followed by an IPv4 address with a CIDR prefix or a following
+netmask directive.
+List the primary address first.
+Use gateway for the default router.
+.El
+.Ss IPv6 methods
+.Bl -tag -width Ds
+.It Cm inet6 auto
+Use router advertisements and automatic DHCPv6 policy.
+.It Cm inet6 static
+Supply address with a prefix length and optionally gateway.
+.It Cm inet6 dhcp
+Request addresses from DHCPv6.
+.It Cm inet6 dhcp-info
+Request configuration information without address assignment.
+.El
+.Pp
+Check the complete file with ifquery before applying it.
+Includes and shell hooks are unsupported.
+.Sh EXAMPLES
+.Bd -literal -offset indent
+auto lo en525400123456
+iface lo inet loopback
+iface en525400123456 inet dhcp
+iface en525400123456 inet6 auto
+.Ed
+.Sh SEE ALSO
+.Xr resolver.conf 5 ,
+.Xr ifdown 8 ,
+.Xr ifquery 8 ,
+.Xr ifup 8 ,
+.Xr ip 8

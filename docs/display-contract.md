@@ -47,7 +47,7 @@ on Q35. Each surface offer binds a reviewed pixel range to an accepted peer's
 process and executable image. Overlapping offers fail before publication and
 the grant's private queue pages cannot be lent. The allocator keeps the active
 front's range occupied until the device retires it. See the
-[guest qualification](display-driver-plan.md#virtio-gpu-qualification).
+[display ownership rules](display-driver-plan.md#ownership-and-lifetime).
 
 ## Enrollment and owner ordering
 

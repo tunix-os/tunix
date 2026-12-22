@@ -1,0 +1,32 @@
+.Dd December 22, 2026
+.Dt SHUTDOWN 8
+.Os Tunix
+.Sh NAME
+.Nm shutdown
+.Nd stop Tunix and power off the machine
+.Sh SYNOPSIS
+.Nm
+.Sh DESCRIPTION
+Request immediate orderly power-off from init.
+Save work first.
+This command accepts no delay or message arguments.
+Only unconfined effective root can submit the request.
+.Pp
+Init stops supervised daemons, sends TERM to remaining user processes and
+escalates to KILL after the grace period.
+It retires services and drivers before freezing and flushing filesystems and
+requesting ACPI power-off.
+Storage retirement can take time.
+Avoid cutting power during this step.
+.Sh EXIT STATUS
+Zero means the request was queued.
+A refusal returns 1 and invalid usage returns 2.
+A busy error can indicate an earlier request is in progress.
+.Sh EXAMPLES
+.Bd -literal -offset indent
+sudo shutdown
+.Ed
+.Sh SEE ALSO
+.Xr poweroff 8 ,
+.Xr reboot 8 ,
+.Xr sudo 8

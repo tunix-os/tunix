@@ -1,30 +1,21 @@
-# VFS, device nodes, and keyboard input
+# VFS and device nodes
 
-Tunix now has a kernel VFS with a small immutable in-memory root, a devfs mount,
-and a kernel PS/2 driver feeding a terminal. It is a POSIX-oriented subset;
-normal boot still uses the embedded root and requires no changes to raw-sector
-GRUB boot. `make run` still uses host CPU features and KVM.
-
-UEFI uses the same terminal through an RGB framebuffer: run `make run-uefi`,
-or `make test-keyboard-uefi QEMU_CPUS=2` for PS/2 and rendered-pixel validation.
+The kernel resolves paths in the calling process's mount namespace.
+Boot starts from an immutable embedded tree. On disk boots, init checks and
+activates the [selected filesystem](mount-filesystems.md) and retains the
+embedded files at `/recovery`. Device nodes come from devfs.
 
 ## Try typing
 
-Run `make run BASH=0`, focus QEMU's graphical guest window, and wait for
-`keytest: ready>`. Type a line and press Enter. The program reads stdin using
-`read()` and prints `keytest: received: ...` to stdout, visible on the boot display and serial.
-Backspace erases the last character; Ctrl-U discards the unfinished line.
-Ctrl-D submits an unfinished line without a newline, or returns EOF when the
-line is empty. In this profile, init launches `/bin/keytest` and remains the orphan reaper.
-After Ctrl-D ends the program, init stays alive; it does not respawn the demo.
+Run `make -j32 run BUSYBOX=0` to boot the keyboard fixture. At
+`keytest: ready>`, type a line and press Enter. Backspace erases one
+character and Ctrl+U discards the unfinished line. Ctrl+D submits buffered
+text or ends the program on an empty line. Init stays alive after it exits.
 
-The first keyboard layout is US ASCII. Shift, Caps Lock, Ctrl, repeat,
-press/release, keypad Enter/slash, and extended-prefix handling are supported.
-Arrow/function keys have no editing action. Caps Lock state is software-only;
-physical keyboard LED updates, USB/HID, mouse support, and layout selection
-remain future work. Serial output is a debug mirror; typing in the host serial
-terminal is not guest keyboard input. For a headless VM, use QMP key injection
-or the automated keyboard test.
+The kernel accepts PS/2 events and owns the [USB controllers](usb.md).
+`input-srv` interprets USB HID reports. The [terminal service](job-control.md)
+performs line editing and echo. Serial output mirrors diagnostics. To supply
+keys in a headless VM use QMP or `make -j32 test-keyboard-uefi QEMU_CPUS=2`.
 
 ## Namespace and backends
 
@@ -79,6 +70,8 @@ disk filesystem. Devfs covers `/dev` and publishes:
 | `/dev/tty` | Caller's controlling-terminal alias; ENXIO without ownership |
 | `/dev/null` | Read EOF, discard writes |
 | `/dev/zero` | Read zeros, discard writes |
+| `/dev/random`, `/dev/urandom` | [Random bytes](random.md) |
+| `/dev/ptmx`, `/dev/pts/N` | [Pseudo-terminal](pty.md) allocation and slave endpoints |
 | `/dev/diskN`, `/dev/diskNpM` | Disk and volume metadata. Raw data needs a [storage grant](storage-capabilities.md). |
 | `/dev/pci/`, `/dev/usb/`, `/dev/input/` | Live hardware metadata. |
 | `/dev/by-id/`, `/dev/by-name/`, `/dev/disk/by-uuid/`, `/dev/disk/by-partuuid/` | Identity endpoints and relative aliases from [device policy](device-management.md). |
@@ -387,7 +380,6 @@ endpoint/source lifetime stable across checked copies and blocking operations.
 Terminal readiness is published after input/termios updates. See [IPC](ipc.md) for
 poll/select admission, authority and concurrent-close semantics.
 
-
 SCM_RIGHTS snapshots owning descriptions plus per-FD rights under the table lock.
 Receive reserves slots before copyout and publishes only after every required copy
 succeeds. Immutable namespace files and audited shared-memory leaf objects are
@@ -399,7 +391,6 @@ holding a descriptor-table spinlock across faultable copies. Process retirement
 releases its file table before publishing waitable exit status, even if internal
 Process snapshots still retain metadata.
 
-
 ### Existing nodes with creation/truncation flags
 
 Open resolves the path before rejecting mutation. O_CREAT on an existing node
@@ -409,7 +400,6 @@ regular files still reject write access/truncation with EROFS, and creating a
 missing path on an immutable mount fails with EROFS. Writable disk backends
 implement regular-file creation/truncation. Directory write/create/truncate
 requests fail with EISDIR.
-
 
 ## Path access queries
 
@@ -433,7 +423,6 @@ access or replace the independent permission checks on open/exec.
 Guest coverage requires `userspace: libc path access/real IDs/confinement passed`.
 It exercises opposite real/effective UID decisions, root execute restrictions,
 read-only files, path/buffer/flag errors, delegated lookup and rights removal.
-
 
 ## Disk authorization and symlink resolution
 

@@ -222,16 +222,3 @@ check size queries, background queries, invalid copyout and nonterminal rejectio
 `test-terminal-screen` covers reverse-video state and colors under ASan/UBSan.
 `test-busybox-host` checks both native-subset and networking-enabled Linux builds;
 these host binaries do not qualify the Tunix ABI.
-
-Validation on the 9950X passed the full host suite, both Linux fork profiles,
-BIOS and UEFI pager tests, including actual UEFI pixels and the buffer-limit case.
-The final repeated UEFI launch stalled in OVMF before any Tunix boot output;
-the same image passed on retry. Both results are retained in
-`build/less-final-uefi{,-retry}.log`, with the retry command/image hash under
-`build/less-uefi-evidence`. Other evidence is `build/less-final-{bios,host,host-port}.log`.
-This does not qualify the N100 or resolve the existing intermittent OVMF startup
-issue documented in [terminal screen handling](terminal-screen.md).
-
-AUTO/MWAITX/masked service execution also passed (`build/less-service.log`). The
-BusyBox fork change is committed locally as `12a71f8ff`; it must be published
-before publishing a superproject reference for use on another machine.

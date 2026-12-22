@@ -267,7 +267,6 @@ including service replacement. Required MWAITX, AUTO and masked service executio
 also passed, including the live thread-affinity/migration tests. These functional
 tests do not qualify throughput.
 
-
 ## Runtime wake and timer contract
 
 Each worker owns a private `CompletionNotification`, initialized before starting
@@ -298,3 +297,15 @@ wait followed by combined kernel parking. Normal execution selects libc AUTO;
 explicit backend measurements still require common-TSC/CPL3 qualification and
 hardware-attempt counters. Runtime idle counters report actual parks and timed
 parks; they alone do not prove WAITPKG/MWAITX execution or performance.
+
+## Protocol sources
+
+The network service adapts selected algorithms from FreeBSD stable/15,
+revision `646a485c3b2f08906b3a75da656da3466438e758`. Flow ownership,
+capability checks and the transport between driver and service are Tunix interfaces.
+
+- [Upstream io_uring(7)](https://github.com/axboe/liburing/blob/master/man/io_uring.7): SQ/CQ, batching, correlation and completion ordering; design reference, not a Tunix ABI promise.
+- [FreeBSD netisr(9)](https://man.freebsd.org/cgi/man.cgi?query=netisr&sektion=9): flow-aware multiprocessor dispatch.
+- [FreeBSD in_pcb.h](https://github.com/freebsd/freebsd-src/blob/stable/15/sys/netinet/in_pcb.h): PCB lookup, locks and SMR contracts.
+- [FreeBSD epoch(9)](https://man.freebsd.org/cgi/man.cgi?query=epoch&sektion=9): reclamation and preemption caveats.
+- [TCP input](https://github.com/freebsd/freebsd-src/blob/stable/15/sys/netinet/tcp_input.c), [timers](https://github.com/freebsd/freebsd-src/blob/stable/15/sys/netinet/tcp_timer.c), [syncache](https://github.com/freebsd/freebsd-src/blob/stable/15/sys/netinet/tcp_syncache.c), [NewReno](https://github.com/freebsd/freebsd-src/blob/stable/15/sys/netinet/cc/cc_newreno.c) and [IPv4 reassembly](https://github.com/freebsd/freebsd-src/blob/stable/15/sys/netinet/ip_reass.c).

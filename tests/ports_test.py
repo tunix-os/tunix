@@ -18,6 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
 from ports import Ports, audit_payload, inventory, merge, generate_info_index
 import qt_host
+import recovery_manifest
 import tpkg
 import tpkg_image
 import tpkg_workflow
@@ -29,6 +30,24 @@ def rejected(operation, exception=ValueError):
     except exception:
         return
     raise AssertionError('invalid input accepted')
+
+
+def check_native_manuals():
+    pages = {p.name for p in (ROOT / 'userspace/man').glob('*.[1-9]')}
+    recipe = json.loads((ROOT / 'ports/tunix-manpages/package.json').read_text())
+    installed = {entry['from']: entry['to'] for entry in recipe['install_files']}
+    assert installed == {name: f'usr/share/man/man{name[-1]}/{name}' for name in pages}
+
+    # The keytest inventory excludes the upstream shells and BusyBox applets.
+    # PID 1, its child test helper and the service roles have no user CLI.
+    commands = {Path(path).name for path in recovery_manifest.entries('keytest')
+                if Path(path).parent.name in ('bin', 'sbin') and not path.endswith('-srv')}
+    commands -= {'init', 'child'}
+    documented = {Path(name).stem for name in pages if name.endswith(('.1', '.8'))}
+    assert not commands - documented, f'missing command manuals: {sorted(commands - documented)}'
+
+
+check_native_manuals()
 
 
 with tempfile.TemporaryDirectory(prefix='ports-test-', dir=ROOT / 'build') as temporary:

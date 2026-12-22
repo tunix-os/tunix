@@ -1,0 +1,70 @@
+.Dd December 22, 2026
+.Dt SUDO 8
+.Os Tunix
+.Sh NAME
+.Nm sudo
+.Nd run an administrative command as another account
+.Sh SYNOPSIS
+.Nm
+.Op Fl n
+.Op Fl u Ar user
+.Op Fl -
+.Ar command Op Ar argument ...
+.Nm
+.Op Fl n
+.Op Fl u Ar user
+.Fl i | s
+.Op Fl -
+.Op Ar command Op Ar argument ...
+.Nm Op Fl n
+.Fl v
+.Nm Fl k | K | l
+.Sh DESCRIPTION
+Run one command as root or as the selected user.
+The account service checks the caller's login and foreground terminal.
+Members of admin can run any command.
+Enter your own password at the controlling terminal.
+Standard input remains available to the command.
+Root requires no additional password.
+.Pp
+The invoking shell processes redirections before sudo runs.
+To redirect as the target account, put the redirection inside an explicit
+shell command.
+.Sh OPTIONS
+.Bl -tag -width Ds
+.It Fl u Ar user
+Run with the target account's credentials and supplementary groups.
+.It Fl i
+Start the target's login shell in its home directory.
+.It Fl s
+Use the target's shell without requesting a login shell.
+.It Fl n
+Fail if a password prompt would be required.
+.It Fl v
+Authenticate or refresh the current terminal's timestamp without running a
+command.
+.It Fl l
+Show administrator eligibility without refreshing the timestamp.
+.It Fl k
+Forget the current terminal's timestamp.
+.It Fl K
+Forget all timestamps for the invoking UID.
+.El
+.Pp
+The default reuse interval is five minutes.
+A new login, PTY or restarted account service requires fresh authentication.
+There is no sudoers file.
+.Sh EXIT STATUS
+Returns the command's status or 128 plus its terminating signal.
+Typical launcher errors are 1 for admission, 2 for syntax, 126 for a
+rejected executable and 127 for a missing path.
+.Sh EXAMPLES
+.Bd -literal -offset indent
+sudo -l
+sudo -u timothy -- id
+sudo -i
+.Ed
+.Sh SEE ALSO
+.Xr passwd 1 ,
+.Xr su 1 ,
+.Xr usermod 8

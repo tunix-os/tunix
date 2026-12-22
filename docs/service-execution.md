@@ -1,24 +1,16 @@
 # Service execution contract and implementation scope
 
-Status: copied/shared runtime, bounded client, asynchronous dependency pipeline
-and production demo implemented,
-with setup-failure, lifecycle and mixed-load coverage plus pinned whole-service
-baselines. Protocol/state helpers have focused host coverage; the
-dispatcher and fixed workers have guest integration coverage, including local wait
-interruption, shared leases and service/client death. Detailed resident-memory/copy
-attribution and longer sustained-tail studies remain. This is the first
-software milestone of
-[the kernel/userspace architecture](userspace-kernelspace-split.md), using the
-existing [IPC](ipc.md), [descriptor authority](vfs.md#descriptor-authority), and
-ordinary CPU-local EEVDF scheduler. It introduces no priority donation, device
-grant, networking API, or filesystem implementation.
+The reference service shows how to accept work, pass bulk data and
+retire a connection after a client or worker fails. It combines copied
+[IPC](ipc.md) control records with shared buffers. The kernel checks
+[descriptor rights](vfs.md#descriptor-authority). The service dispatcher
+owns admission, cancellation and reclamation.
 
-## Implemented software scope
+For a new service, start with the [native service guide](native-services.md).
+Use [service dependencies](service-dependencies.md) when an operation
+requires another provider.
 
-The bounded reference service runs with multiple clients and a fixed worker pool.
-It uses copied, pollable control records and shared bulk buffers, with request
-acceptance, execution, completion, cancellation, overload, disconnect, restart
-and reclamation. Dispatch optimization is a separate follow-up.
+## Reference configuration
 
 The initial test profile is four connections, two workers, and at most eight
 outstanding accepted requests per connection. Each connection has separate input
@@ -572,91 +564,6 @@ keytest prompt. Test gates, diagnostic wait overrides and attempt counters are
 absent; production uses libc AUTO. Explicit hardware-path evidence comes from the
 separate instrumented suite, not from the production boot alone. The ordinary
 production demo verifies operation/credit counts, not physical-page accounting.
-
-## Mixed-client progress coverage
-
-The guest regression now runs an eight-request pipelined busy client alongside a
-sparse client with one outstanding counter request and an unrelated compute
-thread. Each client owns its own connection and event loop. The compute thread
-makes no service calls, sleeps or voluntary yields; it publishes progress once
-per bounded arithmetic batch.
-
-The busy client stays active until at least sixteen
-sparse requests finish and both other participants advance during the observation
-interval. An absolute five-second deadline bounds that interval. All participants
-join before shutdown, and accepted/completed counts, counter effects, the maximum
-of nine outstanding requests and empty final credits are checked exactly.
-
-Both copied and shared modes run with a fixed dispatcher, two workers and three
-client-process threads. These are functional progress checks, not timing samples
-or a CPU-share guarantee. The existing rotating worker selection and four-record
-per-connection dispatcher batches were inspected and required no change. A passing
-run does not prove a latency bound under arbitrary load. The separate
-[pinned benchmark](service-benchmark.md) now
-records sparse-client latency and busy-client/compute progress; longer sustained
-tail characterization remains.
-
-## Setup failure and notification saturation coverage
-
-SELF_TESTS-only fault injection fails each of eight pool-creation resource steps:
-creating and sealing each object, mapping each alias, and attenuating each handle.
-Receiver tests also fail the first and second mapping after real descriptor
-transfer, with source references already dropped. Existing resources are real;
-the selected operation returns a simulated ENOMEM before execution. Each failure
-must leave an empty reusable pool and restore both the shared-object quota and
-available descriptor count. This catches retained mapping references after a
-second-map failure as well as leaked descriptors. The separate existing ENFILE
-case continues to exercise actual kernel quota exhaustion.
-
-A dispatcher snapshot-allocation failure occurs after both pools have been mapped.
-It rejects setup while a copied peer continues to execute, and clean shutdown
-restores descriptor/object capacity. Injection state and callback fields are
-absent when SELF_TESTS=0. These cases validate rollback, not every possible kernel
-allocation failure or physical-page accounting.
-
-The pipe completion-enrollment test also holds the dispatcher after notification drain,
-then fills the actual nonblocking notification pipe before a worker publishes its
-one-byte wake. The ordinary write must hit EAGAIN exactly once. Resuming the
-dispatcher still delivers the authoritative ledger result and reclaims credits.
-This tests real pipe saturation without relying on probabilistic background load.
-
-Startup tests use actual kernel quotas in isolated child processes for both backends. After
-warming libc's permanent retirement helper, task limits admit zero or one of the
-two service workers. Both EAGAIN paths must join any worker that started and
-restore the original process task count and charged task bytes. A separate case
-leaves just one descriptor slot, forcing notification-pipe creation to fail with
-EMFILE.
-
-Shared-event cases exhaust all descriptor slots or the shared-object quota
-and verify failure before workers start, exact quota recovery and listener-name
-retirement. Both paths retain tests for completion publication after scanning
-and just before wait enrollment. The helper
-itself remains part of the explicit baseline; this is not a claim that libc caches
-or all kernel memory disappear after each invocation.
-
-## Coverage index for the software milestone
-
-These are bounded observations tied to the tests, not a claim to exhaustively
-explore every interleaving or kernel allocation site. The implementation continues
-to use the scheduler and descriptor/VM contracts described above.
-
-| Cases | Current evidence |
-| --- | --- |
-| S01–S02 | Host malformed wire/geometry validation; guest authentication, bad/extra handles, capacity+1, setup expiry, eight pool resource failures, both receiver mapping failures, snapshot failure and independent copied/shared clients |
-| S03–S06 | Host state/credit arbitration and wrap checks; gated claim/cancel/expiry; client token correlation, timeout/EINTR retention, malformed replies, loss before ACK and loss after counter commit |
-| S07–S08 | Bounded job/rejection/byte pressure, actual full notification pipe, completion after drain and before poll, repeated worker parking/wakeup |
-| S09–S12 | Executing client death, queued retirement, service kill/restart without replay, inherited endpoint, retained pool quota, private snapshots, output write fault and mapping/rights rejection |
-| S13 | Stale/duplicate RELEASE and slot reuse, host near-wrap transitions, owner-only client API and explicit quiescent pool reset; concurrent calls on one client remain unsupported |
-| S14 | Two-vCPU AUTO, explicit WAITPKG and masked PARK; one-vCPU masked AUTO; MWAITX is implemented but awaits an AMD host |
-| S15 | Bounded copied/shared busy/sparse/compute progress and two pinned baseline runs with overlapping progress and latency samples; no general latency or CPU-share guarantee |
-| S16 | Exact logical credit and shared-object/descriptor recovery, retained-reference accounting, real partial worker/pipe startup failure with process task/byte recovery, repeated independent benchmark lifecycles |
-| S17 | Separate production executable, SELF_TESTS=0/SCHED_DEBUG=0/PERF_TESTS=0 BIOS/OVMF interaction, unchanged default init selection |
-
-The software-service baseline is now in place. Detailed resident-memory/copy and
-page-fault attribution, longer sustained tail studies, AMD measurements and any
-optional handoff experiment remain separate follow-ups. Device protection has its own [scope and gates](device-protection.md);
-networking remains future work; this milestone
-adds no device authority or scheduler ABI.
 
 ## Setup wire format, version 1
 

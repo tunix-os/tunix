@@ -181,42 +181,7 @@ Run guest targets individually with `make -j32` on the development host.
 | `test-gvfs`, `test-gvfs-uefi`, `test-gvfs-desktop` | [Desktop integration and recovery](gvfs.md), including a non-root graphical login |
 | `benchmark-userfs` | Cached and direct reads with 1, 2, 4, 8, 16 and 24 readers, sequential faults and verified loopback writes. Set `SERVICE_BENCH_VCPU_CPUS` and `SERVICE_BENCH_HELPER_CPUS` to match the host. |
 
-### Performance reference
-
-Medians of three separate runs on a Ryzen 9950X. Tunix ran in an 8 GiB
-KVM guest with production LTO and 24 pinned vCPUs across two LLCs. Native
-Linux used the same 24 hardware threads. Both used libfuse 3.18.2 and the
-same test sources. The read provider synthesizes bytes. Loopback writes
-include `fsync` and check the backing file independently afterward. Tunix
-used guest ext4 on AHCI and Linux used host XFS, so the write times include
-different storage paths.
-
-| Operation | Tunix | Native Linux |
-| --- | ---: | ---: |
-| First 64 MiB read, 1 MiB requests | 13.31 ms | 7.69 ms |
-| Same read from cache | 3.95 ms | 2.92 ms |
-| Direct 64 MiB read, 1 MiB requests | 4.03 ms | 3.84 ms |
-| Cold 64 MiB read, 4 KiB requests | 26.50 ms | 7.48 ms |
-| Cold 64 MiB mapped scan | 12.01 ms | 7.11 ms |
-| Cached stat, mean per call | 1.35 µs | 0.11 µs |
-| Enumerate 10,004 entries | 3.29 ms | 0.67 ms |
-| Cached 4 KiB random read, 24 readers, p99 | 5.55 µs | 2.79 µs |
-| Direct 4 KiB random read, 24 readers, p99 | 184.51 µs | 37.35 µs |
-| Write 16 MiB in 4 KiB chunks, through / writeback | 54.81 / 19.34 ms | 25.92 / 19.36 ms |
-| Write 16 MiB in 1 MiB chunks, through / writeback | 10.78 / 12.21 ms | 6.73 / 7.25 ms |
-
-The page-by-page scans use 64 MiB plus 37 bytes to exercise the last page.
-Merging sequential misses reduced provider READs from 16,385 to 259.
-Installing nearby resident pages on read faults further reduced trips
-through the VM. Large writes already amortize dispatch, so enabling
-writeback solely for those transfers can cost more than it saves.
-
-Tail latency varies across runs. With 24 readers the guest's cached p99
-ranged from 4.88 to 21.88 µs. A separate confirmation run measured 20.59 µs.
-Direct p99 stayed between 182 and 189 µs. For small random reads, bypassing
-the cache adds a provider round trip to each call.
-
-The following placement matches the measured machine. Check the actual
+This example assumes a dual-LLC Ryzen 9950X. Check the actual
 core, SMT and LLC layout with `lscpu -e` before choosing CPU lists.
 Only the host placement is fixed. The guest schedules its workers freely.
 

@@ -1,0 +1,32 @@
+.Dd December 22, 2026
+.Dt IFUP 8
+.Os Tunix
+.Sh NAME
+.Nm ifup
+.Nd apply saved network settings and enable a link
+.Sh SYNOPSIS
+.Nm
+.Op Fl -interfaces Ar file
+.Ar interface | Fl a
+.Sh DESCRIPTION
+Read /etc/network/interfaces or the file selected with --interfaces.
+Apply matching stanzas to the named interface.
+Use -a or --all to apply automatic entries.
+Changing configuration requires network management rights.
+.Pp
+The whole file is parsed before changes begin.
+IPv6 policy can be applied separately from IPv4.
+Check both families after a reported failure.
+DHCP discovery and IPv6 address checks can outlast the command.
+.Sh EXAMPLES
+.Bd -literal -offset indent
+ifquery --auto
+ifup -a
+ip addr show
+ip -6 addr show
+.Ed
+.Sh SEE ALSO
+.Xr interfaces 5 ,
+.Xr ifdown 8 ,
+.Xr ifquery 8 ,
+.Xr ip 8

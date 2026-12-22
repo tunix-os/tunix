@@ -141,16 +141,6 @@ Register semantics follow Intel's original [82574 datasheet, 317694](https://www
 (sections 3.1.3.10, 4.6 and 10.2; manufacturer-hosted copy) and the maintained
 QEMU checkout's `hw/net/e1000e.c`, `e1000e_core.c` and `e1000x_regs.h`.
 
-
-The provider integration also passed the full host suite, GPR instruction audit,
-EDU BIOS/OVMF execution, live queue-pressure recovery, busy-device retirement and
-role-budget quarantine tests. The queue-pressure injection is restricted to its
-explicit manager fixture; ordinary controlled services use normal admission even
-in that diagnostic image. Pinned service checks covered required WAITPKG on
-BIOS/OVMF, AUTO and WAITPKG-masked fallback; raw records are retained in
-`build/nic-regression`. These are functional results, not performance measurements.
-
-
 ## Normal startup
 
 `make run` and `make run-uefi` now include one e1000e behind an ACS-enabled port

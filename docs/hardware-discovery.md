@@ -5,7 +5,8 @@ select a transport, and resolves each requester against the firmware's remapping
 tables. A new motherboard can use these paths without a new source directory.
 Device IDs select implementations of device-specific registers. A firmware
 fixup needs an observed protocol violation and a narrow match in the subsystem
-that handles it. Keep board measurements and replay inputs in the validation docs.
+that handles it. Keep raw surveys in the build directory. Preserve a minimal test fixture
+when it reproduces a discovery or handoff failure.
 
 ## Resource and ownership flow
 

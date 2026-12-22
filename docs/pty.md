@@ -158,10 +158,3 @@ mapping or wait changes. The provider-loss fixture retains 270 additional pairs
 across restart and checks that the replacement can serve a fresh pair while old
 descriptors continue to report hangup.
 Functional KVM results do not constitute physical-hardware performance evidence.
-
-The 2026-11-13 Ryzen 9950X/KVM qualification passed native BIOS and UEFI tests,
-required MWAITX/AUTO/masked service profiles, full kernel/userspace LTO under UEFI,
-nested BusyBox job control on ext2, the stream fixture and all eight BIOS/UEFI,
-AMD/Intel, one/two-IOMMU-engine NIC configurations. The full host suite passed;
-USB shell fixtures passed with both virtual
-IOMMU vendors. Physical PTY validation on the N100 remains unqualified.

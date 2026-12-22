@@ -141,7 +141,7 @@ Configure idle timeouts in seconds in the environment that starts the desktop.
 Unset timeouts leave manual control. For example, from a local text login run
 `TVVT_BLANK_SECONDS=300 TVVT_LOCK_SECONDS=600 TVVT_LOCK_STYLE=night startwayland`.
 Choose `console`, `night` or `light`. Without this override, tvvt-wc uses the account’s
-**Appearance → Desktop → Lock screen** setting (Night by default), even without a
+**TVVT Settings → Appearance → Lock screen** setting (Night by default), even without a
 panel. A panel can request a different style
 without seeing credentials. A visible application may inhibit idle actions.
 Manual lock takes precedence.
@@ -153,7 +153,7 @@ Manual lock takes precedence.
 | Print Screen | Save the current output as a PNG under `$HOME/Pictures`. |
 | Super+Shift+S | Select a rectangle. Escape cancels. |
 | Alt+Y / Alt+S / Escape at the capture prompt | Allow one frame, allow a stream or deny the request. |
-| Super+Shift+P or **Appearance → Sharing → Review shares** | Review sharing. Tab advances, Alt+Y stops a grant, Escape closes the dialog. |
+| Super+Shift+P or **TVVT Settings → Sharing → Review shares** | Review sharing. Tab advances, Alt+Y stops a grant, Escape closes the dialog. |
 
 Each approval covers one requester and one output configuration. Changing
 the source or locking the session ends access. See the

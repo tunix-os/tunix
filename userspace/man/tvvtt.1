@@ -1,0 +1,46 @@
+.Dd December 22, 2026
+.Dt TVVTT 1
+.Os Tunix
+.Sh NAME
+.Nm tvvtt ,
+.Nm tvvt
+.Nd run a Wayland terminal window or the Big Terminal
+.Sh SYNOPSIS
+.Nm Op Fl -window | Fl -desktop-background
+.Nm Fl e Ar program Op Ar argument ...
+.Sh DESCRIPTION
+Run a shell or program on a pseudo-terminal.
+Use --window for a normal window or press Super+Enter in TVVT.
+The desktop starts a background terminal per enabled monitor using
+--desktop-background.
+Use startwayland --terminal-only for the dedicated fullscreen session.
+.Pp
+The -e form opens a window for an argument vector.
+No shell parses the arguments.
+Use an explicit shell for pipelines and redirections.
+The window closes when the program exits.
+.Sh DEFAULT CONTROLS
+.Bl -tag -width Ds
+.It Sy Shift+PageUp , Shift+PageDown
+Scroll one viewport through saved lines.
+Unmodified keys go to the application.
+.It Sy Ctrl+Shift+C , Ctrl+Shift+V
+Copy the selection to the clipboard or paste it.
+.It Sy Left drag , middle click
+Select text or paste the primary selection.
+Hold Shift to override application mouse tracking.
+.El
+.Pp
+Change these bindings in TVVT Settings under Shortcuts.
+The terminal page controls fonts, colors and scrollback.
+.Sh EXAMPLES
+.Bd -literal -offset indent
+tvvtt --window
+tvvtt -e top
+tvvtt -e sh -c 'ls -l | less'
+.Ed
+.Sh SEE ALSO
+.Xr ptyrun 1 ,
+.Xr startwayland 1 ,
+.Xr tvvt-settings 1 ,
+.Xr tvvt-wc 1

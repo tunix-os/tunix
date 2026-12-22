@@ -1,4 +1,4 @@
-.Dd December 21, 2026
+.Dd December 22, 2026
 .Dt USERADD 8
 .Os Tunix
 .Sh NAME
@@ -15,31 +15,45 @@
 .Op Fl c Ar description
 .Ar user
 .Sh DESCRIPTION
-Create a locked login with a private group or select an existing primary
-group with
-.Fl g .
-Use
-.Fl G
-for a comma-separated list of supplementary groups.
-.Fl m
-creates the home directory.
-.Fl M
-leaves it uncreated, the default.
-.Fl r
-selects a system account with a non-login shell by default.
-Use
-.Fl d ,
-.Fl s
-and
-.Fl c
-to specify the home path, shell and display name.
+Create a password-locked account and, by default, a private primary group.
+Use passwd to set the initial password.
+Administration rights are required.
+.Sh OPTIONS
+.Bl -tag -width Ds
+.It Fl r , Fl -system
+Allocate a system account with a non-login shell.
+Regular login IDs start at 1000.
+.It Fl m , Fl -create-home
+Create the home directory as part of account creation.
+.It Fl M , Fl -no-create-home
+Leave the home uncreated, the default.
+.It Fl d Ar path , Fl -home-dir Ar path
+Set the home path.
+The normal default is /home/ followed by the login name.
+System users without home creation default to /nonexistent.
+.It Fl g Ar group , Fl -gid Ar group
+Select an existing primary group by name or GID.
+.It Fl G Ar list , Fl -groups Ar list
+Add supplementary groups by comma-separated name or GID.
+Membership in admin confers full machine administration rights.
+.It Fl s Ar shell , Fl -shell Ar shell
+Select a shell.
+Login users default to /usr/bin/zsh if executable, otherwise /bin/sh.
+.It Fl c Ar text , Fl -comment Ar text
+Set the display name.
+.El
 .Sh EXAMPLES
-Create a login with full machine administration rights:
+Create a login with full machine administration rights.
 .Bd -literal -offset indent
 useradd -m -G admin timothy
 passwd timothy
 .Ed
 .Pp
-Sign in as timothy and use that account's password for sudo and TVVT Settings.
+Sign in as timothy and use that account's password for sudo and TVVT
+Settings.
 .Sh SEE ALSO
+.Xr passwd 1 ,
+.Xr groupadd 8 ,
+.Xr sudo 8 ,
+.Xr userdel 8 ,
 .Xr usermod 8

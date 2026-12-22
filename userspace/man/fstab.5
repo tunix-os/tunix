@@ -1,0 +1,81 @@
+.Dd December 22, 2026
+.Dt FSTAB 5
+.Os Tunix
+.Sh NAME
+.Nm fstab
+.Nd describe filesystems for startup and manual mounting
+.Sh SYNOPSIS
+.Pa /etc/fstab
+.Sh DESCRIPTION
+Each row has six whitespace-separated fields.
+A hash after whitespace introduces a comment.
+Encode embedded spaces as \e040, tabs as \e011 and backslashes as \e134.
+The entire table is validated before changes begin.
+Duplicate targets invalidate the table.
+.Sh TABLE FIELDS
+.Bl -tag -width Ds
+.It Sy source
+A disk partition name, UUID=, PARTUUID= or LABEL= selector.
+The tunix: prefix accepts a disk partition or filesystem UUID.
+A FAT volume uses its serial in XXXX-XXXX form.
+.It Sy target
+Absolute mount directory.
+Use / for the root filesystem.
+.It Sy type
+Use ext2, ext4, fat32 or vfat.
+.It Sy options
+Comma-separated settings described below.
+.It Sy dump
+Reserved.
+Use zero.
+.It Sy pass
+Zero skips the general check.
+Use 1 for root and 2 for other checked volumes.
+A checked root runs first.
+Other positive passes run in ascending order, serially within each pass.
+.El
+.Sh OPTIONS
+.Bl -tag -width Ds
+.It Sy defaults
+Use the standard mount policy.
+.It Sy ro , rw
+Mount read-only or writable.
+.It Sy noatime
+Accept the Tunix policy of leaving access times unchanged.
+.It Sy nosuid , noexec , nodev
+Suppress set-ID transitions, program execution or device use respectively.
+The corresponding positive forms are suid, exec and dev.
+.It Sy noauto , auto
+Exclude or include the entry in automatic processing.
+.It Sy nofail , fail
+Treat the entry as optional or required.
+Failure of a check on an optional entry skips that mount.
+.It Sy data=ordered , data=writeback , data=journal
+For journaled ext4, order file data before related metadata, permit delayed
+data writes or journal data too.
+New Tunix roots use writeback.
+A crash may leave stale file contents.
+.It Sy fast_commit , nofast_commit
+Require eligible ext4 fast commits or use full transactions.
+Data journaling requires full transactions.
+.It Sy commit=N
+Set the ext4 commit interval in seconds.
+Zero chooses the five-second default.
+.El
+.Pp
+Even pass zero does not remove the need for journal recovery on writable
+ext4.
+Preview the check order with fsck -AN.
+Replace example selectors with actual volume identifiers.
+.Sh EXAMPLES
+.Bd -literal -offset indent
+# source      target      type   options            dump pass
+UUID=9ab6cf97-de52-4bf1-8a6b-1200ee066002 / ext4 rw,noatime 0 1
+LABEL=DATA    /mnt/data   ext4   rw,nodev,nosuid    0 2
+LABEL=SHARED  /mnt/share  vfat   ro,noauto,nofail   0 0
+.Ed
+.Sh SEE ALSO
+.Xr lsblk 1 ,
+.Xr fsck 8 ,
+.Xr mount 8 ,
+.Xr umount 8

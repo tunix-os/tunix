@@ -59,36 +59,3 @@ the Slirp 1440-byte/1460-MSS case, sequence wrap, nonshrinking windows, zero-win
 overriding a pending delayed ACK. Live management tests cover authority, bounds and owner publication. Linux/FreeBSD peer and
 Intel/AMD BIOS/UEFI NIC tests qualify the production policy separately from
 throughput measurements.
-
-## November 9 QEMU measurements
-
-The two-vCPU 9950X/e1000e NAT fixture measured 64-MiB discard at
-2.048/1.952 s and buffered ext2 output, including fsync, at 2.090/2.144 s.
-The fast-clock-only samples were 2.490/2.331 s and 2.386/2.492 s, respectively.
-These are sequential run comparisons, not a simultaneous Linux VM comparison.
-Services and drivers remained scheduler-managed; only host benchmark placement
-was pinned. The capture recorded 205,793 pure ACKs for 326,256 received frames
-across seven large flows (about 0.63 ACK/frame). Bytes, truncated-response file
-preservation and readonly fsck passed. Compact evidence, placement and wire
-counts are in `build/httpget64-ack/`.
-
-## November 9 native N100 comparison
-
-Fast clocks stayed enabled during three alternating legacy (0/0) and default
-(20000/1) pairs in one qualified boot. Each pair downloaded 64 MiB to discard
-and then to ext2 with fsync. No service/driver affinity or profiling was enabled.
-
-| Operation | Legacy median | Default median |
-| --- | ---: | ---: |
-| Discard | 6.262 s | 6.192 s |
-| Buffered ext2 output | 6.382 s | 6.298 s |
-| TX completions per pair | 124474 | 54446 |
-| IRQs per pair | 100191 | 73993 |
-
-Traffic/interrupt reductions are substantial, but download improvement is only
-about 1%, within the observed variation. Fresh Linux curl samples over the same
-Wi-Fi-backed server path were 2.687/2.748/2.709 s. The remaining native throughput
-gap is unresolved; these measurements do not establish copied NIC hints or any
-single stage as its cause. Linux readback verified the final 64-MiB SHA-256,
-matching installed payload, clean readonly fsck and a fresh error-free kernel
-log. Evidence is in `build/rtl8169/ack-native-20261109.json` and its summary.

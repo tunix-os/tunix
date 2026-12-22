@@ -1,0 +1,62 @@
+.Dd December 22, 2026
+.Dt DEVICE-RULES 5
+.Os Tunix
+.Sh NAME
+.Nm device-rules
+.Nd select node ownership, aliases and driver preferences
+.Sh SYNOPSIS
+.Pa /etc/device-rules.d/*.rules
+.Pa /usr/lib/tunix/device-rules.d/*.rules
+.Sh DESCRIPTION
+The device service processes files in bytewise filename order.
+A local file replaces a packaged file of the same name, even when empty.
+Use root-owned directories and files readable by the service.
+Group or other write access and symbolic links are rejected.
+.Pp
+Write one rule per line with whitespace-separated key=value fields.
+A hash starts a comment.
+Supply kind and at least one action.
+All tests on the line must match.
+The last matching value for each action wins independently.
+There is no shell expansion.
+.Sh MATCHES
+.Bl -tag -width Ds
+.It Sy kind , parent_kind
+Match pci, usb, input, disk or partition on the device or its immediate
+parent.
+.It Sy vendor , product , parent_vendor , parent_product
+Match a four-digit hexadecimal PCI or USB identifier.
+.It Sy class
+Match two, four or six hexadecimal digits for class, subclass and interface
+specificity.
+.It Sy transport
+Match ahci, nvme or usb on disks and partitions.
+.It Sy uuid , partuuid
+Match the complete filesystem or partition identifier.
+.It Sy candidate
+Match the exact candidate PCI driver name.
+.El
+.Sh RULE ACTIONS
+.Bl -tag -width Ds
+.It Sy mode , uid , gid
+Set octal read permissions and decimal owner and group.
+Defaults are 0444, 0 and 0.
+These settings confer no hardware control.
+.It Sy alias
+Assign one name using ASCII letters, digits, dots, underscores and hyphens.
+A single hyphen clears the alias.
+Dot and dot-dot are invalid.
+.It Sy driver
+Request off, default, embedded or an installed driver name for the next
+controlled start.
+.El
+.Pp
+Edit a local file and run devctl reload.
+.Sh EXAMPLES
+.Bd -literal -offset indent
+# /etc/device-rules.d/80-local.rules
+kind=partition uuid=5072fb5c-3c45-4c2d-91bb-8337be3e202a alias=backup
+kind=pci candidate=virtio-net-drv driver=embedded
+.Ed
+.Sh SEE ALSO
+.Xr devctl 8

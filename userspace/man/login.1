@@ -1,0 +1,30 @@
+.Dd December 22, 2026
+.Dt LOGIN 1
+.Os Tunix
+.Sh NAME
+.Nm login
+.Nd authenticate a console session under init
+.Sh SYNOPSIS
+.Nm
+.Sh DESCRIPTION
+The system starts login with a private account-service channel for the
+current terminal.
+Enter a login name and password at the prompt.
+On an unconfigured installation the first login may instead create an
+administrator.
+A successful login starts the configured shell or desktop with the account's
+home and group memberships.
+.Pp
+Running login by hand does not supply the required session channel.
+Use su for another account's shell or sudo for administrative work.
+The boot-only root autologin request is subject to system policy.
+.Sh FILES
+.Pa /etc/login.conf
+controls login policy at startup.
+.Sh SEE ALSO
+.Xr passwd 1 ,
+.Xr startwayland 1 ,
+.Xr su 1 ,
+.Xr who 1 ,
+.Xr login.conf 5 ,
+.Xr sudo 8

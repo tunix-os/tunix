@@ -1,0 +1,37 @@
+.Dd December 22, 2026
+.Dt TVVT-LAUNCH 1
+.Os Tunix
+.Sh NAME
+.Nm tvvt-launch
+.Nd activate an installed desktop entry for the TVVT launcher
+.Sh SYNOPSIS
+.Nm Fl -open Ar id.desktop
+.Nm Fl -new Ar id.desktop
+.Nm Fl -catalog
+.Sh DESCRIPTION
+The TVVT launcher invokes /usr/libexec/tvvt-launch to resolve desktop
+entries through GIO.
+Use an entry ID without a directory component.
+Hidden entries and entries excluded from this desktop are skipped.
+.Sh OPTIONS
+.Bl -tag -width Ds
+.It Fl -open Ar id.desktop
+Activate the current entry for this ID.
+.It Fl -new Ar id.desktop
+Prefer the desktop entry's new-window action.
+Otherwise use ordinary activation and let the application decide whether to
+reuse a window.
+.It Fl -catalog
+Read NUL-terminated absolute desktop file paths.
+For each visible result write the name, description, icon and search text as
+four NUL-terminated fields.
+A single empty field denotes a skipped result.
+.El
+.Sh EXAMPLES
+.Bd -literal -offset indent
+/usr/libexec/tvvt-launch --open pcmanfm-qt.desktop
+.Ed
+.Sh SEE ALSO
+.Xr tvvt-shell 1 ,
+.Xr xdg-mime 1 ,
+.Xr xdg-open 1

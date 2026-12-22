@@ -1,0 +1,52 @@
+.Dd December 22, 2026
+.Dt SYSCTL 8
+.Os Tunix
+.Sh NAME
+.Nm sysctl
+.Nd inspect and adjust runtime kernel and network settings
+.Sh SYNOPSIS
+.Nm Op Fl n | d
+.Fl a
+.Nm Op Fl n | d | w
+.Ar name Ns Op = Ns Ar value
+.Op Ar ...
+.Nm Fl p Op Ar file
+.Sh DESCRIPTION
+Read a setting by dotted name or supply name=value to write an unsigned
+decimal value.
+Multiple operands run in order.
+A failed write does not roll back earlier changes.
+Use administrative authority for changes and inspect current values before
+retrying.
+.Sh OPTIONS
+.Bl -tag -width Ds
+.It Fl a
+Enumerate the native catalog.
+Place this option last.
+.It Fl d
+Include unit, permitted range, default value and generation.
+.It Fl n
+Print only the numeric value.
+.It Fl w
+Accept explicit write syntax.
+The equals sign selects a write even without this flag.
+.It Fl p Op Ar file
+Apply network service settings from /etc/network/network-srv.conf or the
+given file.
+This mode is specific to network tuning.
+The file is parsed before writes begin.
+.El
+.Pp
+A single compatibility read such as kernel.ostype can use BusyBox in a
+compatibility namespace.
+Native writes never use that path.
+.Sh EXAMPLES
+.Bd -literal -offset indent
+sysctl -d vm.thp.enabled
+sysctl -n vm.thp.small_order
+compat-run sysctl -n kernel.ostype
+.Ed
+.Sh SEE ALSO
+.Xr compat-run 1 ,
+.Xr workload 1 ,
+.Xr ip 8

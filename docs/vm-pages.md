@@ -202,10 +202,8 @@ net physical savings.
 Bootstrap tests cover 300 aliases, cursor removal during isolation, token fork,
 COW, permissions, pins, failed restoration, unmap/remap and coalesced faults.
 The disk-installed `sdk-compression` fixture adds real CPL3 readers, repeated
-forced sweeps, fork/child writes and full-byte validation. BIOS/UEFI, full LTO and
-required/AUTO/masked service profiles passed on the 9950X/KVM. See the
-[qualification report](vm-compression-validation.md) for pressure tests, matched
-startup measurements and the distinct physical N100 coverage.
+forced sweeps, fork/child writes and full-byte validation. See [pressure tests](vm-compression-validation.md)
+for the low-memory configuration and expected failure behavior.
 
 ## Pressure and failure policy
 

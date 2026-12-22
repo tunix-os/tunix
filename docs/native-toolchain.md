@@ -2,8 +2,8 @@
 
 The native GNU development environment supplies GCC/G++ 15.2.0, binutils 2.46
 and Make 4.4.1 for `x86_64-unknown-tunix`. An ordinary user can generate a
-build system, compile, link, run tests and stage an installation on writable
-ext2. The toolchain builds itself inside Tunix. Boot image construction still
+build system, compile, link, run tests and stage an installation on a writable
+filesystem. The toolchain builds itself inside Tunix. Boot image construction still
 uses host tools, including GRUB and the service signer.
 
 ## Build, host and target
@@ -144,18 +144,6 @@ resource-limit refusal in KVM. With SHSTK active, the native first-stage
 compiler subsequently built `tzdb.o` and the archiver incorporated it in
 libstdc++'s C++20 archive.
 
-GCC subsequently completed its upstream comparison
-of stage two and stage three on the persistent build disk with 24 guest CPUs.
-The resulting compiler rebuilt Make, Autoconf, Automake, Libtool and GNU ed.
-Ed passed its upstream tests. A fresh guest installed `rebuilt-ed.tpkg` and
-used the installed editor to write and read back a file.
-
-The resumed native builds accumulated about 6 h 11 min across changes to the
-guest and toolchain. The initial configuration had 12 vCPUs and 16 GiB RAM,
-and the final configuration had 24 vCPUs and 32 GiB RAM. Sampled peaks were
-7.94 GiB summed build-process RSS and 7.93 GiB filesystem use. Use a fresh
-single-configuration run for timing comparisons.
-
 GNU tar's extraction of the generated header archive also exercises VFS
 `mkdirat` semantics for an existing `.` entry.
 
@@ -164,14 +152,7 @@ GNU tar's extraction of the generated header archive also exercises VFS
 The host-driven DejaGnu board lives in `tests/toolchain/dejagnu`. Set
 `DEJAGNU` to its absolute `site.exp`, select `--target_board=tunix` and set
 `TUNIX_DG_RUNNER` to the absolute `tools/toolchain_guest_run.py` for execution
-tests. On the 9950X, selected cross-tool suites recorded 807 GAS passes (4
-unsupported), 124 linker-script passes (1 expected failure, 16 unsupported),
-31 GCC diagnostic passes, 341 G++ diagnostic passes (3 expected failures),
-and one libstdc++ type-trait compilation pass.
-
-These counts cover the selected
-tests only. The same board ran GCC's `gcc.dg/c99-bool-1.c` in a Tunix guest,
-and G++'s `g++.dg/eh/ehopt1.C` passed execution under C++98, C++11 and C++17.
+tests. Use both a C executable and a C++ exception test to cover guest execution.
 The separate C++ DSO fixture exercises the dynamic loader and unwinder.
 
 ## Toolchain contracts

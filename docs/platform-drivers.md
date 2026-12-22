@@ -49,14 +49,10 @@ tables are published. Both units must finish handoff before either activates.
 GPU ATS/PASID/PRI/SR-IOV and NVMe ARI controls must remain disabled. The preserved
 requester cannot enroll as an ordinary DMA domain.
 
-The firmware lacks DMAR's DMA-control platform opt-in assurance. The user approved
-board-specific fail-stop qualification: unexpected firmware/SMM DMA or an uncertain
-transition halts the system with translation and backing retained. This does not
-prove every SMM path or qualify general device assignment. The temporary firmware
-scanout arrangement will be replaced by a native graphics driver with explicit
-Tunix service isolation. The first controlled native activation reached userspace
-with both engines and IRQ remapping enabled and scanout intact; see
-`n100-hardware.md` for register evidence and the remaining qualification limits.
+If firmware omits the DMAR platform opt-in flag, do not infer ownership
+from table presence alone. An uncertain handoff must retain translation and
+backing. See [Intel display](intel-display-reference.md) for the transition
+from firmware scanout to an isolated driver.
 
 ## HPET interrupt containment
 

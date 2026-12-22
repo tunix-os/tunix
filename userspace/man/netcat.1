@@ -1,0 +1,29 @@
+.Dd December 22, 2026
+.Dt NETCAT 1
+.Os Tunix
+.Sh NAME
+.Nm netcat
+.Nd relay standard input and output over an IPv4 TCP connection
+.Sh SYNOPSIS
+.Nm
+.Op Fl w Ar seconds
+.Ar IPv4-address port
+.Sh DESCRIPTION
+Connect to a numeric IPv4 address and a decimal TCP port from 1 through
+65535.
+End of input closes the sending half of the connection.
+The command can still receive the peer's reply.
+Use -w to set the connection and idle timeout in seconds from 1 to 3600,
+default 30.
+.Pp
+Only outbound TCP is supported.
+Data travels in clear text.
+The peer may have received part of a failed transfer.
+The tool never reconnects automatically.
+.Sh EXAMPLES
+.Bd -literal -offset indent
+printf 'hello\en' | netcat -w 5 127.0.0.1 9000
+.Ed
+.Sh SEE ALSO
+.Xr httpget 1 ,
+.Xr resolve 1

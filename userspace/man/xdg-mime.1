@@ -1,0 +1,25 @@
+.Dd December 22, 2026
+.Dt XDG-MIME 1
+.Os Tunix
+.Sh NAME
+.Nm xdg-mime
+.Nd query file types and select default desktop applications
+.Sh SYNOPSIS
+.Nm Cm query filetype Ar file
+.Nm Cm query default Ar type
+.Nm Cm default Ar id.desktop type ...
+.Sh DESCRIPTION
+Use GIO to determine a file's content type, look up the default application
+for that type or set a preference for one or more types.
+Supply an installed desktop entry ID, including the .desktop suffix, rather
+than a program path.
+When changing multiple types the command stops at the first error.
+Earlier preferences can already have changed.
+.Sh EXAMPLES
+.Bd -literal -offset indent
+xdg-mime query filetype ./notes.txt
+xdg-mime query default text/plain
+xdg-mime default geany.desktop text/plain
+.Ed
+.Sh SEE ALSO
+.Xr xdg-open 1

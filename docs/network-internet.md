@@ -45,7 +45,7 @@ independently of CPU byte order. The segmented checksum carries an odd byte
 across segments and folds bounded chunks. The AVX2 path sums bounded blocks of
 at least 256 bytes without reading past the extent; small tails and builds without
 AVX2 use the scalar reference. There is no hardware checksum offload. See
-[network measurements](network-benchmark.md) for the local and whole-service results.
+[network measurements](network-benchmark.md) for local and whole-service tests.
 
 ### Neighbor admission and timing
 
@@ -147,11 +147,7 @@ stack or a general foreign-kernel compatibility layer.
 | `make test-userspace` | The same protocol cases inside Tunix, with a required completion marker. |
 | `make test-network-internet-live` and `test-network-internet-live-uefi` | Two protected NICs plus all N2 restart/retirement checks. Select `IOMMU_TEST_VENDOR=amd` or `intel`; `NIC_TEST_MULTI_UNIT=1` adds two IOMMU engines. Run VMs sequentially. Independent peer packet transcripts and commands are retained under `build/nic-multi/results/`. |
 
-| Evidence | Result and scope |
-| --- | --- |
-| Independent live peer | Verified echoed bytes, ARP isolation, valid and forged PMTU quotes, reordered receive fragments, a 12,240-byte echo fragmented on output, and quoted ICMP errors. Repeated the session after driver reattachment. |
-| Host and native checks | Protocol tests passed. The host fixture exercises loss, overlap, expiry and flood behavior under an explicit clock. Required-MWAITX, AUTO, masked fallback and UEFI required-MWAITX regressions also passed. |
-| Ryzen 9950X KVM matrix | All eight BIOS/UEFI × AMD-Vi/VT-d × one/two-engine profiles passed. Each validated five Internet sessions (40 outgoing protocol frames) alongside 260 raw/shared NIC frames. This is functional VM evidence. See [network measurements](network-benchmark.md) for throughput. |
+For throughput and placement controls see [network benchmarks](network-benchmark.md).
 
 Protocol references: [IPv4](https://www.rfc-editor.org/rfc/rfc791),
 [ARP](https://www.rfc-editor.org/rfc/rfc826),

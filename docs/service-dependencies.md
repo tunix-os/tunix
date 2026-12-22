@@ -164,10 +164,7 @@ pinning does not isolate the machine from other host work.
 
 AUTO qualification currently requires a single usable wait backend matching the
 requested backend; dual-usable configurations are refused rather than inferring
-which instructions ran from an undifferentiated attempt counter. The two initial
-9950X runs are retained under `build/dependency-screen/run-{1,2}` with verified
-same-LLC placement and zero service pauses. Their differing phase totals illustrate
-why this screening workload alone cannot justify handoff or donation policy.
+which instructions ran from an undifferentiated attempt counter.
 
 ## Placement matrix
 
@@ -189,22 +186,6 @@ of per-run means for each phase; these are **not request latency percentiles**.
 All underlying qualified results and raw serial remain available. Select explicit
 placements from the current host topology; the labels themselves do not validate
 LLC/SMT relationships. N100 has no SMT or separate LLC placement to compare.
-
-Initial three-round 9950X screening (`build/dependency-placement-1`) passed all
-nine hardware/affinity gates with one unchanged image. Median of per-run means,
-in microseconds:
-
-| Placement | Frontend queue | Publication | Result wait | Retirement |
-| --- | ---: | ---: | ---: | ---: |
-| Separate cores, same LLC | 141.13 | 22.56 | 389.21 | 24.47 |
-| Separate LLCs | 185.02 | 26.14 | 450.76 | 23.86 |
-| SMT siblings | 206.80 | 25.76 | 590.52 | 27.19 |
-
-These intervals overlap across requests and must not be summed into throughput.
-Result wait includes provider work, transport and scheduling. The observed ordering
-is a reason to retain placement controls in further experiments, not evidence
-that a particular scheduler policy caused the difference. Per-phase distributions and per-request causal wake attribution remain follow-on work. Aggregate
-scheduler wake attribution is now available as described below.
 
 ## Scheduler wake attribution
 
@@ -232,39 +213,3 @@ the guest rejects clock regressions. A real timer-backed sleep and bad copyout
 qualify the native query in the instrumented demo. Kernel timers/IRQs and host
 vCPU scheduling can affect these intervals, so they are guest wall-clock latency,
 not host execution time.
-
-
-## Warmed placement screening
-
-`make benchmark-dependency DEPENDENCY_WARM=1` retains the same two-client,
-8-slot pipeline but executes 32 warmup transforms followed by 128 measured
-transforms per client. Warmup requests still execute the full protocol and credit
-retirement; only their phase timing samples are excluded. Each phase has 256
-measured samples. Whole-thread wake snapshots intentionally include warmup.
-The default remains the short 16-transform-per-client functional workload.
-
-Three rotating warmed rounds on the 9950X passed all nine affinity and hardware
-qualification gates (`build/dependency-placement-final`, confirming the earlier warmed matrix).
-Median run means in us:
-
-| Placement | Frontend queue | Publication | Result wait | Retirement |
-| --- | ---: | ---: | ---: | ---: |
-| Same LLC | 130.65 | 15.48 | 225.77 | 13.56 |
-| Split LLC | 138.51 | 18.36 | 246.18 | 14.18 |
-| SMT siblings | 141.99 | 16.89 | 310.26 | 15.14 |
-
-These are mixed-payload whole-chain samples, not isolated transport benchmarks
-or percentiles. They support retaining placement controls, but do not establish
-that scheduler donation or handoff would improve the workload. EEVDF admission,
-virtual deadlines and accounting remain unchanged. Per-request causal wake traces
-and payload-isolated experiments remain optional performance investigations.
-
-The warmed dependency fixture records a leaf worker's last wake interval
-overlapping each request's admission-to-claim interval. It counts arrivals
-with all local workers already executing prior claims. The totals include the
-leaf's warmup; frontend phase totals exclude warmup. Set
-`DEPENDENCY_COMPETITORS=6` on `benchmark-dependency` to run the chain beside
-six ordinary CPU-bound processes with scheduler-managed placement.
-`DEPENDENCY_REQUEST_NS` optionally sets the existing CPU-local scheduler sysctl
-from the benchmark launcher before either service is admitted. See
-[interactive scheduling](scheduler-interactive.md) for interpretation.

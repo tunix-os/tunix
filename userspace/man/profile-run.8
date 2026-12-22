@@ -1,0 +1,30 @@
+.Dd December 22, 2026
+.Dt PROFILE-RUN 8
+.Os Tunix
+.Sh NAME
+.Nm profile-run
+.Nd execute an approved capability profile
+.Sh SYNOPSIS
+.Nm Ar name
+.Sh DESCRIPTION
+Launch exactly the program and arguments reviewed for this profile.
+The kernel checks the caller's identity, mount view, execution policy and
+approved image.
+No extra command-line arguments are accepted.
+.Pp
+On success the approved program replaces the launcher with the configured
+UID and GID, cleared supplementary groups and an empty environment.
+The launch resets the working directory and umask.
+Only descriptors 0 through 2 remain available for supervised I/O.
+A normal fork or exec does not automatically pass on the grants.
+.Sh EXIT STATUS
+Launch failure returns 1 and incorrect usage returns 2.
+Successful execution leaves the program to supply its own status.
+.Sh EXAMPLES
+.Bd -literal -offset indent
+profile-run cpu-report
+.Ed
+.Sh SEE ALSO
+.Xr compat-run 1 ,
+.Xr confine 1 ,
+.Xr capctl 8

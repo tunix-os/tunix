@@ -48,9 +48,7 @@ interoperability. `make -j32 benchmark-pipes` measures repeated 4-KiB writes
 and reads through each transport in a pinned two-vCPU UEFI guest. Select
 host-appropriate `USERLAND_BENCH_VCPUS` and `USERLAND_BENCH_HELPERS`.
 `JOBSERVER_TEST_MAKE=/path/to/native/make` also runs recursive GNU Make
-with a shared FIFO jobserver in the guest. On a 9950X with same-LLC vCPUs
-1/2 and full LTO, median elapsed time for 4 MiB was 2.22 ms for an anonymous
-pipe and 2.19 ms for a FIFO over five runs. This measures one task alternating
+with a shared FIFO jobserver in the guest. This measures one task alternating
 writes and reads. It excludes open time, peer scheduling and storage I/O.
 
 The first service demonstration uses an embedded userspace program and synthetic
@@ -386,14 +384,6 @@ sample transfers 4,096 messages through paired write/read calls on one task.
 This isolates the established copy path from connection setup and peer
 scheduling. The runner checks the common TSC and retains the affinity report.
 
-The full-LTO BIOS guest ran on Ryzen 9950X vCPUs pinned to same-LLC host CPUs
-1 and 2. These medians describe the established write/read loop above.
-
-| Stream transport | 64-byte transfer time | 4-KiB throughput |
-| --- | ---: | ---: |
-| Socket pair | 1.93 µs | 1,824 MiB/s |
-| Pathname connection | 1.99 µs | 1,770 MiB/s |
-
 Checked user-memory copies and ring spans use a GPR-only RAM-copy helper. It uses
 REP MOVSB for FSRM, or for ERMS at 256 bytes and above; otherwise REP MOVSQ plus a
 byte tail. Both forms are baseline-safe, so migration after the tuning snapshot
@@ -556,7 +546,6 @@ requests. Last-thread retirement releases the process's
 file-table reference before publishing waitable exit status, so zombies do not
 retain service names or queued IPC resources merely through internal metadata pins.
 
-
 ## Shared backing, futex identity and synchronization
 
 `tunix_shm_create` creates fixed-size page-aligned nonexecutable shared objects;
@@ -634,7 +623,7 @@ PARK, PAUSE and AUTO waits alongside copied pipe/channel workloads. Setup, mappe
 bytes, cleanup and parent-side wait/wake/hardware-attempt counters are reported;
 these counters are not whole-system syscall counts or host CPU residency.
 Batch throughput, fan-in and regression scope are described in the validation
-section. Historical copy comparisons are consolidated in the history file.
+section.
 
 ## SysV semaphore sets and typed messages
 
@@ -704,7 +693,6 @@ IPC_STAT time fields remain zero; RTC-backed CLOCK_REALTIME is not integrated he
 boot-relative seconds are not substituted for epoch timestamps. These APIs do not
 claim complete XSI conformance. Named POSIX objects and SysV shared attachments
 have their own limits below.
-
 
 ## POSIX named IPC and SysV shared attachments
 
@@ -784,6 +772,5 @@ Throughput amortizes notification over 1024 messages; scheduled-time/wait counte
 cover the parent only. Setup and cleanup remain separate from cache-resident
 steady-state data transfer. Use two vCPUs and sequential runs on the N100.
 
-Past copy/ring measurements are in [historical notes](historical_notes.md#ipc-measurements).
 Current AUTO policy is defined by [synchronization](synchronization.md), including
 the WAITPKG mutex/RW exception. Unavailable backends do not count as execution.

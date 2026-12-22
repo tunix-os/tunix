@@ -146,49 +146,6 @@ reject immediately, including on a late sample. Exhausting the budget retains
 the reference clock. Boot logs report accepted/late/attempt counts.
 A failed boot qualification keeps the fallback even on
 a previously qualified machine; a new fast-clock selector never overrides it.
-Throughput measurements use profiling-disabled downloads
-and retain the earlier baseline for comparison.
-
-## November 9 qualification and measurements
-
-Qualified-TSC and forced-reference userspace tests passed, including migration,
-signals, fork/exec, output faults, readonly mapping and runtime selection.
-Required MWAITX, AUTO and masked service execution passed; required mode recorded
-1,766 worker and 2,790 dispatcher hardware attempts with zero PAUSE fallbacks.
-The masked profile recorded no hardware attempts.
-
-The two-vCPU 9950X/e1000e fixture measured 64-MiB discard at 2.490/2.331 s
-and buffered ext2 output including fsync at 2.386/2.492 s. Persisted bytes and
-readonly e2fsck passed. These are separate runs from the earlier 2.74–2.97 s
-file samples, not a simultaneous Linux VM comparison. Compact evidence is in
-`build/httpget64-clock/`.
-
-On the N100, an ordinary application verified flags=3 (qualified TSC and RTC),
-raw/fast/raw ordering across all four CPUs and runtime selection. One pair of
-50,000-call batches measured 45.212 ms with syscalls and 4.053 ms with fast reads
-(about 904 versus 81 ns/call). These elapsed averages are not latency percentiles.
-Three alternating clock-off/on 64-MiB pairs in the same boot measured:
-
-| Operation | Syscall median | Fast-clock median |
-| --- | ---: | ---: |
-| Discard | 5.900 s | 5.867 s |
-| Buffered ext2 output | 5.941 s | 5.894 s |
-
-The throughput difference is within the observed Wi-Fi-backed variation. Faster
-clock reads do not establish a meaningful native download speedup: earlier
-profiled clock intervals included descheduling and are not additive critical-path
-costs. No service or driver was pinned. Linux verified the final 64-MiB SHA-256
-and readonly fsck passed after clean reboot; the fresh kernel log had no error or
-panic records. Native evidence is in `build/rtl8169/clock-native-20261109.json`.
-
-Subsequent N100 profiling exposed two correctly ordered IPI brackets exceeding
-50 us, causing the old all-or-nothing collector to retain the reference clock.
-The bounded collector above retries only that latency condition; host tests
-cover retry success, exhausted budget and immediate ordering/RPC rejection.
-Required/AUTO/masked KVM service runs passed, and subsequent native network boots
-qualified all four CPUs and passed raw/fast ordering. Those native boots needed
-32 attempts per AP with no late samples; the retry branch itself is covered by
-the deterministic host tests, not claimed as exercised on hardware.
 
 Local calibration brackets each reference read with TSC samples, using a
 bounded sample for the CPU epoch and both endpoints for the LAPIC/TSC rate.

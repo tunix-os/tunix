@@ -1,0 +1,40 @@
+.Dd December 22, 2026
+.Dt FUSERMOUNT3 1
+.Os Tunix
+.Sh NAME
+.Nm fusermount3
+.Nd unmount a Tunix userspace filesystem
+.Sh SYNOPSIS
+.Nm Fl u
+.Op Fl qf
+.Ar mountpoint
+.Nm Fl V
+.Sh DESCRIPTION
+Use the application providing the filesystem to mount it.
+This command accepts an existing userspace mount point and requests release
+through the native filesystem interface.
+Close files and change out of the tree first.
+.Sh OPTIONS
+.Bl -tag -width Ds
+.It Fl u
+Request normal unmount.
+.It Fl q
+Suppress the diagnostic for a failed request.
+Check the exit status.
+.It Fl f
+With -u, abort the connection.
+The abort affects all views of the connection.
+Pending operations can fail and unflushed changes may be lost.
+Reserve for recovery.
+.It Fl V
+Print the version.
+.El
+.Sh EXIT STATUS
+Returns 0 on success, 1 on request failure or 2 for invalid arguments.
+.Sh EXAMPLES
+.Bd -literal -offset indent
+fusermount3 -u "$HOME/mnt"
+.Ed
+.Sh SEE ALSO
+.Xr mount 8 ,
+.Xr umount 8

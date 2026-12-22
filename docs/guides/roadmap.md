@@ -1,10 +1,8 @@
-# Future work and history {#guide_roadmap}
+# Design reviews and extensions {#guide_roadmap}
 
-Unfinished designs and historical evidence. Current subsystem contracts and
-source take precedence over dated experiments.
+Use these reviews when extending an existing backend or adding a new one.
+The service extension proposals describe optional work.
 
-- @subpage display_portability_audit "Display portability audit and cleanup"
-- @subpage tvvt_compositor_plan "TVVT compositor milestones and shell handoff"
+- @subpage display_portability_audit "Display portability checks"
 - @subpage md_docs_2service-notifications-plan "Optional UINTR and service extensions"
-- @subpage md_docs_2diagnostic-uefi-plan "Diagnostic-profile disk logging integration"
-- @subpage md_docs_2historical__notes "Historical notes"
+- @subpage md_docs_2capacity-audit "Resource limits and scaling checks"

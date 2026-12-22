@@ -1,0 +1,32 @@
+.Dd December 22, 2026
+.Dt LSCPU 1
+.Os Tunix
+.Sh NAME
+.Nm lscpu
+.Nd inspect processor topology and active CPU features
+.Sh SYNOPSIS
+.Nm Op Fl -json
+.Sh DESCRIPTION
+Print one record per logical CPU.
+Compare core, package and last-level cache fields to understand thread
+placement.
+A question mark indicates unavailable data.
+The APIC identifier need not equal the CPU number.
+.Pp
+The advertised extension list describes processor capabilities.
+Consult the active PCID and CET fields and the process-usable wait
+information before drawing conclusions about enabled features.
+The common timestamp frequency is in hertz.
+.Sh OPTIONS
+.Bl -tag -width Ds
+.It Fl -json
+Request versioned machine-readable records.
+.El
+.Sh EXAMPLES
+.Bd -literal -offset indent
+lscpu
+lscpu --json
+.Ed
+.Sh SEE ALSO
+.Xr compat-run 1 ,
+.Xr lspci 1

@@ -538,7 +538,6 @@ workspace. User-copy failure
 before a batch publishes leaves that batch untouched; prior batches may survive.
 Executable snapshot leases, ACL checks and mount/namespace authority are unchanged.
 
-
 ## Runtime policy and demand batching
 
 [Runtime controls](runtime-tuning.md) expose residency, automatic readahead,
@@ -552,7 +551,6 @@ warming for that window, and failed warming falls back to single-page acquisitio
 Sector ownership publishes with the filled canonical pages; physical metadata
 neighbors retain their writeback masks. Kernel RAM copies use the qualified
 GPR-only ERMS/FSRM implementation.
-
 
 ## Concurrent ext2 operations
 
@@ -728,7 +726,6 @@ Private staging and shared copies use general registers. Short writes
 preserve accepted prefixes. Failed copies and failed preparation leave
 the replacement unpublished.
 
-
 ## Dirty scheduling and completion
 
 Dirty entries form an intrusive per-object list. First dirtying links a page;
@@ -861,7 +858,6 @@ keeps nonblocking behavior by default; opting into serialization waits never
 bypasses dirty pages, frame pins, freeze or ownership checks, and requires the
 caller to hold no contents lease or lock needed by the pending I/O.
 
-
 The ownership index hashes physical pages and retains an eight-bit sector mask
 plus logical offsets for each owner. An aligned 4-KiB page normally contributes
 one node instead of eight. Disjoint 1/2-KiB data or metadata neighbors can share
@@ -870,7 +866,6 @@ remain forbidden. Only active owners participate in raw-I/O routing and physical
 writeback masks. Unaligned partitions, fragmented layouts and holes use the same
 representation. Domain admission, alias locking and physical-writeback ordering
 are unchanged; the index does not create a second writable copy.
-
 
 ## Batched page transitions
 
@@ -1010,50 +1005,6 @@ cross-build environment, with compiler caching disabled.
 `make -j32 test-cmake` separately runs the complete native build, stages the
 installation and checks a mixed C/C++ project with the rebuilt CMake and CTest.
 
-On the Ryzen 9950X, the 24-object runs below used the same CMake 4.5.0
-translation units. Tunix ran in KVM with 24 vCPUs, 18 GiB and an AHCI ext2
-root. The Linux column used the Tunix cross compiler directly on the host.
-Compiler caching was disabled. Times are seconds, first pass / repeat.
-
-| Make jobs | Original Tunix | RAM-scaled cache | Current Tunix | Linux-hosted cross build |
-| ---: | ---: | ---: | ---: | ---: |
-| 1 | 110.79 / 113.43 | 87.58 / 87.95 | 28.53 / 28.58 | 17.19 / 17.17 |
-| 4 | 47.60 / 48.22 | 25.96 / 26.57 | 8.34 / 8.26 | 4.93 / 4.92 |
-| 12 | 44.79 / 44.23 | 13.48 / 13.75 | 5.00 / 4.89 | 3.08 / 3.13 |
-| 24 | 39.56 / 41.23 | 10.73 / 10.83 | 4.58 / 4.46 | 3.15 / 2.97 |
-
-The full native Release build configured in 5.70 s and compiled and linked in
-81.70 s at 24 jobs. Before the loader, heap and directory lookup changes these
-phases took 299.54 s and 234.52 s. The guest installed the rebuilt CMake and
-ran the mixed C/C++ project with its CTest. Offline e2fsck passed after shutdown.
-The recorded Linux-hosted cross build took 45.95 s to compile and link. Its
-SDK configuration took 1.71 s. The native configuration runs target probes.
-
-In separate runs of the same 24 object recipes, the 24 serial CMake progress
-commands fell from 47.19 s to 0.39 s after startup symbol lookup began using
-the ELF hash tables. With that loader, using permanent frame mappings for
-single-page heap allocations reduced the serial object build from 36.70 s
-to 31.81 s. The directory lookup changes brought it to 28.15 s. The repeated
-parallel build accumulated 9.65 s of exclusive file-domain waits across the
-workers before the directory changes and 0.0033 s afterward.
-
-A separate serial compile of the same 24 preprocessed inputs reduced guest
-TLB shootdown requests from 512,768 to 303,303 and remote CPU targets from
-4,940,585 to 119,096. These counters include the measurement commands.
-The pass took 25.99 s, of which 22.14 s was charged to userspace. The
-Linux-hosted cross compiler took 16.43 s on the same inputs. A future
-comparison can profile `cc1plus` on those inputs to isolate the remaining
-gap from header lookup and CMake process startup.
-
-Both file sizes produced zero additional backend fills on the first reread
-in the 8 GiB guest. The table counts 4 KiB frames across the whole guest
-cache. The last pass checks every byte again after releasing anonymous memory.
-
-| File | Cached after reread | Anonymous memory touched | Cached under pressure | Cached after final read |
-| ---: | ---: | ---: | ---: | ---: |
-| 1 GiB | 263,218 | 6,192 MiB | 197,146 | 262,793 |
-| 4 GiB | 1,052,042 | 3,424 MiB | 788,447 | 1,051,699 |
-
 ### Locking boundaries
 
 | Operation | Synchronization cost |
@@ -1080,17 +1031,7 @@ inode/page owner through buffered reads, exec, mmap and reclaim.
 [Linux filesystem locking](https://docs.kernel.org/filesystems/locking.html) ·
 [FreeBSD VM and unified buffer cache](https://docs.freebsd.org/en/books/arch-handbook/vm/)
 
-## Remaining scope
-
-The implemented storage stages are complete. Separate extensions include AHCI
-NCQ/larger commands, a userspace asynchronous-I/O ABI, mapped-only asynchronous
-window admission, delayed allocation, journaling, disk-backed swap and larger-than-page cache
-units. File-backed shared futex keys remain unsupported. The background cache
-worker is single-threaded; domain preparation/collection and metadata publication
-still limit scaling. Keep the measured defaults for now; the
-[comparison report](storage-measurements.md#independent-stream-scaling) records the
-cross-LLC limits and the evidence needed before changing queue or locking policy.
-
+## Extending cached files
 
 ### Appending through a resident EOF page
 

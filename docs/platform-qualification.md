@@ -23,7 +23,7 @@ make -j32 benchmark-platform-linux PLATFORM_TRIALS=7
 | `PLATFORM_MEMORY_MIB` | Guest RAM in MiB. Default 8192. Use a smaller size only for pressure tests. |
 | `USERLAND_BENCH_VCPUS` | Ordered physical thread IDs for guest CPUs. Default `1,2`. |
 | `USERLAND_BENCH_HELPERS` | Disjoint set for emulator helpers. Default `0,8,16,24`. |
-| `HOST_THP` | `inherit` or `off`. The Linux and Tunix runs both record [emulator backing](vm-compression-validation.md#host-backing-and-zero-fill) outside the measurement. |
+| `HOST_THP` | `inherit` or `off`. The Linux and Tunix runs both record emulator backing outside the measurement. |
 | `PLATFORM_RESULTS` | Output directory. Give separate campaigns different paths. Each boot type has its own subdirectory with serial, placement and `summary.json`. |
 | `PLATFORM_LINUX_KERNEL` | Optional readable local Linux kernel with matching modules. Requires a static BusyBox, `cpio` and the host C toolchain. |
 
@@ -107,89 +107,8 @@ workload run --memory-max 128M -- workload show
 workload run --memory-max 128M -- confine --no-network --read-only-paths -- /usr/bin/id
 ```
 
-The 2026-12-22 run used four KVM vCPUs, 8 GiB of RAM, the Quickshell
-session and a fresh 16 GiB ext4 image. External networking and host
-forwarding were disabled.
-
-| Check | Observed result |
-| --- | --- |
-| Production boot | Both kernel slides active, `vm.thp.enabled = 2`, graphical login and terminal ready. |
-| Resource account and identity | `memory.max=134217728`. GNU `id` ran with the original UID. |
-| File creation as root | `confine --read-only-paths` denied `touch` on a new temporary path. No file appeared. Unrestricted `touch` succeeded on the same path. |
-| In-guest GCC 15.2 | A program built against the installed headers verified its network ceiling, mapped a 2 MiB memory file, applied `MADV_HUGEPAGE` and read the final byte back by descriptor. |
-| Shutdown | Services retired, filesystems closed cleanly and `demo-check` passed. |
-
-## Ryzen 9950X KVM results
-
-Production LTO with native MWAITX, Q35 and AMD IOMMU. Two vCPUs used
-`1,2`. Eight used `1,2,3,4,9,10,11,12` across two LLCs. Each guest had
-8 GiB except the twelve-worker case, which used 16 GiB. Thirteen Tunix
-trials and five Linux trials. Times below are microseconds per round trip.
-
-| Workers / vCPUs | Tunix direct p50 / p99 | Tunix mediated p50 / p99 | Linux p50 / p99 | Thread CPU per RPC, direct / Linux |
-| --- | ---: | ---: | ---: | ---: |
-| 1 / 2 | 0.68 / 0.74 | 7.46 / 9.02 | 1.37 / 2.06 | 1.50 / 1.46 |
-| 4 / 2 | 11.60 / 76.42 | 29.35 / 61.97 | 3.74 / 6.99 | 5.75 / 1.98 |
-| 4 / 8 | 0.70 / 11.57 | 15.15 / 29.48 | 1.33 / 2.27 | 2.14 / 1.59 |
-| 12 / 8 | 0.92 / 72.47 | 28.76 / 101.50 | 2.21 / 7.43 | 3.47 / 2.19 |
-
-The table above uses 64-byte messages. Short bursts can hide long waits.
-Four workers sharing two vCPUs had individual trial medians from 0.68 to
-24.44 µs. Their median total time was 68.19 ms for 16,384 round trips,
-versus 128.84 ms mediated and 16.43 ms on Linux.
-
-| Workers / vCPUs | 64 KiB p50, direct / mediated / Linux | Mixed p50, direct / mediated / Linux |
-| --- | ---: | ---: |
-| 1 / 2 | 4.40 / 16.94 / 4.57 | 0.68 / 7.65 / 1.34 |
-| 4 / 2 | 26.11 / 71.11 / 10.47 | 13.09 / 26.91 / 3.75 |
-| 4 / 8 | 5.23 / 37.02 / 5.18 | 0.92 / 13.48 / 1.46 |
-| 12 / 8 | 17.29 / 100.84 / 8.13 | 0.94 / 36.32 / 2.97 |
-
-### Placement and backing checks
-
-The following reruns use four workers. Each entry gives p50 / p99 in
-microseconds for a 64-byte round trip. The two 8 GiB runs use five trials
-per guest. The other configurations use three. The split pair uses host
-CPUs 1 and 9. The 32 GiB guest spans both LLCs.
-
-| Guest configuration | Tunix direct | Tunix mediated | Linux |
-| --- | ---: | ---: | ---: |
-| 8 GiB, two CPUs on one LLC | 0.76 / 83.44 | 29.30 / 55.81 | 3.83 / 6.79 |
-| Same pair, `HOST_THP=off` | 0.68 / 85.57 | 32.01 / 68.38 | 4.57 / 8.43 |
-| 16 GiB, split pair | 0.94 / 102.23 | 40.21 / 89.86 | 6.00 / 13.35 |
-| 32 GiB, eight CPUs | 0.69 / 19.12 | 13.09 / 24.01 | 1.36 / 2.34 |
-
-Separate runs covered Intel IOMMU emulation with UEFI, and six workers
-sharing 256 MiB. TVVT passed with EGL and Pixman on 16 GiB. Both completed
-the 16 callbacks, visible tile check and two rounds of 24-job compilation.
-These are virtual-machine results.
-
-### Where time goes
-
-The original four-worker instrumented run on two CPUs counted about
-one parent park per short exchange. A fixed four-wait probe increased
-median latency there from 29.81 to 40.53 µs. With eight CPUs it cut
-the median from 15.02 to 0.69 µs. The [adaptive wait](unix-direct.md)
-backs off after misses and extends a wait when a peer is already copying.
-
-A blocked direct reader now parks without a cursor claim and resumes the
-copy in userspace. On two CPUs with four workers, the 64-byte phase fell
-from 105.71 to 68.19 ms. The p99 rose from 61.51 to 76.42 µs. An isolated
-notification cost 710 ns with the scalar ABI and 774 ns with the versioned
-record under BIOS. Under UEFI the figures were 696 and 777 ns.
-
-A separate three-trial counter check at each of the four placements
-measured 97.08–97.19% of ordinary bytes consumed directly. A descriptor
-can temporarily seal the direct direction while the kernel preserves
-the order of ancillary data and subsequent writes.
-
-Active peers can exchange short messages quickly. Scheduling after a
-missed handoff remains expensive. Linux has much tighter tails and
-generally lower CPU cost, especially on contended streams and large
-transfers. The Linux 7.3.10-jbox3-xanmod2 kernel was built with PTI
-disabled. Its benchmark process reported no active shadow stack. Tunix
-retained KPTI and mandatory shadow stacks. These are whole-system
-comparisons. They do not isolate the cost of any particular protection.
-
-See [VM qualification](vm-compression-validation.md) for first-touch,
-sparse, compression, application and cache measurements.
+Verify the effective UID with `id`. Compare a write to a fresh path in a
+writable temporary directory with the same command under
+`confine --read-only-paths --`. Only the unrestricted command should create
+a file. Check the result from outside the confined process. A successful
+launch alone does not verify the restriction.

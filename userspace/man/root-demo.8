@@ -1,0 +1,30 @@
+.Dd December 22, 2026
+.Dt ROOT-DEMO 8
+.Os Tunix
+.Sh NAME
+.Nm root-demo
+.Nd exercise the disposable disk root test fixture
+.Sh SYNOPSIS
+.Nm
+.Nm Fl -sync Ar path
+.Sh DESCRIPTION
+With no arguments, exercise mount controls, compare the disk root with
+/dev, append a marker to /var/persist and verify access to the embedded
+recovery image.
+The test also checks the partition inventory and runs lsblk --json.
+Only run the full fixture on a disposable test image.
+It changes filesystem state and assumes the test harness layout.
+.Pp
+The --sync form skips the fixture.
+It opens the given path read-only and requests synchronization of the
+entire containing filesystem.
+This is useful before stopping an isolated VM in a storage test.
+.Sh EXAMPLES
+.Bd -literal -offset indent
+root-demo --sync /var/persist
+.Ed
+.Sh SEE ALSO
+.Xr fsbench 1 ,
+.Xr lsblk 1 ,
+.Xr fsck 8 ,
+.Xr mount 8

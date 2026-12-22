@@ -138,21 +138,6 @@ for redraw, sort keys, suspension/resume, quit and interrupt. UEFI additionally
 checks rendered framebuffer glyphs. Existing production observation tests continue
 to exercise batch mode; terminal authority/restart tests remain in userspace tests.
 
-Validation on the AMD development host passed the host suite and parser sanitizer
-checks, BIOS keyboard/shell tests with `USER_TEST_CPU_PM=1`, and OVMF framebuffer
-checks with `USER_TEST_CPU_PM=0`. OVMF also completed earlier native-PM runs, but
-some repeated `cpu-pm=on` starts stalled in firmware before loading Tunix; the
-cause remains unresolved. A transcript is retained in `build/stage4-ovmf-stall.log`.
-The final functional logs are `build/stage4-{host,screen,top,top-uefi}.log`.
-Production `test-process-info` also passed (`build/stage4-production.log`),
-including batch tools and rejection of unauthorized cell submissions.
-These results do not qualify new bare-metal behavior or display performance.
-
-The 2026-11-14 cursor extension passed those host checks, BIOS/VGA and full-LTO
-UEFI/GOP Vim runs, required MWAITX/AUTO/masked service profiles, USB shell tests
-with both IOMMU vendors and the injected-NMI fatal-display test. Reports are in
-`build/cursor-evidence`; physical N100 cursor validation was not part of this run.
-
 ## Viewport query
 
 `ioctl(fd, TIOCGWINSZ, &size)` is backed by a copied TU_TERMINAL_SIZE request to
@@ -221,7 +206,6 @@ rectangle of both the primary and alternate screens and signals the foreground
 process group with SIGWINCH. Repeating the same dimensions leaves the signal
 count unchanged. Other VTs and PTYs retain their own geometry. The firmware
 console retains its fixed viewport.
-
 
 On primary driver exit, init attempts one supervised restart and explicitly
 offers a fresh lookup descriptor to the running terminal. Active sessions

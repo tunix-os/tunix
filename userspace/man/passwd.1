@@ -1,0 +1,32 @@
+.Dd December 22, 2026
+.Dt PASSWD 1
+.Os Tunix
+.Sh NAME
+.Nm passwd
+.Nd change a local account password
+.Sh SYNOPSIS
+.Nm Op Ar user
+.Sh DESCRIPTION
+Without an operand, change the password of the calling real user.
+Supply the current password, then enter the new password twice.
+The two entries must agree and cannot be empty.
+Passwords are read interactively.
+.Pp
+Changing someone else's password requires administration rights.
+An administrator authenticates with their own password before setting the
+target password.
+Root can reset it directly.
+Use this command after useradd to enable password login.
+If the service reports degraded state, check userctl status before
+attempting another edit.
+.Sh EXAMPLES
+.Bd -literal -offset indent
+passwd
+sudo passwd timothy
+.Ed
+.Sh SEE ALSO
+.Xr login 1 ,
+.Xr sudo 8 ,
+.Xr useradd 8 ,
+.Xr userctl 8 ,
+.Xr usermod 8

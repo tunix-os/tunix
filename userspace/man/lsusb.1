@@ -1,0 +1,28 @@
+.Dd December 22, 2026
+.Dt LSUSB 1
+.Os Tunix
+.Sh NAME
+.Nm lsusb
+.Nd list USB devices on managed controllers
+.Sh SYNOPSIS
+.Nm Op Fl -json
+.Sh DESCRIPTION
+Display the controller, root port, route, slot, hexadecimal vendor and
+product IDs, speed in kilobits per second and device state.
+The inventory covers the managed xHCI USB transports.
+A slot can be reused after unplug.
+Compare the device identity when following changes.
+Use devctl monitor usb to watch events.
+.Sh OPTIONS
+.Bl -tag -width Ds
+.It Fl -json
+Print the inventory with its version, scope and status.
+.El
+.Sh EXAMPLES
+.Bd -literal -offset indent
+lsusb
+devctl tree
+.Ed
+.Sh SEE ALSO
+.Xr lspci 1 ,
+.Xr devctl 8

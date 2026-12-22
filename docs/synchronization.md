@@ -119,11 +119,7 @@ rings) use that hardware preference.
 
 Mutex/RW acquisition instead uses PAUSE/futex
 when WAITPKG is the selected backend, including condition mutex reacquisition.
-Pinned N100 measurements support this operation-class exception; the
-[9950X measurements](amd-validation.md#results-and-policy-decision) leave
-MWAITX's hardware preference unchanged. This is a static
-backend/operation policy, not per-object runtime training or a claim of optimal
-selection for every application or WAITPKG CPU. If neither backend qualifies,
+MWAITX remains eligible for locks. The choice depends on the operation and backend. If neither backend qualifies,
 AUTO uses bounded PAUSE before futex parking.
 
 On the N100, WAITPKG remains the
@@ -146,44 +142,11 @@ and [POSIX condition clock waits](https://pubs.opengroup.org/onlinepubs/97999197
 A successful probe establishes legal execution, not effective residency: firmware,
 microcode and virtualization can make waits return immediately.
 
-## Development hosts and validation
+## Testing hardware waits
 
-Development uses both the N100 and 9950X; check which host is in use before
-selecting backends and affinity. The N100 has four cores, one LLC and no SMT.
-Use two guest vCPUs for performance
-checks, with sequential VMs and no concurrent build/stress work. The maintained
-v11.1.2-based QEMU fork retains its PCID/WAITPKG support and now includes guarded
-native MWAITX passthrough. The [Intel return validation](intel-validation.md)
-covers active PCID, required WAITPKG under BIOS/OVMF, AUTO and masked fallback
-with the current terminal and storage integration. The 9950X provides
-no-PCID and MWAITX coverage; see [AMD validation](amd-validation.md) for that
-qualification and topology.
-
-`features.cpp` enables PCID independently of INVPCID, using the same KPTI tags
-and shootdown path for pthread syscalls as for other userspace. Kernel idle uses
-separately gated MONITOR/MWAIT(X) or HLT. `cpu.cpp` programs IA32_UMWAIT_CONTROL;
-libc `wait.cpp` and `wait_x86.S` qualify and execute CPL3 WAITPKG/MWAITX.
-
-Synchronization regressions check AUTO mutex/RW PAUSE selection on WAITPKG,
-event hardware attempts, unavailable-backend fallback, zero uncontended waits
-and prompt single-CPU parking. The pinned evidence motivating the static AUTO
-exception is in [historical notes](historical_notes.md#n100-selective-waitpkg-policy).
-Instruction qualification establishes execution legality, not power savings or
-a universal performance gain.
-
-The benchmark runner verifies QMP vCPU/helper affinity before boot, at its
-pre-measurement checkpoint (repinning late KVM helpers), and at completion.
-N100 placement is vCPUs 1/2, helpers 0/3. It preserves `affinity.json` and rejects
-missing checkpoints or drift. Unrelated Linux work/interrupts remain possible.
-Modes run adjacently per workload/thread count with rotating first mode, two
-warmups and nine samples. `--require-backend waitpkg` rejects unqualified
-common-TSC/CPL3 runs; it never forces unsupported features.
-
-### Follow-up: rebenchmark AUTO on the MWAITX system
-
-The backend asymmetry is intentional. The [9950X comparison](amd-validation.md#results-and-policy-decision)
-retains it: event handoffs improved, but lock and service results depended on workload
-and placement. The protocol below remains useful for future repeated measurements:
+Check [AMD passthrough](amd-validation.md) or [Intel passthrough](intel-validation.md)
+before interpreting counters. Forced diagnostic modes exercise each primitive.
+AUTO uses the production policy below.
 
 | Operation in AUTO | Qualified WAITPKG backend | Qualified MWAITX backend |
 | --- | --- | --- |
@@ -191,12 +154,7 @@ and placement. The protocol below remains useful for future repeated measurement
 | Condition/semaphore/once waits, internal metadata locks and shared-ring waits | WAITPKG | MWAITX |
 
 Both backends retain execution/common-TSC qualification, bounded attempts and
-single-CPU parking. The N100 results justify only the WAITPKG exception; they do
-not establish the best MWAITX lock policy. Earlier AMD mutex/RW results were mixed; their policy
-and measurements are
-retained in [historical notes](historical_notes.md#amd-mwaitx-experiment).
-
-AMD qualification on a new host follows this process.
+single-CPU parking. AMD qualification on a new host follows this process.
 
 - Use the maintained fork's guarded native passthrough, enable cpu-pm, and
   require actual MWAITX qualification on the host.

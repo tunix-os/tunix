@@ -1,0 +1,39 @@
+.Dd December 22, 2026
+.Dt TVVT-MENU 1
+.Os Tunix
+.Sh NAME
+.Nm tvvt-menu
+.Nd choose one line from a list in a graphical menu
+.Sh SYNOPSIS
+.Nm
+.Op Fl i
+.Op Fl p Ar prompt
+.Op Fl l Ar rows
+.Op Fl -index
+.Sh DESCRIPTION
+Read newline-separated UTF-8 choices from standard input until EOF.
+Filter the list by typing and confirm the selection or cancel.
+Write the chosen line followed by a newline.
+The result is text and is never executed by the menu.
+.Sh OPTIONS
+.Bl -tag -width Ds
+.It Fl i
+Ignore case while matching.
+.It Fl p Ar prompt
+Set the title and input hint.
+.It Fl l Ar rows
+Show up to this many rows.
+The default is nine.
+.It Fl -index
+Print the original zero-based row number, useful for duplicate entries.
+.El
+.Sh EXIT STATUS
+Returns 0 on selection, 1 on cancellation or empty input and 2 on usage or
+I/O errors.
+.Sh EXAMPLES
+.Bd -literal -offset indent
+printf '%s\en' red green blue | tvvt-menu -i -p Color
+.Ed
+.Sh SEE ALSO
+.Xr tvvt-shell 1 ,
+.Xr xdg-open 1

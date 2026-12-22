@@ -90,17 +90,7 @@ the 9950X: vCPUs 1/2, helpers 0/8/16/24. Override
 `USERLAND_BENCH_VCPUS`/`USERLAND_BENCH_HELPERS` on other hosts. Production LTO is
 the benchmark default; explicit USER_LTO/KERNEL_LTO overrides permit comparisons.
 
-
 ## Qualified sample
-
-November 13, 2026, Ryzen 9950X/KVM: BIOS and UEFI, USER_LTO/KERNEL_LTO both off
-and both on, passed 5,194 native checks and 87 command executions per run, plus
-the static-codec consumer and independent host archive verification. Resulting
-ext2 images passed e2fsck. Full host tests, SDK relocation/static/shared/TLS/fork/
-reclaim tests, static Bash, and native process/terminal/service regressions passed.
-The required MWAITX profile recorded hardware attempts without PAUSE fallback;
-AUTO, masked, reference-clock and USB-shell profiles also passed. These emulator
-results do not qualify physical hardware or Intel WAITPKG execution.
 
 The production LTO benchmark used two vCPUs pinned to host CPUs 1/2, helpers on
 0/8/16/24, a qualified common TSC and no concurrent builds or stress. One sample

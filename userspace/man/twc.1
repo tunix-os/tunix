@@ -1,0 +1,52 @@
+.Dd December 22, 2026
+.Dt TWC 1
+.Os Tunix
+.Sh NAME
+.Nm twc ,
+.Nm tunix-compositor
+.Nd run the basic Tunix Wayland compositor
+.Sh SYNOPSIS
+.Nm
+.Op Fl -socket Ar name
+.Op Fl -size Ar width Ns Cm x Ns Ar height
+.Op Fl -local-session
+.Op Fl -gpu | Fl -capture Ar path
+.Op Fl -terminal
+.Op Fl - Ar program Op Ar argument ...
+.Sh DESCRIPTION
+Use this compositor for a dedicated terminal or a focused client test.
+For the full window manager use tvvt-wc.
+The runtime directory must be private and owned by the current user.
+Without a display grant the compositor uses a synthetic output.
+.Sh OPTIONS
+.Bl -tag -width Ds
+.It Fl -socket Ar name
+Create a named Wayland socket under XDG_RUNTIME_DIR.
+.It Fl -size Ar width Ns Cm x Ns Ar height
+Set the requested output dimensions.
+.It Fl -local-session
+Request managed input and display access for the foreground physical login.
+.It Fl -gpu
+Use an authorized graphics provider.
+Requires a display scope and excludes capture.
+.It Fl -capture Ar path
+Write test output to a file.
+Incompatible with local-session mode.
+.It Fl -terminal
+Accept the compatibility flag used by older terminal launchers.
+.It Fl -
+Start the following client and pass its arguments as given.
+.El
+.Sh SUPERVISED USE
+A supervisor can supply --display-fd FD or --supervisor-fd FD, select an
+output with --connector N and supply --seat-fd FD.
+Use --managed-seat with the supervisor channel instead of a seat descriptor.
+These descriptors must be inherited through an authorized launch.
+.Sh EXAMPLES
+.Bd -literal -offset indent
+startwayland --terminal-only
+.Ed
+.Sh SEE ALSO
+.Xr startwayland 1 ,
+.Xr tvvt-wc 1 ,
+.Xr tvvtt 1

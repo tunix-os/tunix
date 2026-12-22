@@ -218,6 +218,3 @@ The guest checks each declaration against `gio-querymodules`.
 | `test-gvfs-desktop` | Full TVVT login, terminal launch, USB confirmation, stale handles, hot removal and bus restart. Select `TVVT_NATIVE_RENDERER=pixman` or `egl`. |
 | `test-userfs-ssh`, `test-userfs-ssh-uefi` | SSHFS, GIO SFTP and projected access to the same authenticated account |
 | `benchmark-gvfs` | Cross-thread dispatch, cached volume and settings reads, directory listing and archive scaling. Retains timing and placement reports. |
-
-See the [desktop qualification results](dbus-validation.md#desktop-file-services)
-for guest configuration, timings and comparison boundaries.

@@ -2,9 +2,7 @@
 
 Dynamic allocation/admission, indexed identities, queued retirement, intrusive
 timers, H1/VA scaling and paged pthread registries are implemented. This document
-records current contracts, qualification methods and remaining limits. The
-[2026-10-17 AMD capacity results](historical_notes.md#amd-task-capacity-qualification)
-are historical evidence, not N100 capacity or a million-task performance claim.
+records current contracts, qualification methods and remaining limits.
 
 At boot, Tunix uses one eighth of managed RAM for the task-storage budget and
 divides it by the default charged kernel thread footprint to size thread
@@ -18,7 +16,6 @@ override individual budgets for explicit experiments. Multi-CPU H2 domains
 use the thread budget to size their solver scratch before publication. CPU-local
 policies use discovered CPUs. H2 represents its CPU set with a 64-bit mask.
 [Linux thread admission initialization](https://github.com/torvalds/linux/blob/v6.12/kernel/fork.c).
-
 
 ## Allocation, admission and lifetime
 

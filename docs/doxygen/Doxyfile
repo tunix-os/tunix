@@ -10,7 +10,7 @@ INPUT                 = README.md data/driver-sdk/nic-transport.md tests/display
                         userspace/compat/udev userspace/compat/udisks
 RECURSIVE             = YES
 FILE_PATTERNS         = *.md *.hpp *.h *.cpp *.c
-EXCLUDE_PATTERNS       = */upstream/* */docs/doxygen/* */docs/libc-network-plan.md */docs/network-stack-evaluation.md */docs/network-service-plan.md */docs/network-expansion-plan.md
+EXCLUDE_PATTERNS       = */upstream/* */docs/doxygen/*
 USE_MDFILE_AS_MAINPAGE = docs/index.md
 MARKDOWN_SUPPORT      = YES
 # Preserve the same heading fragments used by Markdown links in the repository.

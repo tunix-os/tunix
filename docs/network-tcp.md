@@ -2,7 +2,7 @@
 
 Tunix implements FreeBSD-derived TCP in `network-srv`. One logical worker owns a connection from handshake through retirement, independently of which NIC receives a packet or which CPU runs the worker. The kernel enforces socket descriptor rights. Eligible applications use [direct socket I/O](network-direct.md).
 
-For delayed ACKs, piggybacking and window updates, see [ACK policy](tcp-ack.md). For throughput and placement results, see [network measurements](network-benchmark.md).
+For delayed ACKs, piggybacking and window updates, see [ACK policy](tcp-ack.md). For throughput and placement tests, see [network measurements](network-benchmark.md).
 
 ## Native socket subset
 
@@ -284,17 +284,6 @@ tests exercise public options and read-only/configuration authority.
 | `make test-network-tcp-connection` | Virtual-clock handshake/loss and output pressure, sequence wrap, overlap and reassembly, ACKs, zero windows, PAWS, scaling, SACK, resets, half/simultaneous close, TIME_WAIT, keepalive and SYN-cache expiry/admission. |
 | `make test-network-tcp-server` | Owner identity, listener lookup, transactional accept/read cancellation, wrong-cookie refusal and accepted-child lifetime. |
 | Live TCP fixture | Failed accept copyout, FD exhaustion, close during blocked accept, partial writes, backpressure, peek, EOF, SIGPIPE, half-close, asynchronous refusal and transactional `SO_ERROR`. |
-
-The eight BIOS/UEFI × AMD-Vi/VT-d × one/two-IOMMU-engine profiles pass alongside
-existing UDP/Internet/NIC lifetime tests. An independent wire peer drops SYN/data,
-returns SACKs and reorders echoed data across sequence wrap. Real Linux and
-FreeBSD peers validate complete streams on both NICs and after service restart.
-The full host suite, native userspace, required-MWAITX/AUTO/masked service execution,
-UEFI service launch and stream-service regressions pass on the 9950X. This is
-functional KVM evidence, not physical NIC qualification or a throughput result.
-Logs and peer identities remain under `build/nic-multi/`; the final matrix and
-regression summaries are `build/network-n5-final-matrix.log` and
-`build/network-n5-regressions.log`.
 
 ## Real OS peers
 

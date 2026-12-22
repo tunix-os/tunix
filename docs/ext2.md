@@ -6,7 +6,7 @@ the inode, permission and page-cache machinery.
 
 The ext2 backend exposes regular files, directories, hard links and symlinks through the kernel VFS. It imports UID, GID, mode, link count, allocated sectors and second-resolution timestamps. This page covers on-disk admission and lookup. The read-only fixture mounts a disposable partition at `/mnt`.
 
-For creation, ACL inheritance, set-ID execution and disk-root policy, see [writable filesystems](writable-filesystems.md). For selecting or unmounting a partition, see [mount administration](mount-filesystems.md). [Disk execution](disk-exec.md) explains how an executable retains its backing. The [N100 report](n100-hardware.md) records writes that survived clean reboots on its existing volume.
+For creation, ACL inheritance, set-ID execution and disk-root policy, see [writable filesystems](writable-filesystems.md). For selecting or unmounting a partition, see [mount administration](mount-filesystems.md). [Disk execution](disk-exec.md) explains how an executable retains its backing.
 
 ## Format admission
 
@@ -257,14 +257,6 @@ is Tunix-specific; those references do not imply ext4 support. The Linux
 [ACL permission implementation](https://github.com/torvalds/linux/blob/v6.17/fs/posix_acl.c)
 provide interoperability references, not Tunix service or mount authority.
 
-Validated on 2026-10-28: full host suite/GPR audit; 1/2/4-KiB blocks and
-128/256-byte inode fixtures under sanitizers; four AMD-Vi/VT-d BIOS/UEFI
-production profiles; an AMD-Vi debug boot; four-CPU userspace, FAT32, Bash and
-UEFI/framebuffer keyboard regressions; required MWAITX/AUTO/masked services.
-Required MWAITX recorded actual hardware attempts and zero PAUSE fallback.
-Completed reports are `build/ext2/checkpoint/results.json`, `final.json` and
-`debug.json`, with separate affinity reports and per-profile serial/hash evidence.
-
 Filesystem blocks must be at least as large as the device's logical sector size.
 Thus 1/2-KiB blocks work on 512-byte logical sectors, including 512e devices, but
 are refused on native 4-KiB-sector devices. Physical-sector size does not replace
@@ -306,7 +298,7 @@ inode-number reuse. The inode's last successful allocation group guides later
 writes; neither it nor windows are serialized on disk. Window storage is bounded
 at 128 KiB per geometry workspace and cleared when a writable mount opens.
 
-`fs.ext2.reservation_blocks` controls new data windows (default 64, range 0–256).
+`fs.ext2.reservation_blocks` controls new data windows (default 64, range 0–32768).
 Zero bypasses windows for data placement without changing allocation semantics;
 metadata allocation can still avoid retained hints. Positive settings renew a
 window at the next allocation. Hints may survive truncate/unlink until reuse or
@@ -357,7 +349,6 @@ when retirement fails because a page remains pinned.
 `test-ext2-large-geometry` crosses 1,024 groups, and
 `test-ext2-large-directory` looks up and inserts entries in a standard-tool HTree
 larger than 16 MiB. Both verify the resulting image with e2fsck.
-
 
 ## Canonical data publication
 

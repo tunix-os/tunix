@@ -277,13 +277,3 @@ clock progression, not external packet delivery. Protocol wire behavior and ID b
 refusals have separate host/live fixtures. Run both IOMMUs and BIOS/UEFI sequentially,
 plus service wait profiles after lifetime changes. Virtual results do not qualify a
 physical NIC or promise throughput; see [measurements](network-benchmark.md).
-
-Validated on the Ryzen 9950X with KVM: full host suite; AMD-Vi/BIOS with one/two
-owners and mixed e1000e/virtio queues; VT-d/UEFI split engines with sixteen owners;
-embedded zero-NIC and AMD/Intel ext2-root shell commands; the actual 120-second
-production recovery query; required MWAITX, AUTO and masked service profiles.
-The two-owner pinned network regression accepted all 65 samples, including connection
-churn, with actual MWAITX attempts and no PAUSE fallback. Evidence is retained in
-`build/n8-*-final.log`, `build/busybox-root/network-results` and
-`build/network-benchmark/n8-results`. This single run establishes harness validity,
-not a new scaling or speedup claim.

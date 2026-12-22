@@ -1,9 +1,8 @@
 # Hardware delegation and service portability
 
-Accepted architectural direction, 2026-10-30. This note records the policy agreed
-during USB planning; it does not implement a new grant ABI or qualify additional
-hardware. Existing admission, ownership and retirement contracts remain in
-[device protection](device-protection.md) and [service identity](service-identity.md).
+Use this guide to choose where a new driver runs. See
+[device protection](device-protection.md) for ownership and retirement
+and [service identity](service-identity.md) for admission.
 
 ## Decision
 
@@ -79,6 +78,6 @@ Tunix's current N100 analysis yields one conservative PCI group, while the Linux
 survey reports finer groups. This is not proof that the N100 cannot support an
 independent userspace xHCI driver. Further platform evidence could qualify a
 finer boundary. The successful native VT-d boot proves the controlled retained
-platform handoff described in [the hardware report](n100-hardware.md), not general
+platform handoff described in [platform adapters](platform-drivers.md), not general
 physical device assignment. No result on either development host substitutes for
 qualification of another board.

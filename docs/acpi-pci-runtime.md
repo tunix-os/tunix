@@ -142,13 +142,3 @@ when changing these boundaries. Emulator success is functional coverage only.
 
 Protocol references: [ACPI embedded-controller commands](https://uefi.org/htmlspecs/ACPI_Spec_6_4_html/12_ACPI_Embedded_Controller_Interface_Specification/embedded-controller-command-set.html)
 and [ACPI device configuration and PCI routing](https://uefi.org/htmlspecs/ACPI_Spec_6_4_html/06_Device_Configuration/Device_Configuration.html).
-
-Final qualification on the 9950X covered AMD/Intel BIOS/OVMF for EC (20 profiles),
-shared INTx (four profiles), and allocation (16 profiles), alongside normal NIC
-production/traffic and default debug/self-test boots. Required MWAITX recorded
-actual hardware attempts with zero PAUSE fallback; AUTO/masked fallback passed.
-The existing ACPI runner now waits for complete panic records, detaches stdin
-and captures command/screen/register evidence on failure. Earlier intermittent
-pre-kernel OVMF timeouts remain recorded; their precise cause is unproven. The
-final full UEFI ACPI suite passed at its original 45-second deadline.
-See BUILD_DIR/platform-next/completion-evidence.json for this session's evidence.

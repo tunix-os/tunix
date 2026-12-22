@@ -1,0 +1,37 @@
+.Dd December 22, 2026
+.Dt IFQUERY 8
+.Os Tunix
+.Sh NAME
+.Nm ifquery
+.Nd validate and display saved network configuration
+.Sh SYNOPSIS
+.Nm
+.Op Fl -interfaces Ar file
+.Op Fl -json | Fl -list
+.Op Fl -auto
+.Op Ar interface
+.Sh DESCRIPTION
+Parse the entire interfaces file without changing the network.
+A syntax error elsewhere in the file can fail even a single-interface query.
+Run ip to inspect active addresses or leases.
+.Sh OPTIONS
+.Bl -tag -width Ds
+.It Fl -interfaces Ar file
+Use this path instead of /etc/network/interfaces.
+.It Fl -auto
+Select entries marked for automatic startup.
+.It Fl -list
+Print interface names only.
+.It Fl -json
+Write structured configuration records.
+.El
+.Sh EXAMPLES
+.Bd -literal -offset indent
+ifquery --auto --list
+ifquery --interfaces ./interfaces --json
+.Ed
+.Sh SEE ALSO
+.Xr interfaces 5 ,
+.Xr ifdown 8 ,
+.Xr ifup 8 ,
+.Xr ip 8

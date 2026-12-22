@@ -1,0 +1,27 @@
+.Dd December 22, 2026
+.Dt REBOOT 8
+.Os Tunix
+.Sh NAME
+.Nm reboot
+.Nd restart Tunix after orderly system shutdown
+.Sh SYNOPSIS
+.Nm
+.Sh DESCRIPTION
+Request a firmware reset through init.
+Save work first.
+Unconfined effective root is required.
+Init stops ordinary daemons and user processes, retires services and
+drivers, and drains writable filesystems before resetting the machine.
+No force option is available.
+.Sh EXIT STATUS
+Zero acknowledges the asynchronous request.
+Refusal returns 1 and invalid usage returns 2.
+If another transition is pending, wait for it to finish.
+.Sh EXAMPLES
+.Bd -literal -offset indent
+sudo reboot
+.Ed
+.Sh SEE ALSO
+.Xr poweroff 8 ,
+.Xr shutdown 8 ,
+.Xr sudo 8

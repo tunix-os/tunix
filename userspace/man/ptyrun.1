@@ -1,0 +1,28 @@
+.Dd December 22, 2026
+.Dt PTYRUN 1
+.Os Tunix
+.Sh NAME
+.Nm ptyrun
+.Nd run a program on a new pseudo-terminal
+.Sh SYNOPSIS
+.Nm Op Ar program Op Ar argument ...
+.Sh DESCRIPTION
+Create a terminal session for a command and relay input and output through
+the current terminal.
+The new terminal starts with the caller's settings and window size.
+The outer terminal runs in raw mode during the relay to avoid processing
+input twice.
+Use this from a terminal when testing job control or terminal applications.
+.Sh ENVIRONMENT
+.Ev SHELL
+selects the default program.
+An unset or empty value selects /bin/sh.
+.Sh EXAMPLES
+.Bd -literal -offset indent
+ptyrun /bin/sh
+ptyrun top
+.Ed
+.Sh SEE ALSO
+.Xr ps 1 ,
+.Xr top 1 ,
+.Xr tvvtt 1

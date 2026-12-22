@@ -323,17 +323,6 @@ logout/relogin and simultaneous VTs, checking physical text cells; `-uefi`
 selects the equivalent firmware fixture. VM tests run sequentially. Emulator
 results do not by themselves qualify native N100 USB input or hashing performance.
 
-
-The 2026-11-16 9950X qualification passed the complete host suite and native
-userspace regression; BIOS and UEFI account/root tests; typed provisioning,
-password interruption/change, administrator edits without UID elevation,
-logout/relogin and four simultaneous VTs; full-LTO UEFI; required MWAITX,
-AUTO and masked fallback; AMD BIOS and Intel UEFI USB shells; GNU coreutils
-(1,246 checks/152 executions); and zsh/ncurses/Readline/bc editing and job control.
-Default-cost yescrypt generation was approximately 17 ms in a functional VM run,
-not a pinned performance comparison. N100 hardware testing is explicitly deferred;
-no physical deployment or installed-account changes occurred in this work.
-
 ## Storage authorization
 
 The [scoped storage broker](storage-capabilities.md) delegates account policy to

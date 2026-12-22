@@ -1,0 +1,51 @@
+.Dd December 22, 2026
+.Dt FSBENCH 1
+.Os Tunix
+.Sh NAME
+.Nm fsbench
+.Nd measure filesystem writes, synchronization and readback
+.Sh SYNOPSIS
+.Nm Ar path MiB
+.Op Ar mode Op Ar workers
+.Sh DESCRIPTION
+Use a disposable location with enough free space.
+Specify a positive number of mebibytes.
+The ordinary run creates a new file exclusively, writes a known pattern,
+synchronizes it and verifies readback.
+It leaves the file in place.
+Time fields ending in _ns are nanoseconds.
+.Sh MODES
+.Bl -tag -width Ds
+.It Cm overwrite
+Run a second write pass on the newly created file.
+.It Cm profile
+Measure create, overwrite and read phases with resource statistics.
+.It Cm read
+Read a previously prepared benchmark file of the given size.
+.It Cm remove
+Measure unlink after closing the verified file and synchronize its parent.
+.It Cm orphan
+Unlink while still open and time the final close separately.
+.It Cm truncate
+Measure truncation to zero.
+.It Cm mixed
+Exercise data and directory operations together.
+.It Cm parallel Ar workers , Cm parallel-sync Ar workers
+Start independent workers together.
+Each creates a file of the specified size, appending .0, .1 and so on
+to the path.
+For example, four workers at 64 MiB require 256 MiB plus metadata.
+The parallel-sync variant measures individual synchronized 4 KiB records.
+.It Cm crash
+Recovery fixture only.
+Write unsynchronized data and wait indefinitely for an external VM harness.
+Never use this mode on a system containing valuable data.
+.El
+.Sh EXAMPLES
+.Bd -literal -offset indent
+df -h /tmp
+fsbench /tmp/scratch.bin 64 remove
+.Ed
+.Sh SEE ALSO
+.Xr df 1 ,
+.Xr workload 1

@@ -1,0 +1,20 @@
+.Dd December 22, 2026
+.Dt CLEAR 1
+.Os Tunix
+.Sh NAME
+.Nm clear
+.Nd erase the visible terminal screen
+.Sh SYNOPSIS
+.Nm
+.Sh DESCRIPTION
+The Tunix command sends the cursor-home and erase-display escape sequences
+to standard output.
+It preserves saved scrollback.
+It accepts no arguments and does not consult the terminal database.
+Use /bin/clear to select this implementation explicitly.
+.Sh EXAMPLES
+.Bd -literal -offset indent
+/bin/clear
+.Ed
+.Sh SEE ALSO
+.Xr tvvtt 1

@@ -1,0 +1,32 @@
+.Dd December 22, 2026
+.Dt USERCTL 8
+.Os Tunix
+.Sh NAME
+.Nm userctl
+.Nd inspect account service health or edit one group membership
+.Sh SYNOPSIS
+.Nm Cm status
+.Nm Cm member Ar group user Cm add | remove
+.Sh DESCRIPTION
+Use status to inspect the account database revision.
+A nonzero setup field means initial setup is pending.
+A nonzero degraded field indicates a publication problem.
+An edit may already have committed.
+Inspect the account records and restore service health before retrying.
+.Pp
+The member operation adds or removes a supplementary membership without
+replacing the rest of the list.
+It requires account administration rights.
+The group name precedes the user name.
+Membership in admin grants machine-wide administration.
+Sign in again to acquire updated process credentials.
+.Sh EXAMPLES
+.Bd -literal -offset indent
+userctl status
+userctl member staff timothy add
+id timothy
+.Ed
+.Sh SEE ALSO
+.Xr groupadd 8 ,
+.Xr sudo 8 ,
+.Xr usermod 8

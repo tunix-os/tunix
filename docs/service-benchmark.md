@@ -74,16 +74,3 @@ Sample percentiles (p50/p95/p99/max) use nearest rank over 128 client-observed l
 | Logical storage | Peak requests and configured pool/snapshot bytes. Excludes the fixed service object (including retained copied storage), completion-event page, bookkeeping, stacks, allocator caching and lazy residency. |
 
 Resident-memory peaks, page faults, per-worker CPU distribution and detailed copy costs need separate instrumentation.
-
-## Interpretation and remaining work
-
-The retained [2026-10-20 N100 baseline](historical_notes.md#whole-service-n100-baseline)
-found competitive PARK performance and variable mixed-load tails; it did not
-justify a new AUTO rule or scheduler handoff. These are past image-specific
-measurements, not guarantees for later kernels.
-
-Further optimization should start with longer sustained samples and attribution
-of copies, page faults and resident memory. Any handoff experiment must compare
-isolated throughput and sparse/compute progress against ordinary wakes while
-retaining lifecycle/failure tests. Repeat on a qualified AMD MWAITX host before
-generalizing across architectures.

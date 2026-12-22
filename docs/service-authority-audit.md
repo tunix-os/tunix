@@ -1,11 +1,8 @@
 # Service dispatch authority audit
 
-This records the completed source review of the implemented authority boundaries
-in [service-dispatch.md](service-dispatch.md), extended on 2026-11-03 to
-image admission/runtime loading, device grants, service dependencies and binding
-allocation failures. It is not whole-system security verification or an exhaustive
-review of hardware drivers. No new authority is granted by selecting a libc
-adapter. Future providers must be reviewed against these same boundaries.
+Selecting a libc adapter grants no authority. Review each new provider
+against the [dispatch contract](service-dispatch.md). Follow the principal
+from enrollment through cancellation, descriptor transfer and retirement.
 
 ## Checked boundaries for the libc extraction
 
@@ -181,31 +178,6 @@ This covers the enrollment transaction and its cleanup boundaries, rather than
 claiming injection at every heap allocation across the OS. Existing namespace,
 image, device and instance-ledger tests cover their own allocation/copyout and
 retained-charge boundaries.
-
-## Validation of the extended review
-
-Executed on the Ryzen 9950X with the maintained QEMU fork and KVM. VM runs were
-sequential. Logs are under `build/audit-*.log`; these are generated evidence, not
-tracked source. All final runs passed:
-
-| Command/profile | Evidence |
-| --- | --- |
-| `make -j32 test` | Full host suite, including sanitized ACL, loader, dispatcher, namespace, device-admission and instance-ledger tests |
-| `make -j32 test-userspace USER_TEST_CPU_PM=1` | 38 binding failure cases; live namespaces, permissions, terminal dispatch, raw syscall/fork behavior and dynamic loader suite |
-| `make -j32 test-service-stream` | Independent provider authority, descriptor transfer, unknown-result/restart and delayed-pointer regression |
-| `make -j32 test-compatibility-service USER_TEST_CPU_PM=1` | Signed publication, scoped views, sysctl and provider restart |
-| `make -j32 test-process-info-uefi USER_TEST_CPU_PM=1` | Production UEFI loader scopes/TLS/fork/destructors/reclamation and accounting |
-| `make -j32 test-privileged-exec IOMMU_TEST_VENDOR=amd` | Disk credential/secure-exec policy with writable ext2 and clean host e2fsck |
-| `make -j32 test-device-userspace IOMMU_TEST_VENDOR=intel` | Real emulated DMA/IRQ ownership, isolation, invalidation and userspace grant lifecycle |
-| `make -j32 test-service-device-quarantine IOMMU_TEST_VENDOR=intel` | Reaped role retains hardware charges; independent role can restart |
-| `make -j2 test-service-execution SERVICE_TEST_WAIT=mwaitx USER_TEST_CPU_PM=1` | Qualified common-TSC, 1508 worker/175 dispatcher hardware attempts, zero PAUSE fallback |
-| Same service target with `SERVICE_TEST_WAIT=auto USER_TEST_CPU_PM=1` | AUTO service execution and lifecycle |
-| Same target with `SERVICE_TEST_WAIT=auto USER_TEST_CPU_PM=0 USER_TEST_CPU=host,migratable=off,-mwaitx,-waitpkg` | Masked fallback: zero advertised/usable wait features and zero hardware attempts |
-
-The final self-test asserts each injected error and callback boundary as well as
-reclamation. The VM builds also passed the GPR-only instruction audit. An initial
-test-only braced-list build error was corrected to a freestanding array before
-rerunning the masked profile; it was not a runtime failure.
 
 ## Boundaries deliberately not collapsed
 

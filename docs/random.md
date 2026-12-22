@@ -87,4 +87,4 @@ GCC's stack protector and clears its low byte. An unseeded diagnostic boot omits
 `AT_RANDOM` and uses a fixed terminator guard, which provides no randomness.
 Fork inherits the parent's guard so existing protected frames remain valid.
 
-@subpage md_docs_2crypto-provenance "Cryptographic source provenance"
+[Cryptographic source provenance](crypto-provenance.md)

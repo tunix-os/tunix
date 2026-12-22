@@ -1,0 +1,45 @@
+.Dd December 22, 2026
+.Dt COMPAT-RUN 1
+.Os Tunix
+.Sh NAME
+.Nm compat-run
+.Nd run a command with private observation mounts
+.Sh SYNOPSIS
+.Nm Ar command Op Ar argument ...
+.Sh DESCRIPTION
+Clone the current mount view, attach read-only compatibility trees at
+.Pa /proc
+and
+.Pa /sys ,
+then run the command through PATH.
+Children inherit this view.
+Other processes retain their previous mounts.
+Ordinary files remain shared.
+.Pp
+Each opened compatibility file supplies a snapshot.
+Reopen it to refresh the data.
+Available files include /proc/cpuinfo, /proc/stat, /proc/uptime and
+/sys/devices/system/cpu/online.
+These trees provide a subset of Linux observation interfaces for native
+binaries.
+.Pp
+Root needs a delegated compatibility directory.
+Other users need an approved compat-view profile with a fixed command line.
+A copied directory descriptor alone is insufficient.
+.Sh ENVIRONMENT
+.Ev TUNIX_COMPAT_FD
+selects an inherited directory descriptor for effective root.
+Otherwise the profile scope is used.
+.Sh EXIT STATUS
+Setup failure returns 1, missing arguments 2 and failed execution 127.
+Otherwise the command supplies the exit status.
+.Sh EXAMPLES
+.Bd -literal -offset indent
+compat-run cat /proc/cpuinfo
+compat-run sysctl -n kernel.ostype
+.Ed
+.Sh SEE ALSO
+.Xr lscpu 1 ,
+.Xr capctl 8 ,
+.Xr profile-run 8 ,
+.Xr sysctl 8

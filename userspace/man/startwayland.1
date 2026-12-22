@@ -1,0 +1,63 @@
+.Dd December 22, 2026
+.Dt STARTWAYLAND 1
+.Os Tunix
+.Sh NAME
+.Nm startwayland
+.Nd start a graphical session from a console login
+.Sh SYNOPSIS
+.Nm Op Fl -gpu
+.Nm Fl -desktop
+.Op Fl -gpu
+.Op Fl -no-terminal
+.Op Fl -panel Ar path
+.Nm Fl -terminal-only Op Fl -gpu
+.Sh DESCRIPTION
+Run in the foreground on the active physical login terminal.
+The launcher prepares a private runtime directory, starts a session bus when
+available and requests the local seat through the compositor.
+Closing the session returns control to the login shell.
+.Sh OPTIONS
+.Bl -tag -width Ds
+.It Fl -gpu
+Request EGL rendering from a capable graphics provider.
+.It Fl -desktop
+Start the desktop compositor directly.
+Omit the panel unless --panel supplies an absolute program path.
+Add --no-terminal for a plain background.
+.It Fl -terminal-only
+Run one fullscreen terminal using the smaller twc compositor.
+.El
+.Sh ENVIRONMENT
+.Bl -tag -width Ds
+.It Ev TVVT_PANEL
+Choose quickshell, waybar or none for this login.
+Overrides the saved panel selection.
+The default is Quickshell with Waybar as a fallback when available.
+.It Ev TVVT_MONITOR_LAYOUT
+Choose row, column, row-reverse or column-reverse for the initial monitor
+arrangement.
+.El
+.Sh FILES
+.Bl -tag -width Ds
+.It Pa ~/.config/tvvt-wc/panel
+Account preference under XDG_CONFIG_HOME when set.
+.It Pa /etc/tvvt-wc/panel
+System panel preference.
+.It Pa /etc/tvvt-wc/renderer
+Default desktop renderer.
+.El
+.Pp
+Press Ctrl+Alt+F12 to switch to the console or Ctrl+Alt+Backspace to end the
+graphical session.
+.Sh EXAMPLES
+.Bd -literal -offset indent
+startwayland
+TVVT_PANEL=none startwayland
+startwayland --terminal-only
+.Ed
+.Sh SEE ALSO
+.Xr tvvt-settings 1 ,
+.Xr tvvt-shell 1 ,
+.Xr tvvt-wc 1 ,
+.Xr tvvtt 1 ,
+.Xr twc 1

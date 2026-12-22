@@ -1,0 +1,44 @@
+.Dd December 22, 2026
+.Dt DMESG 1
+.Os Tunix
+.Sh NAME
+.Nm dmesg
+.Nd read or follow kernel messages
+.Sh SYNOPSIS
+.Nm
+.Op Fl w | Fl -record Ar file
+.Op Fl H
+.Op Fl P
+.Op Fl -color Ns = Ns Ar mode
+.Sh DESCRIPTION
+Read retained kernel records across CPUs in approximate timestamp order.
+Times normally count seconds since boot.
+The per-CPU rings can wrap and lose older messages.
+This command does not collect application logs.
+.Sh OPTIONS
+.Bl -tag -width Ds
+.It Fl w , Fl -follow
+Continue displaying new records until interrupted.
+.It Fl H , Fl -human
+Use human-readable timestamps and, for a terminal snapshot, a pager.
+Press q to leave the pager.
+.It Fl P , Fl -nopager
+Disable the automatic pager.
+.It Fl -color Ns = Ns Ar mode
+Choose auto, always or never.
+Auto colors terminal output.
+Always preserves colors through a pipe.
+.It Fl -record Ar file
+Follow into a new private file with plain monotonic timestamps.
+Existing paths are refused.
+Cannot be combined with -H or -w.
+.El
+.Sh EXAMPLES
+.Bd -literal -offset indent
+dmesg -H
+dmesg -w
+dmesg --color=always | less -R
+.Ed
+.Sh SEE ALSO
+.Xr devctl 8 ,
+.Xr sysctl 8

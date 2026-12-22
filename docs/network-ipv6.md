@@ -134,16 +134,6 @@ iface en525400123456 inet6 auto
 | `test-httpget-ipv6[-uefi]` | Literal and hostname downloads, HTTP framing, file hash and clean ext2 persistence. |
 | Linux and FreeBSD TCP peers | Exercise both families against independent TCP stacks. See the physical N100 results below for LAN coverage. |
 
-The November 11, 2026 Ryzen KVM qualification passed the host sanitizer suite,
-native userspace, all eight BIOS/UEFI × Intel/AMD × one/two-IOMMU NIC profiles,
-virtio/mixed multiqueue profiles, real Linux/FreeBSD dual-family TCP peers,
-required-MWAITX/AUTO/masked fallback, and a full-LTO UEFI NIC profile. BIOS/UEFI
-IPv6 HTTP downloads passed exact file verification and clean ext2 checks.
-The scripted peer reduces RA MTU after SYN admission to exercise local EMSGSIZE,
-MSS reduction and retransmission, alongside its existing loss/reorder scenario.
-See [measurements](network-benchmark.md)
-for the separately qualified IPv4/IPv6 comparison.
-
 ## Deliberate limits
 
 Manual addresses, routes, and solicited-node memberships allocate as needed.
@@ -171,17 +161,3 @@ Standards: [IPv6](https://www.rfc-editor.org/rfc/rfc8200),
 [SLAAC](https://www.rfc-editor.org/rfc/rfc4862),
 [RA DNS](https://www.rfc-editor.org/rfc/rfc8106), and
 [DHCPv6](https://www.rfc-editor.org/rfc/rfc9915).
-
-## Physical N100 qualification
-
-The November 11, 2026 [native N100 run](n100-hardware.md#ipv6-and-dhcpv6-endpoint-qualification-2026-11-11)
-passed real-LAN SLAAC/RA DNS, full-MTU ICMPv6, scoped/fragmented UDP, physical
-TCP downloads, and controlled DUID-restricted DHCPv6 information/address,
-renew/rebind/release and expiry tests. Address/DNS withdrawal preserved SLAAC
-connectivity. A saved 64-MiB file passed Linux hash verification and clean ext2
-checks after ACPI reboot. A public IPv6 hostname HTTP fetch also matched Linux
-byte-for-byte. Both native boots used ACPI-PM after common-TSC qualification
-refusal; their timings do not qualify required WAITPKG operation. These results
-extend the emulator evidence to this
-reviewed Realtek/VT-d board; broader server/platform interoperability remains
-separate qualification.

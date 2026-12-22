@@ -1,0 +1,24 @@
+.Dd December 22, 2026
+.Dt SERVICE-DEMO 1
+.Os Tunix
+.Sh NAME
+.Nm service-demo
+.Nd exercise Tunix service communication paths
+.Sh SYNOPSIS
+.Nm Op Cm copied | shared | both
+.Sh DESCRIPTION
+Send requests through a confined frontend to a second service.
+The caller contacts the frontend and receives the final results while
+the second service stays private to the chain.
+Use copied for message transfer, shared for a shared-memory exchange or both
+to compare behavior in one run.
+The default is both.
+The demonstration closes inherited descriptors above standard error.
+It is intended for checking service operation in a test environment.
+Instrumentation depends on the build profile.
+.Sh EXAMPLES
+.Bd -literal -offset indent
+service-demo shared
+.Ed
+.Sh SEE ALSO
+.Xr workload 1

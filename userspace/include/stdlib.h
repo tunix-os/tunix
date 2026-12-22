@@ -5,7 +5,7 @@
 #define EXIT_SUCCESS 0
 #define EXIT_FAILURE 1
 #ifdef __cplusplus
-extern "C"
+extern "C" // MB_CUR_MAX calls the same libc entry from C and C++.
 #endif
 size_t __tunix_mb_cur_max(void);
 #define MB_CUR_MAX (__tunix_mb_cur_max())

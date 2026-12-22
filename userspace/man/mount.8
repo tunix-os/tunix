@@ -1,0 +1,58 @@
+.Dd December 22, 2026
+.Dt MOUNT 8
+.Os Tunix
+.Sh NAME
+.Nm mount
+.Nd list mounted filesystems or attach a partition
+.Sh SYNOPSIS
+.Nm Op Fl a
+.Nm Op Fl t Ar type
+.Op Fl o Ar options
+.Ar target
+.Nm Fl t Ar type
+.Op Fl o Ar options
+.Ar source target
+.Sh DESCRIPTION
+Without operands list mounts visible to this process.
+With only a target, look up that mount point in /etc/fstab and apply any
+command-line overrides.
+With two operands, specify the type explicitly.
+Create the target directory first.
+Mount operations require authority in the selected mount namespace.
+.Sh OPTIONS
+.Bl -tag -width Ds
+.It Fl a
+Process automatic entries from /etc/fstab.
+Skip noauto entries.
+Inspect the mount list after a failure as earlier mounts can remain
+attached.
+.It Fl t Ar type
+Select ext2, ext4, fat32 or vfat.
+.It Fl o Ar options
+Supply comma-separated options as described in fstab(5).
+.El
+.Sh SOURCES
+Use a name such as disk0p1 or tunix:disk0p1 for the first partition of the
+first disk.
+Use UUID= or tunix: followed by the filesystem UUID for stable selection.
+LABEL= matches the exact filesystem label.
+PARTUUID= selects a partition table entry even if reformatted.
+Ambiguous matches fail.
+.Pp
+Manual attachment skips the general boot check.
+A writable ext4 mount may require journal replay.
+Remount, bind and loop mounts are unsupported.
+.Sh EXAMPLES
+.Bd -literal -offset indent
+mount
+mkdir -p /mnt/share
+mount -t vfat -o ro,noexec LABEL=SHARED /mnt/share
+df -h /mnt/share
+umount /mnt/share
+.Ed
+.Sh SEE ALSO
+.Xr df 1 ,
+.Xr lsblk 1 ,
+.Xr fstab 5 ,
+.Xr fsck 8 ,
+.Xr umount 8

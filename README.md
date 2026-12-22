@@ -41,42 +41,36 @@ when refreshing those packages.
 `DEMO_ROOT_IMAGE` points to another file. Log in as `root` with an empty
 password at the graphical greeter. TVVT starts with the [Quickshell
 panel](docs/tvvt-shell.md) and a full-screen zsh terminal behind your windows.
-Click the clock to change layouts, manage removable media or open
-**Appearance**. The [desktop buses](docs/desktop-bus.md) provide notifications,
-tray items and media controls. Try `gio list computer:///` to view drives
-through the [desktop file services](docs/gvfs.md). Press **Super+E** for
-[Files](docs/file-manager.md), **Super+Space** to [search apps and files](docs/launcher.md)
-or **Super+W** for the overview. Run `shutdown` in the guest
-for an orderly power-off. Use `make -j32 demo ROOT_FS=ext2` to exercise the
-legacy format. Changing the default leaves existing installations untouched.
+Run `man tunix` for a task index or try `man ip`, `man devctl` and
+`man workload` for native command examples.
 
-Add `QEMU_VIRGL=1` for accelerated rendering on a VirGL-capable host.
-For a minimalist panel, choose Waybar under **Appearance → Desktop → Panel
-at next login** or start the demo with `DEMO_PANEL=waybar`.
+| Task | How |
+| --- | --- |
+| Open a terminal, [Files](docs/file-manager.md) or the [launcher](docs/launcher.md) | **Super+Enter**, **Super+E** or **Super+Space** |
+| Change themes, fonts and shortcuts | Open **TVVT Settings** from the clock menu or run `tvvt-settings`. |
+| Manage accounts and time | Open **User Management** or **Date & Time** and unlock that page. See [administrator setup](docs/multi-user.md#add-a-desktop-administrator). |
+| Connect over SSH | Create a regular user with `useradd -m alice` and `passwd alice`. On the host use `ssh -p 2222 alice@127.0.0.1`. See [SSH](docs/openssh.md). |
+| Play Freedoom | `chocolate-doom -iwad /usr/share/games/doom/freedoom1.wad` |
+| Power off | Run `shutdown` inside the guest. |
 
-Use `make -j"$(nproc)" demo DEMO_LOGIN_POLICY=demo` for a text login or
-`DEMO_LOGIN_POLICY=graphical` to try first-administrator setup at the graphical
-greeter. That account can run [`sudo -i`](docs/account-exec.md) with its own
-password. See the [TVVT desktop guide](docs/tvvt.md).
+## Choose a boot profile
 
-- **Display.** The VM prefers 1920×1080. Use `displayctl list` to inspect modes
-  and `displayctl set 1280x720` as root to resize the console and GTK window.
-  For two monitors, run `make -j"$(nproc)" demo QEMU_GPU_OUTPUTS=1920x1080,1280x800`.
-  Click the viewer to capture the mouse. **Super+Shift+Arrow** moves a window
-  between monitors.
-- **Doom.** Play the bundled Freedoom campaign from the TVVT terminal:
+Append these settings to `make -j"$(nproc)" demo`. They apply to the fresh
+demo image. See [TVVT](docs/tvvt.md) for session and panel options.
 
-  ```sh
-  chocolate-doom -iwad /usr/share/games/doom/freedoom1.wad
-  ```
-- **Network.** Demo uses QEMU NAT and DHCP. After creating a regular account
-  with `useradd -m alice` and `passwd alice`, connect from the host with
-  `ssh -p 2222 alice@127.0.0.1`. See the [SSH guide](docs/openssh.md).
-- **Persistent disk.** Use `make run ROOT_DISK=1 ROOT_IMAGE=/path/to/root.img`
-  with a prepared image. See [writable roots](docs/writable-filesystems.md).
-- **Live USB.** Run `make live-usb` for a standalone UEFI image with a writable
-  root on the stick. The [live USB instructions](docs/development.md#live-usb)
-  cover image location, login policy and resizing the filesystem before boot.
+| Goal | Setting |
+| --- | --- |
+| Text login | `DEMO_LOGIN_POLICY=demo` |
+| Provision the first administrator instead of using the demo password | `DEMO_LOGIN_POLICY=graphical` |
+| Two displays | `QEMU_GPU_OUTPUTS=1920x1080,1280x800` |
+| Accelerated rendering on a VirGL-capable host | `QEMU_VIRGL=1` |
+| Legacy filesystem testing | `ROOT_FS=ext2` |
+
+To retain files across boots, use `make run ROOT_DISK=1 ROOT_IMAGE=/path/to/root.img`
+with a [prepared disk](docs/writable-filesystems.md). For removable media,
+see [building and resizing a live USB](docs/development.md#live-usb).
+Use the separate [survey USB](docs/hardware-survey-usb.md) to diagnose
+firmware and device discovery.
 
 ## Development
 

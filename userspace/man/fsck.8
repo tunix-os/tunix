@@ -1,0 +1,66 @@
+.Dd December 22, 2026
+.Dt FSCK 8
+.Os Tunix
+.Sh NAME
+.Nm fsck
+.Nd select a filesystem checker and run checks in pass order
+.Sh SYNOPSIS
+.Nm
+.Op Fl N
+.Op Fl t Ar type
+.Op Fl afnpyv
+.Ar target ...
+.Nm Fl A
+.Op Fl NR
+.Op Fl t Ar type
+.Op Fl afnpyv
+.Sh DESCRIPTION
+Check a tunix: partition, an fstab source or mount point, or a filesystem
+image.
+The front end uses e2fsck for ext2 and ext4 and fsck.fat for vfat or fat32.
+Without an explicit or configured type, blkid probes the target.
+Use an unmounted filesystem.
+A running system's mounted root should be checked during boot.
+.Sh OPTIONS
+.Bl -tag -width Ds
+.It Fl A
+Process eligible fstab entries in check order.
+This is also the default without targets.
+.It Fl R
+Skip root when processing the table.
+.It Fl N
+Print checker commands without running them.
+Type detection may still read the disk.
+.It Fl t Ar type
+Specify the checker type or filter the table by type.
+.It Fl n
+Request a read-only check.
+.It Fl a , Fl p
+Request automatic repair according to the selected checker.
+.It Fl y
+Request affirmative answers.
+Review the checker manual before allowing extensive repairs.
+.It Fl f
+Force a full ext2 or ext4 check.
+Refused on FAT because the FAT checker assigns a different meaning.
+.It Fl v
+Pass verbose mode to the checker.
+.El
+.Pp
+Choose only one repair policy.
+The command has no access to the exclusive early boot checking session.
+.Sh EXIT STATUS
+Results are combined by bitwise OR.
+Processing stops once the combined value reaches 2.
+Consult the selected checker for its status definitions.
+The front end reports operational failure with 8 and invalid usage with 16.
+.Sh EXAMPLES
+.Bd -literal -offset indent
+fsck -AN
+fsck -N -t ext4 tunix:disk1p1
+fsck -n -t ext4 volume.img
+.Ed
+.Sh SEE ALSO
+.Xr fstab 5 ,
+.Xr mount 8 ,
+.Xr umount 8

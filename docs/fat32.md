@@ -125,15 +125,6 @@ under `build/fat32/results`, plus the checkpoint logs/return codes under
 `build/fat32/checkpoint`. These are functional virtual-provider tests, not physical
 storage qualification or performance measurements.
 
-Validated on 2026-10-28: the full host suite/GPR audit; all four production
-AMD-Vi/VT-d BIOS/OVMF FAT32 profiles; an AMD-Vi debug FAT32 boot; four-CPU
-userspace, UEFI/framebuffer keyboard and Bash regressions; ordinary AHCI
-write/flush and partition I/O; and required MWAITX/AUTO/masked service execution.
-Required MWAITX recorded actual worker/dispatcher hardware attempts with zero
-PAUSE fallback. Affinity reports are retained per service profile. The final
-`review.json` matrix covers the nested-mount rejection and reserved-entry checks;
-`full-host.log`, `regressions.json` and `final.json` retain the other checks.
-
 ### Native FAT utilities
 
 `mkfs.fat`, `fsck.fat` and `fatlabel` are supplied by dosfstools. For a

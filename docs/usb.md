@@ -274,19 +274,7 @@ there is no separate kernel ASCII keymap for PS/2-only builds.
 Run the VM targets sequentially with `IOMMU_TEST_VENDOR=intel` and `amd`.
 Find evidence under `BUILD_DIR/usb-runtime/results` or `BUILD_DIR/usb-input-results`.
 
-`make usb-hardware-uefi` builds an isolated production USB/BusyBox payload at
-`build/usb-hardware/images/tunix-usb-shell.efi`. It explicitly opts into the exact
-N100 board provider, retains restricted firmware graphics, and enables no storage
-or general device grants. It neither installs a bootloader nor changes a boot
-entry. Deploy only through the established one-time GRUB workflow after reading
-[native qualification](n100-hardware.md). The firmware framebuffer is a temporary
-kernel-owned arrangement; native graphics and userspace display isolation remain
-separate work. Hardware qualification status belongs in that report.
-
-The 2026-10-30 functional matrix passed runtime generation/retirement checks,
-USB-only canonical/raw input and BusyBox job control on BIOS and UEFI with both
-VT-d and AMD-Vi. Runtime tests synchronize the fork probe before killing the
-input service and retry EAGAIN within a fixed bound while the reaper releases
-its retained instance charge. Host sanitizer tests and MWAITX/AUTO/masked service
-execution passed separately. These are emulator functional results; native shell input/job control and LED transfer completion are recorded in
-[n100-hardware.md](n100-hardware.md). Physical reconnect remains pending.
+For physical testing, choose a [live USB](development.md#live-usb) for a
+writable session or a [preflight image](diagnostic-uefi.md) for early boot
+diagnostics. Check input, storage and hotplug separately. A keyboard working
+at the firmware prompt says nothing about guest xHCI ownership.

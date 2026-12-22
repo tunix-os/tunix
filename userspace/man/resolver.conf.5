@@ -1,0 +1,46 @@
+.Dd December 22, 2026
+.Dt RESOLVER.CONF 5
+.Os Tunix
+.Sh NAME
+.Nm resolver.conf
+.Nd set upstream name servers and domain selection rules
+.Sh SYNOPSIS
+.Pa /etc/network/resolver.conf
+.Sh DESCRIPTION
+The network service configuration tools load this optional file during
+startup.
+Apply later edits with ip dns load.
+A successful load replaces static upstreams and domain rules.
+Omitted options retain their current values.
+Invalid entries reject the replacement.
+.Pp
+Write one whitespace-separated directive per line.
+A hash starts a comment.
+.Bl -tag -width Ds
+.It Cm nameserver Ar endpoint Op Cm dev Ar interface
+Add an IPv4 or IPv6 server.
+Append a port after a colon, enclosing an IPv6 address in brackets first.
+Associate a link-local address with a device.
+.It Cm route Ar domain Op Ar index ...
+Associate a suffix with servers numbered from zero in declaration order.
+.It Cm search Ar domain Op Ar index ...
+Add a search suffix and optionally associate it with specific servers.
+.It Cm option Ar name value
+Set a resolver option using the field names reported by ip dns show.
+.El
+.Pp
+The separate /etc/resolv.conf compatibility file is imported only on
+explicit request.
+Check DHCP-supplied servers with ip dhcp show.
+Replace these documentation addresses with reachable servers.
+.Sh EXAMPLES
+.Bd -literal -offset indent
+nameserver 192.0.2.53
+nameserver 2001:db8::53
+route internal.example 0
+search lab.example 0 1
+.Ed
+.Sh SEE ALSO
+.Xr resolve 1 ,
+.Xr interfaces 5 ,
+.Xr ip 8

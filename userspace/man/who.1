@@ -1,0 +1,22 @@
+.Dd December 22, 2026
+.Dt WHO 1
+.Os Tunix
+.Sh NAME
+.Nm who
+.Nd show active login sessions and their terminals
+.Sh SYNOPSIS
+.Nm
+.Sh DESCRIPTION
+Read the session roster from the account service.
+Each line contains the account name, terminal name, PID and numeric UID.
+A user with multiple logins can appear more than once.
+Use ps to inspect processes on a particular terminal.
+.Sh EXAMPLES
+.Bd -literal -offset indent
+who
+ps -A -o user,tty,pid,comm
+.Ed
+.Sh SEE ALSO
+.Xr login 1 ,
+.Xr ps 1 ,
+.Xr users 1

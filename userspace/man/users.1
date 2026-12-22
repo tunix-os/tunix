@@ -1,0 +1,22 @@
+.Dd December 22, 2026
+.Dt USERS 1
+.Os Tunix
+.Sh NAME
+.Nm users
+.Nd print login names for active sessions
+.Sh SYNOPSIS
+.Nm
+.Sh DESCRIPTION
+Write a space-separated line of names from the account service, one name per
+session.
+A name can occur more than once.
+An empty roster produces a blank line.
+Use who for terminal names and process IDs.
+.Sh EXAMPLES
+.Bd -literal -offset indent
+users
+users | wc -w
+.Ed
+.Sh SEE ALSO
+.Xr login 1 ,
+.Xr who 1

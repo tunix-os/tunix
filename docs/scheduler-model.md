@@ -9,7 +9,7 @@ Tunix runs CPU-local EEVDF by default (`SCHED_POLICY=eevdf`), with [hierarchical
 | `kernel/proc/fair_queue.cpp` | How does the allocation-free intrusive AVL index find an eligible runnable entity? |
 | `kernel/proc/fair_policy.cpp` | Which owner can update the ledger and ready queue during each state transition? |
 
-Use the model to check correctness. For timing, use the [comparison workflow](scheduler-comparison.md) or consult the [recorded AMD runs](historical_notes.md#final-amd-scheduler-comparisons).
+Use the model to check correctness. For timing, use the [comparison workflow](scheduler-comparison.md).
 
 ## CPU-local reference
 

@@ -18,7 +18,7 @@ pass writes each 4 KiB page of 128 MiB. The sparse pass touches one byte
 per 2 MiB. Both measure first-touch latency, a permuted read walk, fork
 with one private write per span, and teardown. The guest checks the sum and
 parent isolation. Look in `ports-vm/vm-results` under the build directory
-for samples and the verified host CPU placement. See the [policy comparison](vm-compression-validation.md#transparent-page-policy) for foreground latency and application results.
+for samples and the verified host CPU placement. See the [policy comparison](vm-compression-validation.md#transparent-page-policy) for the foreground latency test.
 
 | Read-only counter | Interpretation |
 | --- | --- |
@@ -79,7 +79,7 @@ with the cache and compression statistics below.
 | `vm.inode_cache_entries` | 0 (VM pressure) | Optional per-mount inode threshold on miss/create |
 | `vm.dentry_cache_entries` | 0 (VM pressure) | Optional per-mount name threshold on miss/create |
 | `vm.parallel_reads` | 1; 0–1 | Next ext2 or ext4 read admission; resident file-data copies bypass the mount gate, cold fills can overlap |
-| `vm.storage_profile` | 0; 0–8 banks | Zero disables diagnostic storage scopes; nonzero selects a global collection bank. Stopped-guest fixtures read per-CPU CPU/wall, latency and queue counters; see [storage profiling](storage-measurements.md#v157-nvme-layer-attribution). |
+| `vm.storage_profile` | 0; 0–8 banks | Zero disables diagnostic storage scopes; nonzero selects a global collection bank. Stopped-guest fixtures read per-CPU CPU/wall, latency and queue counters; see [storage profiling](storage-benchmark.md#running-the-storage-benchmark). |
 | `vm.domain_profile` | 0; 0–1 | Enables timing of contended exclusive Domain::lock acquisition |
 | `vm.domain_wait_ns`, `vm.domain_read_peak` | Read-only | Cumulative timed waits; maximum simultaneous shared owners of one domain |
 | `vm.cache_refaults`, `vm.cache_evictions`, `vm.cache_shard_hits` | Read-only | Lossy refault observations, replacement retirements and resident shard hits |
@@ -313,7 +313,6 @@ not generic microseconds, and zero disables moderation. It is a userspace driver
 control rather than a kernel sysctl. See [Realtek](rtl8169.md) for authority and
 measurement limits; existing network-service budget controls remain applicable.
 
-
 ## Network owner profiling
 
 `sysctl net.profile=1` enables owner-local measurement in the selected
@@ -451,7 +450,6 @@ With owner profiling enabled, `net.profile_tcp_direct_reads` and
 `net.profile_tcp_broker_reads` count application TCP read offers by transport.
 The matching `_read_bytes` values count offered payload, including peeks and
 later cancellations. Sample differences across a single transfer.
-
 
 With `net.profile=1`, `net.profile_tcp_window_bytes` counts TCP stream bytes
 collected from committed application cursors. `net.profile_tcp_window_batches`

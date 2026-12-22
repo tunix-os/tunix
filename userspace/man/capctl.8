@@ -1,0 +1,80 @@
+.Dd December 22, 2026
+.Dt CAPCTL 8
+.Os Tunix
+.Sh NAME
+.Nm capctl
+.Nd stage, approve and inspect executable capability profiles
+.Sh SYNOPSIS
+.Nm Cm status | sync
+.Nm Cm create | edit Ar name entry
+.Nm Cm stage Ar name launcher-uid run-uid run-gid family port
+.Op Ar grant-or-module ...
+.Op Fl - Ar argument ...
+.Nm Cm stage-package Ar name package
+.Nm Cm show | verify | explain | disable Ar name
+.Nm Cm approve Ar name generation
+.Nm Cm trust-member Ar name path public-key
+.Nm Cm import-release Ar name path signature
+.Sh DESCRIPTION
+Manage additional authority granted at a reviewed program launch.
+Ordinary execution does not activate a profile.
+Use confine to restrict ordinary programs.
+Manage profiles as root.
+.Sh COMMANDS
+.Bl -tag -width Ds
+.It Cm create , edit
+Set the absolute executable path for a new or existing draft.
+.It Cm stage
+Prepare a candidate for one numeric launcher UID and target UID and GID.
+Use 4 or 6 with a TCP port from 1 to 1023, or none 0 for no initial bind
+grant.
+Supply additional grants and absolute paths of late-loaded libraries before
+.Fl -
+and fixed program arguments after it.
+.It Cm stage-package
+Read the profile declaration from an installed package.
+.It Cm show
+Inspect the profile and its generation before approval.
+.It Cm verify , explain
+Check the profile against installed files or diagnose its state.
+.It Cm approve
+Activate the exact reviewed generation.
+Restaging replaces the pending candidate.
+The old approval remains in use until replaced or disabled.
+.It Cm disable
+Withdraw the profile for future operations.
+Existing sockets and completed operations have their own lifetimes.
+.It Cm status
+List staged, approved and live generations.
+.It Cm sync
+Reconcile the installed profile database with kernel policy.
+.It Cm trust-member
+Enroll an Ed25519 public key for one absolute member path.
+.It Cm import-release
+Verify a detached release signature for that member against its enrolled
+key.
+.El
+.Sh GRANTS
+Additional TCP grants use tcp4/port or tcp6/port.
+Use compat-view for observation mounts and jit-code for private code
+publication.
+The remote-auth, session-listener and session-monitor grants are for
+cooperating remote login programs.
+Do not grant them to a general shell.
+.Pp
+The following draft fixes the command and arguments.
+Before approving, substitute the actual account IDs and use the generation
+returned by stage.
+.Sh EXAMPLES
+.Bd -literal -offset indent
+capctl create cpu-report /bin/compat-run
+capctl stage cpu-report 1000 1000 1000 none 0 compat-view -- \e
+    /usr/bin/cat /proc/cpuinfo
+capctl show cpu-report
+capctl verify cpu-report
+.Ed
+.Sh SEE ALSO
+.Xr compat-run 1 ,
+.Xr confine 1 ,
+.Xr profile-run 8 ,
+.Xr tpkg 8

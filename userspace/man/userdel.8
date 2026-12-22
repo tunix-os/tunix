@@ -1,0 +1,30 @@
+.Dd December 22, 2026
+.Dt USERDEL 8
+.Os Tunix
+.Sh NAME
+.Nm userdel
+.Nd remove a local login account
+.Sh SYNOPSIS
+.Nm Ar user
+.Sh DESCRIPTION
+Ask the account service to delete a named account.
+Administrative authority is required.
+Check active sessions and file ownership first.
+The command does not remove home directories or revoke existing process
+credentials.
+The old numeric UID remains on files and is not reissued to a replacement
+account.
+.Pp
+To suspend password access without deleting the record, use usermod -L
+instead.
+.Sh EXAMPLES
+.Bd -literal -offset indent
+who
+id oldlogin
+userdel oldlogin
+.Ed
+.Sh SEE ALSO
+.Xr who 1 ,
+.Xr groupdel 8 ,
+.Xr useradd 8 ,
+.Xr usermod 8

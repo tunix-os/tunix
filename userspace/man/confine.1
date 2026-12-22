@@ -1,0 +1,62 @@
+.Dd December 22, 2026
+.Dt CONFINE 1
+.Os Tunix
+.Sh NAME
+.Nm confine
+.Nd drop privileges and restrict a command and its descendants
+.Sh SYNOPSIS
+.Nm
+.Op Ar option ...
+.Fl -
+.Ar program Op Ar argument ...
+.Sh DESCRIPTION
+Close descriptors above standard error, enter an irreversible permission
+ceiling and execute a command through PATH.
+The separator is required.
+Even with no options the command loses access to administrative operations,
+account switching, device control and capability profile activation.
+The UID remains unchanged.
+Nested calls can only remove permissions.
+.Pp
+Standard streams can still carry writable files or connected sockets.
+Shell redirections happen before confinement.
+Use an ordinary account and arrange the three streams deliberately.
+.Sh OPTIONS
+.Bl -tag -width Ds
+.It Fl -no-network
+Deny new Internet sockets and DNS lookups.
+.It Fl -read-only-paths
+Deny modification through ambient paths, including creation, renaming and
+deletion.
+.It Fl -no-local-names
+Deny pathname lookup and binding for local sockets.
+.It Fl -no-named-ipc
+Deny named shared memory, message queues and System V IPC.
+.It Fl -no-services
+Deny service discovery and private service scopes.
+.It Fl -no-render
+Deny new render connections.
+.It Fl -no-children
+Deny child processes.
+Threads remain available.
+.It Fl -no-child-signals
+Deny signalling direct children.
+.It Fl -no-domain-info
+Deny listing other domain members.
+.It Fl -no-jit
+Deny publication of executable code through the JIT interface.
+.It Fl -no-fd-passing
+Deny sending and receiving descriptor rights.
+.El
+.Sh EXIT STATUS
+The program supplies the status after successful execution.
+Setup errors return 1, usage errors 2, failed execution 126 and a missing
+program 127.
+.Sh EXAMPLES
+.Bd -literal -offset indent
+confine --no-network --read-only-paths -- cat /etc/group
+workload run --memory-max 128M -- confine --no-jit -- id
+.Ed
+.Sh SEE ALSO
+.Xr workload 1 ,
+.Xr profile-run 8

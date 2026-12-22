@@ -1,0 +1,145 @@
+.Dd December 22, 2026
+.Dt TUNIX 7
+.Os Tunix
+.Sh NAME
+.Nm tunix
+.Nd find native commands and configuration manuals
+.Sh DESCRIPTION
+Type
+.Cm man
+followed by a name to open a manual.
+Use a section number before the name to select a particular page.
+Section 1 covers ordinary commands, section 5 describes file formats and
+section 8 covers system management.
+Individual pages explain which operations require administrative rights.
+.Sh TASKS
+.Bl -tag -width Ds
+.It Sy Examine the system
+Start with
+.Xr lscpu 1 ,
+.Xr lspci 1 ,
+.Xr lsusb 1
+and
+.Xr lsblk 1 .
+Follow hardware changes with
+.Cm devctl monitor
+and kernel messages with
+.Cm dmesg -w .
+See
+.Xr device-rules 5
+for persistent device naming.
+.It Sy Diagnose resource use
+Inspect processes with
+.Xr ps 1
+and
+.Xr top 1 .
+Use
+.Cm workload show
+with a PID for group totals.
+Query kernel and network tuning with
+.Xr sysctl 8 .
+.It Sy Limit a program's access and resource use
+Use
+.Xr confine 1
+to drop permissions and
+.Xr workload 1
+to set resource budgets.
+Use
+.Xr compat-run 1
+for a private observation view when a program expects
+.Pa /proc
+or
+.Pa /sys .
+.It Sy Bring up a network
+Compare the configuration reported by
+.Xr ifquery 8
+with the live state reported by
+.Cm ip link
+and
+.Cm ip addr .
+See
+.Xr interfaces 5
+for startup policy and
+.Xr ifup 8
+and
+.Xr ifdown 8
+to apply changes.
+Test name resolution with
+.Xr resolve 1 .
+Check
+.Cm ip dns show
+and
+.Xr resolver.conf 5
+for resolver settings.
+.It Sy Manage filesystems
+Use
+.Xr df 1
+for space,
+.Xr mount 8
+to inspect or attach volumes and
+.Xr umount 8
+to detach them.
+See
+.Xr fstab 5
+for startup options and
+.Xr fsck 8
+for offline checks.
+Inspect permissions with
+.Xr getfacl 1 .
+.It Sy Manage logins
+Check
+.Xr who 1
+and
+.Cm userctl status .
+Use
+.Xr useradd 8 ,
+.Xr passwd 1
+and
+.Xr usermod 8
+to provision a login.
+Administrators can run commands with
+.Xr sudo 8 .
+See
+.Xr login.conf 5
+for console startup.
+.It Sy Manage software
+Query packages with
+.Cm tpkg info
+and
+.Cm tpkg files .
+Review scoped grants with
+.Xr capctl 8
+before launching a profile with
+.Xr profile-run 8 .
+.It Sy Start the desktop
+From a foreground console run
+.Xr startwayland 1 .
+Open the launcher with Super+Space or a terminal with Super+Enter.
+See
+.Xr tvvt-settings 1
+for preferences and
+.Xr tvvt-wc 1
+for default key bindings.
+.It Sy Stop the system
+Save open files, then use
+.Xr shutdown 8
+to power off or
+.Xr reboot 8
+to restart.
+.El
+.Pp
+Some manuals describe tools supplied by optional packages.
+The recovery environment includes only a subset of the disk installation.
+.Sh EXAMPLES
+.Bd -literal -offset indent
+man 1 workload
+man 5 interfaces
+man 8 devctl
+tpkg files tunix-manpages
+.Ed
+.Sh SEE ALSO
+.Xr dmesg 1 ,
+.Xr devctl 8 ,
+.Xr ip 8 ,
+.Xr tpkg 8 ,
+.Xr userctl 8

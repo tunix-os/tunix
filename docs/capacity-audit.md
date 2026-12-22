@@ -1,9 +1,9 @@
 # Capacity audit
 
-The November 2026 review follows the TCP ingress path from device descriptors
-through application delivery, and samples the VM, VFS and device registries it
-depends on. The rows below name admission or performance limits visible in the
-source. They are not evidence that every limit costs time on a desktop workload.
+When sizing a resource, identify who owns it, what funds growth and what
+happens on exhaustion. The following tables distinguish protocol limits
+from budgets and work per turn. Check current values against the source
+and [runtime controls](runtime-tuning.md).
 
 ## Socket and terminal bindings
 
@@ -89,13 +89,10 @@ geometry is immutable after negotiation because both peers map it. Increasing
 live capacity across that boundary requires a negotiated replacement. None of
 these is a reason to impose the same number on a private software backlog.
 
+## Hardware discovery
 
-## Cold boot and the 9950X survey
-
-The November 27 comparison uses Linux v6.12 source, the running 9950X Linux
-inventory, photo 15 and the survey image GPT. It covers the firmware-to-USB-disk
-path. A successful replay establishes descriptor acceptance; physical resets,
-transfers and disconnects require separate qualification.
+Size collections from firmware or controller geometry. Limit malformed
+input by the containing extent and charge allocations before publication.
 
 | Tunix path | Capacity and consequence | Linux reference and change needed |
 | --- | --- | --- |
@@ -106,15 +103,6 @@ transfers and disconnects require separate qualification.
 | PCI roots and resources (`pci.hpp`, `acpi_namespace.hpp`, `pci_resource_plan.hpp`) | Root records, resource windows, planner nodes and exclusions grow on demand. Each claimed node retains a stable address. Function and group arrays grow with discovery. Parent and root indexes use native widths and exported group IDs use 32 bits. Firmware ownership records grow in stable slabs allocated outside the ownership lock. | Grow per root, bus, function and resource. Preserve segment-qualified identities, stable handles and overlap checks. Exercise many segments with sparse buses as well as dense multifunction devices. [Linux PCI enumeration](https://github.com/torvalds/linux/blob/v6.12/drivers/pci/probe.c) |
 | IOMMU (`iommu_takeover.hpp`, `iommu.hpp`, `engine.cpp`) | Takeover sizes its unit records from validated firmware tables and its PCI group/member records from inventory. AMD PCI messages use per-requester indices with the Linux 512-entry table size. VT-d reserves one handle per discovered I/O APIC pin in its 16-bit interrupt table. Route migration updates that handle under mask and waits for invalidation. DMA translation tables grow on the first mapping in a new branch. These limits can independently stop enrollment even when PCI discovery succeeds. | Size units from DMAR/IVRS, allocate interrupts by actual remapper/source capabilities, and populate IOVA page tables on demand. Linux's AMD interrupt tables have a bounded encoding per requester; that is a different scope from one shared engine-wide pool. [Linux AMD IRQ allocation](https://github.com/torvalds/linux/blob/v6.12/drivers/iommu/amd/iommu.c) |
 | Block root (`partition.cpp`, `block_device.hpp`, NVMe startup) | GPT discovery streams both copies over the declared entry count, including sparse slots above 128. Occupied entries, observational records, and per-medium lease storage grow on demand. Extent and GUID uniqueness validation uses temporary indexes. Disks retain permanent ordinals, including after disconnect. Typed probes, boot selection and raw partition grants use the discovered catalog and full-width slot numbers. Whole-disk raw writers derive metadata fences from both validated GPT tables. The v1 table-byte view and layout edits retain the canonical 128-slot contract. NVMe negotiates I/O queues at startup. The eight-vCPU AMD-Vi fixture exercised eight queues per namespace, 17 namespaces and cross-queue flushes. | Validate GPT arithmetic and disk extents, stream or allocate the declared table, and publish used partitions within a separately accounted namespace. Linux bounds the on-disk array by checked bytes and bounds partition publication separately. Negotiate NVMe queues with the controller and available CPUs. [Linux GPT parser](https://github.com/torvalds/linux/blob/v6.12/block/partitions/efi.c), [NVMe PCI](https://github.com/torvalds/linux/blob/v6.12/drivers/nvme/host/pci.c) |
-
-**Board evidence.** Linux enumerated 32 CPUs, 47 PCI functions, one AMD
-remapper and four xHCs. The six attached non-root USB devices had at most four
-devices per xHC, three default HID interfaces per device and 182 bytes per
-advertised HID report descriptor. All six configuration blobs passed the Tunix
-parser on replay. Photo 15 reported up to 31 required scratchpads and up to
-127 hardware slots. The USB image declares 128 GPT entries of 128 bytes each.
-The disconnected survey stick is outside the live descriptor sample. Carry
-these measurements in tests, never as driver selection criteria.
 
 **Regression priorities.** The 64-vCPU survey fixture enumerates a USB disk, an eight-port hub and eight keyboards on a single xHC. Exercise five HID interfaces on one device and more than 64 scratchpads on a live controller. Confirm that an unsupported sibling
 can coexist with a working keyboard and boot disk. Then test PCI/firmware

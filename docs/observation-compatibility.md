@@ -101,13 +101,6 @@ never reconnect to a replacement. A trusted namespace rooted directly at the
 provider retains a closed root rather than losing its root object; the
 userspace publication API does not permit creating such roots.
 
-Scoped publication validation passed on the 9950X: full host tests; BIOS live
-private-clone retirement/replacement/snapshot tests; required MWAITX/AUTO/masked
-service execution; and AMD-Vi UEFI ext2-root mutation/persistence with clean
-e2fsck. Required MWAITX used hardware waits without PAUSE fallback. Evidence:
-build/servicefs-scoped-{host,final-live,service,auto,masked,root-uefi}.log.
-Signed transport and delegated publication are described below.
-
 ## Signed provider and opt-in views
 
 On normal boots (including `make demo` and `make run`), init starts
@@ -189,12 +182,3 @@ also verifies shared ext2 writes, installed commands and clean filesystem recove
 Host signing/policy/instance tests cover role binding and retained budget charges.
 The normal userspace suite covers servicefs cancellation/copy failures/late replies
 and namespace rights, FD transfer, single-task entry, fork/exec and propagation.
-
-Final 9950X KVM validation passed: full host suite, BIOS/UEFI signed-provider
-checks, BIOS/UEFI ext2-root and real keyboard-driven launcher checks, normal
-userspace self-tests, required MWAITX/AUTO/masked service execution, and UEFI
-privileged ext2 exec. Required MWAITX recorded hardware attempts with zero PAUSE
-fallback. Root fixtures retained persistent writes and passed e2fsck after the
-bounded VM run. Evidence is under `build/compat-final-*.log` and
-`build/compatibility-root/results`. These are functional emulator results, not
-physical N100 qualification or throughput measurements.

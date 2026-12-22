@@ -62,6 +62,12 @@ patch, pkgconf and SQLite. Keep the source version and checksum aligned
 when updating the corresponding binary. Upstream manuals can describe
 features outside the Tunix port. `tunix-manpages` supplies native pages.
 
+For a new Tunix command, add an mdoc page under `userspace/man/` and
+register its destination in `ports/tunix-manpages/package.json`. Use
+section 1 for user commands, 5 for file formats and 8 for administration.
+Update the task index in `tunix.7` if the command introduces a workflow.
+Run `make -j32 test-ports` and check the installed page with `man` in a guest.
+
 ## SDK contract
 
 `make sdk` exports `BUILD_DIR/sdk/bin/x86_64-unknown-tunix-*`, a sysroot and
@@ -304,13 +310,11 @@ the packaged shell. Host loader tests cover pathname fallback errors and the
 startup-to-runtime TLS resolver path. Existing shell, service hardware/fallback
 and LTO qualification remain required after changing runtime boundaries.
 
-
 The SDK hosted/builtin policy follows [GCC's C dialect options](https://gcc.gnu.org/onlinedocs/gcc/C-Dialect-Options.html).
 `test-sdk-tools` checks inline fixed-size copies, retained out-of-line dispatch,
 explicit freestanding opt-out and native static-runtime archives. The native
 SDK fixture also runs a static pthread/TLS/memory consumer, rather than only
 checking its ELF headers.
-
 
 GNU Info manuals share `/usr/share/info/dir`. Package assembly ignores each
 package's generated menu and uses the host `install-info` tool to generate one

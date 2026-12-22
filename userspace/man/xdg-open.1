@@ -1,0 +1,26 @@
+.Dd December 22, 2026
+.Dt XDG-OPEN 1
+.Os Tunix
+.Sh NAME
+.Nm xdg-open
+.Nd open a file or URL with its desktop handler
+.Sh SYNOPSIS
+.Nm Op Fl -
+.Ar file | url
+.Sh DESCRIPTION
+Pass one location to the default handler selected by GIO in the current
+session.
+Supply
+.Fl -
+before a filename beginning with a dash.
+Successful dispatch does not imply that the application has finished opening
+the file.
+Use xdg-mime to inspect the file type and its default handler.
+.Sh EXAMPLES
+.Bd -literal -offset indent
+xdg-open "$HOME"
+xdg-open -- ./notes.txt
+.Ed
+.Sh SEE ALSO
+.Xr tvvt-menu 1 ,
+.Xr xdg-mime 1

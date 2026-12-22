@@ -1,4 +1,4 @@
-.Dd December 21, 2026
+.Dd December 22, 2026
 .Dt USERMOD 8
 .Os Tunix
 .Sh NAME
@@ -18,29 +18,34 @@
 .Sh DESCRIPTION
 The account service commits all changes together.
 An unknown group rejects the entire edit.
+Administrative rights are required.
+.Sh OPTIONS
 .Bl -tag -width Ds
-.It Fl G Ar groups
+.It Fl G Ar groups , Fl -groups Ar groups
 Replace supplementary memberships with comma-separated names or GIDs.
 An empty list clears supplementary memberships.
-.It Fl a
+.It Fl a , Fl -append
 Append the specified groups, preserving other memberships.
-.It Fl r
+.It Fl r , Fl -remove
 Remove only the specified supplementary groups.
-.It Fl g Ar primary
+.It Fl g Ar primary , Fl -gid Ar primary
 Set the primary group independently of supplementary memberships.
-.It Fl l Ar name
+.It Fl l Ar name , Fl -login Ar name
 Rename a login without moving files.
-.It Fl d Ar home
+.It Fl d Ar home , Fl -home-dir Ar home
 Change the recorded home directory without moving files.
-.It Fl s Ar shell
+.It Fl s Ar shell , Fl -shell Ar shell
 Set the login shell.
-.It Fl c Ar description
+.It Fl c Ar description , Fl -comment Ar description
 Set the display name.
-.It Fl L , Fl U
-Lock or unlock an existing password.
+.It Fl L , Fl -lock
+Lock password authentication.
+Running sessions retain their credentials.
+.It Fl U , Fl -unlock
+Unlock an existing password.
 .El
 .Sh EXAMPLES
-Add an administrator and inspect the new account record:
+Add an administrator and inspect the new account record.
 .Bd -literal -offset indent
 usermod -aG admin timothy
 id timothy
@@ -48,4 +53,7 @@ id timothy
 .Pp
 Sign in again to refresh process credentials.
 .Sh SEE ALSO
-.Xr useradd 8
+.Xr passwd 1 ,
+.Xr sudo 8 ,
+.Xr useradd 8 ,
+.Xr userctl 8

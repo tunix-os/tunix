@@ -1,0 +1,35 @@
+.Dd December 22, 2026
+.Dt LOGIN.CONF 5
+.Os Tunix
+.Sh NAME
+.Nm login.conf
+.Nd select the Tunix console login policy
+.Sh SYNOPSIS
+.Pa /etc/login.conf
+.Sh DESCRIPTION
+Use a root-owned file with no group or other write permission.
+Write exactly one line.
+The selection takes effect through init at startup.
+.Sh MODES
+.Bl -tag -width Ds
+.It Sy mode=firstboot
+Provision the first administrator on an unconfigured installation.
+Existing accounts retain their credentials.
+.It Sy mode=login
+Prompt for a local account on the console.
+.It Sy mode=graphical
+Request a graphical login.
+Ctrl+Alt+F12 at the greeter requests a text login.
+.It Sy mode=autologin
+Request automatic root login.
+This also needs explicit approval by the account service.
+Reserve it for disposable test installations.
+.El
+.Sh EXAMPLES
+.Bd -literal -offset indent
+mode=login
+.Ed
+.Sh SEE ALSO
+.Xr login 1 ,
+.Xr startwayland 1 ,
+.Xr userctl 8

@@ -179,7 +179,7 @@ backend. Emulator results cannot qualify physical hardware.
   and `test-usb-storage-uefi` as applicable under both IOMMUs. Include hubs,
   mixed PS/2, high-speed storage and unplug/replug.
 - **Physical work** — `hardware-survey-usb.md`, `diagnostic-uefi.md`,
-  `n100-hardware.md`, `n100-handoff-work.md`. Confirm host and device identity.
+  `platform-drivers.md`. Confirm host and device identity.
   Build targets do not authorize deployment. Verify partition markers before
   writes. N100 lacks serial debug. Transcribe and verify Linkr captures, then
   remove them and obsolete staging. Use `test-hardware-survey-usb` and
@@ -240,7 +240,7 @@ backend. Emulator results cannot qualify physical hardware.
 ## Maintaining guidance
 
 Keep this file under 16 KiB for Codex. Update shared rules and commands here.
-Put procedures and contracts in guides, results in validation reports and open
-work in plans. For documentation changes follow `docs/development.md`,
+Keep contracts and procedures in guides. Store logs, survey data and
+experiment results under `BUILD_DIR`. For documentation changes follow `docs/development.md`,
 run `make -j32 docs`, inspect warnings and verify navigation. Give each new page one
 parent under `docs/guides/`. For comment-only edits verify unchanged code tokens.

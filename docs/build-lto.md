@@ -88,19 +88,8 @@ workloads sequentially with verified affinity and no concurrent build/stress;
 benchmark instrumentation is distinct from self-tests/scheduler debugging.
 Physical qualification remains separate from KVM results.
 
-On the Ryzen 9950X with GCC 15.2, KVM qualification passed native process/loader/
-CET/IFUNC tests, required MWAITX/AUTO/masked fallback, UEFI service execution,
-CPU-baseline rejection, BusyBox/Bash, writable ext2 roots, all eight Intel/AMD
-NIC/IOMMU profiles, Linux/FreeBSD TCP peers and BIOS/UEFI USB shells. The default
-non-LTO development profile also passed. An automatic LTO service benchmark
-recorded both modes enabled, verified affinity and qualified MWAITX; this does
-not establish a speedup over a matched non-LTO baseline. Actual `make demo`
-reached the ext2 BusyBox shell and clean reboot preparation with both modes on.
-These are virtual results, not physical N100 qualification.
-
 See [GCC LTO options](https://gcc.gnu.org/onlinedocs/gcc/Optimize-Options.html)
 for linker-plugin, mixed-object and jobserver semantics.
-
 
 For exported C SDK clients, static libc's internal LTO is resolved into native
 code before archiving. This keeps its ABI available to calls created late by

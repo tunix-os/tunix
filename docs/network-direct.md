@@ -139,9 +139,3 @@ socket syscall layout stays the same.
 | `test-network-direct` | ASan/UBSan exercises the production owner transport, batch bounds, unchanged-publication no-replay, rights checks, malformed requests, wrong cancel tokens, expiry and detach. |
 | `test-nic-multi[-uefi]` | Requires actual shared response sequences on both provider lifetimes and a four-chunk TCP completion. Checks copied/direct equivalence, vector/message I/O, metadata faults, signal reentry, raw fork, shared-VM/FD fallback, attenuation, close during an exposed read, mixed controls and a paused provider with unknown completion. |
 | Binding regression matrix | Run BIOS/UEFI with AMD/Intel and one/two IOMMU engines, TCP/UDP peer and lifetime tests (including Linux/FreeBSD peers), full host and native userspace suites, required/AUTO/masked service profiles, stream/terminal regressions and ext2-root coverage. |
-
-The N6 run on the Ryzen 9950X passed the eight VM profiles and both OS peers.
-See `build/network-n6-final-validation.log`, `build/nic-multi/n6-*` and
-`build/network-n6-qualification.json` for the matrix, peer identities and image
-hashes. These checks establish functional behavior. Polling, readiness and
-parking can still enter the kernel. Throughput has [separate measurements](network-benchmark.md).

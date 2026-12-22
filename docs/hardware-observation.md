@@ -188,6 +188,3 @@ checks the production metadata registry under sanitizers. Partition-I/O tests
 check shared-reader/slice retention, whole-disk mutation and final-owner invalidation; ext2/FAT32 write tests
 check publication, busy unmount, detach with retained files and final withdrawal. USB runtime tests run lsusb before and after
 three unplug/replug cycles, checking hubs and fresh observation IDs.
-
-Emulator tests cover the admitted virtual controllers. Physical qualification
-is recorded separately in the [N100 guide](n100-hardware.md).

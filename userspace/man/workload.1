@@ -1,0 +1,80 @@
+.Dd December 22, 2026
+.Dt WORKLOAD 1
+.Os Tunix
+.Sh NAME
+.Nm workload
+.Nd run an application with resource limits or inspect its usage
+.Sh SYNOPSIS
+.Nm Cm show Op Ar pid
+.Nm Cm run
+.Op Ar option ...
+.Op Fl -
+.Ar program Op Ar argument ...
+.Sh DESCRIPTION
+Create an application group with
+.Cm run
+and execute the program found through PATH.
+Its descendants share the application budget across fork and exec.
+Without options the group participates in ordinary scheduling.
+.Cm show
+reports the group containing the given process, defaulting to the caller.
+Supply a PID rather than the group ID printed in the report.
+CPU times are nanoseconds.
+Memory counters overlap, so adding cached, wired, compressed and IPC figures
+can double count storage.
+.Sh OPTIONS
+Supply positive decimal numbers.
+Sizes accept uppercase K, M or G for powers of 1024 bytes.
+.Bl -tag -width Ds
+.It Fl -account
+Enable accounting without imposing limits.
+Specifying any limit also enables accounting.
+.It Fl -cpu-weight Ar weight
+Set the relative CPU share among competing fair groups.
+Weights range from 1 to 10000 and default to 100.
+.It Fl -io-weight Ar weight
+Set the relative share of a contended block queue on the same scale.
+This does not set a bandwidth cap.
+.It Fl -cpu-quota Ar us
+Allow this many microseconds of aggregate CPU time per period.
+The minimum is 1000.
+A quota twice the period permits two CPUs on average.
+.It Fl -cpu-period Ar us
+With a quota, choose a period of 1000 to 1000000 microseconds.
+The default is 100000.
+.It Fl -memory-low Ar size
+Protect this much memory from ordinary background reclaim when possible.
+Urgent reclaim may override protection.
+.It Fl -memory-high Ar size
+Start reclaim within the group above this threshold.
+Usage can exceed it.
+.It Fl -memory-max Ar size
+Reject new charges that would exceed the budget.
+Leave room for program loading and page faults.
+.It Fl -ipc-max Ar size
+Limit IPC storage including pipes and shared objects.
+These bytes also count toward the memory limit.
+.It Fl -tasks-max Ar count , Fl -pids-max Ar count
+Limit tasks including threads.
+Creation fails with EAGAIN at the limit.
+.El
+.Pp
+Raising a weight above 100 or setting memory protection requires
+administrative authority.
+Existing allocations keep their original owner.
+Job limits can further restrict an application's share.
+.Sh EXIT STATUS
+A successful run replaces the launcher.
+Setup errors return 1, usage errors 2, failed execution 126 and a missing
+program 127.
+.Sh EXAMPLES
+.Bd -literal -offset indent
+workload run --account -- workload show
+workload run --memory-high 3G --memory-max 4G -- make -j8
+workload run --cpu-quota 200000 --cpu-period 100000 -- make -j4
+workload show $$
+.Ed
+.Sh SEE ALSO
+.Xr confine 1 ,
+.Xr ps 1 ,
+.Xr top 1

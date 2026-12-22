@@ -1,0 +1,44 @@
+.Dd December 22, 2026
+.Dt SNTP 1
+.Os Tunix
+.Sh NAME
+.Nm sntp
+.Nd query an Internet time server or step the system clock
+.Sh SYNOPSIS
+.Nm
+.Op Fl 4 | 6
+.Op Fl Dqs
+.Op Fl p Ar port
+.Op Ar server
+.Sh DESCRIPTION
+Query the given server over UDP and report UTC and the estimated delay.
+Without a server use /etc/time.conf or the fallback pool.ntp.org.
+The default operation leaves the clock unchanged.
+.Sh OPTIONS
+.Bl -tag -width Ds
+.It Fl 4 , Fl 6
+Use IPv4 or IPv6 respectively.
+.It Fl p Ar port
+Select a port other than 123.
+.It Fl q
+Suppress routine output.
+.It Fl s
+Step UTC using the sample.
+Requires clock-setting authority.
+A step can move wall time backwards.
+.It Fl D
+Repeat in the foreground.
+Resolve the name again after 1024 seconds on success or 64 seconds on query
+failure.
+.El
+.Pp
+Use a trusted server when stepping the clock.
+This simple client does not authenticate replies.
+.Sh EXAMPLES
+.Bd -literal -offset indent
+sntp
+sntp -6 pool.ntp.org
+.Ed
+.Sh SEE ALSO
+.Xr resolve 1 ,
+.Xr tvvt-settings 1

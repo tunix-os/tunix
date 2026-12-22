@@ -1,0 +1,40 @@
+.Dd December 22, 2026
+.Dt DISPLAYCTL 1
+.Os Tunix
+.Sh NAME
+.Nm displayctl
+.Nd inspect or change the console display mode
+.Sh SYNOPSIS
+.Nm Op Cm list
+.Nm Cm modes
+.Nm Cm set-mode Ar index
+.Nm Cm set Ar width Ns Cm x Ns Ar height
+.Sh DESCRIPTION
+Query the console scanout through /dev/tty0.
+With no command or with list, report the connector, pixel dimensions and
+text grid.
+.Sh COMMANDS
+.Bl -tag -width Ds
+.It Cm modes
+List zero-based mode indices, resolutions, available refresh rates and
+preferred or current flags.
+.It Cm set-mode Ar index
+Select a listed timing.
+Use this form to distinguish refresh rates with the same dimensions.
+Query again after changing displays.
+.It Cm set Ar width Ns Cm x Ns Ar height
+Request dimensions using a lowercase x.
+The driver validates the request.
+.El
+.Pp
+Run from the console with permission to control the output.
+A compositor owning the output or an unsupported timing can prevent a
+change.
+.Sh EXAMPLES
+.Bd -literal -offset indent
+displayctl
+displayctl modes
+displayctl set 1920x1080
+.Ed
+.Sh SEE ALSO
+.Xr startwayland 1

@@ -1,0 +1,32 @@
+.Dd December 22, 2026
+.Dt GETFACL 1
+.Os Tunix
+.Sh NAME
+.Nm getfacl
+.Nd display numeric file access control lists
+.Sh SYNOPSIS
+.Nm
+.Op Fl n
+.Op Fl a | d
+.Ar file ...
+.Sh DESCRIPTION
+Print file name, numeric owner and group followed by access entries.
+For directories also show inheritable entries with the default: prefix.
+The mask limits effective permissions of named users and the group class.
+.Sh OPTIONS
+.Bl -tag -width Ds
+.It Fl n
+Use numeric IDs.
+This is already the default.
+.It Fl a
+Show only access entries.
+.It Fl d
+Show only default entries on directories.
+.El
+.Sh EXAMPLES
+.Bd -literal -offset indent
+getfacl -a report.txt
+getfacl -d /home
+.Ed
+.Sh SEE ALSO
+.Xr setfacl 1

@@ -1,0 +1,78 @@
+.Dd December 22, 2026
+.Dt TPKG 8
+.Os Tunix
+.Sh NAME
+.Nm tpkg
+.Nd install, query and repair native Tunix packages
+.Sh SYNOPSIS
+.Nm Cm info Op Ar name
+.Nm Cm files | remove | purge | hold | unhold Ar name
+.Nm Cm owner Ar path
+.Nm Cm add Op Fl -replace
+.Ar archive ...
+.Nm Cm install Op Fl -dry-run
+.Ar repository public-key name ...
+.Nm Cm upgrade Op Fl -dry-run
+.Ar repository public-key
+.Nm Cm autoremove Op Fl -dry-run
+.Nm Cm init-db | repair
+.Nm Cm register | migrate-base Ar seed
+.Sh DESCRIPTION
+Manage the installed binary package database.
+Updates require root.
+Use info to list installed versions and held or automatically installed
+packages.
+Specify a name to narrow the list.
+Use files to list owned paths or owner to find the package that supplied a
+path.
+.Sh INSTALLATION
+.Bl -tag -width Ds
+.It Cm install
+Resolve the named packages and dependencies using a repository directory or
+HTTPS URL and its trusted public key.
+Obtain the key independently.
+Explicit requests count as manual installations.
+.It Cm upgrade
+Apply upgrades using the specified signed repository.
+.It Cm add
+Install trusted local archives together.
+Supply all missing dependencies.
+Use --replace for an explicit reinstall or version change.
+Local archives do not get repository authentication.
+.It Cm hold , unhold
+Prevent or allow automatic changes to a named package.
+.It Cm autoremove
+Remove unused automatically installed dependencies.
+.It Cm remove
+Remove installed payload files while retaining managed configuration.
+.It Cm purge
+Remove the package and its retained configuration.
+.El
+.Pp
+Use --dry-run directly after install, upgrade or autoremove to preview
+changes.
+An upgrade preserves locally edited or intentionally removed configuration.
+Review changed vendor defaults beside the original path with suffix
+.Pa .tpkg-new .
+.Sh RECOVERY
+Use repair to replay pending publication after an interruption.
+Resolve underlying filesystem problems first.
+Use init-db to initialize a database and register to record an image
+builder's seed.
+The migrate-base command handles a legacy base split using a matching seed.
+These image maintenance operations are unnecessary for ordinary
+installations.
+.Sh FILES
+.Pa /var/lib/tpkg/installed.db
+stores installed package and transaction state.
+.Sh EXAMPLES
+.Bd -literal -offset indent
+tpkg info
+tpkg owner /usr/bin/mandoc
+tpkg files tunix-manpages
+tpkg install --dry-run /home/repo /etc/tpkg/repo-public.pem tree
+tpkg autoremove --dry-run
+.Ed
+.Sh SEE ALSO
+.Xr capctl 8 ,
+.Xr profile-run 8

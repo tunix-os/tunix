@@ -1,0 +1,35 @@
+.Dd December 22, 2026
+.Dt LSBLK 1
+.Os Tunix
+.Sh NAME
+.Nm lsblk
+.Nd list disks, partitions and mount information
+.Sh SYNOPSIS
+.Nm Op Fl -json
+.Sh DESCRIPTION
+Show the kernel's block inventory, including transport, sector count,
+logical sector size and support for writing and flushing.
+Multiply sectors by sector size to obtain bytes.
+Partition offsets are in sectors.
+An unknown catalog differs from an empty partition table.
+.Pp
+Use disk names such as disk0p1 with the tunix: prefix for mount requests.
+Enumeration can change across boots.
+For persistent configuration obtain a UUID using devctl info.
+Listing a disk grants no access to its contents.
+.Sh OPTIONS
+.Bl -tag -width Ds
+.It Fl -json
+Print a versioned inventory including status and disk records with partition
+details.
+.El
+.Sh EXAMPLES
+.Bd -literal -offset indent
+lsblk
+devctl list partition
+df -h
+.Ed
+.Sh SEE ALSO
+.Xr df 1 ,
+.Xr devctl 8 ,
+.Xr mount 8

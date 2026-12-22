@@ -375,13 +375,6 @@ copyout, forced UDP-to-TCP fallback, capability-mode lookup and retained handle
 failure after provider retirement. These controlled tests do not qualify external
 DNS servers, hostname downloads or physical NIC DNS interoperability.
 
-
-The November 10, 2026 integration run passed the eight BIOS/UEFI × Intel/AMD ×
-single/multiple-remapping-unit NIC profiles on Ryzen KVM, plus a separate BIOS/AMD
-profile with both GCC LTO switches enabled. Native userspace and required-MWAITX,
-AUTO and masked-fallback service execution passed.
-These are functional emulator results, not physical DNS or throughput measurements.
-
 ## Native request descriptors
 
 `<tunix/resolver.h>` defines `tunix_resolve_start(query)`. The process's selected
@@ -533,7 +526,6 @@ coalescing key. Per-turn budgets apply on refresh, and queued completions contin
 progressing even when admission is disabled. No packet-path global rendezvous,
 dedicated worker pin or filesystem read is introduced.
 
-
 Protocol references: [negative caching](https://www.rfc-editor.org/rfc/rfc2308)
 and [RRset/TTL clarification](https://www.rfc-editor.org/rfc/rfc2181).
 
@@ -590,13 +582,6 @@ verified a checksummed DF UDP query/reply and an 8-MiB hostname download before
 that gate expired (the last pre-lookup snapshot reported 53.493 seconds remaining).
 Captures are
 functional packet evidence, not a network throughput comparison.
-
-The November 10 libc/tool follow-up passed host sanitizer/peer tests, the eight
-NIC profiles, a full kernel/user LTO NIC run, native userspace, required-MWAITX,
-AUTO and masked execution, and BIOS/AMD plus UEFI/Intel NIC/NAT hostname downloads
-with persisted-byte and clean-e2fsck checks. Doxygen emitted no warnings. External
-DNS servers, physical N100 DNS and scaling/fairness measurements remain
-separate qualification work.
 
 ## Scoped routing and search execution
 
@@ -670,10 +655,3 @@ against a working general responder, libc search and absolute input behavior.
 Host and live tests also check that an AAAA success paired with A NODATA keeps
 both families on the selected candidate. The host fixture rejects two positive
 answers with different CNAME targets.
-
-Scoped routing and coupled lookup passed the eight BIOS/UEFI NIC profiles
-with emulated AMD/Intel IOMMUs and single/multiple units, plus a full kernel/user
-LTO run on Ryzen KVM. Native userspace and required-MWAITX, AUTO and masked
-service execution passed. The UEFI/Intel NIC/NAT fixture bound its DNS peer to
-the Ethernet attachment, fetched 8 MiB by hostname, and verified the stored
-bytes and clean ext2 check. These tests do not qualify physical DNS or scaling.

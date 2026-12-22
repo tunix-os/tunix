@@ -1,0 +1,27 @@
+.Dd December 22, 2026
+.Dt UMOUNT 8
+.Os Tunix
+.Sh NAME
+.Nm umount
+.Nd detach a filesystem by mount point
+.Sh SYNOPSIS
+.Nm Ar target
+.Sh DESCRIPTION
+Supply the mount point shown by mount in the current namespace.
+Unmount requires administrative mount rights.
+Close files and leave working directories under the target first.
+Running executables, nested mounts and concurrent operations can also keep a
+filesystem busy.
+.Pp
+If the operation fails, inspect the mount list before removing media.
+Forced and lazy unmounts are unavailable.
+.Sh EXAMPLES
+.Bd -literal -offset indent
+cd /
+mount
+umount /mnt/share
+.Ed
+.Sh SEE ALSO
+.Xr df 1 ,
+.Xr fsck 8 ,
+.Xr mount 8

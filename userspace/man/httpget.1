@@ -1,0 +1,57 @@
+.Dd December 22, 2026
+.Dt HTTPGET 1
+.Os Tunix
+.Sh NAME
+.Nm httpget
+.Nd download a file over plain HTTP
+.Sh SYNOPSIS
+.Nm
+.Op Fl 4 | 6
+.Op Fl o Ar file
+.Op Fl -address Ar ip
+.Op Fl -timeout Ar seconds
+.Op Fl -stats
+.Op Fl -discard
+.Op Fl -write-buffer Ar bytes
+.Ar url
+.Sh DESCRIPTION
+Fetch one http:// URL with an optional port.
+Enclose IPv6 literals in brackets, as in http://[2001:db8::2]/file.
+The output name defaults to the last path component without the query
+string, or index.html for a directory.
+The client writes a temporary file and renames it on success.
+Redirects are reported without following them.
+Use curl or wget for HTTPS.
+.Sh OPTIONS
+.Bl -tag -width Ds
+.It Fl 4 , Fl 6
+Restrict address lookup and connections to IPv4 or IPv6.
+.It Fl o Ar file
+Choose the destination.
+Use a fresh path to avoid losing earlier data.
+.It Fl -address Ar ip
+Connect to a numeric address while preserving the URL host and port in the
+Host header.
+.It Fl -timeout Ar seconds
+Set the send and receive inactivity timeout from 1 to 3600 seconds.
+The default is 30.
+A progressing transfer can take longer.
+.It Fl -stats
+Report byte and receive counts and elapsed, receive, write and sync times
+in nanoseconds.
+.It Fl -discard
+Receive the response without creating an output file.
+Compare with a file transfer to measure storage overhead.
+.It Fl -write-buffer Ar bytes
+Combine small receives into writes of up to this size.
+The default is 65536 and the maximum is 1048576.
+Use zero to disable batching.
+.El
+.Sh EXAMPLES
+.Bd -literal -offset indent
+httpget -o example.html http://example.org/
+httpget --timeout 60 http://example.org/data.txt
+.Ed
+.Sh SEE ALSO
+.Xr netcat 1 ,
+.Xr resolve 1

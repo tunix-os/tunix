@@ -1,7 +1,9 @@
 # Terminals, commands and observation {#guide_tools}
 
-Terminal behavior, native command ports and read-only system observation
-interfaces.
+On a disk installation, run `man tunix` to find a tool by task.
+Use `man 1 workload` for resource controls, `man 8 devctl` for device
+events and `man 5 fstab` for boot mounts. The embedded recovery image
+provides a smaller command set.
 
 ## Accounts, terminals and daemons
 
@@ -15,7 +17,8 @@ interfaces.
 
 ## Packaging and the development environment
 
-- @subpage userland_waves "Userland profiles and packaging choices"
+- @subpage userland_waves "Installed software and recovery tools"
+- @subpage native_toolchain_plan "Self-hosting GNU C and C++ toolchain"
 - @subpage tpkg "Tunix packages and binary artifacts"
 - @subpage native_ports "Ports framework and native C SDK"
 - @subpage app_benchmarks "Application benchmarks"

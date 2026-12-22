@@ -222,7 +222,7 @@ failure, alignment, permission and shadow-stack rejection. Current AUTO selects 
 MWAITX, then WAITPKG, with bounded PAUSE/futex
 fallback. WAITPKG mutex/RW acquisition uses the measured PAUSE exception; one
 CPU skips brief waits. See [synchronization](synchronization.md) for execution
-gates and [historical notes](historical_notes.md) for platform-specific evidence.
+gates.
 
 `make test-pthreads` and `make test-sync` alias the complete userspace suite and require
 the pthread and static-PIE markers before the keyboard prompt. Tests include
@@ -299,8 +299,7 @@ CET, PKRU, signal-entry rights and the full enabled xstate mask are unchanged.
 
 ## Deferred userspace threading-library work
 
-Current wait policy and validation are in [synchronization](synchronization.md);
-selected bring-up evidence is in [historical notes](historical_notes.md#cpu-boot-and-pthread-bring-up).
+Current wait policy and validation are in [synchronization](synchronization.md).
 
 Futex requeue remains future work. New libc state with locks must participate
 in the fork transaction and child repair.

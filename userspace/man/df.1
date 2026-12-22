@@ -1,0 +1,40 @@
+.Dd December 22, 2026
+.Dt DF 1
+.Os Tunix
+.Sh NAME
+.Nm df
+.Nd report filesystem space available in the current mount view
+.Sh SYNOPSIS
+.Nm
+.Op Fl ahikPT
+.Op Ar path ...
+.Sh DESCRIPTION
+Show space on each selected filesystem.
+With paths, report the filesystem containing each path.
+A directory's row measures the whole filesystem, not the sum of files in
+that directory.
+Counts default to 1024-byte blocks, or 512 if POSIXLY_CORRECT is set.
+.Sh OPTIONS
+.Bl -tag -width Ds
+.It Fl a
+Include mounts normally omitted from the summary.
+.It Fl h
+Format byte counts using human-readable sizes.
+.It Fl i
+Report inode usage instead of space.
+.It Fl k
+Select 1024-byte blocks.
+.It Fl P
+Select portable output with 512-byte blocks unless an explicit scale is
+supplied.
+.It Fl T
+Include filesystem type.
+.El
+.Sh EXAMPLES
+.Bd -literal -offset indent
+df -hT
+df -i /home
+.Ed
+.Sh SEE ALSO
+.Xr lsblk 1 ,
+.Xr mount 8

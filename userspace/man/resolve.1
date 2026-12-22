@@ -1,0 +1,30 @@
+.Dd December 22, 2026
+.Dt RESOLVE 1
+.Os Tunix
+.Sh NAME
+.Nm resolve
+.Nd look up Internet addresses or reverse a numeric address
+.Sh SYNOPSIS
+.Nm
+.Op Fl 4 | 6
+.Op Fl r
+.Ar name | address
+.Sh DESCRIPTION
+Use the same resolver as native applications.
+Print one numeric address per result.
+Use -4 or -6 to restrict the address family.
+With -r supply a numeric address and require a name.
+If there is no reverse record the lookup fails.
+Inspect live resolver policy with ip dns show.
+.Sh EXIT STATUS
+Returns 0 on success, 1 for lookup or output errors and 2 for invalid usage.
+.Sh EXAMPLES
+.Bd -literal -offset indent
+resolve example.org
+resolve -6 example.org
+resolve -r 192.0.2.8
+.Ed
+.Sh SEE ALSO
+.Xr httpget 1 ,
+.Xr resolver.conf 5 ,
+.Xr ip 8

@@ -354,58 +354,6 @@ includes it and region-index byte-total checks against a randomized interval ora
 Scheduler changes additionally require the host-appropriate service-execution
 hardware, AUTO and masked-fallback runs described in AGENTS.md.
 
-Initial-layer validation (commit `993b357`) on the AMD development host:
-production `test-process-info`, the host
-suite, and required MWAITX/AUTO/explicitly masked service-execution profiles passed.
-The required MWAITX run qualified common TSC and recorded 1165 worker hardware
-attempts, 98 dispatcher hardware attempts and zero PAUSE fallbacks. These are
-functional results, not a scheduler-overhead benchmark or native N100 qualification.
-
-Stage #2 validation on the AMD host passed the host suite, production BIOS and
-OVMF observation tests, four-CPU `test-userspace`, and sequential required
-MWAITX/AUTO/masked-fallback service execution. Required MWAITX qualified common
-TSC and recorded 1423 worker hardware attempts, 173 dispatcher attempts and zero
-PAUSE fallbacks. AUTO also used hardware waits; masking both wait extensions
-produced zero hardware attempts and exercised PAUSE/park fallback. Logs are
-`build/stage2-{host,production,production-uefi,userspace,service-mwaitx,service-auto,service-masked}.log`.
-These checks include actual GPR-only kernel builds and sanitizer publication
-coverage. They do not establish overhead, steal-time correction or new physical
-N100 qualification.
-
-POSIX accounting validation additionally covers native usage request validation,
-current-thread versus process CPU clocks, timeval/tick conversion, wait-copyout
-rollback, exact descendant rollup, concurrent collectors, stopped/nonblocking
-waits, adoption, and SIGCHLD ignore/SA_NOCLDWAIT. These tests run inside the existing
-production process-info targets and self-test userspace startup. The scheduler
-self-tests force the production sampling RPC on every online CPU, independently
-of whether natural publication contention occurs. `test-libc-usage` compiles the
-actual libc implementation against Tunix headers and supplies host mocks for
-boundary/overflow/error tests under ASan/UBSan; it is included in `make test`.
-
-The stages 1–3 accounting delivery passed on the AMD Ryzen 9 9950X: full host
-suite, production BIOS/OVMF process-info tests, and sequential required MWAITX,
-AUTO and masked-fallback service execution. The required run qualified common
-TSC and recorded 1594 worker hardware attempts, 215 dispatcher attempts and zero
-PAUSE fallbacks. AUTO used hardware waits; the masked profile exposed neither
-wait extension and used PAUSE/park fallback. Logs are
-`build/posix-{host-suite,production,production-uefi,service-mwaitx,service-auto,service-masked}.log`.
-This is functional emulator qualification, not overhead or physical N100 evidence.
-
-Clock-reference validation passed on the 9950X: production BIOS and OVMF,
-full host suite, required MWAITX/AUTO/masked service execution, and masked
-service execution under FIFO and shared-LLC EEVDF. The tests cover immediate
-pthread lookup during startup, dead/reused identities, non-leader exec replacing
-the leader TID, inherited process clocks, permission loss and capability entry.
-Scheduler tests force local/remote sampling with affinity changes. Host policy
-tests cover table exhaustion, token overflow, fork snapshots and observation
-floors. Required MWAITX recorded 1869 worker/220 dispatcher hardware attempts
-with zero PAUSE fallbacks. Logs are `build/clock4-*.log`.
-
-The first OVMF run with CPU-PM enabled stalled before kernel entry; its log is
-`build/clock4-production-uefi-cpu-pm-stall.log`. The successful UEFI run used
-masked wait extensions with CPU-PM disabled. BIOS service profiles separately qualify
-MWAITX. These are functional checks, not performance or physical-hardware results.
-
 ## Native commands
 
 `ps` uses the v3 metadata and POSIX-style selection/formatting described below.
@@ -498,16 +446,6 @@ is the interface reference; no procfs or Linux procps dependency was introduced.
 Production process-info tests cover all observation ABI versions, argument
 privacy, fork inheritance, successful/failed exec snapshots, truncation, actual
 ps selection/header/argv output, no-match/error statuses, and existing top samples.
-
-Stages 5–7 passed on the Ryzen 9 9950X with `-j32` builds and sequential two-vCPU
-KVM runs: full `make test`, final `test-ps`, production `test-process-info` and
-`test-process-info-uefi` with wait extensions masked, plus `test-top USER_TEST_CPU_PM=1`.
-Service execution passed required MWAITX (1592 worker/179 dispatcher hardware
-attempts, zero pauses), AUTO (1493/260, zero pauses), and AUTO with both wait
-extensions masked (zero hardware attempts, 2134 pauses, 411 worker/121 dispatcher
-parks). Logs are `build/posix57-{host,ps-final,production-final,production-uefi,
-service-mwaitx,service-auto,service-masked,top}.log`. These are functional emulator
-results, not overhead benchmarks or new physical-hardware qualification.
 
 ## Nonresident owned mappings (v4)
 

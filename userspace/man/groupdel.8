@@ -1,0 +1,25 @@
+.Dd December 22, 2026
+.Dt GROUPDEL 8
+.Os Tunix
+.Sh NAME
+.Nm groupdel
+.Nd delete a local group record
+.Sh SYNOPSIS
+.Nm Ar group
+.Sh DESCRIPTION
+Request deletion through the account service.
+Administrative authority is required.
+Check for users with this primary group and change their primary group
+before deletion.
+Review files owned by the group.
+The command does not change file ownership or the groups held by running
+processes.
+Creating another group of the same name does not recover the old GID.
+.Sh EXAMPLES
+.Bd -literal -offset indent
+groupdel oldteam
+.Ed
+.Sh SEE ALSO
+.Xr groupadd 8 ,
+.Xr groupmod 8 ,
+.Xr usermod 8

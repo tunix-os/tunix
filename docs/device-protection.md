@@ -11,8 +11,8 @@ the kernel can establish that the device has stopped using it.
 | Firmware inventory and resource acquisition | [Hardware discovery](hardware-discovery.md), [ACPI and PCI runtime](acpi-pci-runtime.md) |
 | Grant ownership, lock order and lifetime | [Device contract](device-contract.md), [activation and quarantine](#activation-revocation-and-quarantine) |
 | Driver launch and independent updates | [Service identity](service-identity.md), [driver packages](tpkg.md#userspace-driver-packages) |
-| Emulated hardware and fault tests | [Normal Q35 runtime](#normal-virtual-platform-runtime), [validation profiles](#validation-profiles-and-limitations) |
-| Physical qualification | [N100 VT-d handoff](n100-handoff-work.md), [N100 Realtek driver](rtl8169.md), [AMD USB survey](hardware-survey-usb.md) |
+| Emulated hardware and fault tests | [Normal Q35 runtime](#normal-virtual-platform-runtime), [validation profiles](#validation-commands-and-scope) |
+| Physical qualification | [Controller handoff](platform-drivers.md), [N100 Realtek driver](rtl8169.md), [survey USB workflow](hardware-survey-usb.md) |
 
 The D0–D6 milestones below describe the Q35 Intel and AMD laboratory
 profiles. Physical results apply to the devices and firmware configurations
@@ -102,15 +102,6 @@ self-tests or device fixtures and check Bash input through PS/2 plus live SCI.
 JSON are retained under its `--output` directory. `test-fw-cfg` checks the bounded
 file parser under ASan/UBSan and is included in `make test`. Always run VM
 profiles sequentially. Emulator results do not establish physical isolation.
-
-The 2026-10-26 KVM qualification on the Ryzen 9 9950X passed both virtual
-backends with BIOS/OVMF: production activation, missing-marker/unknown-device
-refusal, disabled activation, no-IOMMU boot and injected fault overflow. Default
-self-test/debug builds also passed with four vCPUs and 5 GiB RAM, including hidden
-KVM refusal. Default smoke, UEFI and framebuffer keyboard targets passed. Host
-sanitizers/GPR audit, EDU/NIC regressions, Intel multi-unit/queue checks, and
-required MWAITX/AUTO/masked service execution passed. Evidence is retained locally
-under `build/iommu-integration/`; these are functional results, not benchmarks.
 
 ## Code boundaries
 
@@ -560,8 +551,7 @@ work to drain. Hard-fault paths publish bounded work and never call into VM.
 UINTR/FRED remain outside D0–D8. Current device notifications enter a bounded
 kernel handler and wake an ordinary driver thread. Any direct userspace backend
 must preserve kernel-controlled routing, scheduling, pending-event ownership and
-revocation, with a kernel-mediated fallback. The unqualified design discussion is
-retained in [historical notes](historical_notes.md#deferred-direct-userspace-interrupts).
+revocation, with a kernel-mediated fallback.
 
 ## Activation, revocation and quarantine
 
@@ -681,97 +671,6 @@ count against the owner's descriptor limit. The retirement test holds more
 than 64 old generations, denies a new descriptor pair via `RLIMIT_NOFILE`
 and checks reclamation. Quarantined backing stays charged independently of
 the manager's descriptors.
-
-## Implementation sequence and acceptance gates
-
-The D stages record the original milestones and their current qualification.
-D5/D6 laboratory completion does not authorize physical grants or qualify
-arbitrary devices. The table identifies the contracts and remaining physical gate.
-
-| Stage | Deliverable | Gate before proceeding |
-| --- | --- | --- |
-| D0 | Detailed contracts, checked byte/range helpers and executable lifecycle with simulated publication/completion | Host malformed-input, overflow, rollback, generation and state-transition tests; integration lock/lifetime rules recorded |
-| D1 | Implemented MCFG/DMAR/IVRS parsing and general read-only PCI inventory | BIOS/OVMF discovery matches QMP; no config writes; nonzero bus, bridges, multifunction and malformed capability coverage |
-| D2 | Implemented resource claims, exclusive BAR probing and uACPI integration; physical handoff still gated | Conflicts rejected; save/restore verified; real root resources/ownership resolved before physical assignment |
-| D3 | VT-d and AMD-Vi laboratory qualified | Each backend independently: allowed DMA succeeds; unmapped/wrong-permission/foreign-domain DMA faults and canaries remain intact |
-| D4 | VT-d and AMD-Vi MSI/IOAPIC remapping qualified | Source forgery rejected, ordinary timer/keyboard routes still work, overflow/storm tests remain bounded |
-| D5 | Grant/ticket, dedicated arenas, revocable user MMIO and userspace EDU service | Owner checks, fork/exec/exit rules, failed-copyout rollback, DMA and IRQ functionality under confinement |
-| D6 | Revoke, drain, reset/quarantine and admission accounting | Death during DMA, delayed completion, stale mappings, invalidation timeout, failed reset and exact safe reclamation |
-| D7 | Physical Intel and AMD qualification | Both implemented backends pass machine-specific gates; unavailable features explicitly refuse assignment |
-| D8 | Implemented reviewed 82574L raw Ethernet service | Reviewed register/reset policy and device-specific containment tests before network-stack integration |
-
-General admission, scoped manager views, boot-owned engines, fixed grant arenas,
-local STATUS/ARM, independent cleanup workers and retained completion tokens are
-implemented. Preserve their ownership and qualification contracts in the sections
-below. Physical handoff, independently delegated managers, advanced PCIe capability
-admission and actual-driver performance measurements retain separate gates.
-
-## Validation profiles and limitations
-
-Use the bounded device VM runners and their explicit machine/device profiles.
-Use the pinned maintained QEMU fork and sequential two-vCPU KVM runs. The Intel laboratory profile uses:
-
-```text
--machine q35,kernel-irqchip=split
--cpu host,migratable=off -accel kvm -smp 2
--device intel-iommu,intremap=on,eim=on,aw-bits=39,device-iotlb=off
--device edu,dma_mask=0xffffffffffffffff
-```
-
-Test 48-bit address width and caching-mode separately. Use the normal GRUB disk
-and OVMF runner for UEFI, never direct kernel boot. The AMD profile uses
-`-device amd-iommu,dma-remap=on,intremap=on,xtsup=on,device-iotlb=off` with the
-corresponding backend. Both backends have laboratory qualification; retain the AMD fault-field and
-permission regression tests in the maintained fork. Neither establishes physical isolation. The local
-[QEMU options](../qemu/qemu-options.hx) require split/off irqchip for these remapping
-profiles; actual `-device ...,help` output takes precedence over stale defaults.
-
-[QEMU EDU](https://www.qemu.org/docs/master/specs/edu.html) supplies MMIO, MSI and
-DMA with a configurable address mask. Its local [implementation](../qemu/hw/misc/edu.c)
-does not provide a basis for claiming PCIe FLR recovery. Use it to demonstrate
-isolation and conservative quarantine; demonstrate successful reset with a separate
-qualified device/backend. Never reset the entire VM and count that as driver
-restart. Emulated IOMMU tests do not establish physical chipset isolation.
-
-Required coverage includes:
-
-- Corrupt/truncated/overlapping MCFG/DMAR/IVRS records and unresolved scopes.
-- Config-width errors, loops, address overflow, 64-bit BAR pairs, conflicting RAM
-  or framebuffer apertures, bridge aliases and missing isolation capabilities.
-- No-IOMMU and no-interrupt-remapping boots: ordinary operation succeeds, protected
-  grants fail explicitly. No forced CPUID or silently unprotected test pass.
-- Both DMA directions, permission faults, unmapped IOVAs, two-domain cross-access,
-  boundary crossings, canaries, and deliberately selected backing above 4 GiB.
-- Mapping visibility before enable, invalidation completion before reuse, command
-  queue saturation, fault floods, interrupt storms and bounded cleanup.
-- Claim races, stale generations, fd duplication/transfer denial, fork/exec/exit,
-  last close versus mapped aliases and copyout failure at every publication step.
-- Owner death during pending DMA, failed/unsupported reset, shared reset scopes,
-  retained quarantine charges and safe regrant only after retirement proof.
-- Catalog-group enforcement (including unexposed members), stale epoch rejection,
-  manager attenuation and rejection of unenforceable page/command restrictions.
-- Posted writes arriving after CPU alias retirement, failed flush/readback and
-  late doorbells that would invalidate an earlier idle/reset observation. Where
-  QEMU cannot model this, record the coverage gap and require physical validation.
-- Queue-full backpressure versus true engine failure, reserved containment
-  capacity, attributed grant faults versus lost-attribution unit faults, and
-  continued unrelated-grant/fault progress while one device cannot retire.
-- Existing BIOS/UEFI console, keyboard, PIT, KPTI/CET/PCID and service regressions.
-  Include explicit WAITPKG, masked fallback and single-CPU functional coverage;
-  use MWAITX on a supporting AMD host when available.
-
-For reclamation, count descriptors, grant/domain/IRQ objects, pinned pages, IOVA
-reservations and translation tables at defined quiescent boundaries. Track
-permanently retained kernel infrastructure separately and exactly. Do not tolerate
-an unexplained page delta or pretend quarantined memory is reclaimed.
-
-Measure actual-driver submission/completion CPU time, IRQ and syscall cost,
-migrations, throughput and latency tails, including unrelated work during revoke.
-Keep the direct fixed-queue path free of per-I/O allocation, mapping changes and
-invalidation; batch where the device protocol permits. On the N100 use sequential
-two-vCPU runs, pin vCPUs to host CPUs 1/2 and helpers to 0/3, verify affinity and
-avoid concurrent build/stress work. WAITPKG functional qualification alone is not
-performance evidence. Maintain separate functional and performance conclusions.
 
 ## Implemented discovery and configuration access
 
@@ -1137,7 +1036,7 @@ units enable interrupt remapping without fabricated IOAPIC entries. SCI delivery
 resumes after all required units are enabled and the IOAPIC owner is installed. These are implementation limits,
 not facts inferred from a host chipset.
 
-Both Intel and AMD have two-engine emulator fixtures. The Q35 provider in `kernel/iommu/q35_handoff.cpp` supplies the virtual handoff used in this qualification. For physical controller quiescence, reserved-memory evidence and assignment criteria, use [boot hardware discovery](hardware-discovery.md) and the [N100 handoff record](n100-handoff-work.md).
+Both Intel and AMD have two-engine emulator fixtures. The Q35 provider in `kernel/iommu/q35_handoff.cpp` supplies the virtual handoff used in this qualification. For physical controller quiescence, reserved-memory evidence and assignment criteria, use [boot hardware discovery](hardware-discovery.md) and the [platform adapters](platform-drivers.md).
 
 The following sizes describe the acquisition fixture at this checkpoint.
 
@@ -1457,95 +1356,6 @@ owner-loss retirement and zero retained grant records. They also retain D3/D4
 isolation tests and QMP-injected keyboard delivery. They are functional emulator
 checks, not physical hardware or performance evidence.
 
-## D6: retirement and quarantine coverage
-
-D6 is qualified for the Intel and AMD Q35 laboratory profiles. It does **not**
-qualify a physical reset sequence, arbitrary devices, or recovery from quarantine.
-EDU has no qualified FLR: after acknowledged CPU mapping retirement its provider
-fences and reads the side-effect-free identity register before observing idle or
-sanitizing its whole internal DMA buffer. This orders an earlier posted doorbell
-before the idle/drain decision in the reviewed emulator model. A missing readback
-never certifies reuse and retains the grant/arena in quarantine. Physical fabrics
-and other device readback/reset sequences still need independent qualification.
-If the device remains busy beyond the
-bounded drain deadline, reset/reuse is unproven and the lease stays QUARANTINED
-until reboot. No unsafe reset or early page recycling is substituted.
-
-The runtime now records the first revoke cause (explicit, final operating/ticket
-slot, owner loss or attributed fault), with BUSY identifying a failed idle/reuse
-procedure, READBACK identifying missing posted-write retirement evidence and
-UNIT_FAULT identifying grants retained by whole-unit containment.
-Bootstrap STATUS independently accounts for arena bytes, retained grant metadata,
-and runtime fault records. Arena charge follows actual contiguous-page allocation
-and successful release; it survives FD close, driver exit, manager exit and zombie
-collection. Retired FD-held grants keep metadata charge but no DMA charge. The
-64-record ceiling returns ENOSPC; an occupied/quarantined requester returns EBUSY.
-No process/space pin is retained solely to keep quarantined DMA pages alive.
-
-The maintained QEMU branch adds documented, host-only diagnostic properties
-([fork notes](../qemu/README.tunix.md)). Defaults preserve normal behavior. QTest
-checks stalled/resumed invalidation completion, delayed EDU DMA contents, and a
-late callback denied after bus-master removal. Guest tests set these properties
-through QMP only after the target grant is active; every run retains readback.
-The guest cannot enable the fixtures through its MMIO or descriptor ABI.
-
-The posted-write fixture holds one doorbell and its payload for five seconds
-while RUN still reads idle. Cleanup's identity read flushes that command; the
-runner requires a real flush counter increment, drained DMA and subsequent safe
-reuse. A separate missing-readback profile returns an invalid identity, requires
-quarantine, and observes the late DMA fail with the original backing retained.
-
-`IOMMU_RETIRE_TEST=1` requires the D5 profile and adds these gates:
-
-| Case | Required evidence |
-| --- | --- |
-| Explicit revoke and repeated revoke | Terminal state, zero arena bytes, fork permitted after CPU detachment |
-| Control during busy drain | STATUS reports REVOKING with charged backing and REVOKE returns within one second during the injected two-second device drain; late ARM refuses |
-| Independent device during busy drain | The other device leases/activates, completes bidirectional DMA/IRQ work, triggers an attributed IOMMU fault and retires before the busy peer finishes draining |
-| Final operating slot via dup2 replacement | Earlier operating/IRQ duplicate close preserves ACTIVE; final operating slot triggers retirement even with a retained IRQ handle |
-| Device descriptor transfer | SCM_RIGHTS rejects the operating handle |
-| Owner death during DMA | RUN is observed before exit; cleanup drains and retires the generation |
-| Posted doorbell after owner exit | RUN appears idle until readback; actual flush/drain precedes reclamation and safe reuse |
-| Missing readback | READBACK quarantine retains backing and the later real DMA is denied |
-| Runtime primary fault-log overflow | Both active drivers become UNIT_FAULT quarantines, all 16 KiB remain charged, new leases fail, and userspace plus remapped keyboard input continue |
-| Unmapped IOVA | Real VT-d fault revokes the correctly attributed owner |
-| Stale MMIO and arena addresses | Separate children receive SIGSEGV after retirement |
-| Exec | Failed lookup preserves usable DMA; successful exec closes operating FD and removes CPU authority |
-| Retained metadata | 64 distinct retired generations exhaust admission; closing their status handles restores exact zero charge |
-| Delayed DMA / failed reuse | Five-second EDU DMA exceeds the two-second drain bound; requester stays quarantined and new lease is refused |
-| Late callback after quarantine | QEMU reports exactly one additional completed callback and one rejected PCI DMA transaction; 8192 bytes stay retained |
-| Manager death | A still-living independent driver loses its grant and retires; the other quarantined device stays charged |
-| Queued-invalidation timeout | Accepted real descriptors do not complete; the kernel closes admission, disables both bus masters, keeps 8192 bytes and pending enrollment, sends fatal NMIs to peers and halts the BSP |
-
-A late EDU callback is normally blocked by disabled PCI bus mastering **before**
-it reaches VT-d. Therefore that test checks actual callback/PCI failure counters,
-not an invented IOMMU fault. D3 independently proves blocked contexts reject DMA
-with BME still enabled. The quarantine run also proves the unrelated device can
-activate and retire without clearing or resetting the quarantined function.
-
-The timeout is an intentional failed boot. The runner requires the programmed
-stall/readback, exact retained-byte diagnostic, containment marker and peer fatal
-NMI entry, and rejects
-normal keytest startup. The guest never treats a timed-out hardware write as
-cancelled. Runtime overflow uses the fork's host-only architected PFO/event
-injection, with the guest paused for injection/readback. `test-device-unit-containment`
-and its UEFI variant require both grant closures and OS progress. D4's separate
-overflow profile still checks the backend's conservative caller without a
-whole-unit containment adapter.
-
-Run these sequentially, with the runner's fixed two KVM vCPUs:
-
-```
-make -j2 test-device-retirement
-make -j2 test-device-retirement-uefi
-make -j2 test-device-invalidation-timeout
-make -j2 test-device-invalidation-timeout-uefi
-make -j2 test-device-readback
-make -j2 test-device-readback-uefi
-make -j2 test-device-unit-containment
-make -j2 test-device-unit-containment-uefi
-```
-
 ## Validation commands and scope
 
 Run VM targets sequentially with two KVM vCPUs and the pinned maintained QEMU
@@ -1576,13 +1386,11 @@ Include service AUTO, required WAITPKG and masked fallback, plus production
 BIOS/OVMF startup and keyboard/display checks when platform integration changes.
 A required hardware-wait run must qualify common TSC/CPL3 and record real service
 worker hardware attempts with no PAUSE fallback. These are functional checks.
-Historical passes and local evidence paths are consolidated in
-[historical notes](historical_notes.md#latest-consolidated-device-validation-before-this-cleanup).
 
 ## Reviewed userspace hardware authority
 
 The common group gate and its EDU provider now connect the P1–P4 mechanisms to
-userspace grants. The [general v1 sequence](device-protection.md#implementation-sequence-and-acceptance-gates)
+userspace grants. The [general v1 sequence](device-protection.md#activation-revocation-and-quarantine)
 has functional qualification for the fixed two-EDU VT-d provider. Catalog-scoped
 manager views, fixed grant-owned arenas, local
 status/ARM, independent device/fault workers, queued completion ownership and
@@ -1673,7 +1481,6 @@ private publication scope. Its role/resource charges survive quarantine. This
 uses the same reviewed fixture provider; it does not authorize physical handoff
 or broader permissions implicitly.
 
-
 ## First raw NIC provider
 
 The explicit `NIC_LAB=1` path extends the common scoped grant runtime to Intel
@@ -1682,8 +1489,7 @@ beneath the existing group/acquisition/whole-unit handoff and retirement gates;
 userspace owns actual descriptor processing and raw Ethernet I/O. The legacy EDU
 manager remains an EDU-only test path. See [the NIC contract](nic.md) for reviewed
 MMIO boundaries, signed role budgets, isolated BIOS/OVMF tests and physical gates.
-No ARP/IP or higher network layers are part of this implementation.
-
+[Network protocol workers](network-runtime.md) handle ARP and IP above the raw NIC transport.
 
 ### Bounded live PCI-segment coverage
 

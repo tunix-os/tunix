@@ -96,9 +96,8 @@ to start an application in its own group.
 | Explicit application launch | `workload run` places its own single-threaded launcher in a fresh application workload and execs the command in place. Application descendants inherit it. Launching another application under the same login creates a sibling application group. |
 
 Usage tracks direct members and the time previously charged to the group.
-The parent ID describes the topology for later hierarchical scheduling.
-Group identity has no effect on priority, placement, credentials or resource
-limits in P6. The authenticated UID parent is independent of the creation UID
+See [application resource controls](workload-resources.md) for group shares,
+quotas and memory pressure. The authenticated UID parent is independent of the creation UID
 used by task admission. See the [observation API](process-observation.md#workload-observation).
 
 ## Reproducing measurements
@@ -125,7 +124,7 @@ blend a moving 96×64 rectangle into a memory surface under load. QMP keyboard
 injections exercise the PS/2, input service,
 physical VT and echo path with six competitors. Host key-to-serial time includes
 QMP, virtual hardware, serial and host observation. For input through a live Wayland client, compositor and VirGL output, use the
-[graphical latency benchmark](graphics-render-plan.md#w4-graphical-latency-baseline).
+[graphical latency benchmark](graphics-render-plan.md#wayland-w9).
 It also records the input worker's wake-to-dispatch overlap for the final
 32 isolated keys.
 
@@ -151,37 +150,6 @@ the PTY probe, including worker startup and collection. The fixture checks
 the final saved payload offline after stopping the guest.
 The host serves the file on loopback through QEMU NAT. These results include
 virtual NIC, socket-service and filesystem work.
-
-## SMT wake placement on the Ryzen 9950X
-
-The whole-core experiment adds a check for a busy SMT sibling when the
-waiter's home logical CPU is idle. It moves an eligible untimed waiter only
-to an idle physical core in the same LLC. A 5 ms per-thread cooldown limits
-repeat sibling-triggered migrations.
-
-Three interleaved 7-Zip 26.06 trials ran with qualified MWAITX, seven physical
-cores per LLC, and both SMT threads per core. The table gives median
-compression throughput in MiB/s, using a fixed 4 MiB LZMA dictionary.
-
-| Workers | Ordinary placement | Busy logical CPU | Busy logical CPU or SMT sibling |
-| ---: | ---: | ---: | ---: |
-| 8 | 64.21 | 65.27 | 77.25 |
-| 14 | 95.35 | 92.21 | 102.70 |
-| 24 | 127.40 | 125.50 | 129.31 |
-
-The four-vCPU interactive control and whole-core mode both completed every
-release in three trials at a 1 ms request. Under six competitors at 120 Hz,
-median PTY round-trip p99 rose from 3.08 to 3.22 ms, mixed ext2 p99 fell from
-3.50 to 2.81 ms, and synthetic paint p99 rose from 1.48 to 1.96 ms. Median
-keyboard echo p95 stayed near 1.1 ms. Eight-worker decompression fell from
-468 to 446 MiB/s.
-
-The mixed results keep whole-core placement opt-in through
-`kern.sched.idle_wake=2`. Mode 1 retains the original logical-CPU experiment,
-and mode 0 is the default. [Userspace filesystem](userfs.md) request and
-reply queues explicitly request mode 1 placement in mode 0. This lets a
-waiting client and its provider use separate cores when the home CPU is
-busy. The hint grants neither priority nor affinity.
 
 ## Attribution
 
@@ -222,69 +190,6 @@ delay from already-occupied workers. Neither classifies the entire remaining
 interval. The dispatcher rotates among clients, and workers rotate across
 connections and slots. An outstanding dependency occupies a bounded
 continuation. It grants no scheduling authority to the requester.
-
-## Ryzen 9950X qualification, 2026-11-18
-
-Two KVM vCPUs ran sequentially on separate physical cores. Guest cache
-topology matched host pins 1/2 or 1/9. Helpers used 0,8,16,24. The following
-are medians of three within-run 120 Hz round-trip p99s, in milliseconds.
-Each trial measured 120 completed releases and separately counted missed
-periods. The mixed case used five CPU competitors and one ext2 writer.
-These rows use the instrumented non-LTO image on both placements.
-
-| CPU-local policy | Same LLC, six CPU | Split LLC, six CPU | Same LLC, mixed | Split LLC, mixed | Same LLC, paint | Split LLC, paint |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Fixed 5 ms | 35.38 | 32.39 | 18.45 | 23.29 | 12.34 | 18.26 |
-| Fixed 2 ms | 15.66 | 14.50 | 15.13 | 14.41 | 9.18 | 7.27 |
-| Fixed 1 ms | 8.23 | 8.42 | 7.14 | 7.53 | 4.78 | 5.14 |
-| 5 ms with short bursts | 14.89 | 10.59 | 6.11 | 8.38 | 13.03 | 11.71 |
-| Fixed 1 ms with untimed idle-core wake | 8.29 | 9.04 | 6.81 | 8.48 | 5.00 | 4.11 |
-
-With six CPU competitors, changing 5 ms to 1 ms reduced median skipped
-periods per 120 completions from 83 to 1 on the same LLC and from 154 to 2
-across LLCs. Every competitor progressed. Median background iteration rate
-changed by +4.6% and −4.8% respectively. An earlier sweep observed −3% and
-−4%. Small throughput differences varied between runs. Unloaded round-trip
-p99 stayed below 0.2 ms for both fixed settings on both placements.
-
-The separate live-cursor keyboard sweep correlated all 960 injected keystrokes
-across 30 trials. At fixed 5 ms and 1 ms, median within-trial key-to-serial
-p95 fell from 12.56 to 3.86 ms on the same LLC and from 10.17 to 3.38 ms
-across LLCs. These timings include host observation and virtual device delivery.
-
-At fixed 1 ms with idle-core placement disabled, the median same-LLC trial
-observed 112 eligible untimed wakes out of 9,868. Split-LLC trials observed
-zero eligible peers. Turning placement on produced mixed results across
-workloads; fixed request length was the more consistent latency control.
-The experiment leaves timed waits, on-stack wake races, additional pins and
-unknown topology alone. The 5 ms boot setting and disabled experiments allow
-further workload and physical-machine qualification before choosing a desktop
-default. Physical N100 qualification was deferred.
-
-The full-LTO image with tracing disabled confirmed the same-LLC result.
-Reducing the request from 5 ms to 1 ms brought six-competitor p99 from
-40.20 to 8.86 ms and mixed-load p99 from 25.58 to 6.81 ms.
-
-During full-LTO 64 MiB downloads with two compute competitors, the same-LLC
-PTY p99 dropped from 5.48 to 2.32 ms with 1 ms requests. On split LLCs it
-dropped from 4.88 to 2.00 ms. Median client lifetimes were 3.60 and 2.79 s
-on the same LLC, and 3.62 and 3.21 s across LLCs. Every transfer overlapped
-at least one second of PTY work. Three transfers per setting support the
-latency comparison; throughput will also depend on the NIC and workload.
-
-The warmed reference chain completed 320 transforms with two leaf workers.
-In the single-worker notification run, queue time across claims totaled
-18.56 ms unloaded and 150.64 ms with six CPU competitors. Corresponding
-overlaps with the claiming worker's last wake were 14.58 ms and 109.05 ms.
-All workers were occupied at admission for 0 and 2 requests, respectively.
-A repeat of the unloaded run measured 14.90 ms total queue time and 9.89 ms
-of wake overlap, with 2 arrivals at full occupancy.
-
-With six competitors and 1 ms requests, total queue time fell to 54.67 ms,
-wake overlap fell to 40.53 ms, and no request arrived with both workers busy.
-Equal-weight workers delayed by CPU competition explain much of this queue
-time. These observations do not establish priority inversion. Admission
-signals one local worker per claimable request; teardown broadcasts to all.
 
 ## Input wake attribution
 

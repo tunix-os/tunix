@@ -1,0 +1,37 @@
+.Dd December 22, 2026
+.Dt TOP 1
+.Os Tunix
+.Sh NAME
+.Nm top
+.Nd monitor process CPU and memory use
+.Sh SYNOPSIS
+.Nm
+.Op Fl b
+.Op Fl n Ar count
+.Op Fl d Ar seconds
+.Op Fl p Ar pid
+.Sh DESCRIPTION
+Sample process counters at one-second intervals.
+CPU usage reflects the change between samples.
+With a terminal on standard input and output, refresh until interrupted.
+Press P to sort by CPU use, M for memory, Space to refresh or q to quit.
+.Sh OPTIONS
+.Bl -tag -width Ds
+.It Fl b
+Print snapshots without interactive controls.
+Batch and redirected output default to one sample.
+.It Fl n Ar count
+Stop after this many samples.
+.It Fl d Ar seconds
+Set the sampling delay in whole seconds, at most 3600.
+.It Fl p Ar pid
+Restrict the display to one process.
+.El
+.Sh EXAMPLES
+.Bd -literal -offset indent
+top -b -n 3 -d 2
+top -p $$
+.Ed
+.Sh SEE ALSO
+.Xr ps 1 ,
+.Xr workload 1

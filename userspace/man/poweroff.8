@@ -1,0 +1,22 @@
+.Dd December 22, 2026
+.Dt POWEROFF 8
+.Os Tunix
+.Sh NAME
+.Nm poweroff
+.Nd request an orderly system power-off
+.Sh SYNOPSIS
+.Nm
+.Sh DESCRIPTION
+This is an alias for shutdown.
+Save work before invoking it.
+Unconfined effective root can ask init to terminate programs, retire
+services and flush storage before switching off.
+Success acknowledges the request while shutdown continues asynchronously.
+No timing or force options are accepted.
+.Sh EXAMPLES
+.Bd -literal -offset indent
+sudo poweroff
+.Ed
+.Sh SEE ALSO
+.Xr reboot 8 ,
+.Xr shutdown 8
