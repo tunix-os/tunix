@@ -2155,10 +2155,22 @@ test-kaslr test-kaslr-uefi: check-qemu
 	    --require "kernel placement virtual=$$v physical=$$p"; \
 	done; done
 
-.PHONY: test-random-unseeded
-test-random-unseeded:
-	$(MAKE) disk check-gpr BUILD_DIR="$(BUILD_DIR)/random-unseeded" SELF_TESTS=0 SCHED_DEBUG=0 BUSYBOX=0 BASH=0 USER_ASLR=0 KASLR=0 RANDOM_UNSEEDED_TEST=1
-	$(PYTHON) tools/smoke.py --qemu "$(QEMU)" --disk "$(BUILD_DIR)/random-unseeded/images/tunix.img" --cpu 'host,migratable=off,-rdseed,-rdrand' --cpus 2 --timeout 60 --expect 'userspace: unseeded random refusal, poll, write and signal tests passed' --require 'Fortuna RDSEED=0 RDRAND=0 fallback=0 seeded=0'
+# Exercise the same missing CPU entropy sources both before init and in
+# the explicit diagnostic image. Only the latter permits unseeded user code.
+.PHONY: test-aslr-unseeded test-random-unseeded
+test-aslr-unseeded: private SEED_POLICY = USER_ASLR=1 RANDOM_UNSEEDED_TEST=0
+test-aslr-unseeded: private SEED_RESULT = [panic] random: no trusted seed for userspace ASLR
+test-random-unseeded: private SEED_POLICY = USER_ASLR=0 RANDOM_UNSEEDED_TEST=1
+test-random-unseeded: private SEED_RESULT = userspace: unseeded random refusal, poll, write and signal tests passed
+test-aslr-unseeded test-random-unseeded: check-qemu
+	$(MAKE) disk check-gpr BUILD_DIR="$(BUILD_DIR)/$(@:test-%=%)" \
+	  SELF_TESTS=0 SCHED_DEBUG=0 BUSYBOX=0 BASH=0 KASLR=1 KASLR_PHYSICAL=1 \
+	  $(SEED_POLICY)
+	$(PYTHON) tools/smoke.py --qemu "$(QEMU)" --disk "$(BUILD_DIR)/$(@:test-%=%)/images/tunix.img" \
+	  --cpu 'host,migratable=off,-rdseed,-rdrand' --cpus 2 --timeout 60 \
+	  --require 'kernel placement virtual=entropy unavailable physical=loader' \
+	  --require 'Fortuna RDSEED=0 RDRAND=0 fallback=0 seeded=0' \
+	  --expect '$(SEED_RESULT)'
 
 test: test-libc-network
 

@@ -45,7 +45,7 @@ Trust in the CPU source is a policy assumption. Tunix has no persistent seed fil
 Libc allocator cookies, `mkstemp` and [user ASLR](process-address-space.md#executable-layout-and-aslr)
 use Fortuna. Before init, a short first sample can be retried by the collector
 for up to one second. Default builds stop visibly if there is no trusted seed.
-The unseeded negative test explicitly disables address randomization. Kernel
+The unseeded device test explicitly disables userspace ASLR. Kernel
 VM fixtures created before seed admission have deterministic starts and
 cannot enter an ordinary production user image.
 
@@ -68,14 +68,22 @@ not a claim of optimal tuning on every supported CPU.
 `make test-fortuna` checks SHA-256 and ChaCha against host libcrypto, SIMD byte
 identity, counter carries, seed refusal and rekey/reseed behavior under sanitizers.
 `make test-userspace` covers devices, scatter/gather, errors, concurrent/forked
-callers, uniform bounds and live SIMD preservation across the syscall. `make test-random-unseeded` masks both CPU entropy instructions and checks
-EAGAIN, unreadable poll state, untrusted writes and signal interruption of a
-blocked read. Required, AUTO and masked service profiles exercise the surrounding lifecycle. Statistical
+callers, uniform bounds and live SIMD preservation across the syscall.
+
+Both tests below mask RDSEED and RDRAND. They require the kernel to
+report its fallback placement and Fortuna to report an unseeded state.
+
+| Target | Required outcome |
+| --- | --- |
+| `test-aslr-unseeded` | The ordinary userspace ASLR policy stops boot before init with a missing-seed diagnostic. |
+| `test-random-unseeded` | An explicit `USER_ASLR=0` build continues into device tests for `EAGAIN`, unreadable poll state, untrusted writes and interruption of a blocked read. |
+
+Required, AUTO and masked service profiles exercise the surrounding lifecycle. Statistical
 output checks are not a substitute for cryptographic review.
 
 When Fortuna is seeded, exec places 16 fresh bytes on the new user stack
 and publishes their address through `AT_RANDOM`. Libc uses one word for
-GCC's stack protector and clears its low byte. An unseeded boot omits
+GCC's stack protector and clears its low byte. An unseeded diagnostic boot omits
 `AT_RANDOM` and uses a fixed terminator guard, which provides no randomness.
 Fork inherits the parent's guard so existing protected frames remain valid.
 

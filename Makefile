@@ -126,6 +126,8 @@ help:
 	  'make test-xstate     Verify preemption, SIMD/TLS state and forced fallbacks' \
 	  'make test-baseline   Verify rejection of CPUs below the minimum ISA' \
 	  'make test-kaslr[-uefi]  Check all four physical and virtual kernel placement policies' \
+	  'make test-aslr-unseeded   Require boot refusal before init without a trusted seed' \
+	  'make test-random-unseeded   Exercise an explicitly unseeded diagnostic image' \
 	  'make benchmark-vm     Measure page sizes, latency, COW, remap and cache faults' \
 	  'make benchmark-vm-fragment   Compare THP compaction under fragmentation' \
 	  'make benchmark-platform[-uefi]   Run the confined multiprocess workload' \
