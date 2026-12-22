@@ -73,6 +73,38 @@ struct Fixture {
     }
 };
 
+void relocation_tests() {
+    constexpr uint64_t mib = 1ull << 20;
+    constexpr Range image{mib, 3 * mib}, info{9 * mib, 9 * mib + page_size};
+    BootInfo boot;
+    Fixture map;
+    map.map({{mib, 14 * mib, 1}, {5 * mib, page_size, 2}});
+    map.module(7 * mib, 8 * mib);
+    map.finish();
+    assert(map.parse(boot));
+    // The relocation list occupies the first slot after the image. Subsequent
+    // candidates overlap reserved memory, a module or the Multiboot structure.
+    for (unsigned i = 0; i != 8; ++i)
+        assert(boot.relocate(image, info, image.end + 4, i) == (10 + 2 * (i % 2)) * mib);
+    assert(!boot.relocate(image, info, 14 * mib, 0));
+
+    map.bytes.resize(map.bytes.size() - 8);
+    const auto tag = map.bytes.size();
+    map.bytes.resize(tag + 56);
+    map.put32(tag, 17);
+    map.put32(tag + 4, 56);
+    map.put32(tag + 8, 40);
+    map.put32(tag + 12, 1);
+    map.put32(tag + 16, 7);
+    map.put64(tag + 24, 13 * mib);
+    map.put64(tag + 40, 2 * mib / page_size);
+    map.put64(tag + 48, 8);
+    map.finish();
+    assert(map.parse(boot) && boot.relocate(image, info, image.end + 4, 0) == 12 * mib);
+    map.put64(tag + 48, (1ull << 63) | 8);
+    assert(map.parse(boot) && !boot.relocate(image, info, image.end + 4, 0));
+}
+
 // Malformed tag sizes and overflowing ranges must fail before a borrowed
 // BootInfo view becomes visible to allocator or firmware consumers.
 void efi_tests() {
@@ -691,6 +723,7 @@ void sharded_concurrency_tests() {
 
 int main() {
     parser_tests();
+    relocation_tests();
     efi_tests();
     firmware_tests();
     firmware_memory_tests();

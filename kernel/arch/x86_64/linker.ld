@@ -11,6 +11,7 @@ PHDRS
     text PT_LOAD FLAGS(5);
     rodata PT_LOAD FLAGS(4);
     data PT_LOAD FLAGS(6);
+    fixups PT_LOAD FLAGS(4);
 }
 KERNEL_BASE = 0xffffffff80000000;
 SECTIONS
@@ -26,6 +27,7 @@ SECTIONS
 
     /* Keep load addresses physical while linking runtime code in the high
      * half. The bootstrap maps these virtual addresses to the same RAM. */
+    bootstrap_end = ABSOLUTE(.);
     . += KERNEL_BASE;
     kernel_start = .;
     kernel_text_start = .;
@@ -56,5 +58,14 @@ SECTIONS
     kernel_end = .;
     kernel_phys_end = kernel_end - KERNEL_BASE;
     ASSERT(kernel_phys_end < 1024M, "Kernel exceeds bootstrap mapping")
+    /* The fixups are read through the identity map once, then reclaimed.
+     * Keep them beyond .bss so their size cannot perturb the linked image. */
+    .fixups : AT(ADDR(.fixups) - KERNEL_BASE) {
+        LONG(0)
+        KEEP(*(.boot.fixups))
+    } :fixups
+    boot_fixups = ABSOLUTE(kernel_phys_end + 4);
+    boot_fixups_end = ABSOLUTE(kernel_phys_end + SIZEOF(.fixups));
+    ASSERT(boot_fixups_end < 1024M, "Fixups exceed bootstrap mapping")
     /DISCARD/ : { *(.comment) *(.eh_frame*) *(.note*) }
 }

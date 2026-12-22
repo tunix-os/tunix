@@ -1,3 +1,4 @@
+#include <kernel/hardware_random.hpp>
 #include <tunix/cpu_features.h>
 #include <kernel/random.hpp>
 #include <kernel/fortuna.hpp>
@@ -21,21 +22,6 @@ unsigned seed_bytes = 0, event_number = 0;
 crypto::Stream accelerated = nullptr;
 uint8_t* state_images = nullptr;
 size_t state_stride = 0;
-
-bool hardware_word(bool seed, uint64_t& value) {
-    for (unsigned attempt = 0; attempt < 32; ++attempt) {
-        unsigned char success;
-        if (seed)
-            asm volatile("rdseed %0; setc %1" : "=r"(value), "=qm"(success) : : "cc");
-        else
-            asm volatile("rdrand %0; setc %1" : "=r"(value), "=qm"(success) : : "cc");
-        if (success)
-            return true;
-        asm volatile("pause");
-    }
-    value = 0;
-    return false;
-}
 
 void collect() {
     uint64_t material[8]{};

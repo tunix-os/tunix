@@ -12,7 +12,9 @@ constexpr uint64_t page_size = 4096;
 constexpr uint64_t physical_limit = 1ull << 30;     // Bootstrap window only.
 constexpr uint64_t boot_address_limit = 1ull << 32; // Multiboot2 i386 handoff.
 constexpr uintptr_t framebuffer_base = 0xffffe00000000000ull;
-constexpr uintptr_t kernel_base = 0xffffffff80000000ull;
+constexpr uintptr_t kernel_link_base = 0xffffffff80000000ull;
+/// Runtime virtual minus physical address. Set once before high-half entry.
+extern "C" const uintptr_t kernel_base;
 constexpr uintptr_t direct_base = 0xffff800000000000ull;
 constexpr uint64_t direct_capacity = 1ull << 46; // 64 TiB, four-level layout.
 
@@ -21,6 +23,9 @@ constexpr uint64_t direct_capacity = 1ull << 46; // 64 TiB, four-level layout.
 struct Range {
     uint64_t begin, end;
 };
+
+/// Physical memory occupied by the live kernel, excluding the retired loader.
+Range kernel_image();
 
 struct ByteView {
     const uint8_t* data = nullptr;
@@ -55,6 +60,9 @@ public:
     bool overlaps_module(Range range) const;
     bool module(size_t index, Range& range) const;
     bool usable(Range range) const;
+    /// Bootstrap only. Pick a disjoint, usable destination in the identity map.
+    /// Returns a 2 MiB aligned displacement or zero to keep the loaded image.
+    uint64_t relocate(Range image, Range info, uint64_t loaded_end, uint64_t random) const;
     uint64_t ram_end() const;
     ByteView acpi_rsdp() const;
     /// Return a unique command-line value, borrowing validated boot memory.
@@ -100,7 +108,7 @@ public:
     PageAllocator() = default;
     PageAllocator(const PageAllocator&) = delete;
     PageAllocator& operator=(const PageAllocator&) = delete;
-    bool initialize(const BootInfo& boot, Range kernel, Range info);
+    bool initialize(const BootInfo& boot, Range kernel, Range info, Range bootstrap = {});
     static size_t metadata_bytes(uint64_t limit);
     // Storage must be mapped, 8-byte aligned, disjoint from existing bitmaps,
     // and permanently owned by the caller. Existing allocations are preserved.
@@ -202,7 +210,7 @@ private:
     uint64_t allocate_contiguous(size_t count, size_t alignment, uint64_t minimum,
                                  uint64_t maximum);
     bool release_unlocked(uint64_t address, size_t count);
-    void populate(const BootInfo& boot, Range kernel, Range info);
+    void populate(const BootInfo& boot, Range kernel, Range info, Range bootstrap = {});
 };
 
 extern PageAllocator pages;

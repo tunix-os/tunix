@@ -9,12 +9,17 @@
 #include <kernel/process.hpp>
 #include <kernel/diagnostic.hpp>
 
-extern "C" char kernel_start[], kernel_phys_start[], kernel_phys_end[];
+extern "C" char kernel_start[], kernel_end[], kernel_phys_start[], bootstrap_end[];
 
 namespace kernel::memory {
 namespace {
 BootInfo boot;
 Range boot_range;
+}
+
+Range kernel_image() {
+    return {reinterpret_cast<uintptr_t>(kernel_start) - kernel_base,
+            reinterpret_cast<uintptr_t>(kernel_end) - kernel_base};
 }
 
 const BootInfo& boot_information() {
@@ -35,14 +40,15 @@ bool initialize(uintptr_t boot_info) {
         KLOG(error, "mm", "invalid or missing Multiboot2 memory map");
         return false;
     }
-    const Range kernel{reinterpret_cast<uintptr_t>(kernel_phys_start),
-                       reinterpret_cast<uintptr_t>(kernel_phys_end)};
+    const Range kernel = kernel_image();
+    const Range bootstrap{reinterpret_cast<uintptr_t>(kernel_phys_start),
+                          reinterpret_cast<uintptr_t>(bootstrap_end)};
     const Range info{boot_info, boot_info + boot.size()};
     boot_range = info;
-    if (boot.overlaps_framebuffer(kernel) || boot.overlaps_framebuffer(info))
+    if (boot.overlaps_framebuffer(bootstrap) || boot.overlaps_framebuffer(kernel) || boot.overlaps_framebuffer(info))
         return false;
     diagnostic::checkpoint("03 bootstrap page allocator");
-    if (!pages.initialize(boot, kernel, info))
+    if (!pages.initialize(boot, kernel, info, bootstrap))
         return false;
     diagnostic::checkpoint("04 permanent paging");
     if (!x86::initialize_paging(boot, info)) {
@@ -80,6 +86,12 @@ bool initialize(uintptr_t boot_info) {
     }
     diagnostic::checkpoint("07 memory and display ready");
     console::write("Hello world from tunix (x86_64 kernel)!\n");
+    // Keep the actual slide out of the public boot log.
+    const auto linked = kernel_link_base + bootstrap.end;
+    KLOG(info, "mm", "kernel placement virtual=%s physical=%s",
+         reinterpret_cast<uintptr_t>(kernel_start) != linked ? "randomized" :
+             (TUNIX_KASLR ? "entropy unavailable" : "debug"),
+         kernel.begin != bootstrap.end ? "randomized" : "loader");
     console::printf("Tunix %s\n", TUNIX_BUILD_VERSION);
     console::printf("tunix: firmware=%s display=%s\n", boot.efi() ? "UEFI" : "BIOS",
                     boot.framebuffer().bytes && boot.framebuffer().type == 1 ? "RGB" : "VGA");

@@ -582,7 +582,7 @@ bool initialize_paging(const memory::BootInfo& boot, memory::Range info) {
     // Keep only the console page in the lower half; discard bootstrap identity RAM.
     if (!insert(0xb8000, 0xb8000, present | writable | nx | uncached))
         return fail();
-    if (!insert(kernel_base + 0xb8000, 0xb8000, present | writable | nx | uncached))
+    if (!insert(kernel_link_base + 0xb8000, 0xb8000, present | writable | nx | uncached))
         return fail(); // Supervisor VGA alias is present in every private root.
     for (size_t i = 0; i < boot.region_count(); ++i) {
         uint32_t type;

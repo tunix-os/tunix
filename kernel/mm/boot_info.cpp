@@ -88,7 +88,7 @@ bool BootInfo::parse(const void* data, size_t available) {
             f.type = tag[29];
             f.bytes = uint64_t(f.pitch) * f.height;
             // Include the offset of an unaligned aperture in its virtual extent.
-            const auto aperture = kernel_base - framebuffer_base - (f.address % page_size);
+            const auto aperture = kernel_link_base - framebuffer_base - (f.address % page_size);
             if (!f.bytes || f.bytes > aperture || !f.address ||
                 f.address > UINT64_MAX - f.bytes)
                 return false;
@@ -279,6 +279,57 @@ bool BootInfo::usable(Range range) const {
             return false;
     }
     return covered;
+}
+
+uint64_t BootInfo::relocate(Range image, Range info, uint64_t loaded_end, uint64_t random) const {
+    constexpr uint64_t span = 2ull << 20;
+    if (image.begin >= image.end || image.end > loaded_end || loaded_end >= boot_address_limit ||
+        (efi_ && !efi_map_))
+        return 0;
+
+    auto allowed = [&](Range candidate) {
+        if (candidate.begin < loaded_end || overlaps(candidate, info) || !usable(candidate) ||
+            overlaps_module(candidate))
+            return false;
+        if (!efi_map_)
+            return true;
+        // Require conventional DRAM in both maps. Reject partial coverage,
+        // overlapping descriptors and EFI runtime or access restrictions.
+        bool found = false;
+        const size_t size = u32(efi_map_ + 4), stride = u32(efi_map_ + 8);
+        for (size_t i = 16; i < size; i += stride) {
+            const auto* desc = efi_map_ + i;
+            const auto base = u64(desc + 8);
+            const Range entry{base, base + u64(desc + 24) * page_size};
+            if (!overlaps(entry, candidate))
+                continue;
+            const auto attributes = u64(desc + 32);
+            if (found || u32(desc) != 7 || entry.begin > candidate.begin ||
+                entry.end < candidate.end || !(attributes & 8) ||
+                (attributes & ((1ull << 63) | 0x20000 | 0x3000)))
+                return false;
+            found = true;
+        }
+        return found;
+    };
+
+    // Count actual placements, including holes. A second pass needs no allocation
+    // and cannot leave a small guest spinning on rejection sampling.
+    size_t count = 0;
+    for (unsigned pass = 0; pass < 2; ++pass) {
+        for (uint64_t delta = span; delta <= boot_address_limit - image.end; delta += span) {
+            if (!allowed({image.begin + delta, image.end + delta}))
+                continue;
+            if (!pass)
+                ++count;
+            else if (!random--)
+                return delta;
+        }
+        if (!count)
+            break;
+        random %= count;
+    }
+    return 0;
 }
 
 // Allow only firmware-designated regions. Usable allocator RAM and the

@@ -12,6 +12,11 @@ endif
 CPPFLAGS += -DTUNIX_HARDWARE_SURVEY=$(HARDWARE_SURVEY)
 ROOT_BOOT_TEST ?= 0
 USER_TEST ?= 0
+KASLR ?= 1
+ifeq ($(filter $(KASLR),0 1),)
+$(error KASLR must be 0 or 1)
+endif
+CPPFLAGS += -DTUNIX_KASLR=$(KASLR)
 USER_ASLR ?= 1
 ifeq ($(filter $(USER_ASLR),0 1),)
 $(error USER_ASLR must be 0 or 1)

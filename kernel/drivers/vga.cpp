@@ -1,4 +1,5 @@
 #include <kernel/vga.hpp>
+#include <kernel/memory.hpp>
 #include <kernel/display_cells.hpp>
 #include <stddef.h>
 #include <stdint.h>
@@ -10,7 +11,7 @@ namespace {
 constexpr size_t width = 80;
 constexpr size_t height = TUNIX_DIAGNOSTIC_BOOT ? 20 : 25;
 constexpr uint16_t default_attribute = 0x0700; // light grey on black
-auto* const screen = reinterpret_cast<volatile uint16_t*>(0xffffffff800b8000ull);
+auto* const screen = reinterpret_cast<volatile uint16_t*>(kernel::memory::kernel_link_base + 0xb8000);
 size_t row = 0;
 size_t column = 0;
 bool writing = false;

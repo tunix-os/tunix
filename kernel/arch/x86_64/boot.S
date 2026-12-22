@@ -58,7 +58,7 @@ _start:
     /* Identity-map the first four GiB; Multiboot2 pointers are 32-bit. */
     mov $page_tables, %edi
     xor %eax, %eax
-    mov $(7 * 4096 / 4), %ecx
+    mov $(9 * 4096 / 4), %ecx
     rep stosl
     mov $(pdpt + 3), %eax
     mov %eax, pml4
@@ -124,9 +124,9 @@ long_mode:
     mov %ax, %fs
     mov %ax, %gs
 
-    /* The high mapping aliases the same RAM but gives C++ its linked addresses.
-     * Runtime paging later removes the broad low identity mapping. */
-    movabs $stack_top, %rsp      /* high-half runtime stack */
+    /* Stay on the fixed stack until both the contents and the mapping of
+     * the high image have reached their final locations. */
+    mov $bootstrap_stack_top, %esp
     fninit
     sub $8, %rsp
     movl $0x1f80, (%rsp)
@@ -140,12 +140,77 @@ long_mode:
     push %rbp
     movabs $x86_validate_boot_cpu, %rax
     call *%rax
+
+    mov 8(%rsp), %edi
+    mov $boot_fixups_end, %esi
+    movabs $x86_choose_layout, %rax
+    call *%rax
+    mov %rax, %r13                /* physical displacement */
+    mov %rdx, %r12                /* virtual displacement */
+    movabs $kernel_base, %rdi
+    add %r12, (%rdi)
+    sub %r13, (%rdi)
+
+    /* Move the runtime image, including zero-initialized data. The selected
+     * destination is disjoint from boot info, modules and the loaded ELF. */
+    test %r13, %r13
+    jz .Lfixups
+    mov $bootstrap_end, %esi
+    lea (%rsi,%r13), %rdi
+    mov $kernel_phys_end, %ecx
+    sub %esi, %ecx
+    shr $3, %ecx
+    rep movsq
+
+.Lfixups:
+    /* tools/kernel_relocs.py validates the type, range and width at link time.
+     * The high bit encodes an eight-byte target. PC-relative sites don't move. */
+    test %r12, %r12
+    jz .Lruntime
+    mov $boot_fixups, %esi
+.Lnext:
+    cmp $boot_fixups_end, %esi
+    jae .Lmap
+    lodsl
+    btr $31, %eax
+    jc .Lwide
+    addl %r12d, (%r13,%rax)
+    jmp .Lnext
+.Lwide:
+    addq %r12, (%r13,%rax)
+    jmp .Lnext
+
+.Lmap:
+    /* Separate temporary high mappings from the loader's identity map.
+     * Map the fixed VGA alias plus the slid image at 2 MiB granularity. */
+    movl $0x83, runtime_directory
+    mov $runtime_directory, %edi
+    mov %r12, %rax
+    shr $18, %rax                 /* (slide / 2 MiB) * sizeof(PDE) */
+    add %rax, %rdi
+    mov %r13d, %eax
+    or $0x83, %eax
+    mov $kernel_phys_end, %ecx
+    add $0x1fffff, %ecx
+    shr $21, %ecx
+.Ldirectory:
+    stosq
+    add $0x200000, %eax
+    loop .Ldirectory
+    movl $(runtime_directory + 3), high_pdpt + 510 * 8
+    movl $(runtime_directory + 4096 + 3), high_pdpt + 511 * 8
+    mov $pml4, %eax
+    mov %rax, %cr3
+.Lruntime:
     pop %rbp
     pop %rsi
     mov %ebp, %edi               /* SysV: magic, info pointer */
     mov %esi, %esi               /* explicitly zero-extend the info pointer */
     xor %ebp, %ebp
+    movabs $stack_top, %rsp
+    add %r12, %rsp
     movabs $kernel_main, %rax
+    add %r12, %rax
     call *%rax
 3:
     cli
@@ -171,9 +236,16 @@ pml4: .skip 4096
 pdpt: .skip 4096
 page_directory: .skip 16384
 high_pdpt: .skip 4096
+runtime_directory: .skip 8192
 .balign 16
 bootstrap_stack: .skip 16384
 bootstrap_stack_top:
+.section .rodata,"a"
+.balign 8
+.global kernel_base
+.type kernel_base, @object
+kernel_base: .quad 0xffffffff80000000
+.size kernel_base, 8
 .section .bss,"aw",@nobits
 .balign 4096
 .global stack_guard

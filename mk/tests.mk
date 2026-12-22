@@ -2135,7 +2135,7 @@ $(BUILD_DIR)/tests/fortuna_test: tests/fortuna_test.cpp kernel/crypto/fortuna.cp
 
 .PHONY: test-random-unseeded
 test-random-unseeded:
-	$(MAKE) disk check-gpr BUILD_DIR="$(BUILD_DIR)/random-unseeded" SELF_TESTS=0 SCHED_DEBUG=0 BUSYBOX=0 BASH=0 USER_ASLR=0 RANDOM_UNSEEDED_TEST=1
+	$(MAKE) disk check-gpr BUILD_DIR="$(BUILD_DIR)/random-unseeded" SELF_TESTS=0 SCHED_DEBUG=0 BUSYBOX=0 BASH=0 USER_ASLR=0 KASLR=0 RANDOM_UNSEEDED_TEST=1
 	$(PYTHON) tools/smoke.py --qemu "$(QEMU)" --disk "$(BUILD_DIR)/random-unseeded/images/tunix.img" --cpu 'host,migratable=off,-rdseed,-rdrand' --cpus 2 --timeout 60 --expect 'userspace: unseeded random refusal, poll, write and signal tests passed' --require 'Fortuna RDSEED=0 RDRAND=0 fallback=0 seeded=0'
 
 test: test-libc-network
@@ -2489,6 +2489,8 @@ $(BUILD_DIR)/tests/fsbench: userspace/tools/fsbench.cpp
 STORAGE_GUEST_ARGS = $(if $(STORAGE_BENCH_VOLUME_MIB),--volume-mib "$(STORAGE_BENCH_VOLUME_MIB)") \
   $(if $(filter 1,$(STORAGE_BENCH_PREALLOC)),--preallocate-memory) \
   $(if $(STORAGE_BENCH_MEMORY_MIB),--memory-mib "$(STORAGE_BENCH_MEMORY_MIB)")
+# These fixtures read physical counters via qtest using link-time ELF addresses.
+benchmark-storage test-ext4-pressure test-storage-crash: export KASLR = 0
 benchmark-storage: export LTO_DEFAULT = 1
 benchmark-storage: ROOT_TRANSPORT = $(or $(STORAGE_BENCH_TRANSPORT),ahci)
 benchmark-storage: busybox-root-images
@@ -3135,7 +3137,7 @@ INTERACTIVE_KEYS ?= 0
 INTERACTIVE_RESULTS ?= $(INTERACTIVE_BUILD)/results
 .PHONY: benchmark-interactive
 benchmark-interactive: check-qemu
-	+$(MAKE) disk sdk root-programs check-gpr BUILD_DIR="$(INTERACTIVE_BUILD)" SCHED_WAKE_PROFILE="$(INTERACTIVE_PROFILE)" LTO_DEFAULT=$(if $(filter 0,$(INTERACTIVE_PROFILE)),1,0) USER_TEST=0 ROOT_DISK=1 ROOT_BOOT_TEST=1 AHCI_BOOT=1 AHCI_TEST=0 IOMMU_BOOT=1 BUSYBOX=1 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0
+	+$(MAKE) disk sdk root-programs check-gpr BUILD_DIR="$(INTERACTIVE_BUILD)" SCHED_WAKE_PROFILE="$(INTERACTIVE_PROFILE)" KASLR=$(if $(filter 1,$(INTERACTIVE_PROFILE)),0,$(KASLR)) LTO_DEFAULT=$(if $(filter 0,$(INTERACTIVE_PROFILE)),1,0) USER_TEST=0 ROOT_DISK=1 ROOT_BOOT_TEST=1 AHCI_BOOT=1 AHCI_TEST=0 IOMMU_BOOT=1 BUSYBOX=1 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0
 	"$(INTERACTIVE_BUILD)/sdk/bin/x86_64-unknown-tunix-cc" -O2 -Wall -Wextra -Werror userspace/bench/interactive.c -o "$(INTERACTIVE_BUILD)/probe"
 	$(PYTHON) tools/ahci_test.py --vendor "$(IOMMU_TEST_VENDOR)" --profile root --root-fs "$(ROOT_FS)" --shell --shell-kind busybox --one-disk \
 	  $(if $(filter 1,$(INTERACTIVE_DOWNLOAD)),--nic --httpget --httpget-size-mib 64) $(if $(filter 0,$(INTERACTIVE_PROFILE)),--scheduler-no-trace) $(if $(filter 1,$(INTERACTIVE_PLACEMENT)),--scheduler-placement) $(if $(filter 1,$(INTERACTIVE_KEYS)),--scheduler-keys) --scheduler-probe "$(INTERACTIVE_BUILD)/probe" --disk "$(INTERACTIVE_BUILD)/images/tunix.img" \
@@ -3521,7 +3523,7 @@ tvvt-native-images: check-qemu
 	  ROOT_DISK=1 ROOT_TRANSPORT=ahci ROOT_SIZE_MB=$(TVVT_NATIVE_ROOT_SIZE_MB) ROOT_LOGIN_POLICY=$(TVVT_NATIVE_LOGIN) ROOT_BOOT_TEST=1 \
 	  ROOT_TVVT_PANEL="$(filter waybar,$(TVVT_NATIVE_PANEL))" \
 	  BUSYBOX=1 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0 USB_BOOT=1 MESA_VIRGL=$(if $(filter egl,$(TVVT_NATIVE_RENDERER)),1,0) \
-	  $(if $(strip $(TVVT_KEY_PATTERN)$(TVVT_GAME)$(TVVT_DOOM)$(filter 1,$(TVVT_PROFILE_TRACE))),SCHED_WAKE_PROFILE=1 KEY_LATENCY_PROFILE=1) \
+	  $(if $(strip $(TVVT_KEY_PATTERN)$(TVVT_GAME)$(TVVT_DOOM)$(filter 1,$(TVVT_PROFILE_TRACE))),SCHED_WAKE_PROFILE=1 KEY_LATENCY_PROFILE=1 KASLR=0) \
 	  PORTS="tvvt-desktop-probe $(if $(TVVT_GEANY),geany-benchmark) $(if $(TVVT_DOOM),chocolate-doom) \
 	    $(if $(filter glmark,$(TVVT_GEANY) $(TVVT_W9_LOADS)),glmark2) \
 	    $(if $(filter 1,$(TVVT_TEST_APPS)),htop) $(if $(filter egl,$(TVVT_NATIVE_RENDERER)),glfw-interop) \
@@ -3705,7 +3707,7 @@ benchmark-wayland-interactive: check-qemu
 	  BUILD_DIR="$(WAYLAND_LATENCY_DIR)" ROOT_IMAGE="$(abspath $(WAYLAND_LATENCY_DIR)/root.img)" \
 	  ROOT_DISK=1 ROOT_TRANSPORT=ahci ROOT_SIZE_MB=512 ROOT_LOGIN_POLICY=autologin \
 	  ROOT_BOOT_TEST=1 BUSYBOX=1 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0 \
-	  SCHED_WAKE_PROFILE=$(WAYLAND_LATENCY_TRACE) LTO_DEFAULT=1 MESA_VIRGL=1 WAYLAND_OUTPUT_TEST=4 \
+	  SCHED_WAKE_PROFILE=$(WAYLAND_LATENCY_TRACE) KASLR=$(if $(filter 1,$(WAYLAND_LATENCY_TRACE)),0,$(KASLR)) LTO_DEFAULT=1 MESA_VIRGL=1 WAYLAND_OUTPUT_TEST=4 \
 	  PORTS="wayland-scene-test wayland-smoke $(if $(filter 1,$(WAYLAND_LATENCY_TRACE)),tunix-compositor-trace)"
 	$(PYTHON) tools/make_uefi.py --kernel "$(WAYLAND_LATENCY_DIR)/kernel/tunix.elf" \
 	  --output "$(WAYLAND_LATENCY_DIR)/images/wayland-latency.img" --virtio-gpu

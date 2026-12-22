@@ -59,10 +59,23 @@ receive explicit protected direct aliases even when EFI marks them reserved.
 The AP trampoline selects a usable, unoccupied page below 0x90000 rather than
 assuming 0x8000 is free; its GDT and far-jump addresses are patched before SIPI.
 
-Assembly starts in protected mode, creates temporary low/high mappings, enters
-long mode, validates the CPU, and calls C++ on the high-half stack. The runtime
-kernel lives at `0xffffffff80000000 + physical`; its direct RAM map starts at
-`0xffff800000000000`. Temporary identity RAM mappings are discarded.
+### Kernel placement
+
+GRUB enters the fixed protected-mode stub. It creates temporary low and high
+mappings, enters long mode and admits the CPU. Before switching stacks it
+draws independent RDSEED values, using RDRAND on CPUs without RDSEED.
+
+| Region | Placement and lifetime |
+| --- | --- |
+| Runtime text, data and bootstrap kernel stack | Slide together in 2 MiB steps within the negative 2 GiB kernel code model. |
+| Physical image | Choose among disjoint slots in the 4 GiB bootstrap identity map. Exclude modules, boot data, framebuffer and reserved holes. EFI requires conventional write-back RAM. Keep the loader placement when no slot qualifies. |
+| Low stub and fixups | Reclaim after permanent paging takes over. The link checks every absolute fixup and verifies the runtime bytes against the first link. |
+| Direct RAM map | Begins at `0xffff800000000000`. The high VGA alias stays fixed. |
+
+The boot log reports placement status without addresses. Missing early entropy
+keeps the linked layout. Normal [userspace placement](process-address-space.md)
+independently requires seeded Fortuna. Use `KASLR=0` for link-address debugging.
+Fixtures that sample raw kernel counters via qtest select that mode explicitly.
 
 NX and CR0.WP enforce RX text, read-only/NX data, writable/NX ordinary storage,
 and unmapped guards through kernel aliases. The direct map uses suitable 1 GiB

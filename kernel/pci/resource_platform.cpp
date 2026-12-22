@@ -5,8 +5,6 @@
 #include <kernel/virtual_memory.hpp>
 #include <kernel/debug.hpp>
 
-extern "C" char kernel_phys_start[], kernel_phys_end[];
-
 namespace kernel::pci {
 namespace {
 constinit ResourcePlan plan;
@@ -52,10 +50,9 @@ bool prepare_platform_resources(Config config) {
         if (type != 2 && !add(SpaceKind::memory, range.begin, range.end - range.begin))
             return false;
     }
-    const uint64_t kernel_begin = reinterpret_cast<uintptr_t>(kernel_phys_start);
-    const uint64_t kernel_end = reinterpret_cast<uintptr_t>(kernel_phys_end);
+    const auto image = memory::kernel_image();
     const auto storage = memory::boot_storage();
-    if (!add(SpaceKind::memory, kernel_begin, kernel_end - kernel_begin) ||
+    if (!add(SpaceKind::memory, image.begin, image.end - image.begin) ||
         !add(SpaceKind::memory, storage.begin, storage.end - storage.begin))
         return false;
     memory::Range module;

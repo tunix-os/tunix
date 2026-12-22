@@ -11,8 +11,6 @@
 #include <kernel/thread.hpp>
 #include <kernel/debug.hpp>
 
-extern "C" char kernel_phys_start[], kernel_phys_end[];
-
 namespace kernel::pci {
 namespace {
 constinit Discovery discovery{};
@@ -42,9 +40,8 @@ bool aperture_safe(const acpi::Ecam& e) {
         device::Range range;
         return !device::Range::from_size(address, bytes, range) || window.overlaps(range);
     };
-    if (overlaps(reinterpret_cast<uintptr_t>(::kernel_phys_start),
-                 reinterpret_cast<uintptr_t>(::kernel_phys_end) -
-                     reinterpret_cast<uintptr_t>(::kernel_phys_start)) ||
+    const auto image = memory::kernel_image();
+    if (overlaps(image.begin, image.end - image.begin) ||
         overlaps(platform.local_apic_address, 4096)) {
         return false;
     }

@@ -102,12 +102,18 @@ $(BUILD_DIR)/kernel/flags: force-kernel-flags
 	@cmp -s "$@.tmp" "$@" || cp "$@.tmp" "$@"
 kernel: $(KERNEL_ELF)
 
-# The linker script fixes physical/high-half addresses and rejects constructors.
-# Validate the ELF handoff before any raw image can include this kernel.
-$(KERNEL_ELF): $(KERNEL_LINK_OBJS) kernel/arch/$(ARCH)/linker.ld tools/check_gpr.py
+# Keep linker relocation records only in the build tree. A compact table
+# beyond the runtime image drives the fixed Multiboot stub on both boot paths.
+kernel_link = $(LD) -m elf_x86_64 -nostdlib --gc-sections -T kernel/arch/$(ARCH)/linker.ld
+$(KERNEL_ELF): $(KERNEL_LINK_OBJS) kernel/arch/$(ARCH)/linker.ld tools/check_gpr.py tools/kernel_relocs.py
 	@mkdir -p "$(@D)"
-	$(LD) -m elf_x86_64 -nostdlib --gc-sections -T kernel/arch/$(ARCH)/linker.ld \
-	  -Map "$(BUILD_DIR)/kernel/tunix.map" -o "$@" $(KERNEL_LINK_OBJS)
+	$(kernel_link) --emit-relocs -o "$@.reloc" $(KERNEL_LINK_OBJS)
+	$(PYTHON) tools/kernel_relocs.py "$@.reloc" "$@.fixups.S"
+	$(CC) -m64 -c -o "$@.fixups.o" "$@.fixups.S"
+	$(kernel_link) -Map "$(BUILD_DIR)/kernel/tunix.map" -o "$@.tmp" $(KERNEL_LINK_OBJS) "$@.fixups.o"
+	$(PYTHON) tools/kernel_relocs.py --verify "$@.reloc" "$@.tmp"
+	mv "$@.tmp" "$@"
+	rm "$@.reloc" "$@.fixups.S" "$@.fixups.o"
 	$(GRUB_FILE) --is-x86-multiboot2 "$@"
 ifeq ($(KERNEL_LTO_ENABLED),1)
 	$(PYTHON) tools/check_gpr.py --objdump "$(OBJDUMP)" $(GPR_OBJS)

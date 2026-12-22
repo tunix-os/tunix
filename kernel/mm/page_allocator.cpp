@@ -315,7 +315,7 @@ uint64_t PageAllocator::take_single(size_t id, uint64_t minimum, uint64_t maximu
 
 // Build eligibility in two passes: usable regions add pages, then reserved
 // regions remove them. Reserved firmware entries win even if maps overlap.
-void PageAllocator::populate(const BootInfo& boot, Range kernel, Range info) {
+void PageAllocator::populate(const BootInfo& boot, Range kernel, Range info, Range bootstrap) {
     managed_ = 0;
     for (size_t i = 0; i < words_; ++i) {
         eligible_[i] = 0;
@@ -356,7 +356,8 @@ void PageAllocator::populate(const BootInfo& boot, Range kernel, Range info) {
             const uint64_t address = (word * 64 + bit) * page_size;
             const Range range{address, address + page_size};
             if (address < 0x100000 || overlaps(range, kernel) || overlaps(range, info) ||
-                boot.overlaps_module(range) || boot.overlaps_framebuffer(range))
+                overlaps(range, bootstrap) || boot.overlaps_module(range) ||
+                boot.overlaps_framebuffer(range))
                 eligible_[word] &= ~mask;
             else {
                 ++managed_;
@@ -368,13 +369,13 @@ void PageAllocator::populate(const BootInfo& boot, Range kernel, Range info) {
 
 // Bootstrap metadata covers low RAM so page-table construction can start
 // before the direct map makes all physical memory accessible.
-bool PageAllocator::initialize(const BootInfo& boot, Range kernel, Range info) {
+bool PageAllocator::initialize(const BootInfo& boot, Range kernel, Range info, Range bootstrap) {
     eligible_ = bootstrap_;
     used_ = bootstrap_ + bootstrap_words;
     words_ = bootstrap_words;
     extents_ = initial_extents_;
     limit_ = physical_limit;
-    populate(boot, kernel, info);
+    populate(boot, kernel, info, bootstrap);
     index_extents();
     return free_pages() != 0;
 }
