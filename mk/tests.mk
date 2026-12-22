@@ -368,7 +368,8 @@ test-xstate: disk
 	$(PYTHON) tools/smoke.py --qemu "$(QEMU)" --disk "$(BUILD_DIR)/compacted/images/tunix.img" $(XSTATE_VM) --timeout 60 \
 	  --expect 'tunix: userspace process and IRQ tests passed' --expect-any '[panic] xstate: forced XSAVEC unavailable'
 
-$(BUILD_DIR)/tests/user_regions_test: tests/user_regions_test.cpp kernel/mm/user_regions.cpp kernel/include/kernel/user_regions.hpp
+$(BUILD_DIR)/tests/user_regions_test: tests/user_regions_test.cpp kernel/mm/user_regions.cpp \
+    kernel/include/kernel/user_regions.hpp kernel/include/kernel/user_pmd.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include \
 	  -fsanitize=address,undefined -fno-sanitize-recover=all \

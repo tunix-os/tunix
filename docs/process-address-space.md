@@ -206,6 +206,12 @@ can span them. When a range retires, only its own automatic cursor reuses
 the hole. This keeps thread churn from creating an unbounded trail of
 empty ancestor tables.
 
+The region tree tracks two free-space measurements per subtree. The raw
+gap serves base pages. The second measures usable bytes after rounding
+the start up to a 2 MiB boundary. This lets a large request skip a whole
+collection of otherwise promising holes. Other ELF alignments use the
+raw gap as an upper bound and check alignment during the same walk.
+
 `USER_ASLR=0` makes layout starts deterministic for debugging. The standard
 build requires an admitted seed before user startup. `test-userspace`
 compares independent execs over a private pipe without printing addresses.
@@ -323,7 +329,10 @@ Keytest independently exercises static PIE and compiler TLS.
 
 Host tests exercise the production region index against an independent interval
 oracle, including adversarial insertion/deletion, overflow and augmented gap
-search work. Boot failpoints cover metadata/split/fork rollback, coalescing and
+search work. In the alignment fixture, 16,384 small mappings each overlap
+two neighboring 2 MiB spans. A full-range query has to reject the tree at
+the root. Removing a mapping must uncover the first usable aligned hole.
+Boot failpoints cover metadata/split/fork rollback, coalescing and
 sparse unmap across a 1-TiB hole. The userspace suite requires concurrent region
 split/coalesce coverage. The opt-in benchmark reports fragmented-region search
 TSC ticks and visited nodes separately from functional tests. It also reports

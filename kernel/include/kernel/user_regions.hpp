@@ -48,9 +48,9 @@ struct Region {
     HugePolicy huge = HugePolicy::automatic; ///< madvise range policy, inherited on fork.
     CodeState code = CodeState::none; ///< Sealed regions can only be retired, never reopened.
     bool lock_publication = false; ///< Protect a new extent until future-lock admission finishes.
+    unsigned height = 1;           ///< AVL balance metadata. Updated by RegionIndex.
     Region* left = nullptr;
     Region* right = nullptr;
-    unsigned height = 1; ///< AVL balance metadata; updated by RegionIndex.
     uintptr_t first = 0, last = 0;
     // VM-owned reverse-map membership; RegionIndex never follows these links.
     // Metadata admission reserves capacity before a topology transaction commits.
@@ -59,7 +59,8 @@ struct Region {
     Region* mapping_previous = nullptr;
     Region* mapping_next = nullptr;
     cache::MappedSpace* cache_mapping = nullptr; ///< Counted cache/space membership.
-    size_t gap = 0; ///< Cached largest internal free gap for allocation search.
+    size_t gap = 0;                              ///< Largest internal free span, in bytes.
+    size_t pmd_gap = 0; ///< Largest internal span starting on a 2 MiB boundary, in bytes.
 };
 
 /**
@@ -82,12 +83,14 @@ public:
     bool covered(uintptr_t begin, uintptr_t end) const;
     bool insert(Region& region);
     Region* remove(uintptr_t begin);
-    // Zero denotes failure. visited is optional diagnostic work accounting,
-    // not a globally shared performance counter. All ranges must be nonzero.
+    /// First free interval inside [begin, end), or zero on failure. The
+    /// optional visit count measures nodes examined by this query alone.
     uintptr_t find_gap(uintptr_t begin, uintptr_t end, size_t bytes,
                        size_t* visited = nullptr) const;
-    uintptr_t find_aligned_gap(uintptr_t begin, uintptr_t end, size_t bytes,
-                               size_t alignment) const;
+    /// As find_gap, with a power-of-two alignment in bytes. Ordinary
+    /// and PMD-aligned requests skip subtrees using cached free spans.
+    uintptr_t find_aligned_gap(uintptr_t begin, uintptr_t end, size_t bytes, size_t alignment,
+                               size_t* visited = nullptr) const;
 
     size_t bytes() const {
         return bytes_;

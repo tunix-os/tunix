@@ -1,4 +1,5 @@
 #include <kernel/user_regions.hpp>
+#include <kernel/user_pmd.hpp>
 
 namespace kernel::user {
 namespace {
@@ -10,16 +11,28 @@ size_t maximum(size_t a, size_t b) {
     return a > b ? a : b;
 }
 
+// Subtract the bytes before the first aligned address. The unsigned
+// offset is valid even when rounding the address up would overflow.
+size_t pmd_span(uintptr_t begin, uintptr_t end) {
+    const auto skip = -begin & pmd::mask;
+    return end - begin > skip ? end - begin - skip : 0;
+}
+
 void update(Region& node) {
     node.height = 1 + maximum(height(node.left), height(node.right));
     node.first = node.left ? node.left->first : node.begin;
     node.last = node.right ? node.right->last : node.end;
-    node.gap = 0;
+    node.gap = node.pmd_gap = 0;
     if (node.left) {
-        node.gap = maximum(node.left->gap, node.begin - node.left->last);
+        const auto& left = *node.left;
+        node.gap = maximum(left.gap, node.begin - left.last);
+        node.pmd_gap = maximum(left.pmd_gap, pmd_span(left.last, node.begin));
     }
     if (node.right) {
-        node.gap = maximum(node.gap, maximum(node.right->gap, node.right->first - node.end));
+        const auto& right = *node.right;
+        node.gap = maximum(node.gap, maximum(right.gap, right.first - node.end));
+        node.pmd_gap =
+            maximum(node.pmd_gap, maximum(right.pmd_gap, pmd_span(node.end, right.first)));
     }
 }
 
@@ -106,25 +119,32 @@ Region* erase(Region* root, uintptr_t key, Region*& removed) {
     return balance(root);
 }
 
+// UINTPTR_MAX is past the last usable byte of any half-open interval.
+uintptr_t aligned(uintptr_t address, uintptr_t mask) {
+    return address > UINTPTR_MAX - mask ? UINTPTR_MAX : (address + mask) & ~mask;
+}
+
 uintptr_t search_gap(const Region* node, uintptr_t& cursor, uintptr_t end, size_t bytes,
-                     size_t* visited) {
-    if (!node || node->last <= cursor || cursor >= end) {
+                     uintptr_t mask, size_t* visited) {
+    if (!node || node->last <= cursor || cursor >= end || bytes > end - cursor) {
         return 0;
     }
     if (visited) {
         ++*visited;
     }
-    if (node->first >= end) {
-        return bytes <= end - cursor ? cursor : 0;
+    if (node->first >= cursor) {
+        if (bytes <= node->first - cursor)
+            return cursor;
+        // Cursor is always aligned. A gap can be large enough in bytes yet
+        // have no suitable 2 MiB start. Use the exact PMD summary there, or
+        // the ordinary span as an upper bound for other ELF alignments.
+        const auto gap = mask == pmd::mask ? node->pmd_gap : node->gap;
+        if (gap < bytes) {
+            cursor = aligned(node->last, mask);
+            return 0;
+        }
     }
-    // No internal gap can satisfy this request. Skip the entire subtree and
-    // leave its trailing gap for the caller (or the next subtree) to check.
-    if (node->first >= cursor && node->last <= end &&
-        maximum(node->first - cursor, node->gap) < bytes) {
-        cursor = node->last;
-        return 0;
-    }
-    if (const auto found = search_gap(node->left, cursor, end, bytes, visited)) {
+    if (const auto found = search_gap(node->left, cursor, end, bytes, mask, visited)) {
         return found;
     }
     const auto boundary = node->begin < end ? node->begin : end;
@@ -132,9 +152,9 @@ uintptr_t search_gap(const Region* node, uintptr_t& cursor, uintptr_t end, size_
         return cursor;
     }
     if (node->end > cursor) {
-        cursor = node->end;
+        cursor = aligned(node->end, mask);
     }
-    return search_gap(node->right, cursor, end, bytes, visited);
+    return search_gap(node->right, cursor, end, bytes, mask, visited);
 }
 }
 
@@ -217,30 +237,21 @@ Region* RegionIndex::remove(uintptr_t begin) {
 
 uintptr_t RegionIndex::find_gap(uintptr_t begin, uintptr_t end, size_t bytes,
                                 size_t* visited) const {
-    if (visited) {
-        *visited = 0;
-    }
-    if (!begin || begin >= end || !bytes || bytes > end - begin) {
-        return 0;
-    }
-    auto cursor = begin;
-    if (const auto found = search_gap(root_, cursor, end, bytes, visited)) {
-        return found;
-    }
-    return cursor < end && bytes <= end - cursor ? cursor : 0;
+    return find_aligned_gap(begin, end, bytes, 1, visited);
 }
 
 uintptr_t RegionIndex::find_aligned_gap(uintptr_t begin, uintptr_t end, size_t bytes,
-                                        size_t alignment) const {
-    if (!alignment || (alignment & (alignment - 1)))
+                                        size_t alignment, size_t* visited) const {
+    if (visited)
+        *visited = 0;
+    if (!begin || !bytes || !alignment || (alignment & (alignment - 1)))
         return 0;
     const auto mask = alignment - 1;
-    do {
-        if (begin > UINTPTR_MAX - mask)
-            return 0;
-        begin = find_gap((begin + mask) & ~mask, end, bytes);
-        // An unaligned gap advances to the next aligned candidate on retry.
-    } while (begin & mask);
-    return begin;
+    auto cursor = aligned(begin, mask);
+    if (cursor >= end || bytes > end - cursor)
+        return 0;
+    if (const auto found = search_gap(root_, cursor, end, bytes, mask, visited))
+        return found;
+    return cursor < end && bytes <= end - cursor ? cursor : 0;
 }
 }
