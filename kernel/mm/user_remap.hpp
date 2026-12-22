@@ -96,6 +96,8 @@ long remap(Space& space, uintptr_t address, size_t old_bytes, size_t new_bytes, 
     if (!replaceable(space, address, end))
         return -TU_EPERM;
     if (!fixed && new_bytes <= old_bytes) {
+        if (new_bytes < old_bytes && has_residency_pin(space, address + new_bytes, end))
+            return -TU_EBUSY;
         if (new_bytes < old_bytes &&
             !unmap_locked(space, address + new_bytes, old_bytes - new_bytes, false))
             return -TU_ENOMEM;
@@ -135,6 +137,11 @@ long remap(Space& space, uintptr_t address, size_t old_bytes, size_t new_bytes, 
         return -TU_EPERM;
     }
 
+    // Keep existing keys stable on in-place growth and prefix-preserving
+    // shrink. A move changes the identity of both source and target ranges.
+    if (has_residency_pin(space, address, end) ||
+        (fixed && has_residency_pin(space, destination, destination + new_bytes)))
+        return -TU_EBUSY;
     const auto transfer = old_bytes < new_bytes ? old_bytes : new_bytes;
     RegionSplits source(space, address, end);
     RegionSplits tail(space, transfer < old_bytes ? address + transfer : 0, 0);

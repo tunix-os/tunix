@@ -171,6 +171,10 @@ PROT_NONE, are supported. File mappings also support `msync`; see
 | `mremap` | Resize a nonempty range within a single ordinary mapping. `MREMAP_MAYMOVE` allows relocation. `MREMAP_FIXED` also requires MAYMOVE and a disjoint destination. Locked growth and conflicting page isolation return `EAGAIN`. |
 | `mincore` | One byte per page. Sample local residency and shared-memory slots. Shared file descriptions with write authority can also sample canonical cache pages. Other file mappings may report zero until faulted. A sample holds no pin. |
 
+A live futex subscription pins the identity of its address. Replacement,
+relocation and shrinking away a pinned page return `EBUSY`. A pin elsewhere
+does not prevent growth in place or a shrink that keeps its page.
+
 Relocation prepares only the occupied part of a sparse reservation. It moves
 reverse mappings and compressed locators without copying data. The VM stages
 translations until all old TLB entries retire, preserving COW, protection

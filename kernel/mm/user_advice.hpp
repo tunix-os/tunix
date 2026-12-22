@@ -187,12 +187,8 @@ long memory_advice(Space& space, uintptr_t address, size_t bytes, unsigned advic
         if (policy)
             return apply_policy(space, address, end, advice);
         if (discard || advice == TU_MADV_COLD) {
-            if (discard) {
-                LockedIrq lock(space.resident_pin_lock);
-                const auto* pin = space.resident_pins.lower_bound(address);
-                if (pin && pin->key < end)
-                    return -TU_EBUSY;
-            }
+            if (discard && has_residency_pin(space, address, end))
+                return -TU_EBUSY;
             discard_range(space, address, end, advice);
             return 0;
         }

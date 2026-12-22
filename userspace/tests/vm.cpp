@@ -1,3 +1,5 @@
+#include <pthread.h>
+#include <sched.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <tunix/workload.h>
@@ -260,6 +262,52 @@ void shared_folios() {
     puts("userspace: shared folio aliases, fork, truncate and restore passed");
 }
 
+// Exercise both page-table representations while another CPU continually
+// acquires and retires futex keys in the last constituent of the same PMD.
+void futex_transitions() {
+    const auto child = fork();
+    check(child >= 0);
+    if (!child) {
+        auto* base = static_cast<char*>(
+            mmap(nullptr, span, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+        check(base != MAP_FAILED && !madvise(base, span, MADV_HUGEPAGE));
+        auto* word = reinterpret_cast<uint32_t*>(base + span - page);
+        *word = 42;
+        check(!madvise(base, span, MADV_COLLAPSE));
+
+        struct Probe {
+            uint32_t* word;
+            unsigned completed = 0;
+            bool stop = false;
+        } probe{word};
+
+        pthread_t reader;
+        const auto lookup = [](void* arg) -> void* {
+            auto& state = *static_cast<Probe*>(arg);
+            do {
+                check(futex(state.word, TU_FUTEX_WAIT | TU_FUTEX_PRIVATE, 0, nullptr) == -1 &&
+                      errno == EAGAIN);
+                __atomic_add_fetch(&state.completed, 1, __ATOMIC_RELEASE);
+            } while (!__atomic_load_n(&state.stop, __ATOMIC_ACQUIRE));
+            return nullptr;
+        };
+        check(!pthread_create(&reader, nullptr, lookup, &probe));
+        for (unsigned attempt = 0; attempt < 128; ++attempt) {
+            while (__atomic_load_n(&probe.completed, __ATOMIC_ACQUIRE) <= attempt)
+                sched_yield();
+            check(!madvise(base, span, MADV_NOHUGEPAGE));
+            check(!madvise(base, span, MADV_HUGEPAGE));
+            check(!madvise(base, span, MADV_COLLAPSE));
+        }
+        __atomic_store_n(&probe.stop, true, __ATOMIC_RELEASE);
+        check(!pthread_join(reader, nullptr) && *word == 42 && !munmap(base, span));
+        _exit(0);
+    }
+    int status;
+    check(waitpid(child, &status, 0) == child && !status);
+    puts("userspace: concurrent futex keying across PMD splits passed");
+}
+
 void advice() {
     auto* base = static_cast<unsigned char*>(
         mmap(nullptr, 2 * span, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
@@ -332,6 +380,7 @@ extern "C" void vm_tests() {
     budgeted_ipc();
     budgeted_memory();
     advice();
+    futex_transitions();
     layouts();
     puts("userspace: native VM advice, folios and fork policies passed");
 #endif

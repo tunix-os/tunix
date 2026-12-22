@@ -123,6 +123,7 @@ test-userspace test-user-irqs:
 	  --require 'userspace: service binding allocation/rollback matrix passed' \
 	  --require 'userspace: demand paging/KPTI/ELF validation passed' \
 	  --require 'userspace: exec address placement and inherited THP controls passed' \
+	  --require 'userspace: concurrent futex keying across PMD splits passed' \
 	  --require 'userspace: native VM advice, folios and fork policies passed' \
 	  --require 'userspace: parallel demand/COW faults passed' \
 	  --require 'userspace: fork/COW/faults/wait passed' \

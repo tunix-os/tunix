@@ -10,10 +10,11 @@ bool pmd_self_test() {
         if (!folio)
             return false;
         const auto first = folio.physical();
+        if (map_anonymous_checked(*space, base, pmd::bytes, read | write, Arena::mapping,
+                                  TU_MAP_FIXED_NOREPLACE) != long(base))
+            return false;
         {
             Guard guard(*space);
-            if (!map_locked(*space, base, pmd::bytes, read | write, true))
-                return false;
             auto* region = space->regions.find(base);
             for (size_t i = 0; i < 512; ++i) {
                 const auto address = base + i * 4096;
@@ -47,6 +48,26 @@ bool pmd_self_test() {
         }
         uint64_t last = 0;
         if (!copy_from(*space, &last, base + 511 * 4096, 8) || last != 511)
+            return false;
+        // A private wait can originate at any constituent. Reject both
+        // destructive directions without even demoting the original leaf.
+        FutexKey key{};
+        uint64_t word = 0;
+        constexpr auto move = TU_MREMAP_FIXED | TU_MREMAP_MAYMOVE;
+        constexpr auto other = base + pmd::bytes;
+        if (!acquire_futex_key(*space, base + 4096, true, key, word, true))
+            return false;
+        const bool intact =
+            word == 1 &&
+            map_anonymous_checked(*space, base, pmd::bytes, read, Arena::mapping, TU_MAP_FIXED) ==
+                -TU_EBUSY &&
+            remap(*space, base, pmd::bytes, pmd::bytes, move, other) == -TU_EBUSY &&
+            remap(*space, base, 4096, 4096, move, base + 4096) == -TU_EBUSY &&
+            remap(*space, base, pmd::bytes, 4096, 0, 0) == -TU_EBUSY &&
+            memory_advice(*space, base, pmd::bytes, TU_MADV_DONTNEED) == -TU_EBUSY &&
+            space->huge.count() == 1;
+        release_futex_key(key);
+        if (!intact)
             return false;
         frame_budget = 0;
         const auto ok = protect(*space, base + 4096, 4096, read);

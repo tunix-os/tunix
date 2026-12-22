@@ -3278,6 +3278,15 @@ bool map_image(Space& space, uintptr_t address, size_t bytes, unsigned permissio
 static bool unmap_locked(Space&, uintptr_t, size_t, bool);
 
 namespace {
+// The topology writer excludes new pins. A waiter owns its original
+// virtual identity even after COW, so neither discard nor replacement may
+// silently reuse that address for unrelated storage while it is subscribed.
+bool has_residency_pin(Space& space, uintptr_t begin, uintptr_t end) {
+    LockedIrq lock(space.resident_pin_lock);
+    const auto* pin = space.resident_pins.lower_bound(begin);
+    return pin && pin->key < end;
+}
+
 // Ordinary user mappings can be replaced. A fixed address conveys no
 // authority over an admitted image, service channel, hardware or CET stack.
 bool replaceable(const Space& space, uintptr_t begin, uintptr_t end) {
@@ -3308,6 +3317,8 @@ long choose_mapping(Space& space, uintptr_t hint, size_t bytes, unsigned mode,
             return -TU_EEXIST;
         if (!replaceable(space, hint, hint + bytes))
             return -TU_EPERM;
+        if (has_residency_pin(space, hint, hint + bytes))
+            return -TU_EBUSY;
         // A future-locked mapping can still fail during population after
         // publication. Avoid committing a destructive edit in that case.
         if (space.future_memory_lock)
@@ -5729,8 +5740,9 @@ bool acquire_futex_key(Space& space, uintptr_t address, bool private_key, FutexK
     if ((address & (wide ? 7 : 3)) || !valid_range(address, wide ? 8 : 4))
         return false;
     for (;;) {
-        const auto* existing = leaf(space, address);
-        if ((!existing || !(__atomic_load_n(existing, __ATOMIC_ACQUIRE) & present)) &&
+        // Treat this as a hint only. A concurrent split can retire a PMD's
+        // deposit index entry, so never consult leaf() before taking topology.
+        if (!(pmd::translation(space.root, address) & present) &&
             populate(space, address, false) != FaultResult::resolved)
             return false;
         Guard guard(space, true);
