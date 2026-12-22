@@ -309,12 +309,10 @@ PCID does not validate active PCID.
 
 ## VM qualification and remaining work
 
-VM and loader foundations are implemented with explicit limits. Next
-extensions include shorter topology leases,
-and multiple retained PCID pairs per CPU.
-The current PCID pair is safely reused at each scheduling admission; it does not
-retain translations for inactive processes. The N100 now provides active-PCID
-execution coverage; retaining multiple pairs remains a separate optimization.
+The scheduler reuses one PCID pair on each CPU. Inactive processes lose
+their cached translations at the next admission. The Intel N100 has
+exercised this path. Retaining several PCID pairs per CPU and shortening
+VM topology leases are possible optimizations.
 
 Host ASan/UBSan tests now also exercise the production interpreter's malformed
 metadata, relocation bounds, unsupported formats, weak symbols and TLS offsets.

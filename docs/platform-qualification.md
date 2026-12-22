@@ -39,7 +39,7 @@ x86 options from the SDK. No host volume is shared with the guest.
 | Tunix launch | [Confined workers](confinement.md) receive an explicit socket, stderr and fixed library sources. They must fail ambient lookup and fork. Only the network worker may open network sockets. Only content workers get JIT publication. |
 | Memory | Map the same read-only data into each worker. Check large-page and sparse mappings, a partial discard, zero-fill, relocation and compressed-page restoration. |
 | Runtime | Load and unload a DSO with thread-local state. Check that the next load starts with fresh state. |
-| Protocol | Verify request and reply contents, descriptor order, seals and close-on-exec. Check direct producers, disabled transport controls and [workload charges](workload-resources.md). |
+| Protocol | Verify request and reply contents, descriptor order, seals and close-on-exec. Check direct producers, disabled transport controls and [workload charges](workload-resources.md) for each job and the enclosing application. |
 | Shutdown | Read per-worker statistics, close both ends, wait for successful exits and verify the guest disk. |
 
 Linux uses fork and exec. It does not perform Tunix launch-policy checks.

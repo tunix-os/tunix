@@ -377,7 +377,11 @@ static pid_t spawn(int fd, enum role role) {
                                    .descriptor_count = 2,
                                    .libraries = sources,
                                    .library_count = 2};
-    const pid_t result = tunix_worker_spawn(&request);
+    // Each role has a separate job account inside one application.
+    // No additional cap or scheduling bias during timing.
+    struct tunix_workload_limits account = {.version = TUNIX_WORKLOAD_VERSION,
+                                             .size = sizeof(account)};
+    const pid_t result = tunix_worker_spawn_limited(&request, &account);
     CHECK(result > 0);
     CHECK(!close(executable) && !close(interpreter) && !close(sources[0].source) &&
           !close(sources[1].source));
@@ -572,6 +576,10 @@ static void cpu_usage(const struct peer* peers) {
 #ifdef __tunix__
 static void inspect(struct peer* peers) {
     uint64_t sent = 0, received = 0;
+    struct tunix_workload_resources usage = {.version = TUNIX_WORKLOAD_VERSION,
+                                             .size = sizeof(usage)};
+    CHECK(!tunix_workload_resources(&usage));
+    uint64_t child_tasks = 0;
     for (unsigned i = 0; i < clients; ++i) {
         struct tunix_unix_stream_info local = {0}, remote;
         transfer(peers[i].fd, &remote, sizeof(remote), 0);
@@ -587,11 +595,16 @@ static void inspect(struct peer* peers) {
         }
         sent += local.sent + remote.sent;
         received += local.received + remote.received;
+        struct tunix_workload_resources job = {.version = TUNIX_WORKLOAD_VERSION,
+                                               .size = sizeof(job),
+                                               .pid = peers[i].pid};
+        CHECK(!tunix_workload_resources(&job));
+        CHECK(job.identity && job.identity != usage.identity && job.tasks && job.cpu_ns &&
+              job.peak && job.peak <= usage.peak && !job.tasks_denied && !job.memory_denied &&
+              !job.ipc_denied);
+        child_tasks += job.tasks;
     }
-    struct tunix_workload_resources usage = {.version = TUNIX_WORKLOAD_VERSION,
-                                             .size = sizeof(usage)};
-    CHECK(!tunix_workload_resources(&usage));
-    CHECK(usage.tasks >= clients + 1 && !usage.tasks_denied && !usage.memory_denied &&
+    CHECK(usage.tasks > child_tasks && !usage.tasks_denied && !usage.memory_denied &&
           !usage.ipc_denied && usage.memory >= usage.ipc && usage.peak >= usage.memory);
     printf("platform usage mode=%s sent=%llu received=%llu resident=%llu peak=%llu "
            "compressed=%llu cached=%llu wired=%llu ipc=%llu io_read=%llu io_write=%llu\n",

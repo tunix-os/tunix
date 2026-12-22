@@ -278,8 +278,12 @@ qualification, not physical Intel PCID/WAITPKG coverage.
 
 ## Scope boundaries
 
-This implements object-backed shared memory. Persistent file-backed writable
-mappings, mremap, general service/DMA revocation, NUMA migration, CPU hotplug and
-a general VM overcommit/OOM policy remain separate work. Timing and hardware-wait
-qualification must name the tested host/profile; AMD results do not qualify Intel
-PCID/WAITPKG or bare-metal behavior.
+Use `ftruncate` to resize a memory file. Use
+[`mremap`](process-address-space.md#exact-placement-and-resizing) to move
+or resize one ordinary mapping. Changing the mapping never enlarges the
+backing object. For persistent writable mappings, see
+[file cache ownership](vm-cache.md).
+
+Service and DMA revocation, NUMA placement and CPU hotplug have separate
+lifetime requirements. These resize tests cover AMD KVM. Physical Intel
+PCID and WAITPKG coverage requires a separate run.
