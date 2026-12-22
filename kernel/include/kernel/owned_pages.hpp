@@ -141,6 +141,12 @@ void wait(Page&); ///< Owning lease required; no VM/backend locks on entry.
 bool pin(Page&, bool acquire);
 bool map(Page&, Space&, uintptr_t address, bool pageable, bool* blocked = nullptr);
 void unmap(Page&, Space&, uintptr_t address);
+
+/** Borrowed PTE lease under exclusive topology. Block alias isolation during
+ * relocation, including a token restored by a different address space.
+ * Pair successful prepare with finish, using from == to on rollback. */
+bool prepare_move(Page* token, uint64_t physical);
+void finish_move(Page* token, uint64_t physical, Space&, uintptr_t from, uintptr_t to);
 Info inspect(Page&);
 
 /** Scoped resident backing, separate from a logical Ref. Acquisition may fail

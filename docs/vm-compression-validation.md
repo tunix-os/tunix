@@ -166,3 +166,17 @@ and repeat with 0. Keep the software checks and host placement identical.
 The biggest gain is in memory allocation. Application changes here are
 small. The wake sample is too short to infer a hard bound or predict
 frame latency on a physical display.
+
+### Mapping relocation
+
+The production `benchmark-vm` guest also doubles a populated 128 MiB
+reservation at a specified new address. Each of five pairs alternates order.
+Both paths start with a reserved destination and verify every moved page and
+the zero-filled extension outside the timed interval.
+
+| Operation on the 9950X, 2 vCPUs in one LLC, 8 GiB, LTO | Median | Range |
+| --- | ---: | ---: |
+| Move PTEs and retain original frames | 5.56 ms | 4.25–5.79 ms |
+| Replace destination, libc copy, unmap old extent | 21.94 ms | 21.49–22.67 ms |
+
+These are forced moves. In-place extension needs only the topology edit.

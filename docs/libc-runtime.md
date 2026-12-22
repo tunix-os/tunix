@@ -11,14 +11,15 @@ allocation. `free` preserves errno; `posix_memalign` returns errors directly and
 preserves errno and the output pointer on failure. `aligned_alloc` requires a
 nonzero power-of-two alignment and a size that is its multiple.
 
-Metadata has separate guarded mappings and upstream consistency checks. Its
-cookie is seeded from mixed TSC/address/process values, **not cryptographic
-randomness**. Secure startup entropy remains future work. Small-group reuse and
-atomic free paths remain upstream; allocation uses a shared lock, so scalability
-needs measurement before adding arenas/caches. Large realloc uses copy/free
-because Tunix has no mremap. Whole freed groups unmap; optional interior-page
-advice is omitted. Metadata reserves grow up to 8 MiB per region and remain for
-process lifetime, with reusable metadata slots; this is not an RSS claim.
+Mallocng keeps metadata in separate guarded mappings, seeds the cookie with
+`getentropy` and reuses idle slots. Small allocations share the allocator
+lock. Common frees use upstream atomics.
+
+| Operation | Behavior |
+| --- | --- |
+| Large `realloc` | Try `mremap`, including in-place growth, before copying. Preserve the allocation on failure. |
+| `malloc_usable_size` | Report the requested size, excluding allocator padding. NULL returns zero. |
+| `malloc_trim` | Return completely idle groups to the VM, retaining up to the requested spare allowance rounded to groups. Metadata mappings remain reusable. |
 
 Guest tests cover sizes through 1 MiB, copy preservation, zeroing, overflow,
 alignment, cross-thread free, concurrent churn and fork while siblings allocate.

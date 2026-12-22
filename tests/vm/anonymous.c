@@ -195,6 +195,32 @@ static void foreground(struct policy mode, unsigned trial) {
            delay[count - 1], samples - count, total * (chunk >> 20));
 }
 
+// Force a real move into a reserved range, even when in-place growth would
+// fit. Compare against allocating and copying the same data with libc.
+static void relocation(unsigned trial, int copy) {
+    const unsigned flags = MAP_ANONYMOUS | MAP_PRIVATE;
+    const int rw = PROT_READ | PROT_WRITE;
+    unsigned char* from = mmap(NULL, bytes, rw, flags, -1, 0);
+    unsigned char* to = mmap(NULL, bytes * 2, PROT_NONE, flags, -1, 0);
+    CHECK(from != MAP_FAILED && to != MAP_FAILED);
+    for (size_t i = 0; i < pages; ++i)
+        from[i * page] = (unsigned char)(i + 1);
+    U start = now();
+    if (copy) {
+        CHECK(mmap(to, bytes * 2, rw, flags | MAP_FIXED, -1, 0) == to);
+        memcpy(to, from, bytes);
+        CHECK(!munmap(from, bytes));
+    } else {
+        CHECK(mremap(from, bytes, bytes * 2, MREMAP_FIXED | MREMAP_MAYMOVE, to) == to);
+    }
+    U moved = now() - start;
+    for (size_t i = 0; i < pages; ++i)
+        CHECK(to[i * page] == (unsigned char)(i + 1));
+    CHECK(!to[bytes]);
+    CHECK(!munmap(to, 2 * bytes));
+    printf("vm relocation trial=%u copy=%u bytes=%u ns=%llu\n", trial, copy, bytes, moved);
+}
+
 int main(void) {
     const struct policy original = {"original",
                                     setting("vm.thp.enabled", 0, 0),
@@ -218,6 +244,8 @@ int main(void) {
             foreground(modes[contenders[(i + j) % 3]], i);
     }
     configure(original);
+    for (unsigned i = 0; i < 10; ++i)
+        relocation(i / 2, (i + i / 2) & 1);
     puts("VM benchmark passed");
     return 0;
 }

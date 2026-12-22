@@ -161,6 +161,22 @@ Anonymous and regular ext4, ext2 or FAT32 `mmap`, `munmap`, and `mprotect`, incl
 PROT_NONE, are supported. File mappings also support `msync`; see
 [permission and synchronization limits](vm-cache.md).
 
+#### Exact placement and resizing
+
+| Operation | Contract |
+| --- | --- |
+| `MAP_FIXED_NOREPLACE` | Reserve a page-aligned address atomically. A collision returns `EEXIST`. |
+| `MAP_FIXED` | Replace ordinary user mappings only. Active lock publication, SysV attachments, images, CET stacks, JIT, device, helper and service regions stay protected. Destructive replacement under `MCL_FUTURE` returns `EAGAIN`. |
+| `MAP_NORESERVE`, `MAP_POPULATE` | Ordinary reservations already charge pages on demand. Population requests a best-effort read or write prefault. |
+| `mremap` | Resize a nonempty range within a single ordinary mapping. `MREMAP_MAYMOVE` allows relocation. `MREMAP_FIXED` also requires MAYMOVE and a disjoint destination. Locked growth and conflicting page isolation return `EAGAIN`. |
+| `mincore` | One byte per page. Sample local residency and shared-memory slots. A file cached without a local PTE may still report zero. A sample holds no pin. |
+
+Relocation prepares only the occupied part of a sparse reservation. It moves
+reverse mappings and compressed locators without copying data. The VM stages
+translations until all old TLB entries retire, preserving COW, protection
+keys and the page's original permissions. The allocator can use this same path
+for [large allocations](libc-runtime.md).
+
 ### Executable layout and ASLR
 
 Exec validates ELF geometry, segment permissions and entry. It allocates a

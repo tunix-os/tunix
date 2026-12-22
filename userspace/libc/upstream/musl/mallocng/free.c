@@ -114,8 +114,6 @@ void free(void *p)
 	// used region within slot if current offset is zero.
 	*(uint16_t *)((char *)p-2) = 0;
 
-	// Tunix has no discard advice yet; whole free groups still unmap.
-
 	// atomic free without locking if this is neither first or last slot
 	for (;;) {
 		uint32_t freed = g->freed_mask;
@@ -138,4 +136,32 @@ void free(void *p)
 		munmap(mi.base, mi.len);
 		errno = e;
 	}
+}
+
+/* Tunix extension. Only the last bouncing group of a class may be kept
+ * completely idle. Retire its metadata under the allocation lock, then
+ * release the mapping after unlocking, exactly as in free(). */
+int malloc_trim(size_t pad)
+{
+	int saved = errno, released = 0;
+	wrlock();
+	for (int sc=0; sc<48; sc++) {
+		struct meta *g = ctx.active[sc];
+		if (!g || !g->freeable || !g->maplen || g->next!=g) continue;
+		uint32_t mask = g->freed_mask | g->avail_mask;
+		if (mask!=(2u<<g->last_idx)-1) continue;
+		if (pad) {
+			size_t len = g->maplen*4096UL;
+			pad = pad>len ? pad-len : 0;
+			continue;
+		}
+		dequeue(&ctx.active[sc], g);
+		struct mapinfo mi = free_group(g);
+		unlock();
+		if (!munmap(mi.base, mi.len)) released = 1;
+		wrlock();
+	}
+	unlock();
+	errno = saved;
+	return released;
 }

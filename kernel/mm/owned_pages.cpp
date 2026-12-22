@@ -392,6 +392,38 @@ bool map(uint64_t physical, Space& space, uintptr_t address, bool pageable, bool
     return map(borrow(physical), space, address, pageable, blocked);
 }
 
+bool prepare_move(Page* token, uint64_t physical) {
+    auto& page = token ? *token : borrow(physical);
+    if (page.loan())
+        return true;
+    LockedIrq lock(page.lock);
+    if (page.phase == State::isolating || page.vm_pins == UINT32_MAX)
+        return false;
+    // The PTE retains its reference. A restore may complete, but no new
+    // compressor snapshot can observe the alias at its old address.
+    ++page.vm_pins;
+    return true;
+}
+
+void finish_move(Page* token, uint64_t physical, Space& space, uintptr_t from, uintptr_t to) {
+    auto& page = token ? *token : borrow(physical);
+    if (page.loan())
+        return;
+    LockedIrq lock(page.lock);
+    if (!page.vm_pins || page.phase == State::isolating)
+        debug::panic("owned-pages", "lost relocation pin");
+    --page.vm_pins;
+    if (from != to) {
+        for (auto* alias = managed(page).aliases; alias; alias = alias->next) {
+            if (alias->space == &space && alias->address == from) {
+                alias->address = to;
+                return;
+            }
+        }
+        debug::panic("owned-pages", "missing relocation alias");
+    }
+}
+
 void unmap(Page& frame, Space& space, uintptr_t address) {
     if (frame.loan())
         return; // Immutable for this descriptor's lifetime, which caller already owns.

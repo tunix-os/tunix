@@ -1,4 +1,5 @@
 #include <sys/mman.h>
+#include <malloc.h>
 #include <sys/prctl.h>
 #include <sys/wait.h>
 #include <stdio.h>
@@ -50,6 +51,63 @@ void layouts() {
         check(varied == bool(TUNIX_USER_ASLR));
     check(prctl(PR_GET_THP_DISABLE) == 0);
     puts("userspace: exec address placement and inherited THP controls passed");
+}
+
+void mappings() {
+    constexpr unsigned anon = MAP_PRIVATE | MAP_ANONYMOUS;
+    constexpr unsigned rw = PROT_READ | PROT_WRITE, moving = MREMAP_MAYMOVE | MREMAP_FIXED;
+    auto* a = static_cast<unsigned char*>(mmap(nullptr, 3 * span, rw, anon | MAP_NORESERVE, -1, 0));
+    check(a != MAP_FAILED);
+    unsigned char vec[3]{};
+    check(!mincore(a, 3 * page, vec) && !vec[0] && !vec[1] && !vec[2]);
+    check(mincore(a + 1, 1, vec) == -1 && errno == EINVAL);
+    check(mmap(a + page, page, rw, anon | MAP_FIXED_NOREPLACE, -1, 0) == MAP_FAILED &&
+          errno == EEXIST);
+    check(mmap(a + 1, page, rw, anon | MAP_FIXED, -1, 0) == MAP_FAILED && errno == EINVAL);
+    check(mmap(a + span, page, rw, anon | MAP_FIXED | MAP_POPULATE, -1, 0) == a + span);
+    check(!mincore(a + span - page, 2 * page + 1, vec) && !vec[0] && vec[1] && !vec[2]);
+    a[span] = 113;
+    check(mremap(a, span, 2 * span, 0) == MAP_FAILED && errno == ENOMEM);
+    check(mremap(a, span, span, moving, a + page) == MAP_FAILED && errno == EINVAL);
+    const auto text = reinterpret_cast<uintptr_t>(&mappings) & ~uintptr_t(page - 1);
+    check(mmap((void*)text, page, rw, anon | MAP_FIXED, -1, 0) == MAP_FAILED && errno == EPERM);
+    check(mremap(a, span, span, moving, (void*)text) == MAP_FAILED && errno == EPERM);
+    check(a[span] == 113);
+    for (size_t i = 0; i < span; i += page)
+        a[i] = (i / page) % 251;
+    auto child = fork();
+    check(child >= 0);
+    if (!child) {
+        auto* b = a + span;
+        check(mremap(a, span, 2 * span, moving, b) == b);
+        check(mincore(a, 1, vec) == -1 && errno == ENOMEM);
+        check(mmap(a, span, rw, anon | MAP_FIXED_NOREPLACE, -1, 0) == a);
+        for (size_t i = 0; i < span; i += page)
+            check(b[i] == (i / page) % 251);
+        b[page] = 99;
+        check(!a[0] && !b[span] && b[page] == 99);
+        check(mremap(b, span * 2, page, 0) == b);
+        check(mremap(b, page, 3 * page, 0) == b);
+        check(!b[page]);
+        _exit(0);
+    }
+    int status;
+    check(waitpid(child, &status, 0) == child && !status);
+    check(a[page] == 1 && a[span] == 113);
+    check(!madvise(a, page * 3, MADV_PAGEOUT));
+    check(!mprotect(a, 3 * page, PROT_NONE));
+    check(mremap(a, page * 3, page * 2, moving, a + span) == a + span);
+    check(!mprotect(a + span, page * 2, rw) && a[span + page] == 1);
+    check(!munmap(a, span * 3));
+    auto* p = static_cast<unsigned char*>(malloc(span));
+    check(p && malloc_usable_size(p) >= span && !malloc_usable_size(nullptr));
+    p[span - 1] = 42;
+    auto* q = static_cast<unsigned char*>(realloc(p, 8 * span));
+    check(q && q[span - 1] == 42 && malloc_usable_size(q) >= 8 * span);
+    free(q);
+    errno = ESRCH;
+    check(malloc_trim(0) >= 0 && errno == ESRCH);
+    puts("userspace: exact mappings, relocation, mincore and mallocng resize passed");
 }
 
 void advice() {
@@ -119,6 +177,7 @@ void advice() {
 
 extern "C" void vm_tests() {
 #if TUNIX_SELF_TESTS
+    mappings();
     advice();
     layouts();
     puts("userspace: native VM advice, folios and fork policies passed");

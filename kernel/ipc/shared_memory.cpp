@@ -161,12 +161,9 @@ long map_sealed_shared(int descriptor, user::Space& target, size_t bytes, uint64
     return result;
 }
 
-long shared_map(int descriptor, uintptr_t hint, size_t bytes, unsigned permissions, size_t offset) {
+long shared_map(const vfs::Descriptor& description, uintptr_t hint, size_t bytes,
+                unsigned permissions, size_t offset, unsigned placement) {
     auto& process = *user::current_task()->process;
-    vfs::Descriptor description;
-    const auto error = vfs::pin_description(*process.files, descriptor, 0, description);
-    if (error)
-        return error;
     long result = -TU_EINVAL;
     if (description.file->operations == &operations) {
         const bool writable = (__atomic_load_n(&description.file->flags, __ATOMIC_ACQUIRE) &
@@ -180,9 +177,9 @@ long shared_map(int descriptor, uintptr_t hint, size_t bytes, unsigned permissio
         result = user::map_shared(*process.space, hint, bytes, permissions,
                                   *static_cast<SharedFile*>(description.file->context)->object,
                                   offset, allowed, nullptr,
-                                  static_cast<SharedFile*>(description.file->context)->resizable);
+                                  static_cast<SharedFile*>(description.file->context)->resizable,
+                                  placement);
     }
-    vfs::put(description.file);
     return result;
 }
 }

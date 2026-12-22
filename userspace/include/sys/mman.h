@@ -5,6 +5,12 @@
 #define MAP_ANONYMOUS TU_MAP_ANONYMOUS
 #define MAP_ANON MAP_ANONYMOUS
 #define MAP_STACK TU_MAP_STACK
+#define MAP_FIXED TU_MAP_FIXED
+#define MAP_FIXED_NOREPLACE TU_MAP_FIXED_NOREPLACE
+#define MAP_NORESERVE TU_MAP_NORESERVE
+#define MAP_POPULATE TU_MAP_POPULATE
+#define MREMAP_MAYMOVE TU_MREMAP_MAYMOVE
+#define MREMAP_FIXED TU_MREMAP_FIXED
 #define POSIX_MADV_NORMAL TU_FADV_NORMAL
 #define POSIX_MADV_RANDOM TU_FADV_RANDOM
 #define POSIX_MADV_SEQUENTIAL TU_FADV_SEQUENTIAL
@@ -33,6 +39,11 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+/** Resize an ordinary mapping. FIXED requires MAYMOVE and a fifth address argument.
+ * An overlapping destination, a protected region or a split source is rejected. */
+void* mremap(void*, size_t old_bytes, size_t new_bytes, int flags, ...);
+/** Return one low-bit residency sample per page. Samples may be stale on return. */
+int mincore(void*, size_t bytes, unsigned char* vector);
 int shm_open(const char*, int flags, mode_t);
 int shm_unlink(const char*);
 /** Apply range advice. DONTNEED discards private contents, FREE permits

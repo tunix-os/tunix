@@ -132,6 +132,7 @@ struct Backing {
     size_t page_offset = 0;
     SharedObject* shared = nullptr;
     unsigned shared_allowed = 0;
+    bool beyond_eof = false; ///< POSIX shared objects check their current extent at fault time.
     file_pages::Source* file_source = nullptr;
     cache::Object* page_cache = nullptr; ///< Common file/image mapping incarnation.
     vfs::File* file = nullptr;
@@ -3139,8 +3140,59 @@ bool map_image(Space& space, uintptr_t address, size_t bytes, unsigned permissio
     }
 }
 
+static bool unmap_locked(Space&, uintptr_t, size_t, bool);
+
+namespace {
+// Ordinary user mappings can be replaced. A fixed address conveys no
+// authority over an admitted image, service channel, hardware or CET stack.
+bool replaceable(const Space& space, uintptr_t begin, uintptr_t end) {
+    if (auto* node = space.attachments.lower_bound(begin + 1))
+        if (static_cast<AttachedShared*>(node->object)->value.address < end)
+            return false;
+    for (auto* r = space.regions.first_overlap(begin, end); r && r->begin < end;
+         r = space.regions.lower_bound(r->end)) {
+        if (r->kind != RegionKind::ordinary || r->lock_publication || r->code != CodeState::none)
+            return false;
+        const auto& b = *r->backing;
+        if (!b.anonymous && !b.file_source && !b.shared)
+            return false;
+    }
+    return true;
+}
+
+long choose_mapping(Space& space, uintptr_t hint, size_t bytes, unsigned mode,
+                    Arena arena = Arena::mapping) {
+    if (!mode) {
+        auto address = find_mapping(space, hint, bytes, arena);
+        return address ? long(address) : -TU_ENOMEM;
+    }
+    if (!page_range(hint, bytes))
+        return -TU_EINVAL;
+    if (space.regions.first_overlap(hint, hint + bytes)) {
+        if (mode & TU_MAP_FIXED_NOREPLACE)
+            return -TU_EEXIST;
+        if (!replaceable(space, hint, hint + bytes))
+            return -TU_EPERM;
+        // A future-locked mapping can still fail during population after
+        // publication. Avoid committing a destructive edit in that case.
+        if (space.future_memory_lock)
+            return -TU_EAGAIN;
+    }
+    return long(hint);
+}
+
+// Called with the same topology writer that chose the address, after
+// admitting *all* new backing/membership and before infallible insertion.
+long reserve_mapping(Space& space, Region& region, FutureMapping& publication, unsigned mode) {
+    if (mode && space.regions.first_overlap(region.begin, region.end) &&
+        !unmap_locked(space, region.begin, region.end - region.begin, false))
+        return -TU_ENOMEM;
+    return publication.reserve(region) ? 0 : -TU_EAGAIN;
+}
+}
+
 long map_image_view(Space& space, uintptr_t hint, size_t bytes, unsigned permissions,
-                    const vfs::Image& image, uint64_t offset) {
+                    const vfs::Image& image, uint64_t offset, unsigned mode) {
     if (!bytes || bytes > top - bottom - 4095 || (offset & 4095) || offset >= image.size())
         return -TU_EINVAL;
     // A metadata view is not an alternate executable/writable admission path.
@@ -3164,17 +3216,17 @@ long map_image_view(Space& space, uintptr_t hint, size_t bytes, unsigned permiss
         uintptr_t mapped = 0;
         {
             Guard guard(space, false, false, SpaceWait::lock_policy);
-            const auto chosen = find_mapping(space, hint, bytes, Arena::mapping);
-            if (!chosen) {
+            const auto chosen = choose_mapping(space, hint, bytes, mode);
+            if (chosen < 0) {
                 release_region(region);
-                return -TU_ENOMEM;
+                return chosen;
             }
             if (prepare_cache_mapping(*region, region->backing->page_cache, space, &retry)) {
                 region->begin = chosen;
                 region->end = chosen + bytes;
-                if (!publication.reserve(*region)) {
+                if (auto error = reserve_mapping(space, *region, publication, mode)) {
                     release_region(region);
-                    return -TU_EAGAIN;
+                    return error;
                 }
                 insert_region(space, *region);
                 placed(space, *region, Arena::mapping, hint);
@@ -4249,7 +4301,7 @@ long compress_owned_page(owned::Page& page, vm::compressed::Scratch& scratch, bo
 static long map_file_attempt(Space& space, uintptr_t hint, size_t bytes, unsigned permissions,
                              vfs::File& file, file_pages::Source& source, uint64_t offset,
                              bool shared, unsigned allowed, FutureMapping& publication,
-                             bool& policy_wait) {
+                             bool& policy_wait, unsigned mode) {
     if (!bytes || bytes > top - bottom - 4095 || (offset & 4095) ||
         !permissions_valid(permissions) || offset > INT64_MAX || bytes > INT64_MAX - offset)
         return -TU_EINVAL;
@@ -4279,9 +4331,9 @@ static long map_file_attempt(Space& space, uintptr_t hint, size_t bytes, unsigne
         policy_wait = true;
         return -TU_EAGAIN;
     }
-    const auto chosen = find_mapping(space, hint, bytes, Arena::mapping);
-    if (!chosen)
-        return -TU_ENOMEM;
+    const auto chosen = choose_mapping(space, hint, bytes, mode);
+    if (chosen < 0)
+        return chosen;
     auto* r = new_region(chosen, chosen + bytes, permissions);
     if (!r)
         return -TU_ENOMEM;
@@ -4296,9 +4348,9 @@ static long map_file_attempt(Space& space, uintptr_t hint, size_t bytes, unsigne
     r->backing->file_shared = shared;
     r->backing->file_allowed = allowed;
     r->offset = offset;
-    if (!publication.reserve(*r)) {
+    if (auto error = reserve_mapping(space, *r, publication, mode)) {
         release_region(r);
-        return -TU_EAGAIN;
+        return error;
     }
     insert_region(space, *r);
     ++space.generation;
@@ -4307,14 +4359,15 @@ static long map_file_attempt(Space& space, uintptr_t hint, size_t bytes, unsigne
 }
 
 long map_file(Space& space, uintptr_t hint, size_t bytes, unsigned permissions, vfs::File& file,
-              file_pages::Source& source, uint64_t offset, bool shared, unsigned allowed) {
+              file_pages::Source& source, uint64_t offset, bool shared, unsigned allowed,
+              unsigned mode) {
     if (space.image_code_only && (permissions & execute))
         return -TU_EACCES;
     FutureMapping publication(space);
     for (;;) {
         bool policy_wait = false;
         const auto mapped = map_file_attempt(space, hint, bytes, permissions, file, source, offset,
-                                             shared, allowed, publication, policy_wait);
+                                             shared, allowed, publication, policy_wait, mode);
         if (!policy_wait)
             return publication.finish(mapped);
         Guard policy(space, true, false, SpaceWait::lock_policy);
@@ -4404,7 +4457,7 @@ bool lockable(const Region& region) {
 
 bool leaf_resident(Space& space, uintptr_t address) {
     const auto* entry = leaf(space, address);
-    return entry && (*entry & (present | inactive));
+    return entry && !owned::entry_page(*entry) && (*entry & (present | inactive));
 }
 
 long populate_lock_range(Space& space, uintptr_t begin, uintptr_t end, bool publication,
@@ -4584,7 +4637,7 @@ long memory_lock(Space& space, uint64_t operation, uintptr_t address, size_t byt
 static long map_shared_attempt(Space& space, uintptr_t hint, size_t bytes, unsigned permissions,
                                SharedObject& object, size_t offset, unsigned allowed,
                                const SharedAttachment* attachment, bool beyond_eof,
-                               FutureMapping& publication, bool& resizing) {
+                               FutureMapping& publication, bool& resizing, unsigned mode) {
     if (!bytes || bytes > top - bottom - 4095 || (offset & 4095) || (permissions & ~(read | write)))
         return -TU_EINVAL;
     bytes = (bytes + 4095) & ~size_t(4095);
@@ -4593,10 +4646,10 @@ static long map_shared_attempt(Space& space, uintptr_t hint, size_t bytes, unsig
     if (permissions & ~allowed)
         return -TU_EACCES;
     Guard guard(space, false, false, SpaceWait::lock_policy);
-    const auto chosen = find_mapping(space, hint, bytes, Arena::mapping);
-    if (!chosen)
-        return -TU_ENOMEM;
-    if (attachment && hint && chosen != hint)
+    const auto chosen = choose_mapping(space, hint, bytes, mode);
+    if (chosen < 0)
+        return chosen;
+    if (attachment && hint && uintptr_t(chosen) != hint)
         return -TU_EINVAL;
     auto* region = new_region(chosen, chosen + bytes, permissions);
     if (!region)
@@ -4626,6 +4679,7 @@ static long map_shared_attempt(Space& space, uintptr_t hint, size_t bytes, unsig
             retain_shared(object);
             region->backing->shared = &object;
             region->backing->shared_allowed = allowed;
+            region->backing->beyond_eof = beyond_eof;
         }
     }
     if (!permitted) {
@@ -4644,10 +4698,10 @@ static long map_shared_attempt(Space& space, uintptr_t hint, size_t bytes, unsig
         entry->value.bytes = bytes;
     }
     region->offset = offset;
-    if (!publication.reserve(*region)) {
+    if (auto error = reserve_mapping(space, *region, publication, mode)) {
         memory::deallocate(entry);
         release_region(region);
-        return -TU_EAGAIN;
+        return error;
     }
     insert_region(space, *region);
     if (entry)
@@ -4659,14 +4713,15 @@ static long map_shared_attempt(Space& space, uintptr_t hint, size_t bytes, unsig
 
 long map_shared(Space& space, uintptr_t hint, size_t bytes, unsigned permissions,
                 SharedObject& object, size_t offset, unsigned allowed,
-                const SharedAttachment* attachment, bool beyond_eof) {
+                const SharedAttachment* attachment, bool beyond_eof, unsigned mode) {
     if (space.image_code_only && (permissions & execute))
         return -TU_EACCES;
     for (;;) {
         FutureMapping publication(space);
         bool resizing = false;
         const auto result = map_shared_attempt(space, hint, bytes, permissions, object, offset,
-                                               allowed, attachment, beyond_eof, publication, resizing);
+                                               allowed, attachment, beyond_eof, publication, resizing,
+                                               mode);
         if (!resizing)
             return publication.finish(result);
         wait_resize(object);
@@ -4793,7 +4848,7 @@ static bool may_compile(const Space& space, uint32_t uid) {
 }
 
 static long map_private(Space& space, uintptr_t hint, size_t bytes, unsigned permissions,
-                        bool draft, uint32_t uid, Arena arena) {
+                        bool draft, uint32_t uid, Arena arena, unsigned mode = 0) {
     if (space.image_code_only && (permissions & execute))
         return -TU_EACCES;
     if (!bytes || bytes > top - bottom - 4095 || !permissions_valid(permissions))
@@ -4805,13 +4860,15 @@ static long map_private(Space& space, uintptr_t hint, size_t bytes, unsigned per
         Guard guard(space, false, false, SpaceWait::lock_policy);
         if (draft && !may_compile(space, uid))
             return -TU_EACCES;
-        if (!hint && (arena == Arena::mapping || arena == Arena::heap) &&
+        if (!mode && !hint && (arena == Arena::mapping || arena == Arena::heap) &&
             bytes >= pmd::bytes && !space.thp_disabled)
             chosen = find_mapping(space, hint, bytes, arena, pmd::bytes);
-        if (!chosen)
-            chosen = find_mapping(space, hint, bytes, arena);
-        if (!chosen)
-            return -TU_ENOMEM;
+        if (!chosen) {
+            const auto result = choose_mapping(space, hint, bytes, mode, arena);
+            if (result < 0)
+                return result;
+            chosen = result;
+        }
         auto* region = new_region(chosen, chosen + bytes, permissions);
         if (!region)
             return -TU_ENOMEM;
@@ -4835,9 +4892,9 @@ static long map_private(Space& space, uintptr_t hint, size_t bytes, unsigned per
             }
             region->code = CodeState::draft;
             space.draft_bytes += bytes;
-        } else if (!publication.reserve(*region)) {
+        } else if (auto error = reserve_mapping(space, *region, publication, mode)) {
             release_region(region);
-            return -TU_EAGAIN;
+            return error;
         }
         insert_region(space, *region);
         ++space.generation;
@@ -4847,8 +4904,8 @@ static long map_private(Space& space, uintptr_t hint, size_t bytes, unsigned per
 }
 
 long map_anonymous_checked(Space& space, uintptr_t hint, size_t bytes, unsigned permissions,
-                           Arena arena) {
-    return map_private(space, hint, bytes, permissions, false, 0, arena);
+                           Arena arena, unsigned mode) {
+    return map_private(space, hint, bytes, permissions, false, 0, arena, mode);
 }
 
 long jit_control(Space& space, unsigned operation, uintptr_t address, size_t bytes, uint32_t uid) {
@@ -5009,6 +5066,8 @@ static bool unmap_locked(Space& space, uintptr_t address, size_t bytes, bool sha
     ++space.generation;
     return true;
 }
+
+#include "user_remap.hpp"
 
 namespace {
 bool FutureMapping::reserve(Region* const* regions, size_t count) {

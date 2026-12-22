@@ -1,7 +1,14 @@
 #pragma once
 
 /* Additive process VM interfaces. */
-enum { TU_MADVISE = 28 };
+enum { TU_MREMAP = 25, TU_MINCORE = 27, TU_MADVISE = 28 };
+
+#define TU_MAP_FIXED 0x10
+#define TU_MAP_NORESERVE 0x4000
+#define TU_MAP_POPULATE 0x8000
+#define TU_MAP_FIXED_NOREPLACE 0x100000
+#define TU_MREMAP_MAYMOVE 1
+#define TU_MREMAP_FIXED 2
 
 /* Mutually exclusive anonymous mmap placement preferences. They confer no
  * rights and do not restrict the size or address of a reservation. */

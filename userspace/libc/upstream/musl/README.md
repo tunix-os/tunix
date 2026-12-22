@@ -24,12 +24,12 @@ original source bytes; `adapted_files` names files changed locally. `meta.h` and
 adapter and uses Tunix mappings, atomic builtins and native lock helpers.
 
 Changes to algorithms are limited to OS adaptation: `malloc.c` removes brk,
-uses MAP_ANONYMOUS, and caps metadata-region growth at 8 MiB; `free.c` omits the
-disabled optional madvise block; `realloc.c` uses the existing copy fallback
-instead of mremap. Public wrappers in `allocate.cpp` supply overflow-checked
+uses MAP_ANONYMOUS, and caps metadata-region growth at 8 MiB. `free.c` adds
+`malloc_trim` for idle groups. `realloc.c` and `malloc_usable_size.c` are
+unmodified. Large moves use the native `mremap` path. Public wrappers in `allocate.cpp` supply overflow-checked
 calloc/reallocarray, alignment validation, errno preservation, zero-size realloc
 policy and the fork hooks. No musl pthread, TLS or Linux syscall code is imported.
-The metadata cookie currently lacks cryptographic entropy; see docs/userspace.md.
+The adapter seeds the metadata cookie through `getentropy`.
 
 
 ## Formatting adaptation

@@ -1761,6 +1761,22 @@ int mprotect(void* a, size_t n, int prot) {
     return call(TU_MPROTECT, pointer(a), n, prot);
 }
 
+void* mremap(void* address, size_t old_size, size_t new_size, int flags, ...) {
+    uintptr_t destination = 0;
+    if (flags & TU_MREMAP_FIXED) {
+        va_list args;
+        va_start(args, flags);
+        destination = pointer(va_arg(args, void*));
+        va_end(args);
+    }
+    return reinterpret_cast<void*>(call(TU_MREMAP, pointer(address), old_size, new_size, flags,
+                                        destination));
+}
+
+int mincore(void* address, size_t length, unsigned char* vector) {
+    return call(TU_MINCORE, pointer(address), length, pointer(vector));
+}
+
 int madvise(void* address, size_t length, int advice) {
     return call(TU_MADVISE, pointer(address), length, advice);
 }

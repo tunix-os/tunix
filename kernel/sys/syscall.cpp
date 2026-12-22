@@ -81,6 +81,73 @@ long sleep(uintptr_t request, uintptr_t remainder, unsigned clock_id = TU_CLOCK_
     return result == thread::WaitResult::timed_out ? 0 : -TU_EINVAL;
 }
 
+long map_request(Process& p, uintptr_t address, size_t length, unsigned prot,
+                 uint64_t flags, uint64_t descriptor, uint64_t offset) {
+    constexpr uint64_t fixed = TU_MAP_FIXED | TU_MAP_FIXED_NOREPLACE;
+    const unsigned placement = flags & fixed;
+    flags &= ~(fixed | TU_MAP_NORESERVE | TU_MAP_POPULATE);
+    if (flags == TU_MAP_SHARED || flags == TU_MAP_PRIVATE) {
+        vfs::Descriptor description;
+        auto result = vfs::pin_description(*p.files, int(descriptor), 0, description);
+        if (result)
+            return result;
+        auto& file = *description.file;
+        if (const auto* image = vfs::file_image(file)) {
+            result = flags != TU_MAP_PRIVATE ? -TU_ENOTSUP
+                     : (description.rights & (TU_RIGHT_READ | TU_RIGHT_MAP_READ)) !=
+                             (TU_RIGHT_READ | TU_RIGHT_MAP_READ)
+                         ? -TU_EPERM
+                         : map_image_view(*p.space, address, length, prot, *image, offset, placement);
+            vfs::put(description.file);
+            return result;
+        }
+        if (file.direct_io) {
+            vfs::put(description.file);
+            return -TU_ENOTSUP;
+        }
+        if (file.node && file.node->file_source && file.operations == file.node->operations) {
+            const auto mode = __atomic_load_n(&file.flags, __ATOMIC_ACQUIRE) & TU_O_ACCMODE;
+            const auto rights = description.rights;
+            const auto restrictions = vfs::mount_restrictions(file.entry);
+            unsigned allowed = 0;
+            if (mode != TU_O_WRONLY && (rights & TU_RIGHT_READ) &&
+                (rights & TU_RIGHT_MAP_READ)) {
+                allowed = user::read;
+                // Mutable file pages can have shared writable aliases.
+                // Executable mappings use the separately admitted immutable
+                // image-source path; mutable file aliases cannot grant execute.
+                if (flags == TU_MAP_PRIVATE ||
+                    (mode == TU_O_RDWR && !file.append_only && (rights & TU_RIGHT_WRITE) &&
+                     (!file.node->file_source->pager || file.node->file_source->pager->dirty) &&
+                     (rights & TU_RIGHT_MAP_WRITE) && !(restrictions & vfs::mount_readonly)))
+                    allowed |= user::write;
+            }
+            result = allowed
+                         ? map_file(*p.space, address, length, prot, file, *file.node->file_source,
+                                    offset, flags == TU_MAP_SHARED, allowed, placement)
+                         : -TU_EACCES;
+            vfs::put(description.file);
+            return result;
+        }
+        result = flags == TU_MAP_SHARED && !(prot & ~3ull)
+                     ? ipc::shared_map(description, address, length, prot, offset, placement)
+                     : -TU_ENOTSUP;
+        vfs::put(description.file);
+        return result;
+    }
+    if (int64_t(descriptor) != -1 || offset)
+        return -TU_EINVAL;
+    Arena arena;
+    switch (flags) {
+    case TU_MAP_PRIVATE | TU_MAP_ANONYMOUS: arena = Arena::mapping; break;
+    case TU_MAP_PRIVATE | TU_MAP_ANONYMOUS | TU_MAP_HEAP: arena = Arena::heap; break;
+    case TU_MAP_PRIVATE | TU_MAP_ANONYMOUS | TU_MAP_STACK: arena = Arena::stack; break;
+    case TU_MAP_PRIVATE | TU_MAP_ANONYMOUS | TU_MAP_TLS: arena = Arena::tls; break;
+    default: return -TU_EINVAL;
+    }
+    return map_anonymous_checked(*p.space, address, length, prot, arena, placement);
+}
+
 long dispatch(x86::InterruptFrame& frame) {
     auto& task = *current_task();
     auto& p = *task.process;
@@ -667,71 +734,21 @@ long dispatch(x86::InterruptFrame& frame) {
         vfs::put(description.file);
         return result;
     }
-    case TU_MMAP:
+    case TU_MREMAP:
+        return remap(*p.space, a, b, c, d, e);
+    case TU_MINCORE:
+        return mincore(*p.space, a, b, c);
+    case TU_MMAP: {
         if ((c & ~7ull) || (c & 6) == 6)
             return -TU_EINVAL;
-        if (d == TU_MAP_SHARED || d == TU_MAP_PRIVATE) {
-            vfs::Descriptor description;
-            auto result = vfs::pin_description(*p.files, int(e), 0, description);
-            if (result)
-                return result;
-            auto& file = *description.file;
-            if (const auto* image = vfs::file_image(file)) {
-                result = d != TU_MAP_PRIVATE ? -TU_ENOTSUP
-                         : (description.rights & (TU_RIGHT_READ | TU_RIGHT_MAP_READ)) !=
-                                 (TU_RIGHT_READ | TU_RIGHT_MAP_READ)
-                             ? -TU_EPERM
-                             : map_image_view(*p.space, a, b, unsigned(c), *image, frame.r9);
-                vfs::put(description.file);
-                return result;
-            }
-            if (file.direct_io) {
-                vfs::put(description.file);
-                return -TU_ENOTSUP;
-            }
-            if (file.node && file.node->file_source && file.operations == file.node->operations) {
-                const auto mode = __atomic_load_n(&file.flags, __ATOMIC_ACQUIRE) & TU_O_ACCMODE;
-                const auto rights = description.rights;
-                const auto restrictions = vfs::mount_restrictions(file.entry);
-                unsigned allowed = 0;
-                if (mode != TU_O_WRONLY && (rights & TU_RIGHT_READ) &&
-                    (rights & TU_RIGHT_MAP_READ)) {
-                    allowed = user::read;
-                    // Mutable file pages can have shared writable aliases.
-                    // Executable mappings use the separately admitted immutable
-                    // image-source path; mutable file aliases cannot grant execute.
-                    if (d == TU_MAP_PRIVATE ||
-                        (mode == TU_O_RDWR && !file.append_only && (rights & TU_RIGHT_WRITE) &&
-                         (!file.node->file_source->pager || file.node->file_source->pager->dirty) &&
-                         (rights & TU_RIGHT_MAP_WRITE) && !(restrictions & vfs::mount_readonly)))
-                        allowed |= user::write;
-                }
-                result = allowed
-                             ? map_file(*p.space, a, b, unsigned(c), file, *file.node->file_source,
-                                        frame.r9, d == TU_MAP_SHARED, allowed)
-                             : -TU_EACCES;
-                vfs::put(description.file);
-                return result;
-            }
-            vfs::put(description.file);
-            return d == TU_MAP_SHARED && !(c & ~3ull)
-                       ? ipc::shared_map(int(e), a, b, unsigned(c), frame.r9)
-                       : -TU_ENOTSUP;
-        }
-        if (int64_t(e) != -1 || frame.r9 || (c & ~7ull) || (c & 6) == 6)
-            return -TU_EINVAL;
-        switch (d) {
-        case TU_MAP_PRIVATE | TU_MAP_ANONYMOUS:
-            return map_anonymous_checked(*p.space, a, b, unsigned(c));
-        case TU_MAP_PRIVATE | TU_MAP_ANONYMOUS | TU_MAP_HEAP:
-            return map_anonymous_checked(*p.space, a, b, unsigned(c), Arena::heap);
-        case TU_MAP_PRIVATE | TU_MAP_ANONYMOUS | TU_MAP_STACK:
-            return map_anonymous_checked(*p.space, a, b, unsigned(c), Arena::stack);
-        case TU_MAP_PRIVATE | TU_MAP_ANONYMOUS | TU_MAP_TLS:
-            return map_anonymous_checked(*p.space, a, b, unsigned(c), Arena::tls);
-        default:
-            return -TU_EINVAL;
-        }
+        const auto result = map_request(p, a, b, unsigned(c), d, e, frame.r9);
+        // Demand paging already provides NORESERVE. Prefaulting is a best
+        // effort hint and never destroys an admitted mapping on pressure.
+        if (result > 0 && (d & TU_MAP_POPULATE) && (c & (user::read | user::write)))
+            memory_advice(*p.space, result, b, c & user::write ? TU_MADV_POPULATE_WRITE
+                                                               : TU_MADV_POPULATE_READ);
+        return result;
+    }
     case TU_MUNMAP:
         if (!b || b > top - bottom - 4095 || (a & 4095) ||
             !valid_range(a, (b + 4095) & ~uint64_t(4095)))

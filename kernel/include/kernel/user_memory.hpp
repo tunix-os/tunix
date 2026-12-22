@@ -205,7 +205,7 @@ bool map_image(Space& space, uintptr_t address, size_t bytes, unsigned permissio
 long map_library(Space&, const vfs::Image&);
 /// Private, read-only source view used to parse ELF metadata without a file copy.
 long map_image_view(Space&, uintptr_t hint, size_t bytes, unsigned permissions, const vfs::Image&,
-                    uint64_t offset);
+                    uint64_t offset, unsigned placement = 0);
 /// Diagnostic physical-frame/COW/lazy/split/fork qualification for a leased source.
 bool image_mapping_self_test(const vfs::Image&);
 /** Relaxed diagnostic totals, in order: library maps, shared/private fills, COW,
@@ -229,7 +229,8 @@ long revoke_file(file_pages::Source&, uint64_t first, uint64_t count, FileRevoke
  * No backend/VM locks on entry; private modified pages are retained. */
 long reclaim_immutable_page(cache::Object&, uint64_t page, bool age = false);
 long map_file(Space&, uintptr_t hint, size_t bytes, unsigned permissions,
-              vfs::File&, file_pages::Source&, uint64_t offset, bool shared, unsigned allowed);
+              vfs::File&, file_pages::Source&, uint64_t offset, bool shared, unsigned allowed,
+              unsigned placement = 0);
 long sync_file_range(Space&, uintptr_t address, size_t bytes);
 /// Page daemon: reconsider one previously populated anonymous span.
 void promote_background();
@@ -249,7 +250,12 @@ long jit_control(Space&, unsigned operation, uintptr_t address, size_t bytes, ui
 bool main_stack_extent(Space&, uintptr_t& base, size_t& bytes);
 
 long map_anonymous_checked(Space& space, uintptr_t hint, size_t bytes, unsigned permissions,
-                           Arena arena = Arena::mapping);
+                           Arena arena = Arena::mapping, unsigned placement = 0);
+/// Relocate PTEs and their reverse mappings under one topology transaction.
+long remap(Space&, uintptr_t address, size_t old_bytes, size_t new_bytes, uint64_t flags,
+           uintptr_t destination);
+/// Sample residency without faulting source pages. User output is copied outside VM locks.
+long mincore(Space&, uintptr_t address, size_t bytes, uintptr_t output);
 struct SharedCharge;
 /// Reserve pinned RAM against the real UID and system wired-memory budgets.
 /// Thread context. Returns null on pressure. Release the same count only
@@ -281,7 +287,8 @@ long seal_shared(SharedObject& object, unsigned seals);
  */
 long map_shared(Space& space, uintptr_t hint, size_t bytes, unsigned permissions,
                 SharedObject& object, size_t offset, unsigned allowed,
-                const SharedAttachment* attachment = nullptr, bool beyond_eof = false);
+                const SharedAttachment* attachment = nullptr, bool beyond_eof = false,
+                unsigned placement = 0);
 /** Roll back only aliases of the expected object under one topology transaction.
  * Concurrent replacement with unrelated backing is left untouched. A false result
  * retains any remaining mapping pins until its owner unmaps or exits.
