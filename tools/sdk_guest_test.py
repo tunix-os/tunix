@@ -21,7 +21,7 @@ def main():
     parser.add_argument('--dg-work', type=Path)
     parser.add_argument('--perl-source', type=Path, help='pinned Perl release for a native build')
     parser.add_argument('--cmake-source', type=Path, nargs='?', const=Path('.'), help='pinned CMake source for its native rebuild')
-    parser.add_argument('--vm-benchmark', action='store_true')
+    parser.add_argument('--vm-benchmark', nargs='?', const='normal', choices=('normal', 'fragment'))
     parser.add_argument('--cache-scale', type=int, nargs='?', const=1024, metavar='MIB',
                         help='size of the file used to check cache residency and reclaim')
     parser.add_argument('--compile-matrix', action='store_true', help='run the short CMake translation-unit matrix')
@@ -151,24 +151,30 @@ def main():
                     'ROOT_DISK=1', 'ROOT_TRANSPORT=' + args.transport, 'ROOT_BOOT_TEST=1', 'BUSYBOX=1', 'BASH=0',
                     'SELF_TESTS=0', 'SCHED_DEBUG=0'], check=True, close_fds=False)
     if args.vm_benchmark:
+        fragment = args.vm_benchmark == 'fragment'
+        suite = 'vm-fragment' if fragment else 'vm'
+        source = 'tests/vm/fragment.c' if fragment else 'tests/vm/anonymous.c'
         probe = vm / 'vm-bench'
         subprocess.run([build / 'sdk/bin/x86_64-unknown-tunix-cc', '-O2', '-static',
-                        '-Wall', '-Wextra', '-Werror', 'tests/vm/anonymous.c', '-o', probe],
+                        '-Wall', '-Wextra', '-Werror', source, '-o', probe],
                        check=True)
         with tempfile.TemporaryDirectory(prefix='vm-bench-', dir=vm) as temp:
             root = Path(temp) / 'disk.img'
-            # Separate cold, non-sparse ranges for the file fault comparisons.
-            payload = Path(temp) / 'folio-probe'
-            with payload.open('wb') as stream:
-                for index in range((96 << 20) // 4096):
-                    stream.write(struct.pack('<Q', index) + bytes([index & 255]) * 4088)
+            probes = [(probe, 'usr/bin/vm-bench')]
+            if not fragment:
+                # Separate cold, non-sparse ranges for the file fault comparisons.
+                payload = Path(temp) / 'folio-probe'
+                with payload.open('wb') as stream:
+                    for index in range((96 << 20) // 4096):
+                        stream.write(struct.pack('<Q', index) + bytes([index & 255]) * 4088)
+                probes.append((payload, 'var/folio-probe'))
             create(root, vm / 'userspace', 'busybox', login='autologin', size_mb=512,
-                   fixture_files=[(probe, 'usr/bin/vm-bench'), (payload, 'var/folio-probe')])
+                   fixture_files=probes)
             subprocess.run([*harness, '--shell', '--shell-kind', 'busybox', '--one-disk',
-                            '--sdk-benchmark', '--native-product', 'vm', '--root-source', root,
-                            '--memory-mib', str(GUEST_MEMORY_MIB), '--executables', vm / 'userspace',
+                            '--sdk-benchmark', '--native-product', suite, '--root-source', root,
+                            '--memory-mib', str(1024 if fragment else GUEST_MEMORY_MIB), '--executables', vm / 'userspace',
                             '--vcpu-pins', args.vcpu_pins, '--helper-cpus', args.helper_cpus,
-                            '--disk', vm / 'images/tunix.img', '--output', vm / 'vm-results'],
+                            '--disk', vm / 'images/tunix.img', '--output', vm / f'{suite}-results'],
                            check=True)
         return
     if args.cache_scale:

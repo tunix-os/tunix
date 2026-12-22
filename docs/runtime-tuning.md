@@ -44,7 +44,7 @@ with the cache and compression statistics below.
 | `vm.cache_folios`, `vm.cache_folio_pages` | Cache extent allocations and their 4 KiB page counts |
 | `vm.thp.file_pmd`, `vm.thp.file_fallbacks` | Successful large file translations and attempted promotions left at base granularity |
 | `vm.thp.background` | Allow dense-span promotion by the pressure coordinator while above the low watermark. |
-| `vm.thp.defrag` | Bit 0 requests deferred work on large misses. Bit 1 permits synchronous effort for explicitly advised requests. Default 1. |
+| `vm.thp.defrag` | 0 disables migration, 1 queues deferred work (default), 2 attempts synchronous migration on advice, 3 combines 1 and 2. Mode 4 attempts synchronous migration on every large allocation miss. |
 | `vm.thp.shrink_underused` | Reclaim cold zero-filled private pages without retaining compressed storage. |
 | `vm.thp.compactions`, `vm.thp.compacted`, `vm.thp.migrated` | Scan attempts, extents evacuated and 4 KiB pages relocated |
 | `vm.thp.reclaimed_zero`, `vm.lazy_discards` | Anonymous zero pages and disposable private pages released |

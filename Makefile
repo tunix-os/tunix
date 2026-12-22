@@ -125,6 +125,12 @@ help:
 	  'make test-platform   Verify SMP, Q35 HPET, PM fallback, and sparse CPU IDs' \
 	  'make test-xstate     Verify preemption, SIMD/TLS state and forced fallbacks' \
 	  'make test-baseline   Verify rejection of CPUs below the minimum ISA' \
+	  'make test-kaslr[-uefi]  Check all four physical and virtual kernel placement policies' \
+	  'make benchmark-vm     Measure page sizes, latency, COW, remap and cache faults' \
+	  'make benchmark-vm-fragment   Compare THP compaction under fragmentation' \
+	  'make benchmark-platform[-uefi]   Run the confined multiprocess workload' \
+	  'make benchmark-platform-linux    Run the same RPC protocol on Linux in KVM' \
+	  'make benchmark-platform-tvvt     Render with an isolated worker during a native build' \
 	  'make test-kvm        Verify common TSC, TLB flushes, wakes and clock/HLT fallbacks' \
 	  'make test-kvm-monitor Verify native monitor waits (KVM cpu-pm opt-in)' \
 	  'make test-shared-resize[-uefi]  Production shared-memory resize and wait tests' \

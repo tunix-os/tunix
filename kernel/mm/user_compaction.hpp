@@ -23,7 +23,7 @@ bool move_private(uint64_t source) {
                 auto* region = space.regions.find(at);
                 auto* slot = leaf(space, at);
                 if (destination && region && region->kind == RegionKind::ordinary &&
-                    region->backing->anonymous && region->memory_lock == MemoryLock::unlocked &&
+                    zero_fill(*region, at) && region->memory_lock == MemoryLock::unlocked &&
                     !region->lock_publication && !space.huge.find(at & ~pmd::mask) &&
                     !resident_pinned(space, at) && slot &&
                     (*slot & (address_mask | present | borrowed)) == (source | present)) {
@@ -74,7 +74,9 @@ bool compact() {
 
 bool retry_extent(bool advised) {
     const auto mode = tuning::get(tuning::thp_defrag);
-    if (advised && (mode & 2) && compact())
+    // Mode 4 is an explicit throughput experiment. The default never
+    // pays for migration on a fault, even when the mapping is advised.
+    if ((mode == 4 || (advised && (mode & 2))) && compact())
         return true;
     if (mode & 1)
         __atomic_store_n(&compaction_requested, true, __ATOMIC_RELEASE);

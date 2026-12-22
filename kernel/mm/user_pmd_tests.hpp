@@ -153,3 +153,39 @@ bool transparent_folio_self_test() {
     vm::compressed::configure(cap);
     return passed;
 }
+
+// The first PMD straddles the end of a partial file page. Fault it from
+// the tail first to ensure speculative zero-fill never hides image bytes.
+bool bss_folio_self_test() {
+    static constexpr uint8_t contents[] = {0x51, 0x17, 0x42};
+    vfs::Image image(contents, contents + sizeof(contents));
+    auto* space = create_space();
+    if (!space)
+        return false;
+    const auto exercise = [&] {
+        constexpr uintptr_t base = 0x2000000, tail = base + pmd::bytes;
+        constexpr size_t bytes = 2 * pmd::bytes, prefix = 11;
+        if (!map_image(*space, base, bytes, read | write, image, 0, sizeof(contents), prefix) ||
+            memory_advice(*space, base, bytes, TU_MADV_HUGEPAGE))
+            return false;
+        uint8_t value = 0xff;
+        if (!copy_from(*space, &value, tail - 4096, 1) || value || space->huge.count() ||
+            thp::collapse(*space, base, true) != -TU_EINVAL ||
+            !copy_from(*space, &value, base + prefix, 1) || value != contents[0])
+            return false;
+        // Split the region just past the source page. The new region's
+        // backing offset still points into the original PT_LOAD segment.
+        if (!protect(*space, base, 4096, read) || !copy_to(*space, tail + 8192, &value, 1) ||
+            !space->huge.find(tail) ||
+            map_anonymous_checked(*space, tail, 4096, read, Arena::mapping, TU_MAP_FIXED) !=
+                -TU_EPERM)
+            return false;
+        if (memory_advice(*space, tail + 8192, 4096, TU_MADV_DONTNEED) || space->huge.count())
+            return false;
+        return copy_from(*space, &value, tail + 8192, 1) && !value &&
+               copy_from(*space, &value, base + prefix + 2, 1) && value == contents[2];
+    };
+    const bool passed = exercise();
+    release_space(*space);
+    return passed;
+}

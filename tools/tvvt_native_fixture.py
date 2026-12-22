@@ -884,7 +884,10 @@ class NativeDesktopFixture(GraphicalLoginFixture):
         raise RuntimeError('latency client never painted its sample patch')
 
     def measure_desktop(self):
-        self.expect(self.panels[self.panel][1], panel=True, timeout=15)
+        # Interactive replays keep the installed Vector theme. The functional
+        # profile below switches Quickshell to Orbit before testing controls.
+        color = (16, 25, 30) if self.panel == 'quickshell' else self.panels[self.panel][1]
+        self.expect(color, panel=True, timeout=15)
         if self.doom:
             from doom_replay import replay
             replay(self)

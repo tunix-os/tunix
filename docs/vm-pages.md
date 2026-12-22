@@ -290,12 +290,24 @@ of an address space. Teardown of an inactive root does not count as a split.
 
 ## Transparent anonymous memory
 
-Large, ordinary anonymous allocations can start on 2 MiB boundaries.
-The first sparse store stays small. Consecutive touches can fund a contiguous
-small folio at the next aligned boundary, then an entire large leaf. Each
-constituent keeps the same COW, pin and compression rules as a standalone
-page. Admission checks the ordinary free-memory reserve before speculation.
-A failed large allocation leaves the base-page path available.
+Ordinary anonymous allocations can start on 2 MiB boundaries. The first
+sparse store stays small. Consecutive touches can fund a small contiguous
+folio at the next aligned boundary, then an entire large leaf.
+
+| Source | Eligible range |
+| --- | --- |
+| Heap and private anonymous memory | Complete aligned runs of the configured size. A 512 KiB mapping can use the default 64 KiB batches. |
+| Writable ELF data | Full pages of BSS after the final byte supplied by the executable or shared library. Image admission, leases and replacement restrictions still apply. |
+| Pageable shared memory | Runs within the object, aligned in both the mapping and the object. See [shared memory](shared-memory.md). |
+| Regular files | Existing contiguous cache pages in eligible mappings. See [file translations](vm-cache.md#large-file-translations). |
+
+Each constituent keeps the same COW, pin and compression rules as a
+standalone page. Admission checks the free-memory reserve before speculation.
+If the allocator cannot fund a 2 MiB extent it tries the configured small
+folio containing the fault. Each attempt returns its tentative charges
+before the next one. A concurrent mapping change goes straight back to
+normal fault handling. Base pages remain available even when both larger
+sizes are disabled or unavailable.
 
 Fork shares a read-only PMD where possible. A write splits just that
 address space's leaf before resolving ordinary COW. The page daemon can
@@ -304,7 +316,8 @@ queue coalesces adjacent work and is unlinked during teardown. It skips
 compaction under pressure. Relocation accepts only private, exclusive
 pages without live wait or content pins. A synchronous shootdown stops
 writers before copying. Wired service buffers, JIT, CET, hardware memory,
-executables and locked ranges stay outside this path.
+file-supplied image bytes, executable pages and locked ranges stay outside
+this path.
 
 ### Choosing resident memory behavior
 

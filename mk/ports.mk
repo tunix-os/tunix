@@ -268,9 +268,12 @@ APP_BENCH_SAMPLES ?= 3
 APP_BENCH_WORKERS ?= 1,2
 APP_BENCH_SMT_VCPUS ?=
 APP_BENCH_PORTS ?= openssl c-ray coremark 7zip stockfish
+# C-Ray's untimed reference check hashes both renders with openssl.
+# Stage that helper even when it isn't one of the timed workloads.
+APP_BENCH_STAGE = $(sort $(APP_BENCH_PORTS) $(if $(filter c-ray,$(APP_BENCH_PORTS)),openssl))
 .PHONY: benchmark-apps
 benchmark-apps:
-	+GNU_PRODUCTS="$(or $(GNU_PRODUCTS),$(GNU_CROSS_DIR)/products)" $(MAKE) ports-stage BUILD_DIR="$(APP_BENCH_DIR)" LTO_DEFAULT=1 SELF_TESTS=0 SCHED_DEBUG=0 PORTS="$(APP_BENCH_PORTS)"
+	+GNU_PRODUCTS="$(or $(GNU_PRODUCTS),$(GNU_CROSS_DIR)/products)" $(MAKE) ports-stage BUILD_DIR="$(APP_BENCH_DIR)" LTO_DEFAULT=1 SELF_TESTS=0 SCHED_DEBUG=0 PORTS="$(APP_BENCH_STAGE)"
 	+$(PYTHON) tools/app_benchmark.py --build-dir "$(APP_BENCH_DIR)" --samples "$(APP_BENCH_SAMPLES)" $(if $(APP_BENCH_THP),--thp "$(APP_BENCH_THP)") --workers "$(APP_BENCH_WORKERS)" $(foreach port,$(APP_BENCH_PORTS),--package $(port)) \
 	  --vendor "$(IOMMU_TEST_VENDOR)" $(if $(APP_BENCH_SMT_VCPUS),--smt-vcpus "$(APP_BENCH_SMT_VCPUS)",--vcpu-pins "$(USERLAND_BENCH_VCPUS)" --helper-cpus "$(USERLAND_BENCH_HELPERS)")
 
@@ -322,9 +325,43 @@ test-disk-drivers:
 	$(PYTHON) tools/disk_driver_fixture.py "$(abspath $(BUILD_DIR)/disk-driver)" "$(abspath $(BUILD_DIR)/disk-driver-results)"
 
 # Deliberately separate the production guest and host-only controls.
-.PHONY: benchmark-vm vm-benchmark-run
-benchmark-vm:
-	+$(MAKE) vm-benchmark-run LTO_DEFAULT=1 SELF_TESTS=0 SCHED_DEBUG=0
+# Linux host backing for benchmark-vm and the paired platform guests only.
+export HOST_THP ?= inherit
+.PHONY: benchmark-vm benchmark-vm-fragment vm-benchmark-run
+benchmark-vm benchmark-vm-fragment:
+	+$(MAKE) vm-benchmark-run LTO_DEFAULT=1 SELF_TESTS=0 SCHED_DEBUG=0 \
+	  VM_BENCHMARK=$(if $(filter %-fragment,$@),fragment,normal)
 vm-benchmark-run: sdk
-	+$(SDK_GUEST) --vm-benchmark --vcpu-pins "$(USERLAND_BENCH_VCPUS)" \
+	+$(SDK_GUEST) --vm-benchmark $(if $(filter fragment,$(VM_BENCHMARK)),fragment,normal) --vcpu-pins "$(USERLAND_BENCH_VCPUS)" \
 	  --helper-cpus "$(USERLAND_BENCH_HELPERS)"
+
+# Same API workload on Tunix and an optional local Linux initramfs.
+# Keep the Linux reference in a separate invocation to isolate the guests.
+PLATFORM_WORKERS ?= 4
+PLATFORM_TRIALS ?= 3
+PLATFORM_MEMORY_MIB ?= 8192
+PLATFORM_RESULTS ?= $(BUILD_DIR)/platform
+PLATFORM_BENCH = $(PYTHON) tools/platform_probe.py --build-dir "$(abspath $(BUILD_DIR))" \
+  --workers "$(PLATFORM_WORKERS)" --trials "$(PLATFORM_TRIALS)" --memory-mib "$(PLATFORM_MEMORY_MIB)" \
+  --vcpu-pins "$(USERLAND_BENCH_VCPUS)" --helper-cpus "$(USERLAND_BENCH_HELPERS)" \
+  --vendor "$(IOMMU_TEST_VENDOR)"
+
+.PHONY: test-platform-probe
+test: test-platform-probe
+test-platform-probe:
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tests/platform_probe_test.py
+
+.PHONY: benchmark-platform benchmark-platform-uefi platform-benchmark-run benchmark-platform-linux
+benchmark-platform benchmark-platform-uefi:
+	+$(MAKE) platform-benchmark-run LTO_DEFAULT=1 SELF_TESTS=0 SCHED_DEBUG=0 \
+	  PLATFORM_EFI=$(if $(filter %-uefi,$@),1,0)
+platform-benchmark-run: sdk
+	+$(MAKE) $(if $(filter 1,$(PLATFORM_EFI)),disk-uefi,disk) root-programs check-gpr \
+	  BUILD_DIR="$(BUILD_DIR)/ports-vm" ROOT_DISK=1 ROOT_TRANSPORT=ahci \
+	  ROOT_BOOT_TEST=1 BUSYBOX=1 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0
+	$(PLATFORM_BENCH) --output "$(PLATFORM_RESULTS)/$(if $(filter 1,$(PLATFORM_EFI)),uefi,bios)" \
+	  $(if $(filter 1,$(PLATFORM_EFI)),--uefi)
+benchmark-platform-linux:
+	+$(MAKE) sdk LTO_DEFAULT=1 SELF_TESTS=0 SCHED_DEBUG=0
+	$(PLATFORM_BENCH) --output "$(PLATFORM_RESULTS)/linux" --linux \
+	  $(if $(PLATFORM_LINUX_KERNEL),--kernel "$(PLATFORM_LINUX_KERNEL)")

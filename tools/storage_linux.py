@@ -4,7 +4,8 @@ import shutil
 import subprocess
 
 
-def initramfs(work, kernel, commands, programs=(), builtin=False):
+def initramfs(work, kernel, commands, programs=(), builtin=False, *,
+              files=(), drivers=('8250', 'ahci', 'sd_mod', 'nvme', 'ext4')):
     """Install a static shell and the guest kernel's matching storage modules."""
     root = work / 'initroot'
     for directory in ('bin', 'dev', 'proc', 'sys', 'mnt', 'modules', 'tmp'):
@@ -13,9 +14,15 @@ def initramfs(work, kernel, commands, programs=(), builtin=False):
     (root / 'bin/sh').symlink_to('busybox')
     for program in programs:
         shutil.copy2(program, root / program.name)
+    for source, destination in files:
+        target = root / destination
+        if not target.resolve().is_relative_to(root) or target.exists():
+            raise ValueError(f'invalid initramfs path {destination}')
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, target)
     modules = []
     version = kernel.name.removeprefix('vmlinuz-')
-    for driver in (() if builtin else ('8250', 'ahci', 'sd_mod', 'nvme', 'ext4')):
+    for driver in (() if builtin else drivers):
         lines = subprocess.check_output(['modprobe', '--set-version', version,
                                          '--show-depends', driver], text=True)
         for line in lines.splitlines():

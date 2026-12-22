@@ -9,13 +9,25 @@ bool shareable(const Backing& backing) {
     return backing.shared_writes() && backing.shared->pageable;
 }
 
-bool eligible(const Space& space, const Region& r, bool explicit_collapse = false) {
+// A writable PT_LOAD may end with many pages of BSS. Keep the image
+// lease and all of its replacement and permission restrictions. Only full
+// pages past the last source byte can fault as private zero-filled storage.
+// r.offset is essential after mprotect or madvise has split the segment.
+bool zero_fill(const Region& r, uintptr_t start) {
+    const auto& backing = *r.backing;
+    return backing.anonymous ||
+           ((r.permissions & write) && backing.image.size() && start >= r.begin &&
+            r.offset + (start - r.begin) >= backing.page_offset + backing.file_bytes);
+}
+
+bool eligible(const Space& space, const Region& r, uintptr_t first,
+              bool explicit_collapse = false) {
     if (space.thp_disabled == 1 ||
         (space.thp_disabled && !explicit_collapse && r.huge != HugePolicy::encourage) ||
         r.huge == HugePolicy::exclude || r.kind != RegionKind::ordinary ||
-        (!r.backing->anonymous && !shareable(*r.backing)) ||
-        r.code != CodeState::none || !r.permissions || (r.permissions & execute) ||
-        r.memory_lock != MemoryLock::unlocked || r.lock_publication)
+        (!zero_fill(r, first) && !shareable(*r.backing)) || r.code != CodeState::none ||
+        !r.permissions || (r.permissions & execute) || r.memory_lock != MemoryLock::unlocked ||
+        r.lock_publication)
         return false;
     const auto mode = tuning::get(tuning::thp_enabled);
     return explicit_collapse || mode == 2 || (mode && r.huge == HugePolicy::encourage);
@@ -36,25 +48,29 @@ unsigned fault_order(const Space& space, const Region& r, uintptr_t fault) {
     if (frame_budget != SIZE_MAX)
         return 0;
 #endif
-    if (r.end - r.begin < pmd::bytes || !eligible(space, r))
-        return 0;
     const uintptr_t at = fault & ~(page_size - 1);
+    if (r.end - r.begin == page_size || !eligible(space, r, at))
+        return 0;
     const unsigned small = tuning::get(tuning::thp_small_order);
     const auto boundary = small ? page_size << small : pmd::bytes;
+    if (r.end - r.begin < boundary)
+        return 0;
     const bool hinted = r.huge == HugePolicy::encourage;
     if (!hinted && ((at & (boundary - 1)) || at < r.begin + 2 * page_size ||
                     !(pmd::translation(space.root, at - page_size) & present) ||
                     !(pmd::translation(space.root, at - 2 * page_size) & present)))
         return 0;
-    const auto base = at & ~pmd::mask;
-    if ((hinted || at == base) && base >= r.begin && base + pmd::bytes <= r.end &&
-        tuning::get(tuning::thp_pmd_fault) && !pmd::translation(space.root, base))
+    // An explicit hint can start partway through a candidate. In that
+    // case the start must also be eligible, including the file/BSS cut.
+    const auto fits = [&](size_t length) {
+        const auto first = at & ~(length - 1);
+        return first >= r.begin && first + length <= r.end &&
+               (first == at || ((zero_fill(r, first) || shareable(*r.backing)) &&
+                                !pmd::translation(space.root, first)));
+    };
+    if ((hinted || !(at & pmd::mask)) && tuning::get(tuning::thp_pmd_fault) && fits(pmd::bytes))
         return large_order;
-    const auto start = at & ~(boundary - 1);
-    return small && start >= r.begin && start + boundary <= r.end &&
-                   (start == at || !pmd::translation(space.root, start))
-               ? small
-               : 0;
+    return small && fits(boundary) ? small : 0;
 }
 
 // Physical ownership and descriptor preparation are fallible and independent
@@ -166,7 +182,7 @@ void enqueue(Space& space) {
 
 void consider(Space& space, const Region& region, uintptr_t last) {
     if ((last & pmd::mask) != pmd::mask || !tuning::get(tuning::thp_background) ||
-        (last & ~pmd::mask) < region.begin || !eligible(space, region))
+        (last & ~pmd::mask) < region.begin || !eligible(space, region, last & ~pmd::mask))
         return;
     const auto base = last & ~pmd::mask;
     if (space.huge.find(base) || !(pmd::translation(space.root, base) & present))
@@ -183,21 +199,22 @@ void consider(Space& space, const Region& region, uintptr_t last) {
 
 #include "user_shared_folios.hpp"
 
-bool fault(Space& space, uintptr_t address, Backing& backing, uint64_t generation, unsigned order,
-           bool advised) {
+bool try_fault(Space& space, uintptr_t address, Backing& backing, uint64_t generation,
+               unsigned order, bool advised, bool& missed) {
     const size_t count = size_t(1) << order;
     const auto base = address & ~(count * page_size - 1);
     if (backing.shared)
-        return shared_fault(space, address, base, backing, generation, order, advised);
+        return shared_fault(space, address, base, backing, generation, order, advised, missed);
     Prepared prepared;
     if (!headroom(count) || !prepared.prepare(order, advised, space.budget())) {
+        missed = true;
         memory::record(memory::Counter::folio_fallbacks);
         return false;
     }
     Guard guard(space);
     auto* region = space.regions.find(base);
     if (space.generation != generation || !region || region->backing != &backing ||
-        base + count * page_size > region->end || !eligible(space, *region))
+        base + count * page_size > region->end || !eligible(space, *region, base))
         return false;
     auto* slots = leaf(space, base, true);
     if (!slots)
@@ -220,6 +237,20 @@ bool fault(Space& space, uintptr_t address, Backing& backing, uint64_t generatio
     return true;
 }
 
+bool fault(Space& space, uintptr_t address, Backing& backing, uint64_t generation, unsigned order,
+           bool advised) {
+    bool missed = false;
+    if (try_fault(space, address, backing, generation, order, advised, missed))
+        return true;
+    if (!missed || order != large_order)
+        return false;
+    // A fragmented large extent can still fund the small window containing
+    // the fault. Retry only after backing preparation failed, never after a
+    // publication race. The old charge and any partial run are now retired.
+    const auto small = tuning::get(tuning::thp_small_order);
+    return small && try_fault(space, address, backing, generation, small, advised, missed);
+}
+
 // Exclusive topology. A copied promotion requires exclusive, movable
 // anonymous pages. A mapping that is already physically contiguous needs
 // neither new data frames nor a byte copy.
@@ -230,7 +261,8 @@ long inspect(Space& space, uintptr_t base, bool explicit_collapse) {
             return -TU_EINVAL;
         return space.huge.find(base) || pmd::promote(space, base) ? 0 : -TU_EBUSY;
     }
-    if (!region || region->end < base + pmd::bytes || !eligible(space, *region, explicit_collapse))
+    if (!region || region->end < base + pmd::bytes ||
+        !eligible(space, *region, base, explicit_collapse))
         return -TU_EINVAL;
     if (space.huge.find(base))
         return 0;

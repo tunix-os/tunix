@@ -2,7 +2,7 @@
 // allocate one aligned run. Other VAs and processes map those same pages
 // without assuming the producer retained a PMD or is even alive.
 bool shared_fault(Space& space, uintptr_t address, uintptr_t base, Backing& backing,
-                  uint64_t generation, unsigned order, bool advised) {
+                  uint64_t generation, unsigned order, bool advised, bool& missed) {
     auto& object = *backing.shared;
     const auto count = size_t(1) << order;
     size_t first;
@@ -11,7 +11,7 @@ bool shared_fault(Space& space, uintptr_t address, uintptr_t base, Backing& back
         Guard guard(space, true);
         auto* region = space.regions.find(base);
         if (space.generation != generation || !region || region->backing != &backing ||
-            !eligible(space, *region) || base + count * page_size > region->end)
+            !eligible(space, *region, base) || base + count * page_size > region->end)
             return false;
         first = (region->offset + base - region->begin) / page_size;
         if ((first & (count - 1)) || first + count > shared_size(object) / page_size)
@@ -25,6 +25,7 @@ bool shared_fault(Space& space, uintptr_t address, uintptr_t base, Backing& back
     Prepared run;
     if (allocate &&
         (!headroom(count) || !run.prepare(order, advised, object.controller, workload::ipc))) {
+        missed = true;
         memory::record(memory::Counter::folio_fallbacks);
         return false;
     }
@@ -32,7 +33,7 @@ bool shared_fault(Space& space, uintptr_t address, uintptr_t base, Backing& back
     Guard guard(space);
     auto* region = space.regions.find(base);
     if (space.generation != generation || !region || region->backing != &backing ||
-        !eligible(space, *region) || base + count * page_size > region->end ||
+        !eligible(space, *region, base) || base + count * page_size > region->end ||
         first + count > shared_size(object) / page_size ||
         __atomic_load_n(&object.resizing, __ATOMIC_ACQUIRE))
         return false;

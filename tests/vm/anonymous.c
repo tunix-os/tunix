@@ -1,51 +1,10 @@
 /* Anonymous VM qualification. Counters include the entire guest, including
  * fork and teardown. Measure the data loop separately from serial output. */
-#include <tunix/sysctl.h>
-#include <sys/mman.h>
+#include "measure.h"
 #include <sys/wait.h>
-#include <errno.h>
 #include <fcntl.h>
-#include <stdint.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <time.h>
-#include <unistd.h>
 
-#define CHECK(expr)                                                                                \
-    do {                                                                                           \
-        if (!(expr)) {                                                                             \
-            fprintf(stderr, "VM benchmark failure at %d: %s (errno %d)\n", __LINE__, #expr,        \
-                    errno);                                                                        \
-            exit(1);                                                                               \
-        }                                                                                          \
-    } while (0)
-
-typedef unsigned long long U;
-
-enum { page = 4096, span = 512 * page, bytes = 128 * 1024 * 1024, pages = bytes / page };
-
-static U setting(const char* name, int write, U value) {
-    struct tunix_sysctl_request r = {0};
-    r.version = TUNIX_SYSCTL_VERSION;
-    r.bytes = sizeof(r);
-    r.operation = write ? TU_SYSCTL_WRITE : TU_SYSCTL_READ;
-    strcpy(r.name, name);
-    r.value = value;
-    CHECK(tunix_sysctl(&r) == 0);
-    return r.value;
-}
-
-static U now(void) {
-    struct timespec ts;
-    CHECK(clock_gettime(CLOCK_MONOTONIC, &ts) == 0);
-    return ts.tv_sec * 1000000000ull + ts.tv_nsec;
-}
-
-static int compare(const void* a, const void* b) {
-    U x = *(const U*)a, y = *(const U*)b;
-    return (x > y) - (x < y);
-}
+enum { bytes = 128 * 1024 * 1024, pages = bytes / page };
 
 struct policy {
     const char* name;
@@ -314,6 +273,48 @@ static void file_folios(void) {
     CHECK(promotions);
 }
 
+// Exercise a real writable PT_LOAD on disk, then the same sequential
+// pattern in a mapping that cannot accept even one 2 MiB translation.
+static void zero_fill(unsigned trial, int automatic) {
+    enum { length = 8 * span, medium = span / 4 };
+
+    static unsigned char storage[length + span];
+    unsigned char* bss = (void*)(((uintptr_t)storage + span - 1) & ~(uintptr_t)(span - 1));
+    configure(modes[automatic ? 3 : 0]);
+    CHECK(!madvise(bss, length, MADV_DONTNEED));
+    U pmd = setting("vm.thp.faults", 0, 0);
+    U begin = now();
+    for (size_t i = 0; i < length; i += page) {
+        CHECK(!bss[i]);
+        bss[i] = 42;
+    }
+    U touch = now() - begin;
+    pmd = setting("vm.thp.faults", 0, 0) - pmd;
+    for (size_t i = 0; i < length; i += page)
+        CHECK(bss[i] == 42);
+
+    unsigned char* mapping =
+        mmap(NULL, medium, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    CHECK(mapping != MAP_FAILED);
+    U small = setting("vm.thp.small_faults", 0, 0), elapsed = 0;
+    for (unsigned i = 0; i < length / medium; ++i) {
+        CHECK(!madvise(mapping, medium, MADV_DONTNEED));
+        begin = now();
+        for (size_t j = 0; j < medium; j += page) {
+            CHECK(!mapping[j]);
+            mapping[j] = 17;
+        }
+        elapsed += now() - begin;
+        for (size_t j = 0; j < medium; j += page)
+            CHECK(mapping[j] == 17);
+    }
+    small = setting("vm.thp.small_faults", 0, 0) - small;
+    CHECK(!munmap(mapping, medium));
+    printf("VM zero-fill trial=%u auto=%d bss_ns=%llu pmd=%llu medium_ns=%llu small=%llu\n", trial,
+           automatic, touch, pmd, elapsed, small);
+    CHECK(automatic ? pmd && small : !pmd && !small);
+}
+
 int main(void) {
     const struct policy original = {"original",
                                     setting("vm.thp.enabled", 0, 0),
@@ -336,6 +337,8 @@ int main(void) {
         for (unsigned j = 0; j < 3; ++j)
             foreground(modes[contenders[(i + j) % 3]], i);
     }
+    for (unsigned i = 0; i < 10; ++i)
+        zero_fill(i / 2, (i + i / 2) & 1);
     configure(original);
     for (unsigned i = 0; i < 10; ++i)
         relocation(i / 2, (i + i / 2) & 1);

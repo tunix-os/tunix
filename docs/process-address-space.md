@@ -85,7 +85,9 @@ the interpreter or previously compiled functions.
 ### Demand paging and concurrency
 
 Anonymous mmap reserves zero-fill regions without allocating data pages. Immutable
-ELF segments populate file bytes and zero-fill partial pages/BSS on demand.
+ELF segments populate file bytes and zero-fill partial pages and BSS on
+demand. Whole writable BSS spans use the [anonymous folio policy](vm-pages.md#transparent-anonymous-memory).
+The final partial file page always preserves its source prefix.
 Backing metadata is shared across fork/splits; resident frames belong to
 reference-counted PTEs with stable owned-page identities and explicit aliases.
 Fork shares resident pages COW; untouched pages remain absent. See

@@ -154,18 +154,81 @@ use `MADV_NOHUGEPAGE` or test `vm.thp.pmd_fault=0` system-wide.
 | Automatic | 39.5 µs | 1 | 11,168 |
 
 At two workers, three trials of the same packaged binaries gave these
-medians. Use `make -j32 benchmark-apps APP_BENCH_PORTS="7zip stockfish" APP_BENCH_WORKERS=2 APP_BENCH_THP=2`
+medians. Use `make -j32 benchmark-apps APP_BENCH_PORTS="c-ray 7zip stockfish" APP_BENCH_WORKERS=2 APP_BENCH_THP=2`
 and repeat with 0. Keep the software checks and host placement identical.
 
 | Application | Disabled | Automatic |
 | --- | ---: | ---: |
-| 7-Zip compression, KiB/s | 23,571 | 23,824 |
-| 7-Zip decompression, KiB/s | 148,931 | 148,938 |
-| Stockfish nodes/s | 3,303,944 | 3,372,149 |
+| C-Ray 3840 × 2160, ms | 449 | 446 |
+| 7-Zip compression, KiB/s | 22,618 | 23,570 |
+| 7-Zip decompression, KiB/s | 149,117 | 148,990 |
+| Stockfish nodes/s | 3,300,254 | 3,389,007 |
 
 The biggest gain is in memory allocation. Application changes here are
 small. The wake sample is too short to infer a hard bound or predict
 frame latency on a physical display.
+
+### Visible desktop latency
+
+Run `benchmark-wayland-w9` with `TVVT_W9_LOADS="idle cpu io"` and
+`TVVT_W9_TUNING=vm.thp.enabled=0`, then repeat with 2. These values use
+Quickshell and the EGL renderer. Each cell is the median / p95 of 150
+key-to-visible-patch samples in milliseconds.
+
+| Client and load | Disabled | Automatic |
+| --- | ---: | ---: |
+| GUI, idle | 17.84 / 31.32 | 16.10 / 29.95 |
+| GUI, CPU | 17.15 / 31.29 | 18.23 / 31.77 |
+| GUI, I/O | 17.65 / 31.23 | 16.06 / 29.94 |
+| Terminal, idle | 15.10 / 29.75 | 15.00 / 29.75 |
+| Terminal, CPU | 18.95 / 32.68 | 19.19 / 32.84 |
+| Terminal, I/O | 15.13 / 29.74 | 15.34 / 29.83 |
+
+The RFB refresh control is about 30 ms. This checks for large
+responsiveness regressions. Small changes are within the variation of
+the virtual display. The Geany replay also passed during a parallel build.
+
+### Host backing and zero-fill
+
+`HOST_THP=off` starts only the emulator with Linux transparent huge pages
+disabled. `benchmark-vm` and [the multiprocess comparisons](platform-qualification.md)
+record the host policy, the process flag and a whole-emulator memory
+snapshot in `*.affinity.json` after timing. These figures include QEMU's
+own allocations. The off profile requires `THP_enabled=0` and zero anonymous
+huge-page bytes. No global host setting changes.
+
+| Work on the same 8 GiB guest | Host inherits `always`, guest off / automatic | Host off, guest off / automatic |
+| --- | ---: | ---: |
+| Dense 128 MiB, six trials | 46.92 / 13.38 ms | 53.71 / 14.34 ms |
+| 16 MiB writable BSS, five trials | 5.70 / 1.16 ms | 6.25 / 1.30 ms |
+| 32 fills of a 512 KiB mapping, five trials | 5.33 / 1.75 ms | 5.99 / 1.88 ms |
+
+Medians exclude discard and verification. Automatic placement used seven
+2 MiB leaves in BSS and 224 small folios across the medium fills. The
+kernel test also faults a zero-filled tail before its adjacent, partly
+file-backed page and checks both after demotion.
+
+### Fragmented physical memory
+
+`make -j32 benchmark-vm-fragment` retains a marked page in each free 2 MiB
+extent until no complete extent is left. Each trial faults 48 spans in
+bursts of eight and finishes writing every page. The 1 GiB pressure guest
+checks the original markers and new data after migration. Fill time excludes
+verification and the 20 ms between bursts.
+
+| Automatic faults, three rotated trials | First page p50 / p95 | 2 MiB / smaller batch starts | 96 MiB fill |
+| --- | ---: | ---: | ---: |
+| No compaction, base-page fallback | 1.73 / 2.06 µs | 0 / 0 | 32.61 ms |
+| No compaction, 64 KiB fallback | 5.61 / 6.69 µs | 0 / 48 | 9.95 ms |
+| Deferred compaction, 64 KiB fallback | 6.19 / 137.57 µs | 5 / 43 | 9.89 ms |
+| Synchronous on every miss, 64 KiB fallback | 147.25 / 155.15 µs | 47 / 1 | 7.43 ms |
+
+Each column reports the median across trials. With deferred work, a later
+fault can use a whole extent prepared during the pause, explaining its
+higher p95. Keep deferred compaction for general use. Synchronous migration
+on advice (`vm.thp.defrag=2`) reached 48 large starts and a 7.49 ms fill
+when the application explicitly requested large pages. The same setting
+made no migration attempts on unadvised faults.
 
 ### Mapping relocation
 

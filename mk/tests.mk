@@ -3646,8 +3646,8 @@ $(BUILD_DIR)/tests/mesa-affinity-guard.so: tools/mesa_affinity_guard.c
 	@mkdir -p "$(@D)"
 	$(HOST_CC) -O2 -shared -fPIC "$<" -ldl -o "$@"
 
-benchmark-file-manager benchmark-launcher: $(BUILD_DIR)/tests/mesa-affinity-guard.so
-benchmark-file-manager benchmark-launcher: export TUNIX_TEST_MESA_AFFINITY_GUARD ?= $(abspath $(BUILD_DIR)/tests/mesa-affinity-guard.so)
+benchmark-file-manager benchmark-launcher benchmark-platform-tvvt: $(BUILD_DIR)/tests/mesa-affinity-guard.so
+benchmark-file-manager benchmark-launcher benchmark-platform-tvvt: export TUNIX_TEST_MESA_AFFINITY_GUARD ?= $(abspath $(BUILD_DIR)/tests/mesa-affinity-guard.so)
 endif
 
 .PHONY: test-file-manager benchmark-file-manager
@@ -3677,10 +3677,20 @@ test-account-tvvt:
 	+$(MAKE) test-tvvt-native TVVT_NATIVE_PANEL=quickshell TVVT_SUITE=accounts LTO_DEFAULT=1 \
 	  TVVT_NATIVE_EXTRA_PORTS="zsh $(TVVT_NATIVE_EXTRA_PORTS)"
 
+# Select the native compilation pins on the host with USERLAND_BENCH_VCPUS.
+# The fixture uses one compiler per guest CPU and leaves placement to Tunix.
+.PHONY: benchmark-platform-tvvt
+benchmark-platform-tvvt:
+	+$(MAKE) test-tvvt-native TVVT_NATIVE_PANEL=quickshell LTO_DEFAULT=1 \
+	  TVVT_SUITE=platform-benchmark TVVT_NATIVE_ROOT_SIZE_MB=4096 \
+	  TVVT_NATIVE_DIR="$(if $(filter command line,$(origin TVVT_NATIVE_DIR)),$(TVVT_NATIVE_DIR),$(BUILD_DIR)/platform-desktop/$(TVVT_NATIVE_RENDERER))" \
+	  TVVT_NATIVE_EXTRA_PORTS="platform-probe $(TVVT_NATIVE_EXTRA_PORTS)"
+
 test-tvvt-native: tvvt-native-images
 	$(PYTHON) tools/ahci_test.py --profile root --shell --shell-kind busybox --one-disk --login-fixture \
 	  --wayland-login $(if $(filter 1,$(TVVT_CAPTURE_TEST)),--tvvt-capture) $(if $(filter 1,$(TVVT_GUARD_TEST)),--tvvt-guard) $(if $(filter 1,$(TVVT_EXTENDED)),--tvvt-extended) $(if $(filter 1,$(TVVT_HOTPLUG)),--tvvt-hotplug) --tvvt-native "$(TVVT_NATIVE_RENDERER)" --tvvt-native-panel "$(TVVT_NATIVE_PANEL)" \
 	  $(if $(filter 1,$(TVVT_TEST_APPS)),--tvvt-apps) $(if $(filter 1,$(TVVT_BUS)),--tvvt-bus) \
+	  $(if $(filter platform-benchmark,$(TVVT_SUITE)),--vcpu-pins "$(USERLAND_BENCH_VCPUS)" --helper-cpus "$(USERLAND_BENCH_HELPERS)" --memory-mib "$(PLATFORM_MEMORY_MIB)") \
 	  $(if $(TVVT_SUITE),--tvvt-suite "$(TVVT_SUITE)") \
 	  $(foreach load,$(TVVT_W9_LOADS),--tvvt-w9-load "$(load)") $(if $(filter 1,$(TVVT_W9_TRACE)),--tvvt-w9-trace) \
 	  $(if $(filter 1,$(TVVT_FORCE_COMPOSE)),--tvvt-force-compose) \

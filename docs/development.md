@@ -82,6 +82,16 @@ performance VMs must not compete with builds/stress. CPUID advertisement alone i
 not execution evidence; hardware reports and exact test commands live in the
 AMD/Intel and subsystem guides.
 
+Choose the smallest guest that exercises the change. Use at least 8 GiB for
+normal performance runs and reserve small guests for explicit pressure tests.
+
+| Question | Reproducible check |
+| --- | --- |
+| Does each layout boot? | `test-kaslr` and `test-kaslr-uefi` each exercise all four [placement combinations](x86-execution.md#kernel-placement). |
+| Did page policy help? | [VM qualification](vm-compression-validation.md) compares allocation, faults, fork, data integrity and interactive deadlines with `benchmark-vm`. |
+| Do worker isolation and direct IPC compose? | [Multiprocess qualification](platform-qualification.md) covers network, rendering and content workers with `benchmark-platform` and the equivalent Linux transport workload with `benchmark-platform-linux`. |
+| Can a worker draw while other jobs compete? | `benchmark-platform-tvvt` checks screen contents during a native build. It needs the saved GNU packages and an active graphics backend. |
+
 For documentation-only edits, build Doxygen, inspect diagnostics and check links.
 For comment/formatting changes, verify that non-comment source tokens are unchanged.
 Document caller context, ownership, units, errors and invalidation where readers

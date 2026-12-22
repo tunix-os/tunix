@@ -239,8 +239,30 @@ def accounts(desktop):
         raise RuntimeError('desktop password reached the serial console')
 
 
+def platform(desktop):
+    # A failing program also prints the terminal marker, so distinguish it
+    # from seeing actual pixels rendered by a confined child in a window.
+    jobs = desktop.workers
+    desktop.keyboard.type_text(
+        f'platform-compile {jobs} > ~/.apps 2>&1; echo result:$? >> ~/.apps; ' +
+        marker(151) + '\n')
+    deadline = time.monotonic() + 120
+    desktop.saw_tile = False
+    while time.monotonic() < deadline:
+        _, _, frame = desktop.frame()
+        if bytes((46, 188, 119)) * 200 in frame:
+            desktop.saw_tile = True
+        if bytes((18, 201, 151)) * 30 in frame:
+            return
+        time.sleep(.02)
+    capture(desktop, 'platform-timeout')
+    raise RuntimeError('missing platform completion marker')
+
+
 def exercise(desktop):
-    if desktop.suite == 'settings':
+    if desktop.suite == 'platform-benchmark':
+        platform(desktop)
+    elif desktop.suite == 'settings':
         import settings_fixture
         settings_fixture.exercise(desktop)
     elif desktop.suite == 'accounts':
@@ -255,6 +277,15 @@ def exercise(desktop):
 def collect(desktop):
     report = guest_command(desktop.qmp, desktop.serial, 'cat ~/.apps', timeout=12).replace('\r', '')
     (desktop.results / f'{desktop.suite}.log').write_text(report)
+    if desktop.suite == 'platform-benchmark':
+        required = ('platform desktop callbacks=16', 'platform verified mode=direct workers=4',
+                    'result:0')
+        if (not all(key in report.splitlines() for key in required)
+                or not re.search(rf'platform compiled jobs={desktop.workers} rounds=[1-9][0-9]*', report)
+                or not desktop.saw_tile):
+            raise RuntimeError(f'platform: tile={desktop.saw_tile}\n{report}')
+        print('PASS: supervised worker pixels, TVVT callbacks, IPC and native compilation')
+        return
     if desktop.suite == 'settings':
         import settings_fixture
         settings_fixture.collect(desktop, report)

@@ -1814,7 +1814,7 @@ FaultResult populate_nonfile(Space& space, uintptr_t address, bool output, bool 
                 return locked_fault_result(space, address, output, instruction);
             }
             origin = region->backing;
-            if ((origin->anonymous || thp::shareable(*origin)) && (!entry || !*entry)) {
+            if (!entry || !*entry) {
                 advised = region->huge == HugePolicy::encourage;
                 order = thp::fault_order(space, *region, address);
             }
@@ -1934,11 +1934,9 @@ FaultResult populate_nonfile(Space& space, uintptr_t address, bool output, bool 
                             if (origin->image.size())
                                 __atomic_add_fetch(&image_metrics[shared_image ? 1 : 2],
                                                    uint64_t(1), __ATOMIC_RELAXED);
-                            else {
+                            else
                                 memory::record(memory::Counter::zero_pages);
-                                if (origin->anonymous)
-                                    thp::consider(space, *region, address | 4095);
-                            }
+                            thp::consider(space, *region, address | 4095);
                             physical = 0;
                             __atomic_add_fetch(&space.page_count, size_t(1), __ATOMIC_RELAXED);
                         };
@@ -4396,9 +4394,9 @@ long compress_owned_page(owned::Page& page, vm::compressed::Scratch& scratch, bo
                             __atomic_sub_fetch(&space.page_count, size_t(1), __ATOMIC_RELAXED);
                             // A speculative zero subpage needs no compressed
                             // payload or locator. Check only after the final
-                            // writable translation is gone, never on file BSS
-                            // or on a shared object with independent contents.
-                            if (age && region->backing->anonymous &&
+                            // writable translation is gone, and only when a
+                            // subsequent fault is guaranteed to return zero.
+                            if (age && thp::zero_fill(*region, address) &&
                                 tuning::get(tuning::thp_shrink)) {
                                 const auto* words = table(physical);
                                 size_t i = 0;
@@ -7051,6 +7049,7 @@ bool memory_self_test() {
         {"demand_self_test", demand_self_test},
         {"source_fault_revalidation_self_test", source_fault_revalidation_self_test},
         {"pmd_self_test", pmd_self_test},
+        {"bss_folio_self_test", bss_folio_self_test},
         {"transparent_folio_self_test", transparent_folio_self_test},
         {"isolation_self_test", isolation_self_test},
         {"service_mapping_self_test", service_mapping_self_test},

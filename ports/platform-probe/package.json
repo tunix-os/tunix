@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "name": "platform-probe",
+  "package_version": "1.0",
+  "source": {"kind": "local", "path": "tests/platform"},
+  "host_tools": ["make", "gcc", "wayland-scanner", "pkg-config"],
+  "build_system": "make",
+  "build_dependencies": ["libwayland-dev", "wayland-protocols"],
+  "runtime_dependencies": ["libwayland-client0", "gcc", "make", "coreutils"],
+  "install_files": [
+    {"from": "platform-probe", "to": "usr/bin/platform-probe", "mode": "755"},
+    {"from": "platform-draw.so", "to": "usr/lib/platform-draw.so", "mode": "755"},
+    {"from": "platform-tvvt.so", "to": "usr/lib/platform-tvvt.so", "mode": "755"},
+    {"source": true, "from": "compile.sh", "to": "usr/bin/platform-compile", "mode": "755"},
+    {"source": true, "from": "app.c", "to": "usr/share/platform/app.c", "mode": "644"},
+    {"source": true, "from": "presentation.h", "to": "usr/share/platform/presentation.h", "mode": "644"}
+  ]
+}

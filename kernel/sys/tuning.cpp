@@ -194,7 +194,7 @@ Setting settings[] = {
     {"vm.thp.pmd_fault", "bool", 0, 1, 1, 1},
     {"vm.thp.small_order", "order", 0, memory::PageAllocator::span_order - 1, 4, 4},
     {"vm.thp.background", "bool", 0, 1, 1, 1},
-    {"vm.thp.defrag", "mode", 0, 3, 1, 1},
+    {"vm.thp.defrag", "mode", 0, 4, 1, 1},
     {"vm.thp.shrink_underused", "bool", 0, 1, 1, 1},
     {"vm.cache_folio_order", "order", 0, __builtin_ctz(cache::io_pages),
      __builtin_ctz(cache::io_pages), __builtin_ctz(cache::io_pages)},
