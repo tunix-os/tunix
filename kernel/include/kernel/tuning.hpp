@@ -157,6 +157,8 @@ enum Key : unsigned {
     thp_enabled,
     thp_small_order,
     thp_background,
+    thp_defrag,
+    thp_shrink,
     free_spans,
     tlb_shootdowns,
     tlb_targets,

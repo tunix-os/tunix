@@ -115,6 +115,19 @@ public:
     uint64_t try_folio(unsigned order);
     /// Snapshot of unfragmented PMD-size extents. Does not drain caches.
     size_t free_spans() const;
+
+    /// Physical extent hidden from all allocation paths during compaction.
+    /// Live frames may still be returned. The snapshot grants no ownership.
+    struct Fragment {
+        uint64_t base = 0;
+        uint64_t occupied[(1u << span_order) / 64]{};
+    };
+    /// Scan up to `visits` extents from a rotating cursor. Quarantine at most
+    /// one fully usable extent containing 1..max_moves live pages. Thread
+    /// context only. A successful isolate must be paired with reopen().
+    bool isolate(Fragment&, size_t visits, size_t max_moves);
+    /// Expose a possibly partially evacuated extent. True if entirely empty.
+    bool reopen(Fragment&);
     bool release(uint64_t address, size_t count = 1);
     /// Fairness quantum per physical shard visit. Callers can refill for longer ranges.
     static constexpr size_t batch_capacity = 32;
@@ -154,9 +167,11 @@ private:
     struct alignas(8) Extent {
         uint32_t next, previous;
         uint8_t rank, words[shard_words];
+        bool isolated;
     };
     Extent initial_extents_[bootstrap_words / shard_words]{};
     Extent* extents_ = nullptr;
+    size_t scan_ = 0;
 
     struct alignas(64) Shard {
 #if __STDC_HOSTED__

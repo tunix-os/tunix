@@ -219,6 +219,10 @@ void backoff(Page&, uint64_t until);
 /// Up to capacity retained spaces. Caller releases them after VM work, outside locks.
 unsigned snapshot(Page&, Cursor&, Alias*, unsigned capacity, bool& stale);
 void abandon(Page&); ///< Reopen residency; already withdrawn tokens can refault old RAM.
+/// Replace an isolated private page's frame after withdrawing its only PTE
+/// and acknowledging translations. Consumes a filled frame. Still isolated
+/// until the caller publishes the new PTE and calls abandon().
+void relocate(Page&, uint64_t destination);
 /// Consume encoded backing only on success; all accessible aliases must be withdrawn.
 bool compressed(Page&, vm::compressed::Handle*);
 /// Begin one restore operation; returned encoded handle is additionally retained.

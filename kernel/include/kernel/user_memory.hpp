@@ -60,7 +60,7 @@ struct Space {
     PageDomain domains[domain_count];
     RegionIndex regions;
     ObjectIndex huge; ///< Deposited PTE tables at 2 MiB leaf bases. Topology protected.
-    bool thp_disabled = false; ///< Process opt-out. Protected by the topology lock.
+    unsigned thp_disabled = 0; ///< Process opt-out. Protected by the topology lock.
     Space* promotion_next = nullptr;
     Space** promotion_link = nullptr; ///< Weak, unlinked on final space release.
     uintptr_t promotion_cursor = 0, promotion_end = 0; ///< Queued PMD interval under promotion lock.
@@ -233,6 +233,9 @@ long map_file(Space&, uintptr_t hint, size_t bytes, unsigned permissions,
 long sync_file_range(Space&, uintptr_t address, size_t bytes);
 /// Page daemon: reconsider one previously populated anonymous span.
 void promote_background();
+/// Native, page-rounded advice. The distinct POSIX entry never discards bytes.
+long memory_advice(Space&, uintptr_t address, size_t bytes, unsigned advice);
+long thp_control(Space&, bool set, uint64_t disable = 0, uint64_t flags = 0);
 long advise_range(Space&, uintptr_t address, size_t bytes, unsigned advice);
 long memory_lock(Space&, uint64_t operation, uintptr_t address, size_t bytes, uint64_t limit);
 bool map(Space& space, uintptr_t address, size_t bytes, unsigned permissions);

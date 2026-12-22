@@ -122,6 +122,7 @@ test-userspace test-user-irqs:
 	  --require 'userspace: VM rollback/COW OOM passed' \
 	  --require 'userspace: service binding allocation/rollback matrix passed' \
 	  --require 'userspace: demand paging/KPTI/ELF validation passed' \
+	  --require 'userspace: native VM advice, folios and fork policies passed' \
 	  --require 'userspace: parallel demand/COW faults passed' \
 	  --require 'userspace: fork/COW/faults/wait passed' \
 	  --require 'userspace: clone/TLS/SIMD/futex passed' \

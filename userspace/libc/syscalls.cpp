@@ -1,3 +1,4 @@
+#include <tunix/vm.h>
 #include <tunix/userfs.h>
 #include <tunix/display_surface.h>
 #include <tunix/display_inventory.h>
@@ -1758,6 +1759,10 @@ int munmap(void* a, size_t n) {
 
 int mprotect(void* a, size_t n, int prot) {
     return call(TU_MPROTECT, pointer(a), n, prot);
+}
+
+int madvise(void* address, size_t length, int advice) {
+    return call(TU_MADVISE, pointer(address), length, advice);
 }
 
 int posix_madvise(void* address, size_t length, int advice) {

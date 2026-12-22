@@ -2255,6 +2255,7 @@ long execute_image(x86::InterruptFrame& frame, uintptr_t path, uintptr_t argv, u
                        nullptr, p.space->jit_disabled);
     if (!space)
         return load_error;
+    space->thp_disabled = unsigned(thp_control(*p.space, false));
     if (auto error = initial_stack(*space, replacement, args, identity.credentials, identity.secure, limit)) {
         release_space(*space);
         return error;

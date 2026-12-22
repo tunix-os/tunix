@@ -82,7 +82,7 @@ void PageAllocator::refresh(size_t word) {
     const auto index = word / shard_words;
     auto& extent = extents_[index];
     auto& saved = extent.words[word % shard_words];
-    const auto updated = word_rank(eligible_[word] & ~used_[word]);
+    const auto updated = extent.isolated ? 0 : word_rank(eligible_[word] & ~used_[word]);
     if (saved == updated)
         return;
     saved = updated;
@@ -138,6 +138,62 @@ void PageAllocator::index_extents() {
             extents_[word / shard_words] = {};
         refresh(word);
     }
+}
+
+// Compaction scans independently of the hot allocation bins. Quarantine only
+// ordinary RAM, never an extent crossing reserved holes. No allocator lock
+// survives the trip through reverse mappings, page tables or TLB shootdowns.
+bool PageAllocator::isolate(Fragment& out, size_t visits, size_t max_moves) {
+    const auto spans = words_ / shard_words;
+    if (!spans || !visits || !max_moves || out.base)
+        return false;
+    if (visits > spans)
+        visits = spans;
+    for (size_t n = 0; n < visits; ++n) {
+        const auto index = __atomic_fetch_add(&scan_, size_t(1), __ATOMIC_RELAXED) % spans;
+        const auto first = index * shard_words;
+        const auto id = shard_for(first);
+        ShardGuard guard(*this, 1u << id);
+        auto& extent = extents_[index];
+        if (!extent.rank || extent.rank > span_order)
+            continue;
+        size_t busy = 0;
+        for (size_t i = 0; i < shard_words; ++i) {
+            if (eligible_[first + i] != UINT64_MAX) {
+                busy = shard_words * 64;
+                break;
+            }
+            out.occupied[i] = used_[first + i];
+            busy += __builtin_popcountll(out.occupied[i]);
+        }
+        if (!busy || busy > max_moves || busy == shard_words * 64)
+            continue;
+        extent.isolated = true;
+        out.base = first * 64 * page_size;
+        refresh_range(first * 64, shard_words * 64);
+        __atomic_sub_fetch(&shards_[id].free, shard_words * 64 - busy, __ATOMIC_RELAXED);
+        return true;
+    }
+    return false;
+}
+
+bool PageAllocator::reopen(Fragment& source) {
+    const auto first = source.base / (64 * page_size);
+    if (!first || first % shard_words || first + shard_words > words_)
+        return false;
+    const auto id = shard_for(first);
+    ShardGuard guard(*this, 1u << id);
+    auto& extent = extents_[first / shard_words];
+    if (!extent.isolated)
+        return false;
+    size_t available = 0;
+    for (size_t i = 0; i < shard_words; ++i)
+        available += __builtin_popcountll(~used_[first + i]);
+    extent.isolated = false;
+    refresh_range(first * 64, shard_words * 64);
+    __atomic_add_fetch(&shards_[id].free, available, __ATOMIC_RELAXED);
+    source.base = 0;
+    return available == shard_words * 64;
 }
 
 // Use the smallest suitable bin, keeping whole extents for future large
@@ -237,7 +293,8 @@ uint64_t PageAllocator::take_single(size_t id, uint64_t minimum, uint64_t maximu
         const auto slot = (shard.cursor + n) % slots;
         const auto word =
             (slot / shard_words * shard_count + id) * shard_words + slot % shard_words;
-        if (word >= words_ || word * 64 >= end || word * 64 + 64 <= first)
+        if (word >= words_ || word * 64 >= end || word * 64 + 64 <= first ||
+            extents_[word / shard_words].isolated)
             continue;
         auto available = eligible_[word] & ~used_[word];
         if (first > word * 64)
@@ -429,7 +486,8 @@ uint64_t PageAllocator::allocate_contiguous(size_t count, size_t alignment, uint
             for (; offset < count; ++offset) {
                 const auto index = page + offset;
                 const uint64_t mask = 1ull << (index % 64);
-                if (!(eligible_[index / 64] & ~used_[index / 64] & mask))
+                if (!(eligible_[index / 64] & ~used_[index / 64] & mask) ||
+                    extents_[index / (64 * shard_words)].isolated)
                     break;
             }
             if (offset == count) {
@@ -536,7 +594,8 @@ bool PageAllocator::release_unlocked(uint64_t address, size_t count) {
     for (size_t page = first; page < first + count; ++page) {
         used_[page / 64] &= ~(1ull << (page % 64));
         auto& shard = shards_[shard_for(page / 64)];
-        __atomic_add_fetch(&shard.free, size_t(1), __ATOMIC_RELAXED);
+        if (!extents_[page / (64 * shard_words)].isolated)
+            __atomic_add_fetch(&shard.free, size_t(1), __ATOMIC_RELAXED);
         const auto word = page / 64;
         shard.cursor = word / (shard_words * shard_count) * shard_words + word % shard_words;
     }

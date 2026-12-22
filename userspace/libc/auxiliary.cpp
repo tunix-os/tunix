@@ -37,17 +37,19 @@ unsigned long getauxval(unsigned long tag) {
 }
 
 int prctl(int option, ...) {
-    uintptr_t value = 0;
-    if (option == PR_SET_NO_NEW_PRIVS) {
+    uintptr_t value = 0, flags = 0;
+    if (option == PR_SET_NO_NEW_PRIVS || option == PR_SET_THP_DISABLE) {
         va_list args;
         va_start(args, option);
         value = va_arg(args, unsigned long);
+        if (option == PR_SET_THP_DISABLE)
+            flags = va_arg(args, unsigned long);
         va_end(args);
-    } else if (option != PR_GET_NO_NEW_PRIVS) {
+    } else if (option != PR_GET_NO_NEW_PRIVS && option != PR_GET_THP_DISABLE) {
         errno = EINVAL;
         return -1;
     }
-    const auto result = tunix_syscall6(TU_PRCTL, option, value, 0, 0, 0, 0);
+    const auto result = tunix_syscall6(TU_PRCTL, option, value, flags, 0, 0, 0);
     if (result < 0) {
         errno = -result;
         return -1;

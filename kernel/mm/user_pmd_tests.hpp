@@ -95,6 +95,16 @@ bool transparent_folio_self_test() {
         if (space->page_count != spans || space->huge.count())
             return false;
         const auto at = base + pmd::bytes;
+        const auto source = *leaf(*space, at) & address_mask;
+        owned::Info before, after;
+        if (!owned::inspect(source, before) || !owned::pin(source))
+            return false;
+        const bool pin_moved = thp::move_private(source);
+        owned::unpin(source);
+        if (pin_moved || !thp::move_private(source) ||
+            !owned::inspect(*leaf(*space, at) & address_mask, after) ||
+            before.identity != after.identity || owned::inspect(source, after))
+            return false;
         if (thp::collapse(*space, at, false) != -TU_EBUSY || thp::collapse(*space, at, true) ||
             space->huge.count() != 1 || space->page_count != spans + 511)
             return false;
@@ -103,6 +113,8 @@ bool transparent_folio_self_test() {
             !copy_from(*space, &data, at + 4096, sizeof(data)) || data != 0)
             return false;
         const auto original = *leaf(*space, at) & address_mask;
+        if (thp::move_private(original))
+            return false;
         auto page = owned::reference(original);
         auto* scratch = static_cast<vm::compressed::Scratch*>(
             memory::allocate(sizeof(vm::compressed::Scratch), alignof(vm::compressed::Scratch)));

@@ -193,6 +193,8 @@ Setting settings[] = {
     {"vm.thp.enabled", "mode", 0, 2, 2, 2},
     {"vm.thp.small_order", "order", 0, memory::PageAllocator::span_order - 1, 4, 4},
     {"vm.thp.background", "bool", 0, 1, 1, 1},
+    {"vm.thp.defrag", "mode", 0, 3, 1, 1},
+    {"vm.thp.shrink_underused", "bool", 0, 1, 1, 1},
     {"vm.free_2m_spans", "extents", 0, UINT64_MAX, 0, 0, false},
     {"vm.tlb_shootdowns", "operations", 0, UINT64_MAX, 0, 0, false},
     {"vm.tlb_targets", "IPIs", 0, UINT64_MAX, 0, 0, false},

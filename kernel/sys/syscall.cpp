@@ -1,3 +1,4 @@
+#include <tunix/vm.h>
 #include <tunix/scheduling.h>
 #include <tunix/inotify.h>
 #include <tunix/userfs.h>
@@ -571,6 +572,10 @@ long dispatch(x86::InterruptFrame& frame) {
         return 0;
     case TU_FADVISE:
         return vfs::advise(*p.files, int(a), int64_t(b), int64_t(c), unsigned(d));
+    case TU_MADVISE:
+        if (c > UINT32_MAX)
+            return -TU_EINVAL;
+        return memory_advice(*p.space, a, b, unsigned(c));
     case TU_POSIX_MADVISE:
         return advise_range(*p.space, a, b, unsigned(c));
     case TU_JIT:
@@ -729,6 +734,8 @@ long dispatch(x86::InterruptFrame& frame) {
     case TU_PRCTL:
         if (d || e || frame.r9)
             return -TU_EINVAL;
+        if (a == TU_PR_GET_THP_DISABLE || a == TU_PR_SET_THP_DISABLE)
+            return thp_control(*p.space, a == TU_PR_SET_THP_DISABLE, b, c);
         return credential_syscall(TU_PRCTL, a, b, c);
     case TU_ARCH_PRCTL:
         // Operation numbers live in several public headers including assembly

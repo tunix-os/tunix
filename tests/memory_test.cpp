@@ -602,6 +602,20 @@ void aligned_extent_tests() {
     assert(allocator.allocate(6, 1, boundary, boundary + 6 * page_size) == boundary);
     assert(!allocator.try_folio(9) && !allocator.free_spans());
     assert(allocator.release(boundary, 6) && allocator.free_spans() == 2);
+
+    PageAllocator::Fragment source;
+    assert(!allocator.isolate(source, SIZE_MAX, 512)); // The third extent has a firmware hole.
+    assert(allocator.allocate(1, 1, base, base + page_size) == base);
+    assert(allocator.isolate(source, SIZE_MAX, 1));
+    assert(source.base == base && source.occupied[0] == 1);
+    assert(allocator.free_pages() == before - 512);
+    assert(!allocator.allocate(1, 1, base, base * 2));
+    assert(!allocator.allocate(7, 1, base, base * 2));
+    assert(!allocator.reopen(source) && allocator.free_pages() == before - 1);
+    assert(allocator.isolate(source, SIZE_MAX, 1));
+    assert(allocator.release(base) && allocator.free_pages() == before - 512);
+    assert(allocator.reopen(source) && allocator.free_pages() == before);
+    assert(allocator.free_spans() == 2 && !allocator.reopen(source));
 }
 
 // Use hosted threads against the production shard logic. Unique ownership

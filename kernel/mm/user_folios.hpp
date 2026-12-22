@@ -6,9 +6,11 @@ constexpr unsigned large_order = memory::PageAllocator::span_order;
 constexpr size_t large_pages = pmd::bytes / page_size;
 
 bool eligible(const Space& space, const Region& r, bool explicit_collapse = false) {
-    if (space.thp_disabled || r.huge == HugePolicy::exclude || r.kind != RegionKind::ordinary ||
-        !r.backing->anonymous || r.code != CodeState::none || !r.permissions ||
-        (r.permissions & execute) || r.memory_lock != MemoryLock::unlocked || r.lock_publication)
+    if (space.thp_disabled == 1 ||
+        (space.thp_disabled && !explicit_collapse && r.huge != HugePolicy::encourage) ||
+        r.huge == HugePolicy::exclude || r.kind != RegionKind::ordinary || !r.backing->anonymous ||
+        r.code != CodeState::none || !r.permissions || (r.permissions & execute) ||
+        r.memory_lock != MemoryLock::unlocked || r.lock_publication)
         return false;
     const auto mode = tuning::get(tuning::thp_enabled);
     return explicit_collapse || mode == 2 || (mode && r.huge == HugePolicy::encourage);
@@ -18,6 +20,8 @@ bool headroom(size_t frames) {
     // Optional allocations never raid the ordinary fault or pageout reserve.
     return memory::pages.free_pages() > tuning::get(tuning::cache_free_pages) + 2 * frames;
 }
+
+#include "user_compaction.hpp"
 
 // Never infer a dense mapping from its virtual size. A caller's explicit
 // advice permits first-touch allocation anywhere inside a span. Automatic
@@ -42,7 +46,10 @@ unsigned fault_order(const Space& space, const Region& r, uintptr_t fault) {
         !(pmd::translation(space.root, base) & present))
         return large_order;
     const auto start = at & ~(boundary - 1);
-    return small && start >= r.begin && start + boundary <= r.end ? small : 0;
+    return small && start >= r.begin && start + boundary <= r.end &&
+                   (start == at || !pmd::translation(space.root, start))
+               ? small
+               : 0;
 }
 
 // Physical ownership and descriptor preparation are fallible and independent
@@ -57,10 +64,19 @@ public:
     Prepared(const Prepared&) = delete;
     Prepared& operator=(const Prepared&) = delete;
 
-    bool prepare(unsigned order) {
+    bool prepare(unsigned order, bool advised) {
         memory::Folio run(order);
-        if (!run)
+        if (!run) {
+            if (order == large_order && retry_extent(advised)) {
+                memory::Folio retry(order);
+                return retry && initialize(retry);
+            }
             return false;
+        }
+        return initialize(run);
+    }
+
+    bool initialize(memory::Folio& run) {
         first_ = run.physical();
         __builtin_memset(table(first_), 0, run.size() * page_size);
         while (run) {
@@ -143,11 +159,12 @@ void consider(Space& space, const Region& region, uintptr_t last) {
     }
 }
 
-bool fault(Space& space, uintptr_t address, Backing& backing, uint64_t generation, unsigned order) {
+bool fault(Space& space, uintptr_t address, Backing& backing, uint64_t generation, unsigned order,
+           bool advised) {
     const size_t count = size_t(1) << order;
     const auto base = address & ~(count * page_size - 1);
     Prepared prepared;
-    if (!headroom(count) || !prepared.prepare(order)) {
+    if (!headroom(count) || !prepared.prepare(order, advised)) {
         memory::record(memory::Counter::folio_fallbacks);
         return false;
     }
@@ -217,7 +234,7 @@ long collapse(Space& space, uintptr_t base, bool explicit_collapse) {
         generation = space.generation;
     }
     Prepared prepared;
-    if (!headroom(large_pages) || !prepared.prepare(large_order))
+    if (!headroom(large_pages) || !prepared.prepare(large_order, explicit_collapse))
         return -TU_ENOMEM;
     Guard guard(space);
     if (space.generation != generation)
@@ -251,6 +268,7 @@ long collapse(Space& space, uintptr_t base, bool explicit_collapse) {
 }
 
 void background() {
+    defragment();
     Space* space;
     uintptr_t base;
     {

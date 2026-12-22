@@ -39,6 +39,10 @@ with the cache and compression statistics below.
 | `vm.thp.enabled` | 0 disables automatic allocation, 1 requires advice, 2 considers all eligible spans. Existing leaves retain their current size. |
 | `vm.thp.small_order` | PTE-mapped fault batches of 2^order pages. Zero disables small folios. |
 | `vm.thp.background` | Allow dense-span promotion by the pressure coordinator while above the low watermark. |
+| `vm.thp.defrag` | Bit 0 requests deferred work on large misses. Bit 1 permits synchronous effort for explicitly advised requests. Default 1. |
+| `vm.thp.shrink_underused` | Reclaim cold zero-filled private pages without retaining compressed storage. |
+| `vm.thp.compactions`, `vm.thp.compacted`, `vm.thp.migrated` | Scan attempts, extents evacuated and 4 KiB pages relocated |
+| `vm.thp.reclaimed_zero`, `vm.lazy_discards` | Anonymous zero pages and disposable private pages released |
 | `vm.thp.faults`, `vm.thp.small_faults` | Successful PMD and PTE-batch first touches |
 | `vm.thp.fallbacks` | Speculative allocations declined by the reserve or allocator |
 | `vm.thp.promotions`, `vm.thp.splits` | Hardware leaf size changes, including inheritance |

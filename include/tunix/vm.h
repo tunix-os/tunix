@@ -1,0 +1,29 @@
+#pragma once
+
+/* Additive process VM interfaces. */
+enum { TU_MADVISE = 28 };
+
+/* Native advice can discard private bytes. POSIX advice remains nondestructive. */
+#define TU_MADV_NORMAL 0
+#define TU_MADV_RANDOM 1
+#define TU_MADV_SEQUENTIAL 2
+#define TU_MADV_WILLNEED 3
+#define TU_MADV_DONTNEED 4
+#define TU_MADV_FREE 8
+#define TU_MADV_DONTFORK 10
+#define TU_MADV_DOFORK 11
+#define TU_MADV_HUGEPAGE 14
+#define TU_MADV_NOHUGEPAGE 15
+#define TU_MADV_WIPEONFORK 18
+#define TU_MADV_KEEPONFORK 19
+#define TU_MADV_COLD 20
+#define TU_MADV_PAGEOUT 21
+#define TU_MADV_POPULATE_READ 22
+#define TU_MADV_POPULATE_WRITE 23
+#define TU_MADV_COLLAPSE 25
+
+enum {
+    TU_PR_SET_THP_DISABLE = 41,
+    TU_PR_GET_THP_DISABLE = 42,
+    TU_PR_THP_DISABLE_EXCEPT_ADVISED = 2
+};

@@ -42,6 +42,9 @@ struct Region {
     uint8_t protection_key = 0; // Address-space key; PKRU permissions are per thread.
     RegionKind kind = RegionKind::ordinary;
     MemoryLock memory_lock = MemoryLock::unlocked; ///< VM residency policy, never inherited by fork.
+    bool omit_fork = false; ///< Child inherits a hole.
+    bool wipe_fork = false; ///< Child inherits the reservation with fresh zero backing.
+    uint8_t pattern = 0; ///< TU_MADV_NORMAL, RANDOM or SEQUENTIAL.
     HugePolicy huge = HugePolicy::automatic; ///< madvise range policy, inherited on fork.
     CodeState code = CodeState::none; ///< Sealed regions can only be retired, never reopened.
     bool lock_publication = false; ///< Protect a new extent until future-lock admission finishes.

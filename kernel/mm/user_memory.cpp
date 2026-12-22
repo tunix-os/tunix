@@ -1,3 +1,4 @@
+#include <tunix/vm.h>
 #include <kernel/cap_profile.hpp>
 #include <kernel/storage_profile.hpp>
 #include <kernel/owned_pages.hpp>
@@ -167,6 +168,9 @@ constexpr uint64_t inactive = 1ull << 10; // PROT_NONE retains ownership without
 constexpr uint64_t borrowed = 1ull << 11; // Trusted adapter owns backing independently of PTEs.
 constexpr uint64_t image_evicted = 1ull << 52; // Nonpresent marker; owns no physical frame.
 constexpr uint64_t accessed = 1ull << 5;
+// A private FREE leaf is read-only until a CPU or checked store cancels discard.
+constexpr uint64_t lazy_free = 1ull << 55;
+constexpr uint64_t discarding = 1ull << 56; // Unpublished PFN awaiting its shootdown.
 constexpr uint64_t nx = 1ull << 63, address_mask = 0x000ffffffffff000ull;
 
 size_t charged_service_pages;
@@ -703,6 +707,9 @@ public:
                      region->protection_key};
             tail->shared_mapping = shared_mapping;
             tail->cache_mapping = cache_mapping;
+            tail->omit_fork = region->omit_fork;
+            tail->wipe_fork = region->wipe_fork;
+            tail->pattern = region->pattern;
             tail->huge = region->huge;
             tail->memory_lock = region->memory_lock;
             tail->code = region->code;
@@ -729,7 +736,8 @@ void coalesce(Space& space, uintptr_t begin, uintptr_t end) {
         if (node->end == next->begin && node->backing == next->backing &&
             node->permissions == next->permissions &&
             node->protection_key == next->protection_key && node->kind == next->kind &&
-            node->huge == next->huge && node->memory_lock == next->memory_lock &&
+            node->omit_fork == next->omit_fork && node->wipe_fork == next->wipe_fork &&
+            node->pattern == next->pattern && node->huge == next->huge && node->memory_lock == next->memory_lock &&
             node->code == next->code &&
             node->offset + node->end - node->begin == next->offset) {
             space.regions.remove(node->begin);
@@ -781,6 +789,8 @@ bool clone_regions(Space& child, const Space& parent, SharedObject*& retry, Back
     size_t inherited = history_charge(parent);
     for (auto* region = parent.regions.lower_bound(bottom); region;
          region = parent.regions.lower_bound(region->end)) {
+        if (region->omit_fork)
+            continue;
         if (region->kind == RegionKind::device) {
             return false;
         }
@@ -813,6 +823,8 @@ bool clone_regions(Space& child, const Space& parent, SharedObject*& retry, Back
             new (storage) Region{region->begin,       region->end,     region->offset,
                                  region->permissions, region->backing, region->protection_key,
                                  region->kind};
+        copy->pattern = region->pattern;
+        copy->wipe_fork = region->wipe_fork;
         copy->huge = region->huge;
         copy->code = region->code == CodeState::draft ? CodeState::inherited : region->code;
         bool closing = false;
@@ -1138,7 +1150,7 @@ bool cow_locked(Space& space, uintptr_t address) {
         return false; // Only the topology writer can split a shared PMD.
     const auto old = *entry;
     if (exclusive_frame(old & address_mask)) {
-        __atomic_store_n(entry, (old & ~cow) | writable, __ATOMIC_RELEASE);
+        __atomic_store_n(entry, (old & ~(cow | lazy_free)) | writable, __ATOMIC_RELEASE);
         address &= ~uintptr_t(4095);
         smp::shootdown(&address, 1, false, &space.active_cpus);
         return true;
@@ -1311,7 +1323,7 @@ FaultResult populate_file(Space& space, uintptr_t address, bool output, bool ins
     for (;;) {
         Backing* b;
         FileFaultWindow neighbours;
-        unsigned capacity = 1;
+        unsigned capacity = 1, read_ahead = 1;
         const auto base = address & ~uintptr_t(cache::page_size - 1);
         uint64_t offset, generation;
         {
@@ -1337,9 +1349,17 @@ FaultResult populate_file(Space& space, uintptr_t address, bool output, bool ins
             b = r->backing;
             // The logical pager holds its gate through neighbour installation
             // even on a read-only mount with no write admission callback.
-            if (!output && (b->file_source->enter || b->file_source->pager))
+            if (!output && r->pattern != TU_MADV_RANDOM &&
+                (b->file_source->enter || b->file_source->pager)) {
                 neighbours.plan(*r, address);
-            if (output && b->file_shared && r->memory_lock == MemoryLock::unlocked &&
+                if (r->pattern == TU_MADV_SEQUENTIAL) {
+                    const auto window = tuning::get(tuning::readahead_pages);
+                    const auto left = (r->end - base) / cache::page_size;
+                    if (window)
+                        read_ahead = unsigned(window < left ? window : left);
+                }
+            }
+            if (output && r->pattern != TU_MADV_RANDOM && b->file_shared && r->memory_lock == MemoryLock::unlocked &&
                 b->file_source->admit_overwrite) {
                 // Never speculate across a protection/offset boundary or a
                 // leaf page table. A short final window needs no new table.
@@ -1393,7 +1413,7 @@ FaultResult populate_file(Space& space, uintptr_t address, bool output, bool ins
             // from the backing provider must not spin on its endpoint.
             retry = populated && error == -TU_EAGAIN;
         } else if (!writer && source.enter) {
-            error = source.warm_demand(offset / 4096);
+            error = source.warm_demand(offset / 4096, read_ahead);
             domain->lock_shared(domain_token);
             shared_domain = true;
             if (!error) {
@@ -1643,7 +1663,7 @@ FaultResult populate_nonfile(Space& space, uintptr_t address, bool output, bool 
     for (;;) {
         Backing* origin = nullptr;
         uint64_t offset = 0, generation = 0, cache_generation = 0;
-        bool cache_busy = false;
+        bool cache_busy = false, advised = false;
         unsigned order = 0;
         {
             Guard guard(space, true);
@@ -1666,8 +1686,10 @@ FaultResult populate_nonfile(Space& space, uintptr_t address, bool output, bool 
                 return locked_fault_result(space, address, output, instruction);
             }
             origin = region->backing;
-            if (origin->anonymous && (!entry || !*entry))
+            if (origin->anonymous && (!entry || !*entry)) {
+                advised = region->huge == HugePolicy::encourage;
                 order = thp::fault_order(space, *region, address);
+            }
             retain_backing(*origin);
             offset = region->offset + (address & ~uintptr_t(4095)) - region->begin;
             generation = space.generation;
@@ -1677,7 +1699,7 @@ FaultResult populate_nonfile(Space& space, uintptr_t address, bool output, bool 
                 cache_busy = origin->page_cache->mappings.retiring;
             }
         }
-        if (order && thp::fault(space, address, *origin, generation, order)) {
+        if (order && thp::fault(space, address, *origin, generation, order, advised)) {
             release_backing(*origin);
             return FaultResult::resolved;
         }
@@ -1899,7 +1921,7 @@ FaultResult populate_cow(Space& space, uintptr_t address, bool& handled) {
                 space.huge.find(address & ~pmd::mask) || (*entry & identity) != (original & identity))
                 retry = true;
             else if (physical && map_frame(physical, space, address, *region)) {
-                *entry = physical | ((*entry & ~address_mask & ~cow) | writable);
+                *entry = physical | ((*entry & ~(address_mask | cow | lazy_free)) | writable);
                 physical = 0;
                 auto aligned = address & ~uintptr_t(4095);
                 smp::shootdown(&aligned, 1, false,
@@ -2072,6 +2094,13 @@ bool clone_table(Space& child, Space& parent, uint64_t physical, unsigned shift,
     const unsigned count = shift == 39 ? 256 : 512;
     for (unsigned i = 0; i < count; ++i) {
         auto entry = __atomic_load_n(&entries[i], __ATOMIC_ACQUIRE);
+        const auto address = prefix | (uintptr_t(i) << shift);
+        const Region* original = nullptr;
+        if (entry && (shift == 12 || (shift == 21 && (entry & pmd::large)))) {
+            original = parent.regions.find(address);
+            if (original && (original->omit_fork || original->wipe_fork))
+                continue; // Includes compressed tokens and image markers.
+        }
         if (shift == 12)
             if (auto* page = owned::entry_page(entry)) {
                 auto* destination = leaf(child, prefix | (uintptr_t(i) << shift), true);
@@ -2099,13 +2128,11 @@ bool clone_table(Space& child, Space& parent, uint64_t physical, unsigned shift,
         }
         if (!(entry & (present | (shift == 12 ? inactive : 0))))
             continue;
-        const auto address = prefix | (uintptr_t(i) << shift);
         if (shift != 12) {
             if (shift == 21 && (entry & pmd::large)) {
-                const auto* region = parent.regions.find(address);
-                if (!region)
+                if (!original)
                     return false;
-                if (!region->backing->shared && !region->backing->file_shared)
+                if (!original->backing->shared && !original->backing->file_shared)
                     pmd::write_protect_fork(parent, address);
                 const auto pt = uintptr_t(pmd::deposit(parent, address)) - memory::direct_base;
                 if (!clone_table(child, parent, pt, 12, address, waiting))
@@ -2119,7 +2146,6 @@ bool clone_table(Space& child, Space& parent, uint64_t physical, unsigned shift,
                 return false;
             continue;
         }
-        const auto* original = parent.regions.find(address);
         if (original && original->kind == RegionKind::shadow_stack && !child.regions.find(address))
             continue;
         if (original && original->kind == RegionKind::service) {
@@ -4083,6 +4109,7 @@ long compress_owned_page(owned::Page& page, vm::compressed::Scratch& scratch, bo
     if (!owned::isolate(page, &physical))
         return -TU_EAGAIN;
     const auto token = owned::entry(page);
+    bool discarded = false;
     auto visit = [&](bool withdraw) {
         long error = 0;
         owned::Cursor cursor;
@@ -4111,7 +4138,16 @@ long compress_owned_page(owned::Page& page, vm::compressed::Scratch& scratch, bo
                             region->memory_lock != MemoryLock::unlocked ||
                             resident_pinned(space, address))
                             error = -TU_EBUSY;
-                        else if (!withdraw && age && resident && (value & accessed)) {
+                        else if (withdraw && resident && (value & lazy_free)) {
+                            __atomic_store_n(entry, uint64_t(0), __ATOMIC_RELEASE);
+                            smp::shootdown(&address, 1, false, &space.active_cpus);
+                            owned::unmap(page, space, address);
+                            owned::release(page);
+                            --space.page_count;
+                            discarded = true;
+                            memory::record(memory::Counter::lazy_discards);
+                        } else if (!withdraw && age && resident && (value & accessed) &&
+                                   !(value & lazy_free)) {
                             owned::young(page, clock::now());
                             *entry &= ~accessed;
                             smp::shootdown(&address, 1, false,
@@ -4120,9 +4156,27 @@ long compress_owned_page(owned::Page& page, vm::compressed::Scratch& scratch, bo
                         } else if (withdraw && resident) {
                             *entry = token;
                             __atomic_add_fetch(&space.paged_count, size_t(1), __ATOMIC_RELAXED);
-                            smp::shootdown(&address, 1, false,
-                                           &space.active_cpus);
+                            smp::shootdown(&address, 1, false, &space.active_cpus);
                             __atomic_sub_fetch(&space.page_count, size_t(1), __ATOMIC_RELAXED);
+                            // A speculative zero subpage needs no compressed
+                            // payload or locator. Check only after the final
+                            // writable translation is gone, never on file BSS
+                            // or on a shared object with independent contents.
+                            if (age && region->backing->anonymous &&
+                                tuning::get(tuning::thp_shrink)) {
+                                const auto* words = table(physical);
+                                size_t i = 0;
+                                while (i < 4096 / sizeof(*words) && !words[i])
+                                    ++i;
+                                if (i == 4096 / sizeof(*words)) {
+                                    *entry = 0;
+                                    --space.paged_count;
+                                    owned::unmap(page, space, address);
+                                    owned::release(page);
+                                    discarded = true;
+                                    memory::record(memory::Counter::folio_shrunk);
+                                }
+                            }
                         }
                     }
                 }
@@ -4134,6 +4188,10 @@ long compress_owned_page(owned::Page& page, vm::compressed::Scratch& scratch, bo
     auto error = visit(false);
     if (!error)
         error = visit(true);
+    if (discarded && !owned::inspect(page).mappings) {
+        owned::abandon(page);
+        return 0; // Last alias gone. The operation lease retires the frame.
+    }
     vm::compressed::Handle* encoded = nullptr;
     if (!error) {
         vm::compressed::Failure failure;
@@ -4235,6 +4293,8 @@ long map_file(Space& space, uintptr_t hint, size_t bytes, unsigned permissions, 
         Guard policy(space, true, false, SpaceWait::lock_policy);
     }
 }
+
+#include "user_advice.hpp"
 
 long advise_range(Space& space, uintptr_t address, size_t bytes, unsigned advice) {
     if ((address & 4095) || advice > TU_FADV_DONTNEED)
@@ -5147,7 +5207,7 @@ long protect_checked(Space& space, uintptr_t address, size_t bytes, unsigned per
         auto* entry = leaf(space, cursor);
         // A newly writable private mapping may still reference a fork sibling.
         // Always take the COW fault rather than granting write to a shared frame.
-        auto value = (*entry & ~(writable | (1ull << 6) | cow | nx | present | inactive)) |
+        auto value = (*entry & ~(writable | (1ull << 6) | cow | nx | present | inactive | lazy_free)) |
                      (permissions ? present : inactive) |
                      ((permissions & write) ? (space.regions.find(cursor)->backing->shared ||
                                                        exclusive_frame(*entry & address_mask)

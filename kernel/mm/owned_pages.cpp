@@ -609,6 +609,26 @@ void abandon(Page& frame) {
     finish(page, State::resident);
 }
 
+void relocate(Page& frame, uint64_t destination) {
+    auto& page = managed(frame);
+    uint64_t source;
+    {
+        LockedIrq lock(page.lock);
+        if (page.phase != State::isolating || page.kind != Kind::anonymous ||
+            page.mapping_count != 1 || page.vm_pins || !destination)
+            debug::panic("owned-pages", "invalid relocation");
+        source = page.physical;
+    }
+    remove_physical(page, source);
+    {
+        LockedIrq lock(page.lock);
+        page.physical = destination;
+    }
+    insert_physical(page, destination);
+    if (!memory::pages.release(source))
+        debug::panic("owned-pages", "relocation retirement failed");
+}
+
 bool compressed(Page& frame, vm::compressed::Handle* handle) {
     if (frame.loan())
         return false;

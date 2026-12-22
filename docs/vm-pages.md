@@ -305,3 +305,45 @@ compaction under pressure. Relocation accepts only private, exclusive
 pages without live wait or content pins. A synchronous shootdown stops
 writers before copying. Wired service buffers, JIT, CET, hardware memory,
 executables and locked ranges stay outside this path.
+
+### Choosing resident memory behavior
+
+`madvise` accepts a page-aligned address and rounds the byte count up. It
+returns -1 and sets errno on failure. An inaccessible mapping or one owned by
+a device, service, loader transition or JIT cannot silently gain access.
+`posix_madvise` returns an error number and keeps private contents intact,
+including for `POSIX_MADV_DONTNEED`.
+
+| Native request | Behavior |
+| --- | --- |
+| `NORMAL`, `SEQUENTIAL`, `RANDOM` | Restore ordinary file prediction, request sequential prefetch or suppress fault-around. |
+| `WILLNEED` | Request asynchronous prefetch from the file owner, when supported. |
+| `POPULATE_READ`, `POPULATE_WRITE` | Exercise ordinary access checks and faults, including write COW. Earlier successes survive a later fault. |
+| `FREE` | Make private anonymous contents discardable. A subsequent store cancels the hint for that page, including checked kernel copies. |
+| `DONTNEED` | Drop this mapping's resident aliases or compressed references. Private anonymous bytes refault as zero. File and shared mappings return to backing contents. |
+| `COLD`, `PAGEOUT` | Clear access history or attempt targeted compression. The filesystem retains responsibility for file writeback. Locked ranges reject discard and pageout. |
+| `DONTFORK`, `DOFORK` | Exclude or include the range in subsequent children. |
+| `WIPEONFORK`, `KEEPONFORK` | Inherit private anonymous ranges empty or return to normal COW. Wiping also covers nonresident bytes. |
+| `HUGEPAGE`, `NOHUGEPAGE` | Encourage large first touches and promotion or split and exclude the range. |
+| `COLLAPSE` | Try synchronous promotion of complete aligned spans containing resident bytes. This can allocate zero subpages. A pinned or nonexclusive page can prevent copying. |
+
+`PR_SET_THP_DISABLE` with 1 disables future promotions, including explicit
+collapse. With flag `PR_THP_DISABLE_EXCEPT_ADVISED`, explicit advice remains
+available. Zero returns to system policy. `PR_GET_THP_DISABLE` reads this
+state, which survives fork and exec. An existing mapping keeps its page size
+until an operation needs to split it.
+
+### Fragmentation and pressure
+
+A large allocation miss can request work from the page daemon. A rotating
+cursor looks for lightly occupied spans of ordinary RAM. Each candidate
+leaves all allocation paths until evacuation ends. Movable pages retain
+their logical descriptors across relocation. A competing pin or unmap can
+stop a pass. Independently completed moves remain valid and free counts
+are rebuilt from the live bitmap on reopening.
+
+This work has a per-turn scan and migration budget. Interactive faults take
+the base-page fallback by default. Under pressure, aging can discard
+anonymous zero subpages after translation withdrawal even when adjacent
+pages contain data. See [runtime tuning](runtime-tuning.md) for policy and
+measurement controls.
