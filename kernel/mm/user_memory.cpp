@@ -121,6 +121,7 @@ void release_shared_pages(SharedPage* pages) {
 struct Backing {
     unsigned references = 1;
     size_t bytes;
+    bool anonymous = false; ///< Ordinary private mmap. Excludes ELF, stack and JIT setup.
     vfs::Image image{};
     const uint8_t* data = nullptr;
     size_t file_bytes = 0;
@@ -702,6 +703,7 @@ public:
                      region->protection_key};
             tail->shared_mapping = shared_mapping;
             tail->cache_mapping = cache_mapping;
+            tail->huge = region->huge;
             tail->memory_lock = region->memory_lock;
             tail->code = region->code;
             retain_backing(*tail->backing);
@@ -727,7 +729,8 @@ void coalesce(Space& space, uintptr_t begin, uintptr_t end) {
         if (node->end == next->begin && node->backing == next->backing &&
             node->permissions == next->permissions &&
             node->protection_key == next->protection_key && node->kind == next->kind &&
-            node->memory_lock == next->memory_lock && node->code == next->code &&
+            node->huge == next->huge && node->memory_lock == next->memory_lock &&
+            node->code == next->code &&
             node->offset + node->end - node->begin == next->offset) {
             space.regions.remove(node->begin);
             space.regions.remove(next->begin);
@@ -810,6 +813,7 @@ bool clone_regions(Space& child, const Space& parent, SharedObject*& retry, Back
             new (storage) Region{region->begin,       region->end,     region->offset,
                                  region->permissions, region->backing, region->protection_key,
                                  region->kind};
+        copy->huge = region->huge;
         copy->code = region->code == CodeState::draft ? CodeState::inherited : region->code;
         bool closing = false;
         if (!prepare_mapping(*copy, copy->backing->shared, child, &closing)) {
@@ -1130,6 +1134,8 @@ bool cow_locked(Space& space, uintptr_t address) {
     auto* entry = leaf(space, address);
     if (!entry || !(*entry & present) || !(*entry & cow))
         return false;
+    if (space.huge.find(address & ~pmd::mask))
+        return false; // Only the topology writer can split a shared PMD.
     const auto old = *entry;
     if (exclusive_frame(old & address_mask)) {
         __atomic_store_n(entry, (old & ~cow) | writable, __ATOMIC_RELEASE);
@@ -1630,12 +1636,15 @@ FaultResult populate_shared(Space& space, uintptr_t address, bool output, bool i
     }
 }
 
+#include "user_folios.hpp"
+
 FaultResult populate_nonfile(Space& space, uintptr_t address, bool output, bool instruction,
                              bool& redispatch) {
     for (;;) {
         Backing* origin = nullptr;
         uint64_t offset = 0, generation = 0, cache_generation = 0;
         bool cache_busy = false;
+        unsigned order = 0;
         {
             Guard guard(space, true);
             PageGuard page(space, address);
@@ -1657,6 +1666,8 @@ FaultResult populate_nonfile(Space& space, uintptr_t address, bool output, bool 
                 return locked_fault_result(space, address, output, instruction);
             }
             origin = region->backing;
+            if (origin->anonymous && (!entry || !*entry))
+                order = thp::fault_order(space, *region, address);
             retain_backing(*origin);
             offset = region->offset + (address & ~uintptr_t(4095)) - region->begin;
             generation = space.generation;
@@ -1665,6 +1676,10 @@ FaultResult populate_nonfile(Space& space, uintptr_t address, bool output, bool 
                 cache_generation = origin->page_cache->mappings.generation;
                 cache_busy = origin->page_cache->mappings.retiring;
             }
+        }
+        if (order && thp::fault(space, address, *origin, generation, order)) {
+            release_backing(*origin);
+            return FaultResult::resolved;
         }
         if (origin->shared) {
             release_backing(*origin);
@@ -1769,8 +1784,11 @@ FaultResult populate_nonfile(Space& space, uintptr_t address, bool output, bool 
                             if (origin->image.size())
                                 __atomic_add_fetch(&image_metrics[shared_image ? 1 : 2],
                                                    uint64_t(1), __ATOMIC_RELAXED);
-                            else
+                            else {
                                 memory::record(memory::Counter::zero_pages);
+                                if (origin->anonymous)
+                                    thp::consider(space, *region, address | 4095);
+                            }
                             physical = 0;
                             __atomic_add_fetch(&space.page_count, size_t(1), __ATOMIC_RELAXED);
                         };
@@ -1839,19 +1857,28 @@ FaultResult populate_cow(Space& space, uintptr_t address, bool& handled) {
             if (!region || !(region->permissions & write) || !entry ||
                 (*entry & (present | cow)) != (present | cow))
                 return FaultResult::unmapped;
-            handled = true;
-            if (cow_locked(space, address))
-                return FaultResult::resolved;
-            original = *entry;
-            source = owned::reference(original & address_mask);
-            if (!source)
-                debug::panic("user-vm", "lost COW descriptor");
-            source_pin = owned::Pin(*source);
-            if (source_pin) {
-                backing = region->backing;
-                retain_backing(*backing);
-                generation = space.generation;
+            if (!space.huge.find(address & ~pmd::mask)) {
+                handled = true;
+                if (cow_locked(space, address))
+                    return FaultResult::resolved;
+                original = *entry;
+                source = owned::reference(original & address_mask);
+                if (!source)
+                    debug::panic("user-vm", "lost COW descriptor");
+                source_pin = owned::Pin(*source);
+                if (source_pin) {
+                    backing = region->backing;
+                    retain_backing(*backing);
+                    generation = space.generation;
+                }
             }
+        }
+        if (!handled) {
+            // A write diverges only the faulting 4 KiB page. Never upgrade
+            // a reader lease in place, and recheck COW after taking the writer.
+            Guard guard(space);
+            pmd::split(space, address, address + 1);
+            continue;
         }
         if (!source_pin) {
             owned::wait(*source); // Admission closed; release VM locks before waiting.
@@ -1869,7 +1896,7 @@ FaultResult populate_cow(Space& space, uintptr_t address, bool& handled) {
             auto* entry = leaf(space, address);
             constexpr uint64_t identity = address_mask | present | cow;
             if (space.generation != generation || !region || region->backing != backing || !entry ||
-                (*entry & identity) != (original & identity))
+                space.huge.find(address & ~pmd::mask) || (*entry & identity) != (original & identity))
                 retry = true;
             else if (physical && map_frame(physical, space, address, *region)) {
                 *entry = physical | ((*entry & ~address_mask & ~cow) | writable);
@@ -2039,7 +2066,7 @@ void destroy_table(Space& space, uint64_t physical, unsigned shift, uintptr_t pr
     memory::pages.release(physical);
 }
 
-bool clone_table(Space& child, const Space& parent, uint64_t physical, unsigned shift,
+bool clone_table(Space& child, Space& parent, uint64_t physical, unsigned shift,
                  uintptr_t prefix, owned::Ref& waiting) {
     auto* entries = table(physical);
     const unsigned count = shift == 39 ? 256 : 512;
@@ -2074,6 +2101,20 @@ bool clone_table(Space& child, const Space& parent, uint64_t physical, unsigned 
             continue;
         const auto address = prefix | (uintptr_t(i) << shift);
         if (shift != 12) {
+            if (shift == 21 && (entry & pmd::large)) {
+                const auto* region = parent.regions.find(address);
+                if (!region)
+                    return false;
+                if (!region->backing->shared && !region->backing->file_shared)
+                    pmd::write_protect_fork(parent, address);
+                const auto pt = uintptr_t(pmd::deposit(parent, address)) - memory::direct_base;
+                if (!clone_table(child, parent, pt, 12, address, waiting))
+                    return false;
+                // Promotion metadata is optional. The ordinary child PTEs
+                // are already complete and independently own their aliases.
+                (void)pmd::promote(child, address, true);
+                continue;
+            }
             if (!clone_table(child, parent, entry & address_mask, shift - 9, address, waiting))
                 return false;
             continue;
@@ -2434,6 +2475,10 @@ void destroy_entry_tables(uint64_t physical, unsigned shift) {
 }
 }
 
+void promote_background() {
+    thp::background();
+}
+
 Space* create_space() {
     auto* storage = memory::allocate(sizeof(Space), alignof(Space));
     if (!storage)
@@ -2531,8 +2576,7 @@ static Space* fork_space_attempt(Space& parent, uintptr_t inherited_shadow, Shar
         for (unsigned i = 0; i < 2; ++i)
             if (parent.stream_sink[i] && !(child->stream_sink[i] = new_table()))
                 sinks = false;
-        // A subpage write may break COW independently in either space.
-        pmd::split(parent, bottom, top);
+        child->thp_disabled = parent.thp_disabled;
         ok = sinks && service_charge(*child, parent.service_bytes, true) &&
              clone_regions(*child, parent, retry, file_retry, inherited_shadow) &&
              clone_table(*child, parent, parent.root, 39, 0, waiting);
@@ -2614,6 +2658,7 @@ void release_space(Space& space) {
     for (auto* region = space.regions.lower_bound(bottom); region;
          region = space.regions.lower_bound(region->end))
         retire_mapping(*region);
+    thp::cancel(space);
     destroy_entry_tables(space.user_root, 39);
     pmd::retire(space);
     destroy_table(space, space.root, 39);
@@ -4682,7 +4727,14 @@ static long map_private(Space& space, uintptr_t hint, size_t bytes, unsigned per
         auto address = hint ? hint & ~uintptr_t(4095) : space.hint;
         if (!valid_range(address, bytes))
             address = space.hint;
-        chosen = space.regions.find_gap(address, top, bytes);
+        chosen = 0;
+        if (!hint && !draft && bytes >= pmd::bytes && !space.thp_disabled) {
+            chosen = space.regions.find_aligned_gap(address, top, bytes, pmd::bytes);
+            if (!chosen && address > bottom)
+                chosen = space.regions.find_aligned_gap(bottom, address, bytes, pmd::bytes);
+        }
+        if (!chosen)
+            chosen = space.regions.find_gap(address, top, bytes);
         if (!chosen && address > bottom)
             chosen = space.regions.find_gap(bottom, address, bytes);
         if (!chosen)
@@ -4690,6 +4742,7 @@ static long map_private(Space& space, uintptr_t hint, size_t bytes, unsigned per
         auto* region = new_region(chosen, chosen + bytes, permissions);
         if (!region)
             return -TU_ENOMEM;
+        region->backing->anonymous = !draft;
         if (draft) {
             // Fund the entire compiler batch up front. An allocation failure
             // must be reportable before the emitter starts copying instructions.
@@ -6693,6 +6746,7 @@ bool memory_self_test() {
         {"demand_self_test", demand_self_test},
         {"source_fault_revalidation_self_test", source_fault_revalidation_self_test},
         {"pmd_self_test", pmd_self_test},
+        {"transparent_folio_self_test", transparent_folio_self_test},
         {"isolation_self_test", isolation_self_test},
         {"service_mapping_self_test", service_mapping_self_test},
         {"service_mapping_capacity_self_test", service_mapping_capacity_self_test},

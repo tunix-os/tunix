@@ -60,6 +60,10 @@ struct Space {
     PageDomain domains[domain_count];
     RegionIndex regions;
     ObjectIndex huge; ///< Deposited PTE tables at 2 MiB leaf bases. Topology protected.
+    bool thp_disabled = false; ///< Process opt-out. Protected by the topology lock.
+    Space* promotion_next = nullptr;
+    Space** promotion_link = nullptr; ///< Weak, unlinked on final space release.
+    uintptr_t promotion_cursor = 0, promotion_end = 0; ///< Queued PMD interval under promotion lock.
     ObjectIndex attachments; ///< SysV attachment records keyed by exclusive end VA.
     uint64_t generation = 0; ///< Incremented on successful topology/permission edits.
     uint64_t root = 0; ///< Kernel-side page-table root physical address.
@@ -227,6 +231,8 @@ long reclaim_immutable_page(cache::Object&, uint64_t page, bool age = false);
 long map_file(Space&, uintptr_t hint, size_t bytes, unsigned permissions,
               vfs::File&, file_pages::Source&, uint64_t offset, bool shared, unsigned allowed);
 long sync_file_range(Space&, uintptr_t address, size_t bytes);
+/// Page daemon: reconsider one previously populated anonymous span.
+void promote_background();
 long advise_range(Space&, uintptr_t address, size_t bytes, unsigned advice);
 long memory_lock(Space&, uint64_t operation, uintptr_t address, size_t bytes, uint64_t limit);
 bool map(Space& space, uintptr_t address, size_t bytes, unsigned permissions);

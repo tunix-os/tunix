@@ -145,6 +145,8 @@ void worker(void* context) {
                 pressure_complete.wake_all();
             }
             replenish();
+            if (!urgent && !pressure)
+                user::promote_background();
         }
         if (pressure && (!index || helper_needed(context)) &&
             tuning::get(tuning::compression_enabled)) {

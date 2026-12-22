@@ -23,7 +23,11 @@ uint64_t* deposit(const Space&, uintptr_t address);
 /// Topology writer. Promote a populated, uniform, aligned PTE table. If
 /// admission fails all original translations stay valid. The caller supplies
 /// ordinary pageable RAM and excludes protected and special mappings.
-bool promote(Space&, uintptr_t base);
+bool promote(Space&, uintptr_t base, bool unpublished = false);
+
+/// Convert a private writable leaf into shared read-only COW. The parent
+/// topology stays exclusive until its final fork-wide TLB acknowledgement.
+void write_protect_fork(Space&, uintptr_t base);
 
 /// Topology writer. Restore the ordinary leaf tables overlapping [begin,end)
 /// without allocating. Complete invalidation before any subpage can diverge.

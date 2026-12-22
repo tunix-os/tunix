@@ -287,3 +287,21 @@ checked copies use the same aliases for both page sizes.
 
 `vm.thp.promotions` and `vm.thp.splits` count size changes during the life
 of an address space. Teardown of an inactive root does not count as a split.
+
+## Transparent anonymous memory
+
+Large, ordinary anonymous allocations can start on 2 MiB boundaries.
+The first sparse store stays small. Consecutive touches can fund a contiguous
+small folio at the next aligned boundary, then an entire large leaf. Each
+constituent keeps the same COW, pin and compression rules as a standalone
+page. Admission checks the ordinary free-memory reserve before speculation.
+A failed large allocation leaves the base-page path available.
+
+Fork shares a read-only PMD where possible. A write splits just that
+address space's leaf before resolving ordinary COW. The page daemon can
+promote fully populated spans discovered during faults. Its weak per-space
+queue coalesces adjacent work and is unlinked during teardown. It skips
+compaction under pressure. Relocation accepts only private, exclusive
+pages without live wait or content pins. A synchronous shootdown stops
+writers before copying. Wired service buffers, JIT, CET, hardware memory,
+executables and locked ranges stay outside this path.

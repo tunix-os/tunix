@@ -12,8 +12,9 @@ namespace {
 constexpr uint64_t present = 1, writable = 2, user = 4;
 constexpr uint64_t accessed = 1ull << 5, dirty = 1ull << 6;
 constexpr uint64_t address_mask = 0x000ffffffffff000ull;
-constexpr uint64_t allowed =
-    address_mask | present | writable | user | accessed | dirty | (15ull << 59) | (1ull << 63);
+constexpr uint64_t cow = 1ull << 9;
+constexpr uint64_t allowed = cow | address_mask | present | writable | user | accessed | dirty |
+                             (15ull << 59) | (1ull << 63);
 
 uint64_t* table(uint64_t value) {
     return reinterpret_cast<uint64_t*>(memory::direct_base + (value & address_mask));
@@ -78,7 +79,19 @@ uint64_t* deposit(const Space& space, uintptr_t address) {
     return static_cast<uint64_t*>(node->object);
 }
 
-bool promote(Space& space, uintptr_t base) {
+void write_protect_fork(Space& space, uintptr_t base) {
+    auto* slot = directory(space, base);
+    if (!slot || !(*slot & large))
+        debug::panic("user-pmd", "fork without PMD");
+    if (!(*slot & writable))
+        return;
+    auto* leaves = deposit(space, base);
+    for (size_t i = 0; i < bytes / memory::page_size; ++i)
+        __atomic_store_n(leaves + i, (leaves[i] & ~(writable | dirty)) | cow, __ATOMIC_RELAXED);
+    __atomic_store_n(slot, (*slot & ~(writable | dirty)) | cow, __ATOMIC_RELEASE);
+}
+
+bool promote(Space& space, uintptr_t base, bool unpublished) {
     if (base & mask || base < bottom || base > top - bytes)
         return false;
     auto* slot = directory(space, base);
@@ -104,7 +117,8 @@ bool promote(Space& space, uintptr_t base) {
     __atomic_store_n(slot, first | large | accessed, __ATOMIC_RELEASE);
     // Invalidate every former small translation. One INVLPG only covers
     // an entire span in the opposite (large -> small) direction.
-    smp::shootdown(nullptr, 0, true, &space.active_cpus);
+    if (!unpublished)
+        smp::shootdown(nullptr, 0, true, &space.active_cpus);
     memory::record(memory::Counter::pmd_promotions);
     return true;
 }

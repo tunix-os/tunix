@@ -64,13 +64,59 @@ bool pmd_self_test() {
         if (!child)
             return false;
         const uint64_t value = 0xfeed;
-        const bool isolated =
-            copy_to(*child, base, &value, 8) && copy_from(*space, &last, base, 8) && last == 0;
+        const bool isolated = child->huge.count() && space->huge.count() &&
+                              !(root_mapping(space->user_root, base) & writable) &&
+                              copy_to(*child, base, &value, 8) && !child->huge.count() &&
+                              space->huge.count() && copy_from(*space, &last, base, 8) && last == 0;
         release_space(*child);
         return isolated && unmap(*space, base + 4096, 4096) &&
                !root_mapping(space->user_root, base + 4096) && space->page_count == 511;
     };
     const bool passed = exercise();
     release_space(*space);
+    return passed;
+}
+
+// Populate only the first page of each span in a large virtual reservation.
+// Automatic allocation must preserve this sparse footprint. An explicit
+// collapse then fills holes with zero and compression must split safely.
+bool transparent_folio_self_test() {
+    auto* space = create_space();
+    if (!space)
+        return false;
+    const auto exercise = [&] {
+        constexpr size_t spans = 8;
+        const auto base = map_anonymous(*space, 0, spans * pmd::bytes, read | write);
+        if (!base || (base & pmd::mask))
+            return false;
+        for (uint64_t i = 0; i < spans; ++i)
+            if (!copy_to(*space, base + i * pmd::bytes, &i, sizeof(i)))
+                return false;
+        if (space->page_count != spans || space->huge.count())
+            return false;
+        const auto at = base + pmd::bytes;
+        if (thp::collapse(*space, at, false) != -TU_EBUSY || thp::collapse(*space, at, true) ||
+            space->huge.count() != 1 || space->page_count != spans + 511)
+            return false;
+        uint64_t data = 2;
+        if (!copy_from(*space, &data, at, sizeof(data)) || data != 1 ||
+            !copy_from(*space, &data, at + 4096, sizeof(data)) || data != 0)
+            return false;
+        const auto original = *leaf(*space, at) & address_mask;
+        auto page = owned::reference(original);
+        auto* scratch = static_cast<vm::compressed::Scratch*>(
+            memory::allocate(sizeof(vm::compressed::Scratch), alignof(vm::compressed::Scratch)));
+        if (!scratch || !page)
+            return false;
+        const auto status = compress_owned_page(*page, *scratch, false);
+        memory::deallocate(scratch);
+        return status == 0 && !space->huge.count() && copy_from(*space, &data, at, sizeof(data)) &&
+               data == 1;
+    };
+    const auto cap = vm::compressed::limit();
+    vm::compressed::configure(16u << 20);
+    const bool passed = exercise();
+    release_space(*space);
+    vm::compressed::configure(cap);
     return passed;
 }

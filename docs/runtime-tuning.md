@@ -32,6 +32,18 @@ Counters cover the whole guest. CPU-local updates become visible at different
 instants during sampling. Compare deltas on an otherwise idle system, along
 with the cache and compression statistics below.
 
+### Transparent huge pages
+
+| Control | Meaning |
+| --- | --- |
+| `vm.thp.enabled` | 0 disables automatic allocation, 1 requires advice, 2 considers all eligible spans. Existing leaves retain their current size. |
+| `vm.thp.small_order` | PTE-mapped fault batches of 2^order pages. Zero disables small folios. |
+| `vm.thp.background` | Allow dense-span promotion by the pressure coordinator while above the low watermark. |
+| `vm.thp.faults`, `vm.thp.small_faults` | Successful PMD and PTE-batch first touches |
+| `vm.thp.fallbacks` | Speculative allocations declined by the reserve or allocator |
+| `vm.thp.promotions`, `vm.thp.splits` | Hardware leaf size changes, including inheritance |
+| `vm.thp.collapses`, `vm.thp.copied_pages` | Copied promotions and number of source pages copied |
+
 ## Clock, broker and service limits
 
 | Control | Default; range | Application boundary |
