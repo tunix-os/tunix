@@ -48,6 +48,11 @@ bool above_high(Controller*);
 bool below_low(Controller*);
 bool has_room(Controller*, size_t bytes);
 ResidentSet* resident_set(Controller*);
+/// Select one resident owner in this account's subtree. Returns a pin,
+/// released with release_controller after the scan. Never holds a VM lock.
+Controller* reclaim_target(Controller*);
+/// Return the tightest account refusing this fault. Borrows the leaf pin.
+Controller* pressure_scope(Controller*, size_t bytes);
 
 /// Budget requests coalesce per application. The pager receives one reference.
 size_t pending_pressure();
@@ -90,7 +95,7 @@ void drop_task(Controller*);
 struct CpuSlice {
     Controller* owner = nullptr;
     uint64_t accounted = 0;
-    uint64_t granted = 0, period_end = 0, expires = UINT64_MAX;
+    uint64_t granted = 0, period_end = 0, application_end = 0, expires = UINT64_MAX;
 };
 
 void bind_cpu(thread::Thread&, Controller*);

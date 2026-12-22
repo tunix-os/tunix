@@ -17,21 +17,36 @@ memory, thread, IPC or CPU ceiling.
 
 The existing [scheduler hierarchy](scheduler-interactive.md#cpu-local-workload-fairness)
 groups user, login, application and job scheduling entities. A configured
-application owns one resource account for its entire subtree. This includes
-new job groups, threads, processes and isolated workers. Neither exec nor
-a credential change starts a fresh budget.
+application funds its entire subtree, including job groups, threads, child
+processes and isolated workers. A supervisor can give a worker job its
+own tighter limits. Neither exec nor a credential change starts a fresh budget.
 
 | Entry point in `<tunix/workload.h>` | Contract |
 | --- | --- |
 | `tunix_workload_enter_limited` | A single-threaded launcher enters its application before exec. Its address space must be exclusive. Existing allocations keep their original owners. |
-| `tunix_worker_spawn_limited` | Admit a [confined worker](confinement.md) with a fresh application account before loading the first executable. Failed preparation returns all reservations. |
+| `tunix_worker_spawn_limited` | Admit a [confined worker](confinement.md) as a new application or as a job in the current application. Admission precedes ELF loading. Failed preparation releases reservations. |
 | `tunix_workload_resources` | Query by PID, or zero for self. Supply a zeroed request with version and size. Set process incarnation and group identity for a stable follow-up query. A changed identity returns `ESTALE`. |
 | `workload show [PID]` | Show scheduler membership and the resource account when configured. Counters are independent observations. |
 
-An application policy is immutable. An existing controlled subtree cannot
-create a sibling account to shed charges or subdivide its entitlement.
-Ordinary descendants inherit it. Set policy in the supervising launcher.
-Workload membership grants no device access or service capabilities.
+### Worker job budgets
+
+Policies are immutable. `tunix_worker_spawn` and fork share the current
+account. `tunix_worker_spawn_limited` uses the scheduler's two application
+levels. A job is the leaf. Its descendants may continue to inherit that
+job, including across process-group changes. A further attempt to create
+an independent account there returns `EPERM`.
+
+| Resource | When a worker has a job budget |
+| --- | --- |
+| Memory, IPC and tasks | Reserve against both limits. Failure at either releases the other reservation. A zero job limit still respects the application ceiling. |
+| CPU | A common grant ends at the earlier period boundary. The worker waits if either budget is exhausted. Each group repays its own overruns. |
+| Block I/O | All jobs share the application flow. Leave the job I/O weight zero or set it to the application's value. Other values return `EINVAL`. |
+| Observation | Query the supervisor for the aggregate or the worker for its job. Counts overlap. A descendant's pages contribute once to each containing account. |
+
+For example, an application with a 1 GiB ceiling can give each worker
+a 256 MiB ceiling. Four workers cannot consume the full 256 MiB each
+while the supervisor also owns memory. Workload membership grants no
+device access or service capabilities.
 
 ## Limits and counters
 
@@ -77,7 +92,8 @@ Existing system-wide, per-UID, driver and VM budgets continue to apply.
 
 The account outlives its processes while resources remain. Counters reside
 in the application account. Uncontrolled faults skip accounting. Reclaim
-walks owner-local lists with short cursor locks. The page daemon retires
+visits job-local lists in rotation. It releases the application cursor lock
+before entering VM or file-cache code. The page daemon retires
 the account after the last release, outside transport and cache locks.
 
 ### Block I/O
@@ -98,7 +114,7 @@ and have no global percentage guarantee.
 
 | Check | Coverage |
 | --- | --- |
-| `test-userspace` | Quota expiration without system calls, fork and job inheritance, slot refusal, double-mapped and compressed backing, first and last memory locks, IPC failure and retirement |
+| `test-userspace` | Quota expiration without system calls, fork and job inheritance, slot refusal, nested periods, job admission and retirement, shared and compressed backing, memory locks, IPC failure and retirement |
 | `test-fair-hierarchy` | Weighted and equal competition with 1, 8 and 32 workers |
 | `test-block` | Cost by sector, weighted ordering, completion, cancelled tickets, queue growth, reserved work and fences |
 | `benchmark-workload-fairness` | Production EEVDF guest, single-CPU competition with a separate CPU for background work |

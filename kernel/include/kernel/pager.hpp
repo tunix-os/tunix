@@ -12,7 +12,7 @@ bool start();
 bool recover();
 /// Try local anonymous reclaim before refusing an application fault. Does
 /// not recurse into filesystem I/O. Same caller context as recover().
-void recover_workload(user::workload::Controller*);
+void recover_workload(user::workload::Controller*, size_t bytes = 4096);
 /// Preserve allocator headroom before an outer fault fill/restore; no VM/backend locks.
 void prepare_allocation();
 /** Coalesced restoration. Caller retains the logical page through this operation.

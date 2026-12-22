@@ -109,5 +109,7 @@ workers with identical names, sparse descriptor destinations, an ordinary
 shared library with a threaded constructor and an inherited broker stream.
 
 A supervisor can start a worker with [application resource controls](workload-resources.md)
-using `tunix_worker_spawn_limited`. A nested worker inherits an existing
-account. New IPC names and a fresh process view cannot reset a budget.
+using `tunix_worker_spawn_limited`. Within a controlled application this
+adds a job budget inside the application ceiling. `tunix_worker_spawn`
+inherits the current account at either level. A new IPC namespace or
+process view never resets the budget.

@@ -31,8 +31,10 @@ Workload* replace_workload(Process&, Workload&, account::Usage);
 uint64_t configure(Workload&, unsigned weight);
 long enter_workload_app(Process&, uintptr_t limits = 0);
 long resources(Process&, uintptr_t address);
-long read_limits(Process&, uintptr_t address, tunix_workload_limits&);
-Controller* create_controller(Workload&, const tunix_workload_limits&);
+long read_limits(Process&, uintptr_t address, tunix_workload_limits&,
+                 Controller* application = nullptr);
+Controller* create_controller(Workload&, const tunix_workload_limits&,
+                              Controller* application = nullptr);
 long control(unsigned operation, uintptr_t address);
 #if TUNIX_SELF_TESTS
 bool allocation_self_test();

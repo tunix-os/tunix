@@ -73,8 +73,9 @@ unsigned sweep(compressed::Scratch& workspace, unsigned maximum, bool age, bool 
 
 // Walk only this application's resident set. Its list lock protects the
 // cursor, never alias withdrawal, TLB shootdown or compression.
-unsigned local_sweep(user::workload::Controller* owner, compressed::Scratch& scratch, bool age) {
-    auto* set = user::workload::resident_set(owner);
+unsigned local_sweep(user::workload::Controller* owner, user::workload::Controller* target,
+                     compressed::Scratch& scratch, bool age, size_t bytes = 0) {
+    auto* set = user::workload::resident_set(target);
     if (!set || !tuning::get(tuning::compression_enabled) || !admission())
         return 0;
     const auto deadline = clock::now() + tuning::get(tuning::compression_budget_us) * 1000;
@@ -86,7 +87,7 @@ unsigned local_sweep(user::workload::Controller* owner, compressed::Scratch& scr
             visits = set->anonymous_count;
     }
     for (; visits; --visits) {
-        if (age ? !user::workload::above_high(owner) : user::workload::has_room(owner, 4096))
+        if (age ? !user::workload::above_high(owner) : user::workload::has_room(owner, bytes))
             break;
         auto page = user::owned::next(*set);
         if (!page)
@@ -186,12 +187,15 @@ void worker(void* context) {
                     break;
                 const auto now = clock::now();
                 if (user::workload::pressure_due(owner, now)) {
-                    const auto files =
-                        user::workload::above_high(owner)
-                            ? cache::reclaim(tuning::get(tuning::io_completion_pages), true, owner)
-                            : 0;
-                    const auto pages = local_sweep(owner, worker_scratch[0], true);
-                    user::workload::revisit(owner, now, files || pages);
+                    if (user::workload::above_high(owner)) {
+                        auto* target = user::workload::reclaim_target(owner);
+                        const auto files =
+                            cache::reclaim(tuning::get(tuning::io_completion_pages), true, target);
+                        const auto pages = local_sweep(owner, target, worker_scratch[0], true);
+                        // Back off at a full rotation, not after each idle job.
+                        user::workload::revisit(owner, now, files || pages || owner != target);
+                        user::workload::release_controller(target);
+                    }
                 } else {
                     user::workload::request_pressure(owner);
                 }
@@ -289,7 +293,7 @@ bool restore(user::owned::Page& page) {
         // first reader after compression. Refusal keeps the original token.
         auto* owner = owned::owner(page);
         if (!workload::has_room(owner, 4096 - compressed::footprint(*handle)))
-            recover_workload(owner);
+            recover_workload(owner, 4096 - compressed::footprint(*handle));
         bool admitted = owned::fund_restore(page);
 #if TUNIX_SELF_TESTS
         auto budget = __atomic_load_n(&allocation_budget, __ATOMIC_RELAXED);
@@ -378,17 +382,27 @@ unsigned reclaim(unsigned maximum, bool age) {
     return reclaimed;
 }
 
-void recover_workload(user::workload::Controller* owner) {
-    if (!owner || !__atomic_load_n(&started, __ATOMIC_ACQUIRE))
+void recover_workload(user::workload::Controller* owner, size_t bytes) {
+    auto* scope = user::workload::pressure_scope(owner, bytes);
+    if (!scope || !__atomic_load_n(&started, __ATOMIC_ACQUIRE))
         return;
-    user::workload::request_pressure(owner);
+    user::workload::request_pressure(scope);
     if (!reclaim_gate.try_lock())
         return;
     if (!reclaim_scratch)
         reclaim_scratch = static_cast<compressed::Scratch*>(
             memory::allocate(sizeof(compressed::Scratch), alignof(compressed::Scratch)));
-    if (reclaim_scratch)
-        local_sweep(owner, *reclaim_scratch, false);
+    if (reclaim_scratch) {
+        // Try the faulting job first. If the aggregate is full, a sibling
+        // may own the reclaimable pages. Bound that search to one turn.
+        local_sweep(scope, owner, *reclaim_scratch, false, bytes);
+        if (!user::workload::has_room(scope, bytes)) {
+            auto* target = user::workload::reclaim_target(scope);
+            if (target != owner)
+                local_sweep(scope, target, *reclaim_scratch, false, bytes);
+            user::workload::release_controller(target);
+        }
+    }
     reclaim_gate.unlock();
 }
 

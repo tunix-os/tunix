@@ -1,5 +1,7 @@
 #pragma once
 #include <mqueue.h>
+#include <time.h>
+#include <sys/eventfd.h>
 #include <sys/msg.h>
 #include <sys/sem.h>
 #include <sys/shm.h>
@@ -17,6 +19,39 @@ constexpr int key = 0x6e51;
 constexpr uint64_t access = TU_ALLOW_NAMED_IPC | TU_ALLOW_CHILDREN;
 constexpr uint64_t channel = TU_RIGHT_READ | TU_RIGHT_WRITE | TU_RIGHT_POLL | TU_RIGHT_STAT;
 constexpr char name[] = "/worker-test";
+
+inline uint64_t cpu_time() {
+    timespec t{};
+    if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t))
+        _exit(30);
+    return uint64_t(t.tv_sec) * 1000000000 + t.tv_nsec;
+}
+
+// The supervisor samples the live account while this job waits on its
+// preallocated resume counter.
+inline int job() {
+    int ends[2];
+    if (!pipe(ends) || errno != ENOMEM)
+        return 31;
+    const auto length = 2 * 1024 * 1024;
+    auto* p = static_cast<unsigned char*>(
+        mmap(nullptr, length, PROT_READ | PROT_WRITE, MAP_ANONYMOUS | MAP_PRIVATE, -1, 0));
+    if (p == MAP_FAILED || madvise(p, length, MADV_HUGEPAGE))
+        return 32;
+    for (unsigned i = 0; i < length; i += 4096)
+        p[i] = 47;
+    const auto end = cpu_time() + 12000000;
+    while (cpu_time() < end)
+        for (unsigned i = 0; i < 5000; ++i)
+            asm volatile("" ::: "memory");
+    eventfd_t answer;
+    if (eventfd_write(130, 1) || eventfd_read(131, &answer) || answer != 1)
+        return 33;
+    for (unsigned i = 0; i < length; i += 4096)
+        if (p[i] != 47)
+            return 34;
+    return 0;
+}
 
 inline int probe() {
     tunix_confinement policy{};

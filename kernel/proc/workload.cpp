@@ -10,6 +10,7 @@ struct Workload {
     uint64_t identity = UINT64_MAX;
     uint32_t uid = UINT32_MAX, role = 0;
     uint32_t weight = 0;
+    bool fixed_job = false; ///< Worker job policy survives POSIX process-group changes.
     tunix_workload_kind kind = TU_WORKLOAD_SYSTEM;
     unsigned references = 1;
     ObjectNode uid_node;
@@ -224,7 +225,7 @@ static Workload& launch_root(Workload& group) {
 }
 
 bool creates_job(Workload& group) {
-    return launch_root(group).kind != TU_WORKLOAD_SERVICE;
+    return !group.fixed_job && launch_root(group).kind != TU_WORKLOAD_SERVICE;
 }
 
 Workload* create_job(Workload& group) {
@@ -238,7 +239,9 @@ Workload* create_app(Workload& group, uint32_t uid) {
 }
 
 uint64_t configure(Workload& group, unsigned weight) {
-    require(group.kind == TU_WORKLOAD_APP && !group.members.count());
+    require((group.kind == TU_WORKLOAD_APP || group.kind == TU_WORKLOAD_JOB) &&
+            !group.members.count());
+    group.fixed_job = group.kind == TU_WORKLOAD_JOB;
     group.weight = (1024 * weight + 50) / 100;
     return group.identity;
 }

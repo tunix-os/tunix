@@ -41,9 +41,9 @@ void drop(uint64_t& value, uint64_t count) {
 }
 }
 
-// An optional ledger for a single application subtree. Its identity is
-// the existing fair group's immutable identity. Jobs, forks and nested
-// isolation domains keep the same ledger as their application root.
+// Resource ownership follows the existing application and job levels of
+// the fair scheduler. Jobs hold one reference to their enclosing application.
+// A backing object pins its immediate owner, even after the last task exits.
 struct Controller {
     task_resource::Ticket charge;
     uint64_t references = 1, identity = 0;
@@ -59,6 +59,12 @@ struct Controller {
     bool queued = false;
     Controller* next = nullptr;
     ResidentSet residents;
+
+    // Per-application circular scan. Hold no list lock while examining
+    // resident pages. The root sentinel participates as a resident owner.
+    Controller* application = nullptr;
+    SpinLock jobs_lock;
+    Controller *before = this, *after = this, *cursor = this;
 };
 
 Controller* current_controller() {
@@ -93,6 +99,10 @@ Controller* io_owner() {
 }
 
 uint64_t io_identity(Controller* owner) {
+    // All jobs use the same device flow. Starting more workers cannot
+    // multiply the application's weight at a contended block queue.
+    if (owner && owner->application)
+        owner = owner->application;
     return owner ? owner->identity : 0;
 }
 
@@ -101,11 +111,14 @@ unsigned io_weight(Controller* owner) {
 }
 
 void submit_io(Controller* owner, bool write, uint64_t bytes) {
-    if (owner)
+    for (; owner; owner = owner->application)
         __atomic_add_fetch(write ? &owner->io_written : &owner->io_read, bytes, __ATOMIC_RELAXED);
 }
 
-long read_limits(Process& process, uintptr_t address, tunix_workload_limits& limits) {
+long read_limits(Process& process, uintptr_t address, tunix_workload_limits& limits,
+                 Controller* application) {
+    if (application && application->application)
+        return -TU_EPERM; // Already in a fixed job. Further descendants inherit it.
     if (!copy_from(*process.space, &limits, address, sizeof(limits)))
         return -TU_EFAULT;
     if (limits.version != TUNIX_WORKLOAD_VERSION || limits.size != sizeof(limits) ||
@@ -116,8 +129,10 @@ long read_limits(Process& process, uintptr_t address, tunix_workload_limits& lim
         return -TU_EINVAL;
     if (!limits.cpu_weight)
         limits.cpu_weight = standard_weight;
+    if (application && limits.io_weight && limits.io_weight != application->limits.io_weight)
+        return -TU_EINVAL;
     if (!limits.io_weight)
-        limits.io_weight = standard_weight;
+        limits.io_weight = application ? application->limits.io_weight : standard_weight;
     if (limits.cpu_quota_us && !limits.cpu_period_us)
         limits.cpu_period_us = us_per_period;
     if (limits.cpu_period_us &&
@@ -126,14 +141,15 @@ long read_limits(Process& process, uintptr_t address, tunix_workload_limits& lim
         return -TU_EINVAL;
     if (!TUNIX_SCHED_WORKLOAD_GROUPS && limits.cpu_weight != standard_weight)
         return -TU_ENOTSUP;
-    if ((limits.cpu_weight > standard_weight || limits.io_weight > standard_weight ||
-         limits.memory_low) &&
+    if ((limits.cpu_weight > standard_weight ||
+         (!application && limits.io_weight > standard_weight) || limits.memory_low) &&
         !may_administer_machine(process))
         return -TU_EPERM;
     return 0;
 }
 
-Controller* create_controller(Workload& group, const tunix_workload_limits& limits) {
+Controller* create_controller(Workload& group, const tunix_workload_limits& limits,
+                              Controller* application) {
     task_resource::Ticket ticket;
     if (task_resource::reserve(ticket, task_resource::Kind::metadata, task_resource::Origin::user,
                                sizeof(Controller)) != task_resource::Error::none)
@@ -146,6 +162,16 @@ Controller* create_controller(Workload& group, const tunix_workload_limits& limi
     result->limits = limits;
     result->charge = static_cast<task_resource::Ticket&&>(ticket);
     result->charge.commit();
+    if (application) {
+        require(!application->application);
+        result->application = application;
+        retain_controller(application);
+        LockedIrq guard(application->jobs_lock);
+        result->before = application->before;
+        result->after = application;
+        result->before->after = result;
+        application->before = result;
+    }
     __atomic_add_fetch(&controllers, 1, __ATOMIC_RELEASE);
     return result;
 }
@@ -173,6 +199,13 @@ void release_many(Controller* owner, size_t count) {
         return;
     require(!owner->tasks && !owner->assigned && !owner->memory && !owner->ipc &&
             !owner->residents.head && !owner->queued);
+    if (auto* app = owner->application) {
+        LockedIrq guard(app->jobs_lock);
+        if (app->cursor == owner)
+            app->cursor = owner->after;
+        owner->before->after = owner->after;
+        owner->after->before = owner->before;
+    }
     // Final release can come from cache or object-index spinlocks. Destruct
     // the metadata ticket and backing later in the normal page daemon.
     LockedIrq guard(pressure_lock);
@@ -196,6 +229,7 @@ void drain_retired() {
         auto* owner = batch;
         batch = owner->next;
         __atomic_sub_fetch(&controllers, 1, __ATOMIC_RELEASE);
+        release_controller(owner->application);
         owner->charge.retire();
         owner->~Controller();
         memory::deallocate(owner);
@@ -255,58 +289,110 @@ void revisit(Controller* owner, uint64_t now, bool progress) {
 }
 
 bool below_low(Controller* owner) {
-    return owner && owner->limits.memory_low && counter(owner->memory) <= owner->limits.memory_low;
+    for (; owner; owner = owner->application)
+        if (owner->limits.memory_low && counter(owner->memory) <= owner->limits.memory_low)
+            return true;
+    return false;
+}
+
+Controller* pressure_scope(Controller* owner, size_t bytes) {
+    for (; owner; owner = owner->application)
+        if (owner->limits.memory_max && bytes > owner->limits.memory_max - counter(owner->memory))
+            return owner;
+    return nullptr;
 }
 
 bool has_room(Controller* owner, size_t bytes) {
-    return !owner || !owner->limits.memory_max ||
-           bytes <= owner->limits.memory_max - counter(owner->memory);
+    return !pressure_scope(owner, bytes);
 }
 
 ResidentSet* resident_set(Controller* owner) {
-    return owner && (owner->limits.memory_high || owner->limits.memory_max) ? &owner->residents
-                                                                            : nullptr;
+    for (auto* group = owner; group; group = group->application)
+        if (group->limits.memory_high || group->limits.memory_max)
+            return &owner->residents;
+    return nullptr;
+}
+
+Controller* reclaim_target(Controller* scope) {
+    if (!scope->application) {
+        // One constant-time turn per job, including the supervisor itself.
+        // The list is weak. Final release detaches under this same lock, so
+        // a zero count means we raced retirement and must skip that job.
+        LockedIrq guard(scope->jobs_lock);
+        auto* target = scope->cursor;
+        scope->cursor = target->after;
+        auto refs = counter(target->references);
+        while (refs) {
+            require(refs != UINT64_MAX);
+            if (__atomic_compare_exchange_n(&target->references, &refs, refs + 1, true,
+                                            __ATOMIC_RELAXED, __ATOMIC_RELAXED))
+                return target;
+        }
+    }
+    retain_controller(scope);
+    return scope;
+}
+
+namespace {
+bool reserve_bytes(Controller& owner, size_t bytes, unsigned kind) {
+    if ((kind & ipc) && !take(owner.ipc, bytes, owner.limits.ipc_max, owner.ipc_denied))
+        return false;
+    if (!take(owner.memory, bytes, owner.limits.memory_max, owner.memory_denied)) {
+        if (kind & ipc)
+            drop(owner.ipc, bytes);
+        request_pressure(&owner);
+        return false;
+    }
+    return true;
+}
+
+void release_bytes(Controller& owner, size_t bytes, unsigned kind) {
+    if (kind & ipc)
+        drop(owner.ipc, bytes);
+    drop(owner.memory, bytes);
+}
 }
 
 bool reserve_memory(Controller* owner, size_t bytes, unsigned kind, size_t refs) {
     if (!owner)
         return true;
-    if ((kind & ipc) && !take(owner->ipc, bytes, owner->limits.ipc_max, owner->ipc_denied))
+    // Admission happens at both levels before any backing, high-water
+    // event or lifetime reference can be published. A failed application
+    // reservation returns the worker's entire tentative charge.
+    if (!reserve_bytes(*owner, bytes, kind))
         return false;
-    if (!take(owner->memory, bytes, owner->limits.memory_max, owner->memory_denied)) {
-        if (kind & ipc)
-            drop(owner->ipc, bytes);
-        request_pressure(owner);
+    if (owner->application && !reserve_bytes(*owner->application, bytes, kind)) {
+        release_bytes(*owner, bytes, kind);
         return false;
     }
     if (refs)
         __atomic_add_fetch(&owner->references, refs, __ATOMIC_RELAXED);
-    if (kind & wired)
-        wire_memory(owner, bytes);
-    if (kind & cached)
-        __atomic_add_fetch(&owner->cached, bytes, __ATOMIC_RELAXED);
-    const auto used = counter(owner->memory);
-    auto peak = counter(owner->peak);
-    while (used > peak && !__atomic_compare_exchange_n(&owner->peak, &peak, used, true,
-                                                       __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
+    for (auto* group = owner; group; group = group->application) {
+        if (kind & wired)
+            __atomic_add_fetch(&group->wired, bytes, __ATOMIC_RELAXED);
+        if (kind & cached)
+            __atomic_add_fetch(&group->cached, bytes, __ATOMIC_RELAXED);
+        const auto used = counter(group->memory);
+        auto peak = counter(group->peak);
+        while (used > peak && !__atomic_compare_exchange_n(&group->peak, &peak, used, true,
+                                                           __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
+        }
+        if (group->limits.memory_high && used > group->limits.memory_high)
+            __atomic_add_fetch(&group->high_events, 1, __ATOMIC_RELAXED);
+        if (above_high(group) && !__atomic_load_n(&group->queued, __ATOMIC_RELAXED))
+            request_pressure(group);
     }
-    if (owner->limits.memory_high && used > owner->limits.memory_high)
-        __atomic_add_fetch(&owner->high_events, 1, __ATOMIC_RELAXED);
-    if (above_high(owner) && !__atomic_load_n(&owner->queued, __ATOMIC_RELAXED))
-        request_pressure(owner);
     return true;
 }
 
 void release_memory(Controller* owner, size_t bytes, unsigned kind, size_t refs) {
-    if (!owner)
-        return;
-    if (kind & wired)
-        drop(owner->wired, bytes);
-    if (kind & cached)
-        drop(owner->cached, bytes);
-    if (kind & ipc)
-        drop(owner->ipc, bytes);
-    drop(owner->memory, bytes);
+    for (auto* group = owner; group; group = group->application) {
+        if (kind & wired)
+            drop(group->wired, bytes);
+        if (kind & cached)
+            drop(group->cached, bytes);
+        release_bytes(*group, bytes, kind);
+    }
     release_many(owner, refs);
 }
 
@@ -337,29 +423,38 @@ void Reservation::retire() {
 }
 
 void wire_memory(Controller* owner, size_t bytes, bool add) {
-    if (!owner)
-        return;
-    if (add)
-        __atomic_add_fetch(&owner->wired, bytes, __ATOMIC_RELAXED);
-    else
-        drop(owner->wired, bytes);
+    for (; owner; owner = owner->application) {
+        if (add)
+            __atomic_add_fetch(&owner->wired, bytes, __ATOMIC_RELAXED);
+        else
+            drop(owner->wired, bytes);
+    }
 }
 
 void compressed_memory(Controller* owner, size_t bytes, bool add) {
-    if (!owner)
-        return;
-    if (add)
-        __atomic_add_fetch(&owner->compressed, bytes, __ATOMIC_RELAXED);
-    else
-        drop(owner->compressed, bytes);
+    for (; owner; owner = owner->application) {
+        if (add)
+            __atomic_add_fetch(&owner->compressed, bytes, __ATOMIC_RELAXED);
+        else
+            drop(owner->compressed, bytes);
+    }
 }
 
 bool take_task(Controller* owner) {
-    return !owner || take(owner->tasks, 1, owner->limits.tasks_max, owner->tasks_denied);
+    if (!owner)
+        return true;
+    if (!take(owner->tasks, 1, owner->limits.tasks_max, owner->tasks_denied))
+        return false;
+    auto* app = owner->application;
+    if (app && !take(app->tasks, 1, app->limits.tasks_max, app->tasks_denied)) {
+        drop(owner->tasks, 1);
+        return false;
+    }
+    return true;
 }
 
 void drop_task(Controller* owner) {
-    if (owner)
+    for (; owner; owner = owner->application)
         drop(owner->tasks, 1);
 }
 
@@ -373,10 +468,11 @@ uint64_t usage(thread::Thread& task, uint64_t now) {
 // Charge only time actually running, excluding hard IRQs. A syscall can
 // run past its reservation while holding a lock. It pays the difference
 // before user reentry, even if repayment spans several periods.
-void settle(CpuSlice& slice, Controller& owner, uint64_t now, uint64_t used) {
-    const auto elapsed = used - slice.accounted;
-    slice.accounted = used;
+void settle(Controller& owner, uint64_t now, uint64_t elapsed, uint64_t granted,
+            uint64_t period_end) {
     __atomic_add_fetch(&owner.cpu_ns, elapsed, __ATOMIC_RELAXED);
+    if (!owner.limits.cpu_quota_us)
+        return;
     const auto quota = owner.limits.cpu_quota_us * 1000;
     const auto period = owner.limits.cpu_period_us * 1000;
     if (now >= owner.period_end) {
@@ -392,19 +488,80 @@ void settle(CpuSlice& slice, Controller& owner, uint64_t now, uint64_t used) {
         owner.debt -= paid;
         owner.assigned = 0;
     }
-    if (slice.period_end == owner.period_end) {
-        owner.assigned -= slice.granted;
-        if (slice.granted > elapsed)
-            owner.remaining += slice.granted - elapsed;
+    if (period_end == owner.period_end) {
+        owner.assigned -= granted;
+        if (granted > elapsed)
+            owner.remaining += granted - elapsed;
     }
-    if (elapsed > slice.granted) {
-        const auto excess = elapsed - slice.granted;
+    if (elapsed > granted) {
+        const auto excess = elapsed - granted;
         const auto paid = owner.remaining < excess ? owner.remaining : excess;
         owner.remaining -= paid;
         owner.debt += excess - paid;
     }
+}
+
+// Always lock application before job. The one common grant ends at the
+// earliest period boundary, so a blocked job never strands parent runtime.
+// Unlimited accounts only need an atomic execution-time counter.
+bool limited(const Controller* group) {
+    return group && group->limits.cpu_quota_us;
+}
+
+class BandwidthGuard {
+    x86::IrqGuard irq_;
+    Controller& job_;
+
+public:
+    explicit BandwidthGuard(Controller& job) : job_(job) {
+        if (limited(job_.application))
+            job_.application->cpu_lock.lock();
+        if (limited(&job_))
+            job_.cpu_lock.lock();
+    }
+
+    ~BandwidthGuard() {
+        if (limited(&job_))
+            job_.cpu_lock.unlock();
+        if (limited(job_.application))
+            job_.application->cpu_lock.unlock();
+    }
+};
+
+void reconcile(CpuSlice& slice, uint64_t now, uint64_t used) {
+    const auto elapsed = used - slice.accounted;
+    slice.accounted = used;
+    auto& owner = *slice.owner;
+    if (owner.application)
+        settle(*owner.application, now, elapsed, slice.granted, slice.application_end);
+    settle(owner, now, elapsed, slice.granted, slice.period_end);
     slice.granted = 0;
     slice.expires = UINT64_MAX;
+}
+
+void available(Controller* group, uint64_t now, uint64_t& grant, uint64_t& deadline) {
+    if (!limited(group))
+        return;
+    if (!group->remaining) {
+        // A competing CPU can return unused runtime before replenishment.
+        auto retry = group->period_end;
+        if (group->assigned && now + slice_ns < retry)
+            retry = now + slice_ns;
+        if (retry > deadline)
+            deadline = retry;
+    }
+    if (grant > group->period_end - now)
+        grant = group->period_end - now;
+    if (grant > group->remaining)
+        grant = group->remaining;
+}
+
+void assign(Controller* group, uint64_t grant, uint64_t& end) {
+    if (limited(group)) {
+        group->remaining -= grant;
+        group->assigned += grant;
+        end = group->period_end;
+    }
 }
 }
 
@@ -418,44 +575,32 @@ void bind_cpu(thread::Thread& task, Controller* owner) {
 
 void leave_cpu(thread::Thread& task) {
     auto& slice = task.bandwidth;
-    auto& owner = *slice.owner;
     const auto now = clock::now();
     const auto used = usage(task, now);
-    if (!owner.limits.cpu_quota_us) {
-        __atomic_add_fetch(&owner.cpu_ns, used - slice.accounted, __ATOMIC_RELAXED);
-        slice.accounted = used;
-        return;
-    }
-    LockedIrq guard(owner.cpu_lock);
-    settle(slice, owner, now, used);
+    BandwidthGuard guard(*slice.owner);
+    reconcile(slice, now, used);
 }
 
 uint64_t admit_cpu(thread::Thread& task) {
     auto& slice = task.bandwidth;
-    auto& owner = *slice.owner;
-    if (!owner.limits.cpu_quota_us)
+    auto* owner = slice.owner;
+    if (!limited(owner) && !limited(owner->application))
         return 0;
     const auto now = clock::now();
     if (slice.expires != UINT64_MAX && now < slice.expires)
         return 0;
     const auto used = usage(task, now);
     {
-        LockedIrq guard(owner.cpu_lock);
-        settle(slice, owner, now, used);
-        if (!owner.remaining) {
-            // A concurrent CPU may be returning unused runtime before
-            // replenishment. In that case reconsider at its grant boundary.
-            const auto retry = now + slice_ns;
-            return owner.assigned && retry < owner.period_end ? retry : owner.period_end;
-        }
-        const auto available = owner.period_end - now;
-        auto grant = available < slice_ns ? available : slice_ns;
-        if (grant > owner.remaining)
-            grant = owner.remaining;
-        owner.remaining -= grant;
-        owner.assigned += grant;
+        BandwidthGuard guard(*owner);
+        reconcile(slice, now, used);
+        uint64_t deadline = 0, grant = slice_ns;
+        available(owner->application, now, grant, deadline);
+        available(owner, now, grant, deadline);
+        if (deadline)
+            return deadline;
+        assign(owner->application, grant, slice.application_end);
+        assign(owner, grant, slice.period_end);
         slice.granted = grant;
-        slice.period_end = owner.period_end;
         slice.expires = now + grant;
     }
     timer::refresh();
@@ -469,8 +614,11 @@ void throttle_cpu(thread::Thread& task, uint64_t deadline) {
     // The return path rechecks signals and the grant before user reentry.
     InterruptWait registration(task.sleep_queue);
     task.sleep_queue.wait([](void*) { return false; }, nullptr, deadline, true);
-    __atomic_add_fetch(&owner.throttles, 1, __ATOMIC_RELAXED);
-    __atomic_add_fetch(&owner.throttled_ns, clock::now() - start, __ATOMIC_RELAXED);
+    const auto elapsed = clock::now() - start;
+    for (auto* group = &owner; group; group = group->application) {
+        __atomic_add_fetch(&group->throttles, 1, __ATOMIC_RELAXED);
+        __atomic_add_fetch(&group->throttled_ns, elapsed, __ATOMIC_RELAXED);
+    }
 }
 
 long resources(Process& caller, uintptr_t address) {

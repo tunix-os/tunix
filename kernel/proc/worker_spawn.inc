@@ -4,11 +4,11 @@ namespace {
 struct WorkerLaunch {
     confinement::Domain* domain = nullptr;
     Process* child = nullptr;
-    Workload* application = nullptr;
+    Workload* group = nullptr;
     workload::Controller* controller = nullptr;
 
     ~WorkerLaunch() {
-        workload::put(application);
+        workload::put(group);
         workload::release_controller(controller);
         if (child)
             remove_process(*child);
@@ -78,23 +78,27 @@ long spawn_worker(Process& parent, uintptr_t address, uintptr_t policy) {
         return error;
     task_resource::Error failure;
     if (policy) {
-        if (parent.controller || confinement::active(parent) || capability_mode(parent))
+        // A worker job stays inside the supervising application. Only
+        // an unconfined launcher can create a fresh application root.
+        auto* outer = parent.controller;
+        if (!outer && (confinement::active(parent) || capability_mode(parent)))
             return -TU_EPERM;
         tunix_workload_limits limits{};
-        if (auto error = workload::read_limits(parent, policy, limits))
+        if (auto error = workload::read_limits(parent, policy, limits, outer))
             return error;
         if (!parent.workload_gate.lock())
             return -TU_EINTR;
-        launch.application =
-            workload::create_app(*parent.workload_group, credentials(parent).user.effective);
+        launch.group = outer ? workload::create_job(*parent.workload_group)
+                             : workload::create_app(*parent.workload_group,
+                                                    credentials(parent).user.effective);
         parent.workload_gate.unlock();
-        if (!launch.application)
+        if (!launch.group)
             return -TU_ENOMEM;
-        launch.controller = workload::create_controller(*launch.application, limits);
+        launch.controller = workload::create_controller(*launch.group, limits, outer);
         if (!launch.controller)
             return -TU_ENOMEM;
     }
-    launch.child = prepare_process(&parent, 0, &failure, nullptr, launch.domain, launch.application,
+    launch.child = prepare_process(&parent, 0, &failure, nullptr, launch.domain, launch.group,
                                    launch.controller);
     if (!launch.child)
         return failure == task_resource::Error::memory ? -TU_ENOMEM : -TU_EAGAIN;

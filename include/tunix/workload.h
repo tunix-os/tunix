@@ -38,10 +38,10 @@ struct tunix_workload_sample {
     uint32_t kind, uid, service_role, reserved;
 };
 
-/** Optional application-tree controls. Initialize version and size, zero the
+/** Optional application and worker-job controls. Initialize version and size, zero the
  * remaining fields for normal desktop defaults. Relative weights use 1..10000
  * with 100 as normal. Only machine administrators can raise them above normal
- * or request protected memory. Byte and task ceilings of zero are unlimited.
+ * or request protected memory. Zero byte and task ceilings inherit the enclosing limits.
  * CPU time is shared across threads and processors. A quota of 50,000 us
  * in a 100,000 us period permits half of one CPU. */
 struct tunix_workload_limits {
@@ -52,8 +52,8 @@ struct tunix_workload_limits {
     uint64_t tasks_max, ipc_max;
 };
 
-/** Application-tree snapshot. Supply version, size and pid (zero selects self).
- * Optional process incarnation and application identity prevent selector reuse.
+/** Subtree snapshot of the target's immediate account. Supply version, size and pid (zero selects self).
+ * Optional process incarnation and account identity prevent selector reuse.
  * Individual counters are sampled independently and include reservations.
  * Unconfigured workloads return ENOENT. All memory and I/O counts are bytes. */
 struct tunix_workload_resources {
@@ -89,8 +89,11 @@ int tunix_workload_enter_app(void);
  * descendants. Existing pages keep their original owner until replacement. */
 int tunix_workload_enter_limited(const struct tunix_workload_limits*);
 int tunix_workload_resources(struct tunix_workload_resources*);
-/** Spawn an isolated worker with an application budget before ELF loading.
- * An already controlled process uses tunix_worker_spawn to share its limits. */
+/** Admit an isolated worker's budget before loading its ELF. An unconfined
+ * launcher starts an application. An application can allocate a worker job
+ * with additional ceilings. Job I/O weight is inherited (zero or unchanged).
+ * A nested job request fails with EPERM. Use tunix_worker_spawn for ordinary
+ * inheritance at either level. @see [Resource controls](workload-resources.md) */
 int tunix_worker_spawn_limited(const struct tunix_worker*, const struct tunix_workload_limits*);
 
 #ifdef __cplusplus

@@ -1,11 +1,13 @@
 #include <pthread.h>
 #include <stdio.h>
+#include <poll.h>
 #include <stdlib.h>
 #include <unistd.h>
 #include <tunix/capability.h>
 #include <tunix/confinement.h>
 #include <tunix/workload.h>
 #include <tunix/jit.h>
+#include <sys/eventfd.h>
 #include <sys/mman.h>
 #include <sys/prctl.h>
 #include <sys/socket.h>
@@ -29,6 +31,92 @@ void collect(pid_t child, int expected = 0) {
         WEXITSTATUS(status) != expected) {
         fprintf(stderr, "credentials: child %d status=%x expected=%d\n", child, status, expected);
         check(false, "child completion");
+    }
+}
+
+struct tunix_workload_resources budget_snapshot(int pid) {
+    struct tunix_workload_resources row{};
+    row.version = TUNIX_WORKLOAD_VERSION;
+    row.size = sizeof(row);
+    row.pid = pid;
+    check(!tunix_workload_resources(&row), "subtree budget snapshot");
+    return row;
+}
+
+void budget_job(tunix_worker request) {
+    // Vary which level is restrictive. In either case the supervisor sees
+    // the child's usage in its aggregate, with no second charge for aliases.
+    char program[] = "child", mode[] = "--budget-worker";
+    char* argv[]{program, mode, nullptr};
+    request.argv = argv;
+    for (unsigned scenario = 0; scenario < 4; ++scenario) {
+        const auto supervisor = fork();
+        check(supervisor >= 0, "budget supervisor fork");
+        if (supervisor) {
+            collect(supervisor);
+            continue;
+        }
+        // A one-byte IPC limit must also reject queued socket payloads.
+        // Signal progress using counters that require no payload allocations.
+        const int ready = eventfd(0, EFD_CLOEXEC);
+        const int resume = eventfd(0, EFD_CLOEXEC);
+        check(ready >= 0 && resume >= 0, "create budgeted job control");
+        tunix_worker_fd controls[]{
+            {2, 2, TU_RIGHT_WRITE}, {ready, 130, TU_RIGHT_WRITE}, {resume, 131, TU_RIGHT_READ}};
+        request.descriptors = controls;
+        request.descriptor_count = 3;
+        tunix_workload_limits app{};
+        app.version = TUNIX_WORKLOAD_VERSION;
+        app.size = sizeof(app);
+        app.memory_max = scenario == 3 ? 1 : 64 * 1024 * 1024;
+        app.tasks_max = scenario == 2 ? 1 : 8;
+        app.ipc_max = scenario == 0 ? 1 : 1024 * 1024;
+        app.io_weight = 67;
+        app.cpu_period_us = 20000;
+        app.cpu_quota_us = scenario == 0 ? 4000 : 19000;
+        check(!tunix_workload_enter_limited(&app), "controller admission");
+        auto job = app;
+        job.cpu_period_us = 10000;
+        job.cpu_quota_us = scenario == 0 ? 9000 : 2000;
+        job.memory_max = 32 * 1024 * 1024;
+        job.tasks_max = 4;
+        job.ipc_max = scenario == 0 ? 1024 * 1024 : 1;
+        job.io_weight = 100;
+        check(tunix_worker_spawn_limited(&request, &job) < 0 && errno == EINVAL,
+              "job cannot multiply block queue share");
+        job.io_weight = 0;
+        const auto pid = tunix_worker_spawn_limited(&request, &job);
+        if (scenario >= 2) {
+            check(pid < 0, "parent limits apply at worker admission");
+            const auto outer = budget_snapshot(0);
+            check((scenario == 2 ? outer.tasks_denied : outer.memory_denied) && outer.tasks == 1,
+                  "failed worker reservation rollback");
+            _exit(0);
+        }
+        check(pid > 0, "launch job");
+        pollfd watcher{ready, POLLIN, 0};
+        eventfd_t value;
+        if (poll(&watcher, 1, 3000) != 1) {
+            int status = 0;
+            const auto ended = waitpid(pid, &status, WNOHANG);
+            fprintf(stderr, "credentials: job %u wait=%d status=%x\n", scenario, ended, status);
+            check(false, "budgeted worker ready");
+        }
+        check(!eventfd_read(ready, &value) && value == 1, "budgeted worker handshake");
+        const auto inner = budget_snapshot(pid);
+        const auto outer = budget_snapshot(0);
+        check(inner.identity != outer.identity && inner.limits.io_weight == app.io_weight &&
+                  inner.limits.memory_max == job.memory_max && inner.memory >= 2 * 1024 * 1024 &&
+                  outer.memory >= inner.memory && outer.tasks == inner.tasks + 1,
+              "job and application aggregates");
+        check(inner.cpu_ns >= 12000000 && inner.throttles && outer.cpu_ns >= inner.cpu_ns &&
+                  outer.throttles >= inner.throttles &&
+                  (scenario == 0 ? outer.ipc_denied : inner.ipc_denied) && !inner.ipc,
+              "nested bandwidth and rollback");
+        check(!eventfd_write(resume, 1), "job release");
+        collect(pid);
+        check(budget_snapshot(0).tasks == 1, "job retirement");
+        _exit(0);
     }
 }
 
@@ -79,6 +167,7 @@ void isolated_spawn() {
     grants[1].rights = UINT64_MAX;
     check(tunix_worker_spawn(&request) < 0 && errno == EPERM, "reject rights expansion");
     grants[1].rights = channel;
+    budget_job(request);
     const int semaphore = semget(key, 1, IPC_CREAT | IPC_EXCL | 0600);
     check(semaphore >= 0, "parent IPC fixture");
     tunix_workload_limits policy{};
