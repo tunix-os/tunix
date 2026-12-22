@@ -16,7 +16,11 @@ KASLR ?= 1
 ifeq ($(filter $(KASLR),0 1),)
 $(error KASLR must be 0 or 1)
 endif
-CPPFLAGS += -DTUNIX_KASLR=$(KASLR)
+KASLR_PHYSICAL ?= $(KASLR)
+ifeq ($(filter $(KASLR_PHYSICAL),0 1),)
+$(error KASLR_PHYSICAL must be 0 or 1)
+endif
+CPPFLAGS += -DTUNIX_KASLR=$(KASLR) -DTUNIX_KASLR_PHYSICAL=$(KASLR_PHYSICAL)
 USER_ASLR ?= 1
 ifeq ($(filter $(USER_ASLR),0 1),)
 $(error USER_ASLR must be 0 or 1)

@@ -27,6 +27,10 @@ struct Range {
 /// Physical memory occupied by the live kernel, excluding the retired loader.
 Range kernel_image();
 
+/// Convert a live kernel image address to its ELF virtual address for
+/// offline symbolization. Returns zero outside the image. Safe on IST.
+uintptr_t kernel_link_address(uintptr_t address);
+
 struct ByteView {
     const uint8_t* data = nullptr;
     size_t size = 0;

@@ -155,7 +155,7 @@ long_mode:
      * destination is disjoint from boot info, modules and the loaded ELF. */
     test %r13, %r13
     jz .Lfixups
-    mov $bootstrap_end, %esi
+    mov $kernel_load_start, %esi
     lea (%rsi,%r13), %rdi
     mov $kernel_phys_end, %ecx
     sub %esi, %ecx
@@ -166,7 +166,11 @@ long_mode:
     /* tools/kernel_relocs.py validates the type, range and width at link time.
      * The high bit encodes an eight-byte target. PC-relative sites don't move. */
     test %r12, %r12
+    jnz .Lrelocate
+    test %r13, %r13
     jz .Lruntime
+    jmp .Lmap                      /* physical relocation only */
+.Lrelocate:
     mov $boot_fixups, %esi
 .Lnext:
     cmp $boot_fixups_end, %esi
@@ -185,12 +189,13 @@ long_mode:
      * Map the fixed VGA alias plus the slid image at 2 MiB granularity. */
     movl $0x83, runtime_directory
     mov $runtime_directory, %edi
-    mov %r12, %rax
-    shr $18, %rax                 /* (slide / 2 MiB) * sizeof(PDE) */
+    lea kernel_load_start(%r12), %rax
+    shr $18, %rax                 /* (offset / 2 MiB) * sizeof(PDE) */
     add %rax, %rdi
-    mov %r13d, %eax
+    lea kernel_load_start(%r13), %eax
     or $0x83, %eax
     mov $kernel_phys_end, %ecx
+    sub $kernel_load_start, %ecx
     add $0x1fffff, %ecx
     shr $21, %ecx
 .Ldirectory:

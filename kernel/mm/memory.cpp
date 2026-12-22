@@ -9,7 +9,8 @@
 #include <kernel/process.hpp>
 #include <kernel/diagnostic.hpp>
 
-extern "C" char kernel_start[], kernel_end[], kernel_phys_start[], bootstrap_end[];
+extern "C" char kernel_start[], kernel_end[], kernel_phys_start[], bootstrap_end[],
+    kernel_load_start[];
 
 namespace kernel::memory {
 namespace {
@@ -20,6 +21,13 @@ Range boot_range;
 Range kernel_image() {
     return {reinterpret_cast<uintptr_t>(kernel_start) - kernel_base,
             reinterpret_cast<uintptr_t>(kernel_end) - kernel_base};
+}
+
+uintptr_t kernel_link_address(uintptr_t address) {
+    const auto start = reinterpret_cast<uintptr_t>(kernel_start);
+    if (address < start || address >= reinterpret_cast<uintptr_t>(kernel_end))
+        return 0;
+    return kernel_link_base + reinterpret_cast<uintptr_t>(kernel_load_start) + (address - start);
 }
 
 const BootInfo& boot_information() {
@@ -87,11 +95,13 @@ bool initialize(uintptr_t boot_info) {
     diagnostic::checkpoint("07 memory and display ready");
     console::write("Hello world from tunix (x86_64 kernel)!\n");
     // Keep the actual slide out of the public boot log.
-    const auto linked = kernel_link_base + bootstrap.end;
+    const auto loaded = reinterpret_cast<uintptr_t>(kernel_load_start);
+    const auto linked = kernel_link_base + loaded;
     KLOG(info, "mm", "kernel placement virtual=%s physical=%s",
-         reinterpret_cast<uintptr_t>(kernel_start) != linked ? "randomized" :
-             (TUNIX_KASLR ? "entropy unavailable" : "debug"),
-         kernel.begin != bootstrap.end ? "randomized" : "loader");
+         reinterpret_cast<uintptr_t>(kernel_start) != linked
+             ? "randomized"
+             : (TUNIX_KASLR ? "entropy unavailable" : "debug"),
+         kernel.begin != loaded ? "randomized" : "loader");
     console::printf("Tunix %s\n", TUNIX_BUILD_VERSION);
     console::printf("tunix: firmware=%s display=%s\n", boot.efi() ? "UEFI" : "BIOS",
                     boot.framebuffer().bytes && boot.framebuffer().type == 1 ? "RGB" : "VGA");

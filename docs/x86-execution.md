@@ -74,8 +74,22 @@ draws independent RDSEED values, using RDRAND on CPUs without RDSEED.
 
 The boot log reports placement status without addresses. Missing early entropy
 keeps the linked layout. Normal [userspace placement](process-address-space.md)
-independently requires seeded Fortuna. Use `KASLR=0` for link-address debugging.
-Fixtures that sample raw kernel counters via qtest select that mode explicitly.
+independently requires seeded Fortuna. `KASLR` controls the virtual slide.
+`KASLR_PHYSICAL` follows it unless explicitly set. Both default to 1. A
+separate first 2 MiB leaf preserves early VGA even with physical placement
+alone. Fixed direct-map and arena bases keep RAM conversion, guard ranges
+and page-table sharing independent of the slide.
+
+| Diagnostic | Use |
+| --- | --- |
+| `KASLR=0` | Link-address debugging and qtest fixtures that sample raw kernel counters. |
+| `KASLR=1 KASLR_PHYSICAL=0` | Exercise high-half fixups with the loader's physical placement. |
+| `KASLR=0 KASLR_PHYSICAL=1` | Relocate physical backing while keeping virtual addresses fixed. |
+| `test-kaslr` and `test-kaslr-uefi` | Boot all four combinations and require each enabled axis on a guest with native randomness and eligible RAM. |
+
+A fatal exception inside the runtime image prints `link-rip` alongside
+the saved instruction pointer. Run `addr2line -fC -e build/kernel/tunix.elf ADDRESS`
+with that value and the ELF from the same build.
 
 NX and CR0.WP enforce RX text, read-only/NX data, writable/NX ordinary storage,
 and unmapped guards through kernel aliases. The direct map uses suitable 1 GiB

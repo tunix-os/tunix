@@ -28,15 +28,15 @@ extern "C" Layout x86_choose_layout(uintptr_t info, uintptr_t loaded_end) {
     constexpr uintptr_t span = 2u << 20;
     const Range image{reinterpret_cast<uintptr_t>(kernel_start) - kernel_link_base,
                       reinterpret_cast<uintptr_t>(kernel_end) - kernel_link_base};
+    Layout result{};
     uint64_t entropy;
-    if (!TUNIX_KASLR || !draw(entropy))
-        return {};
     // Keep absolute signed 32-bit references representable and the exclusive
     // end below the wraparound boundary. Leave the fixed VGA page alone.
     const auto slots = ((1ull << 31) - image.end - 1) / span;
-    Layout result{0, (1 + entropy % slots) * span};
+    if (TUNIX_KASLR && draw(entropy))
+        result.virtual_slide = (1 + entropy % slots) * span;
     BootInfo boot;
-    if (!(info & 7) && info >= page_size && info < boot_address_limit &&
+    if (TUNIX_KASLR_PHYSICAL && !(info & 7) && info >= page_size && info < boot_address_limit &&
         boot.parse(reinterpret_cast<void*>(info), boot_address_limit - info) && draw(entropy))
         result.physical_delta =
             boot.relocate(image, {info, info + boot.size()}, loaded_end, entropy);

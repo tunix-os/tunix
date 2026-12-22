@@ -313,7 +313,7 @@ test-faults:
 	  --expect 'tunix: exception vector=0x000000000000000e error=0x0000000000000000'
 	$(MAKE) disk BUILD_DIR="$(BUILD_DIR)/fault-write" MM_FAULT_TEST=2
 	$(PYTHON) tools/smoke.py --qemu "$(QEMU)" --disk "$(BUILD_DIR)/fault-write/images/tunix.img" \
-	  --expect 'tunix: exception vector=0x000000000000000e error=0x0000000000000003'
+	  --expect ' link-rip=' --require 'tunix: exception vector=0x000000000000000e error=0x0000000000000003'
 	$(MAKE) disk BUILD_DIR="$(BUILD_DIR)/fault-nx" MM_FAULT_TEST=3
 	$(PYTHON) tools/smoke.py --qemu "$(QEMU)" --disk "$(BUILD_DIR)/fault-nx/images/tunix.img" \
 	  --expect 'tunix: exception vector=0x000000000000000e error=0x0000000000000011'
@@ -349,21 +349,23 @@ $(BUILD_DIR)/tests/xstate_test: tests/xstate_test.cpp kernel/include/kernel/xsta
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include \
 	  -fsanitize=undefined -fno-sanitize-recover=all tests/xstate_test.cpp -o "$@"
 
+# Each xstate variant also runs the normal userspace service wait tests.
+XSTATE_VM = --cpus "$(KVM_TEST_CPUS)" --cpu "$(KVM_TEST_CPU)" $(if $(filter 1,$(USER_TEST_CPU_PM)),--cpu-pm)
 .PHONY: test-xstate
 test-xstate: disk
-	$(PYTHON) tools/smoke.py --qemu "$(QEMU)" --disk "$(DISK_IMAGE)" --cpus 4 --cpu "$(KVM_TEST_CPU)" \
+	$(PYTHON) tools/smoke.py --qemu "$(QEMU)" --disk "$(DISK_IMAGE)" $(XSTATE_VM) \
 	  --timeout 60 --expect 'tunix: userspace process and IRQ tests passed' \
 	  --require 'userspace: PKRU thread/fork/signal preservation passed'
 	$(MAKE) disk BUILD_DIR="$(BUILD_DIR)/plain-xsave" FORCE_XSAVE=1 FORCE_FXSAVE=0 FORCE_MSR_TLS=1
-	$(PYTHON) tools/smoke.py --qemu "$(QEMU)" --disk "$(BUILD_DIR)/plain-xsave/images/tunix.img" --cpus 4 --cpu "$(KVM_TEST_CPU)" \
+	$(PYTHON) tools/smoke.py --qemu "$(QEMU)" --disk "$(BUILD_DIR)/plain-xsave/images/tunix.img" $(XSTATE_VM) \
 	  --timeout 60 --expect 'tunix: userspace process and IRQ tests passed' \
 	  --require 'userspace: PKRU thread/fork/signal preservation passed'
 	$(MAKE) disk BUILD_DIR="$(BUILD_DIR)/fxsave" FORCE_FXSAVE=1 FORCE_XSAVE=0 FORCE_MSR_TLS=1
-	$(PYTHON) tools/smoke.py --qemu "$(QEMU)" --disk "$(BUILD_DIR)/fxsave/images/tunix.img" --cpus 4 --cpu "$(KVM_TEST_CPU)" \
+	$(PYTHON) tools/smoke.py --qemu "$(QEMU)" --disk "$(BUILD_DIR)/fxsave/images/tunix.img" $(XSTATE_VM) \
 	  --timeout 60 --expect 'tunix: userspace process and IRQ tests passed' \
 	  --require 'userspace: PKRU thread/fork/signal preservation passed'
 	$(MAKE) disk BUILD_DIR="$(BUILD_DIR)/compacted" FORCE_FXSAVE=0 FORCE_XSAVE=0 FORCE_XSAVEC=1
-	$(PYTHON) tools/smoke.py --qemu "$(QEMU)" --disk "$(BUILD_DIR)/compacted/images/tunix.img" --cpus 4 --cpu "$(KVM_TEST_CPU)" --timeout 60 \
+	$(PYTHON) tools/smoke.py --qemu "$(QEMU)" --disk "$(BUILD_DIR)/compacted/images/tunix.img" $(XSTATE_VM) --timeout 60 \
 	  --expect 'tunix: userspace process and IRQ tests passed' --expect-any '[panic] xstate: forced XSAVEC unavailable'
 
 $(BUILD_DIR)/tests/user_regions_test: tests/user_regions_test.cpp kernel/mm/user_regions.cpp kernel/include/kernel/user_regions.hpp
@@ -2134,6 +2136,23 @@ test-fortuna: $(BUILD_DIR)/tests/fortuna_test
 $(BUILD_DIR)/tests/fortuna_test: tests/fortuna_test.cpp kernel/crypto/fortuna.cpp kernel/crypto/sha256.cpp kernel/crypto/chacha.cpp kernel/crypto/chacha_simd.cpp kernel/include/kernel/fortuna.hpp include/tunix/crypto/sha256.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include -fsanitize=address,undefined -fno-pie -no-pie $(filter %.cpp,$^) -lcrypto -o "$@"
+
+# Exercise the placement axes independently. Require successful randomization
+# for enabled axes in a roomy guest with the native CPU and complete RAM map.
+.PHONY: test-kaslr test-kaslr-uefi
+test-kaslr test-kaslr-uefi: check-qemu
+	@set -e; for virtual in 1 0; do for physical in 1 0; do \
+	  dir="$(BUILD_DIR)/kaslr-$$virtual-$$physical"; \
+	  $(MAKE) $(if $(filter test-kaslr-uefi,$@),disk-uefi,disk) check-gpr BUILD_DIR="$$dir" \
+	    KASLR=$$virtual KASLR_PHYSICAL=$$physical BASH=0 BUSYBOX=0; \
+	  v=debug; p=loader; \
+	  if test "$$virtual" = 1; then v=randomized; fi; \
+	  if test "$$physical" = 1; then p=randomized; fi; \
+	  $(PYTHON) tools/smoke.py --qemu "$(QEMU)" --disk "$$dir/images/tunix$(if $(filter test-kaslr-uefi,$@),-uefi).img" \
+	    --cpus "$(KVM_TEST_CPUS)" --cpu "$(KVM_TEST_CPU)" --timeout 90 \
+	    $(if $(filter test-kaslr-uefi,$@),--uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)") \
+	    --require "kernel placement virtual=$$v physical=$$p"; \
+	done; done
 
 .PHONY: test-random-unseeded
 test-random-unseeded:

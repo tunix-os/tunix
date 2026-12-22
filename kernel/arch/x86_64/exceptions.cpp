@@ -1,4 +1,5 @@
 #include <kernel/console.hpp>
+#include <kernel/memory.hpp>
 #include <kernel/diagnostic.hpp>
 #include <kernel/interrupts.hpp>
 #include <kernel/cpu.hpp>
@@ -100,6 +101,10 @@ void hex(uint64_t value) {
     hex(frame.rip);
     kernel::console::write(" cr2=");
     hex(frame.cr2);
+    if (auto address = kernel::memory::kernel_link_address(frame.rip)) {
+        kernel::console::write(" link-rip=");
+        hex(address);
+    }
     if (frame.vector == 8 &&
         on_interrupt_stack(0, reinterpret_cast<uintptr_t>(&frame), sizeof(frame)))
         kernel::console::write(" stack=IST1");

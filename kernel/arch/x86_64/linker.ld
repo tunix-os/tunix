@@ -28,6 +28,11 @@ SECTIONS
     /* Keep load addresses physical while linking runtime code in the high
      * half. The bootstrap maps these virtual addresses to the same RAM. */
     bootstrap_end = ABSOLUTE(.);
+    /* Give the runtime image its own 2 MiB leaf even at slide zero. This
+     * leaves the high VGA alias independent of physical placement. The
+     * alignment gap stays outside both reservations. */
+    . = ALIGN(2M);
+    kernel_load_start = ABSOLUTE(.);
     . += KERNEL_BASE;
     kernel_start = .;
     kernel_text_start = .;
