@@ -8,6 +8,10 @@
 #include <kernel/cache_mappings.hpp>
 #include <kernel/owned_pages.hpp>
 
+namespace kernel::memory {
+class Folio;
+}
+
 namespace kernel::vfs {
 struct Transfer;
 }
@@ -270,8 +274,9 @@ public:
     ReadBatch(const ReadBatch&) = delete;
     ReadBatch& operator=(const ReadBatch&) = delete;
     ~ReadBatch();
-    /// Reserve 1..io_pages destinations; no I/O or initialized-byte publication.
-    long prepare(Object&, uint64_t first, unsigned count);
+    /// Reserve 1..io_pages destinations without publishing initialized bytes.
+    /// An optional aligned run funds only this window's previously cold slots.
+    long prepare(Object&, uint64_t first, unsigned count, memory::Folio* run = nullptr);
     /** Lock a prepared, unlocked batch in page order and revalidate. A failed
      * revalidation still leaves locks held: discard the device result, then
      * unlock() or finish(false). */
@@ -377,6 +382,8 @@ private:
 long acquire(Object&, uint64_t page, Lease&, uint64_t owner = 0);
 /// Resident-only lookup: EAGAIN has no I/O/allocation effects. Caller pins layout.
 long acquire_resident(Object&, uint64_t page, Lease&, uint64_t owner = 0);
+/// Sample a managed resident page. Never initiates I/O or waits for its contents.
+bool resident(Object&, uint64_t page);
 /** Bounded replacement admission under one index transaction. Unique logical
  * pages and empty output pins are required. Allocation/waits occur outside index
  * locks. Failure leaves every output empty and existing contents unchanged;

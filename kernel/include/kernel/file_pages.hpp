@@ -332,7 +332,13 @@ struct Source {
     /** Inode read lease held, Domain unlocked. Populate a cold range from its
      * stable layout. EAGAIN selects the canonical batch path. If a competing
      * fill won, the caller must use the winning pages (copied stays zero). */
-    long warm_demand(uint64_t page, unsigned maximum = 1, DemandOutput* output = nullptr);
+    long warm_demand(uint64_t page, unsigned maximum = 1, DemandOutput* output = nullptr,
+                     memory::Folio* run = nullptr);
+    /// Inode read lease held, domain unlocked. Try one aligned, cold 2 MiB
+    /// range via ordinary demand windows. A partial fill remains canonical.
+    /// Return the first window's status, falling back to maximum pages
+    /// when a reservation would cost reclaim or the range is already hot.
+    long warm_folio(uint64_t first, unsigned maximum);
     long acquire(uint64_t page, cache::Lease&); ///< Domain held; read/fill canonical data.
     /// Enter with Domain held; admitted sources release it around pinned copies.
     long read(uint64_t offset, void*, size_t, unsigned advice = TU_FADV_NORMAL);

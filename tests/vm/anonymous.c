@@ -4,6 +4,7 @@
 #include <sys/mman.h>
 #include <sys/wait.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -247,6 +248,72 @@ static void shared_folios(unsigned trial, int large) {
            trial, large, pmd, filled - start, mapped - filled, shrunk - mapped);
 }
 
+// Each variant starts with a different, equally sized part of the file.
+// Reuse the canonical pages through a private alias, then exercise the
+// write fault and truncate paths with a large read translation still live.
+static void file_folios(void) {
+    enum { length = 4 * span, trials = 4, modes = 3 };
+
+    const int fd = open("/var/folio-probe", O_RDWR);
+    CHECK(fd >= 0);
+    const U order = setting("vm.cache_folio_order", 0, 0);
+    const U file = setting("vm.thp.file", 0, 0);
+    U promotions = 0;
+    for (unsigned i = 0; i < trials * modes; ++i) {
+        const unsigned mode = (i + i / modes) % modes;
+        const off_t offset = i * length;
+        setting("vm.cache_folio_order", 1, mode ? order : 0);
+        setting("vm.thp.file", 1, mode == 2 ? 1 : 0);
+        const int rw = PROT_READ | PROT_WRITE;
+        volatile uint64_t* a = mmap(NULL, length, PROT_READ, MAP_SHARED, fd, offset);
+        volatile uint64_t* b = mmap(NULL, length, rw, MAP_PRIVATE, fd, offset);
+        CHECK(a != MAP_FAILED && b != MAP_FAILED);
+        const int advice = mode == 2 ? MADV_HUGEPAGE : MADV_SEQUENTIAL;
+        CHECK(!madvise((void*)a, length, advice) && !madvise((void*)b, length, advice));
+        U pmd = setting("vm.thp.file_pmd", 0, 0);
+        U runs = setting("vm.cache_folio_pages", 0, 0);
+        U faults = setting("vm.user_faults", 0, 0);
+        const U start = now();
+        for (unsigned j = 0; j < length / page; ++j)
+            CHECK(a[j * page / 8] == (uint64_t)offset / page + j);
+        const U filled = now();
+        for (unsigned j = 0; j < length / page; ++j)
+            CHECK(b[j * page / 8] == (uint64_t)offset / page + j);
+        const U mapped = now();
+        pmd = setting("vm.thp.file_pmd", 0, 0) - pmd;
+        faults = setting("vm.user_faults", 0, 0) - faults;
+        runs = setting("vm.cache_folio_pages", 0, 0) - runs;
+        CHECK(mode == 2 || !pmd);
+        promotions += pmd;
+        printf(
+            "vm file trial=%u mode=%u pmd=%llu pages=%llu faults=%llu fill_ns=%llu alias_ns=%llu\n",
+            i / modes, mode, pmd, runs, faults, filled - start, mapped - filled);
+        b[1] = 293;
+        CHECK(a[1] != b[1]);
+        volatile uint64_t* c = mmap(NULL, length, rw, MAP_SHARED, fd, offset);
+        CHECK(c != MAP_FAILED);
+        unsigned char vec[length / page];
+        CHECK(!mincore((void*)c, length, vec));
+        for (unsigned j = 0; j < length / page; ++j)
+            CHECK(vec[j] & 1);
+        c[1] = 527;
+        c[span / 8] = 747;
+        CHECK(!msync((void*)c, length, MS_SYNC) && !fsync(fd));
+        CHECK(a[1] == 527 && b[1] == 293 && a[span / 8] == 747 && b[span / 8] == 747);
+        if (i + 1 == trials * modes) {
+            CHECK(!ftruncate(fd, offset + span + 1));
+            CHECK(a[span / 8] == (747 & 255));
+            CHECK(!ftruncate(fd, offset + length));
+            CHECK(a[span / 4] == 0 && b[span / 4] == 0 && c[span / 4] == 0);
+        }
+        CHECK(!munmap((void*)c, length) && !munmap((void*)b, length) && !munmap((void*)a, length));
+    }
+    CHECK(!close(fd));
+    setting("vm.cache_folio_order", 1, order);
+    setting("vm.thp.file", 1, file);
+    CHECK(promotions);
+}
+
 int main(void) {
     const struct policy original = {"original",
                                     setting("vm.thp.enabled", 0, 0),
@@ -274,6 +341,7 @@ int main(void) {
         relocation(i / 2, (i + i / 2) & 1);
     for (unsigned i = 0; i < 10; ++i)
         shared_folios(i / 2, (i + i / 2) & 1);
+    file_folios();
     puts("VM benchmark passed");
     return 0;
 }

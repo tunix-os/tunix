@@ -189,7 +189,13 @@ long mincore(Space& space, uintptr_t address, size_t bytes, uintptr_t output) {
                     return -TU_ENOMEM;
                 PageGuard page(space, address);
                 sample[i] = leaf_resident(space, address);
-                if (!sample[i] && region->backing->shared && region->kind == RegionKind::ordinary) {
+                const auto& backing = *region->backing;
+                // Probe other mappings' cache activity only through a
+                // write-authorized shared file description. Never heat LRU.
+                if (!sample[i] && backing.file_shared && (backing.file_allowed & write))
+                    sample[i] = cache::resident(*backing.page_cache,
+                                                (address - region->begin + region->offset) / 4096);
+                if (!sample[i] && backing.shared && region->kind == RegionKind::ordinary) {
                     const auto index = (address - region->begin + region->offset) / 4096;
                     auto& domain = region->backing->shared->domain(index);
                     if (!domain.lock.lock())

@@ -39,6 +39,10 @@ with the cache and compression statistics below.
 | `vm.thp.enabled` | 0 disables automatic allocation, 1 requires advice, 2 considers all eligible spans. Existing leaves retain their current size. |
 | `vm.thp.pmd_fault` | Permit a 2 MiB leaf directly at first touch. Small folios and background promotion are separate controls. |
 | `vm.thp.small_order` | PTE-mapped fault batches of 2^order pages. Zero disables small folios. |
+| `vm.thp.file` | 0 disables large file faults, 1 (default) requires `MADV_HUGEPAGE`, 2 also considers sequential reads in automatic mode. |
+| `vm.cache_folio_order` | Maximum order for ordinary aligned cache batches, up to one I/O batch. Zero uses the base-page allocator. |
+| `vm.cache_folios`, `vm.cache_folio_pages` | Cache extent allocations and their 4 KiB page counts |
+| `vm.thp.file_pmd`, `vm.thp.file_fallbacks` | Successful large file translations and attempted promotions left at base granularity |
 | `vm.thp.background` | Allow dense-span promotion by the pressure coordinator while above the low watermark. |
 | `vm.thp.defrag` | Bit 0 requests deferred work on large misses. Bit 1 permits synchronous effort for explicitly advised requests. Default 1. |
 | `vm.thp.shrink_underused` | Reclaim cold zero-filled private pages without retaining compressed storage. |

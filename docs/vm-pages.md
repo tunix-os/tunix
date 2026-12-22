@@ -325,7 +325,7 @@ including for `POSIX_MADV_DONTNEED`.
 | `DONTFORK`, `DOFORK` | Exclude or include the range in subsequent children. |
 | `WIPEONFORK`, `KEEPONFORK` | Inherit private anonymous ranges empty or return to normal COW. Wiping also covers nonresident bytes. |
 | `HUGEPAGE`, `NOHUGEPAGE` | Encourage large first touches and promotion or split and exclude the range. |
-| `COLLAPSE` | Try synchronous promotion of complete aligned spans containing resident bytes. This can allocate zero subpages. A pinned or nonexclusive page can prevent copying. |
+| `COLLAPSE` | Try synchronous promotion of complete aligned spans containing resident bytes. Private gaps can receive zero pages. File and shared pages must already be contiguous. See [file translations](vm-cache.md#large-file-translations). |
 
 `PR_SET_THP_DISABLE` with 1 disables future promotions, including explicit
 collapse. With flag `PR_THP_DISABLE_EXCEPT_ADVISED`, explicit advice remains

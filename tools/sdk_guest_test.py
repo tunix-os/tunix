@@ -157,8 +157,13 @@ def main():
                        check=True)
         with tempfile.TemporaryDirectory(prefix='vm-bench-', dir=vm) as temp:
             root = Path(temp) / 'disk.img'
+            # Separate cold, non-sparse ranges for the file fault comparisons.
+            payload = Path(temp) / 'folio-probe'
+            with payload.open('wb') as stream:
+                for index in range((96 << 20) // 4096):
+                    stream.write(struct.pack('<Q', index) + bytes([index & 255]) * 4088)
             create(root, vm / 'userspace', 'busybox', login='autologin', size_mb=512,
-                   fixture_files=[(probe, 'usr/bin/vm-bench')])
+                   fixture_files=[(probe, 'usr/bin/vm-bench'), (payload, 'var/folio-probe')])
             subprocess.run([*harness, '--shell', '--shell-kind', 'busybox', '--one-disk',
                             '--sdk-benchmark', '--native-product', 'vm', '--root-source', root,
                             '--memory-mib', str(GUEST_MEMORY_MIB), '--executables', vm / 'userspace',

@@ -214,9 +214,32 @@ or I/O pin keeps its slot alive. Payload frames can be returned independently.
 The design draws on the Linux [XArray](https://github.com/torvalds/linux/blob/v6.12/lib/xarray.c)
 and [file cache](https://github.com/torvalds/linux/blob/v6.12/mm/filemap.c).
 Tunix keeps 4 KiB as the unit of identity, dirty tracking and reclamation.
-It groups pages for a specific operation. This gives the VM a range to work
-on without requiring a physically contiguous large folio. Individual pages
-can still have separate mappings, holes, sector owners and I/O results.
+Cold fills and overwrite batches try naturally aligned physical folios up
+to the smaller of `vm.cache_folio_order` and the current I/O window. A miss
+falls back to independent frames. Writeback keeps the original sector masks,
+range coalescing and per-page completion even when a batch is contiguous.
+
+### Large file translations
+
+An aligned read fault on an advised regular file can request a 2 MiB
+reservation. Memory and cache headroom must already be available. The
+inode lease stabilizes the layout while ordinary demand windows publish
+the data. A competing fill or a short speculative read can end the run
+early. Completed windows remain usable and the allocator recovers unused
+backing immediately.
+
+| Operation | Granularity |
+| --- | --- |
+| Read-only shared or private COW mapping | Install individual cache pins and collapse a fully contiguous span with uniform permissions into one large translation. |
+| Shared writable mapping | Keep base-page faults for dirty admission, including when another mapping reads via a large translation. |
+| Private write, truncate, eviction or protection change | Restore the deposited page table before changing individual mappings. The unchanged pages keep their existing owners. |
+| Explicit `MADV_COLLAPSE` | Reuse already contiguous cache pages. A fragmented span remains intact and returns `EBUSY`. |
+
+Remote pagers, executable mappings and locked pages keep ordinary file
+faults. See [runtime controls](runtime-tuning.md) for opt-in sequential
+detection and counters.
+
+### Ownership indexes
 
 | Index | Ownership and lifetime |
 | --- | --- |

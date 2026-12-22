@@ -12,6 +12,7 @@
 #include <kernel/vfs.hpp>
 #include <kernel/heap.hpp>
 #include <kernel/frame_cache.hpp>
+#include <kernel/folio.hpp>
 #include <kernel/memory.hpp>
 #include <kernel/scratch.hpp>
 #include <kernel/debug.hpp>
@@ -1981,7 +1982,38 @@ void Source::initialize(Domain& d, vfs::Node& n, void* c, uint64_t length,
     d.sources = this;
 }
 
-long Source::warm_demand(uint64_t page, unsigned maximum, DemandOutput* output) {
+long Source::warm_folio(uint64_t first, unsigned maximum) {
+    constexpr auto order = memory::PageAllocator::span_order;
+    constexpr size_t count = size_t(1) << order;
+    if (!enter || pager || closed || (first & (count - 1)) || first + count > size / 4096 ||
+        cache::resident(cache, first) || !cache::can_back_data(count) ||
+        memory::pages.free_pages() <= tuning::get(tuning::cache_free_pages) + 2 * count)
+        return warm_demand(first, maximum);
+    memory::Folio run(order);
+    if (!run)
+        return warm_demand(first, maximum);
+    // The file lease excludes layout changes, but every ordinary fill
+    // revalidates its own keys. Stop at a hit or competing fill. The unused
+    // suffix returns immediately, with no extra read after an I/O failure.
+    while (run) {
+        const auto before = run.size();
+        const auto error = warm_demand(first + count - before, unsigned(before), nullptr, &run);
+        // Errors past the demanded window belong to subsequent faults.
+        // Never replay a failed demand read as a small speculative fill.
+        if (error && before == count)
+            return error;
+        if (error || before == run.size())
+            break;
+    }
+    if (run.size() != count) {
+        memory::record(memory::Counter::cache_runs);
+        memory::record(memory::Counter::cache_run_pages, count - run.size());
+    }
+    return 0;
+}
+
+long Source::warm_demand(uint64_t page, unsigned maximum, DemandOutput* output,
+                         memory::Folio* run) {
     if (output)
         output->copied = 0;
     if (!enter)
@@ -2099,7 +2131,7 @@ long Source::warm_demand(uint64_t page, unsigned maximum, DemandOutput* output) 
         // Retry admission only after retiring a victim, never the device read.
         while (count) {
             if (uint64_t(d.pages) + count <= residency_limit()) {
-                error = fill.prepare(cache, page, count);
+                error = fill.prepare(cache, page, count, run);
                 if (error != -TU_EAGAIN)
                     break;
             }

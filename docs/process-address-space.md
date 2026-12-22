@@ -169,7 +169,7 @@ PROT_NONE, are supported. File mappings also support `msync`; see
 | `MAP_FIXED` | Replace ordinary user mappings only. Active lock publication, SysV attachments, images, CET stacks, JIT, device, helper and service regions stay protected. Destructive replacement under `MCL_FUTURE` returns `EAGAIN`. |
 | `MAP_NORESERVE`, `MAP_POPULATE` | Ordinary reservations already charge pages on demand. Population requests a best-effort read or write prefault. |
 | `mremap` | Resize a nonempty range within a single ordinary mapping. `MREMAP_MAYMOVE` allows relocation. `MREMAP_FIXED` also requires MAYMOVE and a disjoint destination. Locked growth and conflicting page isolation return `EAGAIN`. |
-| `mincore` | One byte per page. Sample local residency and shared-memory slots. A file cached without a local PTE may still report zero. A sample holds no pin. |
+| `mincore` | One byte per page. Sample local residency and shared-memory slots. Shared file descriptions with write authority can also sample canonical cache pages. Other file mappings may report zero until faulted. A sample holds no pin. |
 
 Relocation prepares only the occupied part of a sparse reservation. It moves
 reverse mappings and compressed locators without copying data. The VM stages

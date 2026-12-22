@@ -1282,16 +1282,52 @@ uint64_t file_permissions(const Region& region, bool writer) {
                    : 0);
 }
 
+bool file_pmd_eligible(const Space& space, const Region& region, uintptr_t base,
+                       bool explicit_collapse = false) {
+    const auto& backing = *region.backing;
+    if (!backing.file_source || backing.file_source->pager || !backing.file_source->enter ||
+        region.kind != RegionKind::ordinary || region.lock_publication ||
+        region.memory_lock != MemoryLock::unlocked || region.huge == HugePolicy::exclude ||
+        !region.permissions || (region.permissions & execute) ||
+        (backing.file_shared && (region.permissions & write)) || (base & pmd::mask) ||
+        base < region.begin || base + pmd::bytes > region.end ||
+        ((region.offset + base - region.begin) & pmd::mask) || space.thp_disabled == 1)
+        return false;
+    if (explicit_collapse)
+        return true;
+    const auto mode = tuning::get(tuning::thp_file);
+    const auto enabled = tuning::get(tuning::thp_enabled);
+    if (!mode || !enabled || !tuning::get(tuning::thp_pmd_fault))
+        return false;
+    if (region.huge == HugePolicy::encourage)
+        return true;
+    // A sequential hint or two populated predecessors provide evidence of
+    // demand. Merely having a large file or mapping is insufficient.
+    return mode == 2 && enabled == 2 && !space.thp_disabled &&
+           (region.pattern == TU_MADV_SEQUENTIAL ||
+            (base >= region.begin + 8192 && (pmd::translation(space.root, base - 4096) & present) &&
+             (pmd::translation(space.root, base - 8192) & present)));
+}
+
 // Like Linux do_fault_around/filemap_map_pages, a read fault may install
 // neighbours already resident in the same mapping and leaf page table.
 // Plan under topology, acquire owners outside VM locks under the filesystem
-// layout lease, then revalidate before publication. Misses cost no extra I/O.
+// layout lease, then revalidate before publication. Only large faults can request a cold extent.
 // Shared pages stay read-only until their own write admission.
 struct FileFaultWindow {
     uintptr_t first = 0, end = 0;
     uint64_t offset = 0;
+    bool large = false;
 
-    void plan(const Region& region, uintptr_t address) {
+    void plan(const Space& space, const Region& region, uintptr_t address) {
+        const auto base = address & ~uintptr_t(cache::page_size - 1);
+        if (file_pmd_eligible(space, region, base)) {
+            first = base;
+            end = first + pmd::bytes;
+            offset = region.offset + first - region.begin;
+            large = true;
+            return;
+        }
         const auto pages = tuning::get(tuning::fault_around_pages);
         if (pages <= 1 || region.memory_lock != MemoryLock::unlocked)
             return;
@@ -1356,6 +1392,18 @@ struct FileFaultWindow {
                 if (frames[i])
                     release_frame(frames[i]);
         }
+        if (large) {
+            // Only a fully contiguous set with matching PTE rights may
+            // collapse. The ordinary page loans remain the ownership record.
+            Guard topology(space);
+            auto* region = space.regions.find(first);
+            if (generation == space.generation && region && region->backing == &backing &&
+                file_pmd_eligible(space, *region, first) && !space.huge.find(first)) {
+                const bool promoted = pmd::promote(space, first);
+                memory::record(promoted ? memory::Counter::file_pmd
+                                        : memory::Counter::file_fallback);
+            }
+        }
     }
 };
 
@@ -1396,7 +1444,7 @@ FaultResult populate_file(Space& space, uintptr_t address, bool output, bool ins
             // even on a read-only mount with no write admission callback.
             if (!output && r->pattern != TU_MADV_RANDOM &&
                 (b->file_source->enter || b->file_source->pager)) {
-                neighbours.plan(*r, address);
+                neighbours.plan(space, *r, address);
                 if (r->pattern == TU_MADV_SEQUENTIAL) {
                     const auto window = tuning::get(tuning::readahead_pages);
                     const auto left = (r->end - base) / cache::page_size;
@@ -1458,7 +1506,8 @@ FaultResult populate_file(Space& space, uintptr_t address, bool output, bool ins
             // from the backing provider must not spin on its endpoint.
             retry = populated && error == -TU_EAGAIN;
         } else if (!writer && source.enter) {
-            error = source.warm_demand(offset / 4096, read_ahead);
+            error = neighbours.large ? source.warm_folio(offset / 4096, read_ahead)
+                                     : source.warm_demand(offset / 4096, read_ahead);
             domain->lock_shared(domain_token);
             shared_domain = true;
             if (!error) {
@@ -3973,9 +4022,12 @@ long revoke_cache_pages(CacheRevocation& transaction, uint64_t first, uint64_t c
             Invalidation changed;
             for (auto* r = regions; r; r = r->mapping_next) {
                 uintptr_t begin, end;
-                if (!r->backing->file_shared ||
+                // Only shared writers need to be rearmed. Read aliases
+                // may keep their large translation across writeback.
+                if (!r->backing->file_shared || !(r->permissions & write) ||
                     !cache_mapping_range(*r, first, count, mode, begin, end))
                     continue;
+                pmd::split(space, begin, end);
                 visit_leaves(space, begin, end, false, [&](auto at, auto* entry, auto value) {
                     if (value & writable) {
                         // Read-only + dirty is reserved for CET shadow stacks.
@@ -4002,6 +4054,7 @@ long revoke_cache_pages(CacheRevocation& transaction, uint64_t first, uint64_t c
                 uintptr_t begin, end;
                 if (!cache_mapping_range(*r, first, count, mode, begin, end))
                     continue;
+                pmd::split(space, begin, end);
                 for (auto at = next_resident(space.root, 39, 0, begin, end); at < end;
                      at = next_resident(space.root, 39, 0, at + 4096, end)) {
                     uint64_t offset;
@@ -4097,6 +4150,7 @@ long revoke_cache_pages(CacheRevocation& transaction, uint64_t first, uint64_t c
                 uintptr_t begin, end;
                 if (!cache_mapping_range(*r, first, count, mode, begin, end))
                     continue;
+                pmd::split(space, begin, end);
                 for (auto at =
                          next_resident(space.root, 39, 0, begin, end, mode == FileRevoke::truncate);
                      at < end; at = next_resident(space.root, 39, 0, at + 4096, end,
@@ -4374,7 +4428,12 @@ static long map_file_attempt(Space& space, uintptr_t hint, size_t bytes, unsigne
         policy_wait = true;
         return -TU_EAGAIN;
     }
-    const auto chosen = choose_mapping(space, hint, bytes, mode);
+    long chosen = 0;
+    if (!hint && !mode && bytes >= pmd::bytes && !(offset & pmd::mask) && !space.thp_disabled &&
+        source.enter && !source.pager)
+        chosen = find_mapping(space, 0, bytes, Arena::mapping, pmd::bytes);
+    if (!chosen)
+        chosen = choose_mapping(space, hint, bytes, mode);
     if (chosen < 0)
         return chosen;
     auto* r = new_region(chosen, chosen + bytes, permissions);

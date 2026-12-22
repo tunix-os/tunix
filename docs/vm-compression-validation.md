@@ -196,3 +196,27 @@ expected PMDs across both mappings.
 These medians include page faults. The producer and consumer share a
 single guest address space. The separate fork test covers cross-process
 retirement and regrowth.
+
+### Regular files
+
+`benchmark-vm` rotates three modes across twelve distinct 8 MiB ext4
+ranges. Each starts cold in the guest and verifies a page index on disk.
+The second pass faults a private alias of those same bytes. The production
+guest uses AHCI and the same two-CPU placement as the anonymous tests.
+
+| Policy | Cold read | Second mapping | Guest faults across both |
+| --- | ---: | ---: | ---: |
+| Base frames, sequential advice | 6.64 ms | 342 µs | 256 |
+| Aligned batches, sequential advice | 6.64 ms | 373 µs | 256 |
+| Aligned batches, `MADV_HUGEPAGE` | 6.41 ms | 158 µs | 8 |
+
+These are medians of four runs. Aligned allocation alone did little for
+the cold read and cost some time on the second mapping. All advised runs
+installed eight large translations. The largest gain came from reducing
+mapping work on a hot cache. Large file faults default to opt-in since a
+sparse reader can pay for a full 2 MiB read on its first access.
+
+The test also checks private COW, `mincore`, shared stores, `msync`,
+`fsync`, partial-page truncate and zero-filled regrowth. A separate
+`test-cache-scale` run exercises a 1 GiB file through reclaim and regrowth.
+Both guests shut down cleanly and passed host e2fsck.

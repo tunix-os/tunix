@@ -160,6 +160,8 @@ enum Key : unsigned {
     thp_background,
     thp_defrag,
     thp_shrink,
+    cache_folio_order,
+    thp_file,
     free_spans,
     tlb_shootdowns,
     tlb_targets,

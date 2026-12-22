@@ -218,6 +218,11 @@ bool fault(Space& space, uintptr_t address, Backing& backing, uint64_t generatio
 // neither new data frames nor a byte copy.
 long inspect(Space& space, uintptr_t base, bool explicit_collapse) {
     auto* region = space.regions.find(base);
+    if (region && region->backing->file_source && explicit_collapse) {
+        if (!file_pmd_eligible(space, *region, base, true))
+            return -TU_EINVAL;
+        return space.huge.find(base) || pmd::promote(space, base) ? 0 : -TU_EBUSY;
+    }
     if (!region || region->end < base + pmd::bytes || !eligible(space, *region, explicit_collapse))
         return -TU_EINVAL;
     if (space.huge.find(base))

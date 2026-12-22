@@ -1,4 +1,6 @@
 #include <kernel/storage_profile.hpp>
+#include <kernel/folio.hpp>
+#include <kernel/frame_cache.hpp>
 #include <kernel/tuning.hpp>
 #include <kernel/scratch.hpp>
 #include <kernel/ram_copy.hpp>
@@ -640,7 +642,12 @@ static long select_entry(Object& object, uint64_t page, Entry*& selected, Object
 // its contents lock. A competing fill may win a slot. Return unused backing
 // on every exit, including cancellation, short allocation and injected faults.
 struct FrameBatch {
-    uint64_t spare[memory::PageAllocator::batch_capacity];
+    // Storage is funded by a single bounded I/O batch. A large mapping
+    // can lend a run across batches without enlarging stack scratch.
+    static_assert(io_pages >= memory::PageAllocator::batch_capacity &&
+                  (io_pages & (io_pages - 1)) == 0);
+    memory::Folio* reserved = nullptr;
+    uint64_t spare[io_pages];
     unsigned needed = 0, available = 0;
 
     FrameBatch() = default;
@@ -648,12 +655,37 @@ struct FrameBatch {
     FrameBatch& operator=(const FrameBatch&) = delete;
 
     ~FrameBatch() {
-        if (available && !memory::pages.release_batch(spare, available))
-            debug::panic("cache", "unclaimed batch lost frames");
+        while (available) {
+            const auto n = available < memory::PageAllocator::batch_capacity
+                               ? available
+                               : memory::PageAllocator::batch_capacity;
+            available -= n;
+            if (!memory::pages.release_batch(spare + available, n))
+                debug::panic("cache", "unclaimed batch lost frames");
+        }
     }
 
-    uint64_t take() {
+    uint64_t take(uint64_t index) {
+        if (reserved && *reserved)
+            return reserved->take();
         if (!available && needed > 1) {
+            // Align both coordinates. Keep independent PFN ownership so a
+            // dirty sector, truncate or pin never traps an entire folio.
+            auto order = unsigned(tuning::get(tuning::cache_folio_order));
+            while (order && ((1u << order) > needed || (index & ((1u << order) - 1))))
+                --order;
+            if (order) {
+                memory::Folio run(order);
+                if (run) {
+                    available = unsigned(run.size());
+                    needed -= available;
+                    for (unsigned i = available; i; --i)
+                        spare[i - 1] = run.take();
+                    memory::record(memory::Counter::cache_runs);
+                    memory::record(memory::Counter::cache_run_pages, available);
+                    return spare[--available];
+                }
+            }
             const auto n = needed < memory::PageAllocator::batch_capacity
                                ? needed
                                : memory::PageAllocator::batch_capacity;
@@ -672,6 +704,22 @@ static long lock_storage(Object& object, Entry* selected, bool resident_only,
         return -TU_EINTR;
     }
     long error = failure(object);
+    if (!error && frames && frames->reserved && *frames->reserved && selected->physical &&
+        !selected->initialized) {
+        // A clock victim may carry storage from a previous identity. Exchange
+        // it only before initialization, under sole ownership. No borrowed
+        // address, pending read or replacement pin can observe this exchange.
+        uint64_t retired = 0;
+        {
+            LockedIrq guard(shards[shard_for(&object, selected->page)].lock);
+            if (selected->pins == 1) {
+                retired = selected->physical;
+                selected->physical = frames->reserved->take();
+            }
+        }
+        if (retired && !memory::pages.release(retired))
+            debug::panic("cache", "failed to release recycled folio member");
+    }
     if (!error && !selected->data()) {
         if (resident_only)
             error = -TU_EAGAIN;
@@ -680,7 +728,7 @@ static long lock_storage(Object& object, Entry* selected, bool resident_only,
 #if TUNIX_SELF_TESTS
             if (!fail_frame())
 #endif
-                frame = frames ? frames->take() : memory::pages.allocate();
+                frame = frames ? frames->take(selected->page) : memory::pages.allocate();
             if (!frame || !memory::physical_pointer({frame})) {
                 if (frame && !memory::pages.release(frame))
                     debug::panic("cache", "allocation rollback lost frame");
@@ -1017,6 +1065,12 @@ void FramePin::try_range(Object& object, uint64_t first, unsigned count, uint64_
     }
 }
 
+bool resident(Object& object, uint64_t page) {
+    FramePin pin;
+    FramePin::try_range(object, page, 1, UINT64_MAX, &pin);
+    return bool(pin);
+}
+
 long acquire_resident(Object& object, uint64_t page, Lease& output, uint64_t owner) {
     kernel::storage_profile::Scope profile(kernel::storage_profile::Phase::cache_acquire, 4096);
     if (output)
@@ -1124,11 +1178,12 @@ ReadBatch::~ReadBatch() {
         debug::panic("cache", "live read batch destroyed");
 }
 
-long ReadBatch::prepare(Object& object, uint64_t first, unsigned count) {
+long ReadBatch::prepare(Object& object, uint64_t first, unsigned count, memory::Folio* run) {
     if (count_ || !object.managed)
         return -TU_EINVAL;
     unsigned selected = 0;
     FrameBatch frames;
+    frames.reserved = run;
     auto error = select_entries(object, first, nullptr, entries_, count, selected, 0, &frames);
     count_ = selected;
     for (unsigned i = 0; i < selected && !error; ++i) {
