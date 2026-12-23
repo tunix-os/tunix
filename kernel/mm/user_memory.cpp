@@ -892,11 +892,9 @@ uint64_t new_table() {
         --frame_budget;
 #endif
     const auto physical = memory::pages.allocate();
-    if (physical) {
-        auto* words = table(physical);
-        for (unsigned i = 0; i < 512; ++i)
-            words[i] = 0;
-    }
+    // Both empty page tables and fresh user frames must start fully zeroed.
+    if (physical)
+        __builtin_memset(table(physical), 0, memory::page_size);
     return physical;
 }
 
@@ -3901,8 +3899,8 @@ static long resize_locked(SharedObject& object, size_t bytes, vfs::FileSizeLimit
     }
     if (boundary_pin) {
         auto* tail = reinterpret_cast<uint8_t*>(table(boundary_pin.physical()));
-        for (size_t i = boundary & 4095; i < 4096; ++i)
-            tail[i] = 0;
+        const auto valid = boundary % memory::page_size;
+        __builtin_memset(tail + valid, 0, memory::page_size - valid);
     }
     SharedPage* retired = nullptr;
     if (pages < previous_pages) {
@@ -4271,8 +4269,8 @@ long revoke_cache_pages(CacheRevocation& transaction, uint64_t first, uint64_t c
                                 }
                                 auto* data =
                                     reinterpret_cast<uint8_t*>(table(*entry & address_mask));
-                                for (unsigned j = first - offset; j < 4096; ++j)
-                                    data[j] = 0;
+                                const auto valid = first - offset;
+                                __builtin_memset(data + valid, 0, memory::page_size - valid);
                             }
                             continue;
                         }

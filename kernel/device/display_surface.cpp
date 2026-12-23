@@ -62,10 +62,11 @@ void remove(Offer& o) {
 long offer(Offer*& first, user::Process& driver, const uint64_t* frames, size_t count,
            size_t pixel_offset, vfs::Transfer& transfer, tunix_display_surface& r,
            size_t frame_offset, uintptr_t driver_address) {
-    const auto first_page = (r.offset - frame_offset) / 4096;
+    const auto first_page = (r.offset - frame_offset) / memory::page_size;
+    const auto pages = r.bytes / memory::page_size;
     if (!frames || r.peer < 0 || r.identity || r.address || !r.bytes ||
-        ((r.offset | r.bytes) & 4095) || r.offset < pixel_offset || r.offset < frame_offset ||
-        first_page > count || r.bytes / 4096 > count - first_page)
+        ((r.offset | r.bytes) & (memory::page_size - 1)) || r.offset < pixel_offset ||
+        r.offset < frame_offset || first_page > count || pages > count - first_page)
         return -TU_EINVAL;
     if (user::active_service_role(driver) != service_image::Role::gpu_driver)
         return -TU_EPERM;
@@ -89,10 +90,9 @@ long offer(Offer*& first, user::Process& driver, const uint64_t* frames, size_t 
     // The caller holds the grant mutex. No other offer can claim these
     // pages while we erase the previous renderer's pixels. Other GPUs
     // can enroll concurrently with this bulk memory operation.
-    for (size_t i = 0; !driver_address && i < r.bytes / 4096; ++i) {
-        auto* words = reinterpret_cast<uint64_t*>(memory::direct_base + frames[first_page + i]);
-        for (size_t j = 0; j < 4096 / sizeof(*words); ++j)
-            words[j] = 0;
+    for (size_t i = 0; !driver_address && i < pages; ++i) {
+        auto* data = reinterpret_cast<void*>(memory::direct_base + frames[first_page + i]);
+        __builtin_memset(data, 0, memory::page_size);
     }
     Guard lock;
     if (issued == UINT64_MAX)
@@ -154,7 +154,7 @@ long attach(user::Process& p, uintptr_t request) {
         return -TU_EPERM;
     if (o.space || __atomic_load_n(&p.space->process_owners, __ATOMIC_ACQUIRE) != 1)
         return -TU_EBUSY;
-    r.address = user::reserve_service_pages(*p.space, o.frames, o.bytes / 4096, &o);
+    r.address = user::reserve_service_pages(*p.space, o.frames, o.bytes / memory::page_size, &o);
     if (!r.address)
         return -TU_ENOMEM;
     r.bytes = o.bytes;

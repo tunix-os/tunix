@@ -17,6 +17,16 @@ def run(command, **options):
     return subprocess.run(command, cwd=root, text=True, capture_output=True, check=True, **options)
 
 
+def check_gpr(*arguments, reject=None):
+    """Check both the exit status and the expected diagnostic for rejected objects."""
+    result = subprocess.run([sys.executable, 'tools/check_gpr.py', *arguments],
+                            cwd=root, text=True, capture_output=True)
+    if reject is None:
+        assert result.returncode == 0, result.stderr
+    else:
+        assert result.returncode and reject in result.stderr, result
+
+
 with tempfile.TemporaryDirectory(prefix='tunix-lto-') as temporary:
     work = Path(temporary)
     (work / 'flags').write_text('-O2 -g -ffreestanding -fPIE -flto -fno-fat-lto-objects\n')
@@ -42,17 +52,29 @@ with tempfile.TemporaryDirectory(prefix='tunix-lto-') as temporary:
         (work / (name+'.c')).write_text(source+'\n')
         run(['gcc', '-O2', '-ffreestanding', '-mgeneral-regs-only', '-flto', '-c',
              str(work / (name+'.c')), '-o', str(work / (name+'.ir.o'))])
-        ir = subprocess.run(['python3', 'tools/check_gpr.py', str(work / (name+'.ir.o'))],
-                            cwd=root, text=True, capture_output=True)
-        assert ir.returncode and 'Uncompiled LTO IR' in ir.stderr
+        check_gpr(work / (name+'.ir.o'), reject='Uncompiled LTO IR')
         run(['gcc', '-O2', '-mgeneral-regs-only', '-nostdlib', '-no-pie', '-flto=1',
              '-flinker-output=nolto-rel', '-r', str(work / (name+'.ir.o')),
              '-o', str(work / (name+'.native.o'))])
-        audit = subprocess.run(['python3', 'tools/check_gpr.py', str(work / (name+'.native.o'))],
-                               cwd=root, text=True, capture_output=True)
-        assert (audit.returncode == 0) == (name == 'scalar')
-        if name != 'scalar':
-            assert 'FP/SIMD instruction' in audit.stderr
+        check_gpr(work / (name+'.native.o'),
+                  reject=None if name == 'scalar' else 'FP/SIMD instruction')
+
+    # Admission runs before MOVBE is known to exist. The page scanner saves
+    # only XMM0..3, so even a 128-bit VEX instruction is outside its contract.
+    obj = work / 'cpu_policy.o'
+    run(['gcc', '-x', 'assembler', '-c', '-', '-o', str(obj)],
+        input='.text\n movbe (%rdi),%rax\n ret\n')
+    check_gpr(obj, reject='before CPU admission')
+    check_gpr(obj.rename(work / 'admitted.o'))
+
+    leaf = work / 'pattern.o'
+    unexpected = 'Unexpected state use in x86_page_pattern'
+    for instruction, reason in [('pxor %xmm3,%xmm3', None), ('pxor %xmm4,%xmm4', unexpected),
+                                ('vpxor %xmm0,%xmm0,%xmm0', unexpected), ('emms', unexpected),
+                                ('call other', unexpected)]:
+        run(['gcc', '-x', 'assembler', '-c', '-', '-o', str(leaf)],
+            input=f'.text\nx86_page_pattern:\n ptest %xmm0,%xmm1\n {instruction}\n ret\n')
+        check_gpr('--pattern-leaf', leaf, work / 'scalar.native.o', reject=reason)
 
     sys.path.insert(0, str(root / 'tools'))
     from build_profile import capture

@@ -16,6 +16,7 @@
 #include <cpuid.h>
 #endif
 using namespace kernel::crypto;
+using Stream = decltype(&chacha_scalar);
 
 // The assembly reads whole blocks directly. Put the final byte against an
 // inaccessible page to catch any read beyond the caller's range, including
@@ -70,6 +71,10 @@ int main(int argc, char**) {
         SHA256(input, n, reference);
         assert(!memcmp(digest, reference, 32));
     }
+    const Stream implementations[]{chacha_scalar, chacha_avx2, chacha_avx512};
+    unsigned available = 1;
+    if (__builtin_cpu_supports("avx2"))
+        available = __builtin_cpu_supports("avx512f") ? 3 : 2;
     uint8_t output[4096], expected[4096], zero[4096]{};
     auto* cipher = EVP_CIPHER_CTX_new();
     assert(cipher);
@@ -79,26 +84,41 @@ int main(int argc, char**) {
         int length = 0;
         assert(EVP_EncryptInit_ex(cipher, EVP_chacha20(), nullptr, key, iv) == 1);
         assert(EVP_EncryptUpdate(cipher, expected, &length, zero, n) == 1 && length == int(n));
-        chacha_scalar(key, {7, 0}, output, n);
-        assert(!memcmp(output, expected, n));
-        if (__builtin_cpu_supports("avx2")) {
-            chacha_avx2(key, {7, 0}, output, n);
-            assert(!memcmp(output, expected, n));
-        }
-        if (__builtin_cpu_supports("avx512f")) {
-            chacha_avx512(key, {7, 0}, output, n);
+        for (unsigned i = 0; i < available; ++i) {
+            implementations[i](key, {7, 0}, output, n);
             assert(!memcmp(output, expected, n));
         }
     }
+    // An unaligned key and output catch accidental word-alignment assumptions.
+    // Include mixed wide + narrow batches and the first byte of a scalar tail.
+    uint8_t iv[16]{}, guarded[4098];
+    int generated;
+    assert(EVP_EncryptInit_ex(cipher, EVP_chacha20(), nullptr, input + 1, iv) == 1);
+    assert(EVP_EncryptUpdate(cipher, expected, &generated, zero, sizeof(zero)) == 1 &&
+           generated == sizeof(zero));
+    auto check_output = [&](Stream stream) {
+        for (const unsigned n : {0, 1, 63, 64, 65, 511, 512, 513, 1023, 1024, 1025, 1535, 1536,
+                                 1537, 2047, 2048, 2049, 4095, 4096}) {
+            memset(guarded, 0xa5, sizeof(guarded));
+            stream(input + 1, {}, guarded + 1, n);
+            assert(!memcmp(guarded + 1, expected, n));
+            assert(guarded[0] == 0xa5 && guarded[n + 1] == 0xa5);
+            wipe(guarded + 1, n);
+            assert(!memcmp(guarded + 1, zero, n));
+            assert(guarded[0] == 0xa5 && guarded[n + 1] == 0xa5);
+        }
+    };
+    for (unsigned i = 0; i < available; ++i)
+        check_output(implementations[i]);
+    // The generator rekeys in place, with the old key also serving as input.
+    memcpy(guarded + 1, input + 1, 32);
+    chacha_scalar(guarded + 1, {}, guarded + 1, 32);
+    assert(!memcmp(guarded + 1, expected, 32));
     EVP_CIPHER_CTX_free(cipher);
     for (auto counter : {Counter{UINT64_MAX - 3, 0}, Counter{0xffffffff - 3, 9}}) {
         chacha_scalar(key, counter, expected, 4096);
-        if (__builtin_cpu_supports("avx2")) {
-            chacha_avx2(key, counter, output, 4096);
-            assert(!memcmp(output, expected, 4096));
-        }
-        if (__builtin_cpu_supports("avx512f")) {
-            chacha_avx512(key, counter, output, 4096);
+        for (unsigned i = 1; i < available; ++i) {
+            implementations[i](key, counter, output, 4096);
             assert(!memcmp(output, expected, 4096));
         }
     }
@@ -181,12 +201,7 @@ int main(int argc, char**) {
     if (argc < 2)
         return 0; // Explicit opt-in; timing never runs with the host test suite.
     for (size_t size : {size_t(256), size_t(512), size_t(1024), size_t(4096)}) {
-        Stream implementations[]{chacha_scalar, chacha_avx2, chacha_avx512};
-        for (unsigned i = 0; i < 3; ++i) {
-            if (i == 1 && !__builtin_cpu_supports("avx2"))
-                continue;
-            if (i == 2 && !__builtin_cpu_supports("avx512f"))
-                continue;
+        for (unsigned i = 0; i < available; ++i) {
             auto begin = std::chrono::steady_clock::now();
             for (unsigned j = 0; j < 10000; ++j)
                 implementations[i](key, {j, 0}, output, size);

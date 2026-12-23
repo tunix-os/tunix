@@ -10,7 +10,7 @@
 // between a state restore and the assembly return using SIMD implicitly.
 extern "C" {
 uint32_t x86_xstate_mode = 0; // 0=FXSAVE64, 1=XSAVE64, 2=XSAVEOPT64, 3=XSAVEC64.
-uint32_t x86_xstate_bytes = 512;
+uint32_t x86_xstate_bytes = kernel::x86::xstate::initial_bytes;
 uint64_t x86_xstate_mask = 3;
 uint32_t x86_fsgsbase = 0;
 alignas(64) uint8_t x86_initial_xstate[kernel::x86::xstate::initial_bytes];
@@ -85,9 +85,10 @@ size_t component_bytes(unsigned i) {
 }
 
 void initialize_image(void* image) {
-    auto* p = static_cast<volatile uint8_t*>(image);
-    for (size_t i = 0; i < bytes(); ++i)
-        p[i] = i < initial_bytes ? x86_initial_xstate[i] : 0;
+    // The reset template ends at the XSAVE header. Clear the entire admitted
+    // tail, even for components that XSAVEOPT can skip on the first save.
+    __builtin_memcpy(image, x86_initial_xstate, initial_bytes);
+    __builtin_memset(static_cast<uint8_t*>(image) + initial_bytes, 0, bytes() - initial_bytes);
 }
 
 // The BSP chooses one backend and image layout for the whole kernel. APs
@@ -115,8 +116,6 @@ void initialize_local() {
         x86_initial_xstate[1] = 3; // FCW: all masked, nearest.
         x86_initial_xstate[24] = 0x80;
         x86_initial_xstate[25] = 0x1f; // MXCSR.
-        if (!x86_xstate_mode)
-            x86_xstate_bytes = 576; // FXSAVE plus explicit PKRU at offset 512.
         x86_initial_xstate[512] =
             x86_xstate_mode ? 3 : 0; // Initialized x87/SSE, other components in init state.
         if (x86_xstate_mode == 3) {

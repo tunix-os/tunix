@@ -275,8 +275,7 @@ long Pool::enroll(user::Process& process, unsigned descriptor, uintptr_t output,
 #endif
         if (b->physical) {
             auto* bytes = reinterpret_cast<uint8_t*>(memory::direct_base + b->physical);
-            for (unsigned i = 0; i < 3 * 4096; ++i)
-                bytes[i] = 0;
+            __builtin_memset(bytes, 0, 3 * memory::page_size);
             okay = true;
             b->completion = reinterpret_cast<uint32_t*>(bytes + 8192);
             for (unsigned i = 0; i < 3 && okay; ++i) {

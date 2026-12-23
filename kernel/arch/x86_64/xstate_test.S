@@ -73,8 +73,8 @@ x86_simd_probe:
     mov 8(%r12), %rdi
     call x86_xstate_save_full
     /* Hash while the full register pattern is live, including upper lanes.
-     * The GPR-only caller and the SHA leaf must preserve the whole image. */
-    call x86_sha256_probe
+     * Both the SHA and page-pattern leaves must preserve the whole image. */
+    call x86_kernel_simd_probe
     mov $0x12345678, %r8
     mov $0x23456789, %r9
     mov $0x3456789a, %r10

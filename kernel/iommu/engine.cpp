@@ -9,6 +9,7 @@
 #include <kernel/thread.hpp>
 #include <kernel/console.hpp>
 #include <kernel/smp.hpp>
+#include <kernel/x86_features.hpp>
 
 namespace kernel::iommu {
 namespace {
@@ -19,12 +20,9 @@ uint64_t* words(uint64_t physical) {
 }
 
 void publish(void* pointer, size_t bytes) {
-    // Mandatory CLFLUSH is sufficient for non-coherent remapping table walkers.
-    // Eight-byte steps also work independently of CPUID cache-line geometry.
-    for (size_t i = 0; i < bytes; i += 8) {
-        asm volatile("clflush (%0)" : : "r"(static_cast<char*>(pointer) + i) : "memory");
-    }
-    asm volatile("mfence" : : : "memory");
+    // Non-coherent remapping walkers must see the descriptor before the
+    // command or invalidation that makes it visible to requesters.
+    x86::flush_cache_range(pointer, bytes);
 }
 
 uint64_t allocate(size_t count = 1) {
@@ -33,10 +31,8 @@ uint64_t allocate(size_t count = 1) {
         return 0;
     }
     auto* p = words(physical);
-    for (size_t i = 0; i < count * 512; ++i) {
-        p[i] = 0;
-    }
-    publish(p, count * 4096);
+    __builtin_memset(p, 0, count * memory::page_size);
+    publish(p, count * memory::page_size);
     return physical;
 }
 

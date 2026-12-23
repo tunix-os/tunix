@@ -99,7 +99,7 @@ void exec_argument_limit_tests() {
     puts("userspace: stack-derived exec budget and per-string limit passed");
 }
 
-__attribute__((target("avx512f"))) void wide_state_test(unsigned char* output) {
+__attribute__((target("avx512f"))) void wide_state_test(unsigned char* output, long count) {
     alignas(64) uint64_t original[8]{1, 2, 3, 4, 5, 6, 7, 8}, observed[8]{};
     const uint64_t mask = 0x5aa55aa55aa55aa5ull;
     uint64_t observed_mask;
@@ -107,23 +107,23 @@ __attribute__((target("avx512f"))) void wide_state_test(unsigned char* output) {
     asm volatile(
         "vmovdqu64 %7, %%zmm0; kmovq %8, %%k1; syscall; vmovdqu64 %%zmm0, %1; kmovq %%k1, %2"
         : "=a"(result), "=m"(observed), "=&r"(observed_mask)
-        : "a"(TU_GETRANDOM), "D"(output), "S"(4096), "d"(0), "m"(original), "r"(mask)
+        : "a"(TU_GETRANDOM), "D"(output), "S"(count), "d"(0), "m"(original), "r"(mask)
         : "rcx", "r11", "memory", "cc", "zmm0", "k1");
-    check(result == 4096 && observed_mask == mask && !memcmp(original, observed, sizeof(original)),
+    check(result == count && observed_mask == mask && !memcmp(original, observed, sizeof(original)),
           "AVX-512/opmask syscall preservation");
 }
 
-__attribute__((target("avx2"))) void state_test(unsigned char* output) {
+__attribute__((target("avx2"))) void state_test(unsigned char* output, long count) {
     // Direct syscall, not the C ABI (which permits libc to clobber vector regs).
     alignas(32) uint64_t original[4]{1, 2, 3, 4}, observed[4]{};
     register uintptr_t r10 asm("r10") = 0, r8 asm("r8") = 0, r9 asm("r9") = 0;
     long result;
     asm volatile("vmovdqu %7, %%ymm0; syscall; vmovdqu %%ymm0, %1"
                  : "=a"(result), "=m"(observed)
-                 : "a"(TU_GETRANDOM), "D"(output), "S"(4096), "d"(0), "r"(r10), "m"(original),
+                 : "a"(TU_GETRANDOM), "D"(output), "S"(count), "d"(0), "r"(r10), "m"(original),
                    "r"(r8), "r"(r9)
                  : "rcx", "r11", "memory", "cc", "ymm0");
-    check(result == 4096 && !memcmp(original, observed, sizeof(original)),
+    check(result == count && !memcmp(original, observed, sizeof(original)),
           "SIMD syscall preservation");
 }
 }
@@ -137,10 +137,15 @@ extern "C" void libc_random_spawn_tests() {
     check(getrandom(a, 32, 8) == -1 && errno == EINVAL, "random flags");
     check(getrandom(reinterpret_cast<void*>(1), 32, 0) == -1 && errno == EFAULT, "random pointer");
     check(getrandom(nullptr, 0, 0) == 0, "empty random");
-    if (__tunix_cpu_features & TU_CPU_AVX2)
-        state_test(a);
-    if (__tunix_cpu_features & TU_CPU_AVX512)
-        wide_state_test(a);
+    // Keep wide state live even when getrandom uses a narrower batch or
+    // finishes a mixed AVX-512/AVX2 request with a scalar tail.
+    constexpr long sizes[] = {511, 512, 513, 1023, 1024, 1536, 1537, 4096};
+    for (auto count : sizes) {
+        if (__tunix_cpu_features & TU_CPU_AVX2)
+            state_test(a, count);
+        if (__tunix_cpu_features & TU_CPU_AVX512)
+            wide_state_test(a, count);
+    }
     auto* mapping = static_cast<unsigned char*>(
         mmap(nullptr, 8192, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
     check(mapping != MAP_FAILED && !mprotect(mapping + 4096, 4096, PROT_READ),

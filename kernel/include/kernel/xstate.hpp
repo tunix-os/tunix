@@ -117,7 +117,12 @@ bool avx2();
 bool fsgsbase();
 size_t component_offset(unsigned component);
 size_t component_bytes(unsigned component);
-void initialize_image(void* image); // bytes() writable bytes, 64-byte aligned.
+
+/** Reset a private 64-byte-aligned image of bytes() resident bytes.
+ * Use after initialize_local(), before publishing the thread or resuming it
+ * with a new image. Does not change the executing CPU's live registers.
+ */
+void initialize_image(void* image);
 }
 
 extern "C" void x86_switch_context(kernel::x86::xstate::Context* old_context,

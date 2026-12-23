@@ -244,7 +244,7 @@ void run(void*) {
          (clock::tsc() - warm_begin) / 4096);
     uint64_t line = 0x55aa;
     x86::prefetch_write(&line);
-    x86::flush_cache_line(&line);
+    x86::flush_cache_range(&line, sizeof(line));
     success = line == 0x55aa;
 }
 }

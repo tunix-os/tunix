@@ -6,23 +6,6 @@
 namespace kernel::ext4 {
 using namespace ext2::htree;
 
-uint32_t crc(uint32_t seed, const void* bytes, size_t length) {
-    // SSE4.2 CRC32 uses only general registers. The Tunix baseline guarantees it.
-    auto* p = static_cast<const uint8_t*>(bytes);
-    uint64_t state = seed;
-    while (length >= 8) {
-        uint64_t word;
-        __builtin_memcpy(&word, p, 8);
-        asm("crc32q %1,%0" : "+r"(state) : "r"(word));
-        p += 8;
-        length -= 8;
-    }
-    seed = uint32_t(state);
-    while (length--)
-        asm("crc32b %1,%0" : "+r"(seed) : "rm"(*p++));
-    return seed;
-}
-
 uint32_t Checksums::inode_seed(uint32_t number, uint32_t generation) const {
     return crc(crc(seed, &number, 4), &generation, 4);
 }

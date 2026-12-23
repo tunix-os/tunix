@@ -53,21 +53,27 @@ cannot enter an ordinary production user image.
 
 Fortuna pool updates and reseeds use the shared
 [SHA-256 implementation](crypto-provenance.md#sha-256-execution-paths).
-The size threshold below applies only to ChaCha output.
 
-Ordinary kernel and IRQ code remains GPR-only. Explicit AVX2/AVX-512 ChaCha
-routines require admitted common CPU/xstate capabilities. A bounded scope saves
-full extended state in a per-CPU slot sized during initialization, disables
-preemption, generates into resident kernel storage, and restores and wipes the
-slot before releasing preemption. It never allocates, waits or accesses user
-pointers. Calls in interrupt context or without allocated slots use scalar code.
+ChaCha uses the common CPU and enabled xstate features of all admitted CPUs.
+The generator takes the widest **complete** batch that fits the remaining
+reservation. The scalar path handles any final partial block and discards
+its unused bytes. No batch may extend into the next reservation.
 
-Explicitly SIMD-enabled handlers preserve the interrupted state through normal
-IRQ policy.
-Requests below 2048 bytes use scalar code; larger chunks use AVX2 or optional
-AVX-512. A pinned 9950X host comparison including XSAVEC/XRSTOR and buffer
-erasure informed this threshold; it is not an Intel hardware qualification. These are conservative implementation thresholds,
-not a claim of optimal tuning on every supported CPU.
+| Available backend | Bytes per batch | Blocks |
+| --- | ---: | ---: |
+| AVX-512 with AVX2 | 1,024 | 16 |
+| AVX2 | 512 | 8 |
+| Scalar | Up to 64 | 1 |
+
+For example, a 1,536-byte request can use one wide and one narrow vector batch
+inside a single save/restore pair. Preemption stays disabled while a per-CPU
+slot holds the caller's full extended state. The kernel restores that state and
+erases the slot before releasing preemption. This scope only touches resident
+kernel buffers. Copyout happens separately.
+
+Interrupts, deferred work and CPUs without usable state storage use scalar
+output. Rekeying always uses the scalar implementation and a separate counter.
+All paths erase the full temporary buffers, including unused output.
 
 `make test-fortuna` checks SHA-256 and ChaCha against host libcrypto, SIMD byte
 identity, counter carries, seed refusal and rekey/reseed behavior under sanitizers.

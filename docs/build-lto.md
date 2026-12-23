@@ -55,8 +55,9 @@ Kernel LTO combines the GPR-only C/C++ domain into a native relocatable
 `kernel/lto.o` using `-flinker-output=nolto-rel`. This performs full interprocedural
 optimization, then removes IR before ordinary linker-script placement. Public
 symbols remain available to separately compiled assembly and other native objects.
-Generic pre-CPUID admission, explicit SIMD crypto and SIMD/state-test files remain
-outside this domain. Link-time GPR/ABI flags match the participating units.
+CPU admission, explicit SIMD crypto and register-state tests stay outside
+this domain. Link-time GPR/ABI flags match the participating units.
+`check-gpr` also audits the separate [legacy XMM assembly routines](x86-execution.md#interrupt-and-extended-state-ownership).
 The existing boot layout, page permissions and constructor rejection stay intact.
 
 `check-gpr` inspects generated machine code, including the aggregate LTO object

@@ -10,8 +10,7 @@
 #include <kernel/intel_display_policy.hpp>
 #include <kernel/debug.hpp>
 #include <kernel/display.hpp>
-#include <kernel/cpu.hpp>
-#include <kernel/irq_state.hpp>
+#include <kernel/x86_features.hpp>
 #include <kernel/dmar_handoff.hpp>
 #include <kernel/drivers/intel_stolen.hpp>
 #include <kernel/clock.hpp>
@@ -216,25 +215,7 @@ uint64_t flush_surface(Surface& surface, uint64_t offset, uint64_t bytes) {
         const auto start = offset % page;
         const auto limit = end - i * page < page ? end - i * page : page;
         auto* data = static_cast<char*>(memory::physical_pointer({surface.frames[i]}));
-        // A page bounds the interrupt exclusion. Keep the capability read,
-        // instructions and completion fence on the same CPU.
-        x86::IrqGuard irq;
-        const auto& caps = x86::current_cpu().capabilities;
-        const unsigned reported = caps.clflush_line_bytes;
-        const unsigned line = reported && page % reported == 0 ? reported : sizeof(uint64_t);
-        const auto first = start - start % line;
-#if TUNIX_INTEL_DISPLAY_RECOVERY_TEST == 3
-        written += ((limit - first + line - 1) / line) * line;
-#endif
-        if (caps.clflushopt) {
-            for (auto cursor = first; cursor < limit; cursor += line)
-                asm volatile("clflushopt (%0)" : : "r"(data + cursor) : "memory");
-            asm volatile("sfence" ::: "memory");
-        } else {
-            for (auto cursor = first; cursor < limit; cursor += line)
-                asm volatile("clflush (%0)" : : "r"(data + cursor) : "memory");
-            asm volatile("mfence" ::: "memory");
-        }
+        written += x86::flush_cache_range(data + start, limit - start);
         offset = (i + 1) * page;
     }
     surface.flushed = true;

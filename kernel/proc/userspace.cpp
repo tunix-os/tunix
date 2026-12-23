@@ -598,10 +598,7 @@ Task* prepare_task(Process& p, const x86::InterruptFrame& frame, const Task* sou
         task->mask = __atomic_load_n(&source->mask, __ATOMIC_ACQUIRE);
         // Kernel code is GPR-only; this captures exactly the calling user state.
         x86_xstate_save(source->thread->machine.image);
-        auto* destination = static_cast<uint8_t*>(t->machine.image);
-        auto* initial = static_cast<const uint8_t*>(source->thread->machine.image);
-        for (size_t i = 0; i < x86::xstate::bytes(); ++i)
-            destination[i] = initial[i];
+        __builtin_memcpy(t->machine.image, source->thread->machine.image, x86::xstate::bytes());
         t->machine.fs_base = x86::rdmsr(0xc0000100);
         t->machine.user_gs_base = x86::rdmsr(0xc0000102);
     }

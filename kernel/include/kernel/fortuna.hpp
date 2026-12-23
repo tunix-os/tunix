@@ -15,14 +15,28 @@ using tunix::crypto::Sha256;
 /// FreeBSD ChaCha mode uses all four final words as a little-endian counter.
 struct Counter {
     uint64_t low = 0, high = 0;
-    bool add(uint64_t blocks); // False on exhaustion; never reuse a counter.
+
+    /// False on exhaustion. The owner checks the whole reservation before use.
+    bool add(uint64_t blocks) {
+        const auto old = low;
+        low += blocks;
+        if (low < old && ++high == 0)
+            return false;
+        return true;
+    }
 };
 
-using Stream = void (*)(const uint8_t*, Counter, uint8_t*, size_t);
 /// Resident kernel buffers only; permits key/output aliasing for internal rekey.
 void chacha_scalar(const uint8_t key[32], Counter, uint8_t*, size_t);
-/// Explicit SIMD: caller owns extended-state preservation and CPU qualification.
+
+/// Smallest complete ChaCha20 batches, in bytes. Partial batches use a narrower backend.
+inline constexpr size_t avx2_batch = 8 * 64;
+inline constexpr size_t avx512_batch = 16 * 64;
+
+/// Separate, resident buffers. Caller qualifies AVX2 and preserves full xstate.
 void chacha_avx2(const uint8_t key[32], Counter, uint8_t*, size_t);
+/// Same buffer and xstate requirements, with both AVX-512F and AVX2 admitted.
+/// A trailing eight-block batch uses AVX2.
 void chacha_avx512(const uint8_t key[32], Counter, uint8_t*, size_t);
 
 /** Reserved output is independent of subsequent reseeds. Caller erases after use.

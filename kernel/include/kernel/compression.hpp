@@ -51,6 +51,8 @@ void release(Handle*);
 unsigned compact(unsigned maximum);
 
 namespace detail {
+/// True if every word in a stable resident page matches the supplied pattern.
+bool repeated_page(const uint8_t* page, uint64_t pattern);
 /// Internal codec boundary: encoded contents are immutable after publication.
 Handle* store(Codec, const void*, size_t bytes, size_t min_saving, Failure* failure = nullptr);
 bool snapshot(const Handle&, void*, size_t capacity, Codec&, size_t& bytes);

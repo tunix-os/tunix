@@ -202,6 +202,19 @@ file's actual extents and `posix_fallocate` to request real backing.
 
 ## Implementation map
 
+`ext4_crc.cpp` computes CRC32C for ext4 and JBD2 with general registers.
+For block-sized inputs it runs three independent streams and joins them
+in byte order. Only the first stream takes the caller's seed. Small records
+and partial tails use the same uncomplemented CRC directly.
+
+JBD2 can also checksum three separate dirty blocks together. Each starts
+with the journal payload seed and produces its own descriptor tag. The log
+escapes any leading journal magic before checksumming and completes all
+tags before sealing the descriptor. Submission and replay keep block order.
+
+Run `make test-ext4-crc` to check unaligned reads, seeded continuation,
+independent tags and page boundaries against a byte-oriented reference.
+
 | Component | Responsibility |
 | --- | --- |
 | `kernel/fs/ext2*.cpp` | Shared volume, VFS, permissions, directory operations and staged mutations. The selected format controls admission and publication. |

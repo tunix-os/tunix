@@ -5,6 +5,8 @@
 #include <kernel/ram_copy.hpp>
 #include <kernel/cpu.hpp>
 #include <kernel/irq_state.hpp>
+#include <kernel/memory.hpp>
+#include <kernel/preempt.hpp>
 
 namespace kernel::x86 {
 
@@ -95,13 +97,34 @@ void prefetch_write(const void* pointer) {
         asm volatile("prefetcht0 (%0)" : : "r"(pointer));
 }
 
-// Fence the selected cache-flush instruction before returning. This helper
-// requires valid mapped storage and is not a persistent-memory durability API.
-void flush_cache_line(const void* pointer) {
-    IrqGuard guard;
-    if (current_cpu().capabilities.clflushopt) {
-        asm volatile("clflushopt (%0); sfence" : : "r"(pointer) : "memory");
-    } else
-        asm volatile("clflush (%0); mfence" : : "r"(pointer) : "memory");
+size_t flush_cache_range(const void* pointer, size_t bytes) {
+    auto* p = static_cast<const char*>(pointer);
+    size_t covered = 0;
+    while (bytes) {
+        const auto left = memory::page_size - (reinterpret_cast<uintptr_t>(p) % memory::page_size);
+        const auto part = bytes < left ? bytes : left;
+
+        // Geometry and CLFLUSHOPT can differ between CPUs. Finish this page
+        // before migrating, without masking interrupts over a large table.
+        preempt::Guard guard;
+        const auto& caps = current_cpu().capabilities;
+        const auto line = caps.clflush_line_bytes;
+        if (caps.clflushopt) {
+            // Order prior stores before the relaxed flushes. The trailing
+            // fence must also precede the device doorbell or root update.
+            asm volatile("mfence" ::: "memory");
+            covered += detail::flush_lines(p, part, line, [](const char* address) {
+                asm volatile("clflushopt (%0)" : : "r"(address) : "memory");
+            });
+        } else {
+            covered += detail::flush_lines(p, part, line, [](const char* address) {
+                asm volatile("clflush (%0)" : : "r"(address) : "memory");
+            });
+        }
+        asm volatile("mfence" ::: "memory");
+        p += part;
+        bytes -= part;
+    }
+    return covered;
 }
 }

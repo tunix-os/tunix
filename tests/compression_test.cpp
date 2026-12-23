@@ -70,6 +70,24 @@ int main() {
         release(handle);
     }
     balanced();
+    // Check unaligned inputs and a single mismatch in every byte, including
+    // each end of the scalar prefix and each early exit of the vector loop.
+    uint8_t padded[page_bytes + 2], restored[page_bytes + 2];
+    memcpy(padded + 1, page, page_bytes);
+    constexpr uint64_t pattern = UINT64_C(0x123456789abcdef0);
+    assert(detail::repeated_page(padded + 1, pattern));
+    for (size_t offset = 1; offset <= page_bytes; ++offset) {
+        padded[offset] ^= 0x80;
+        assert(!detail::repeated_page(padded + 1, pattern));
+        padded[offset] ^= 0x80;
+    }
+    auto* repeated = compress(*scratch, padded + 1);
+    memset(restored, 0x5a, sizeof(restored));
+    assert(repeated && restore(*repeated, *scratch, restored + 1));
+    assert(restored[0] == 0x5a && restored[page_bytes + 1] == 0x5a);
+    assert(!memcmp(page, restored + 1, page_bytes));
+    release(repeated);
+    balanced();
     std::mt19937 random(42);
     for (auto& byte : page)
         byte = uint8_t(random());

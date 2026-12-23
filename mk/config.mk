@@ -483,7 +483,7 @@ endif
 # Compiler tuning does not grant optional instructions. Only the admitted
 # scalar ISA is enabled globally; individual hardware helpers gate other use.
 KERNEL_TUNE ?= generic
-MODERN_GPR_FLAGS := -mbmi -mbmi2 -mpopcnt -mlzcnt -madx
+MODERN_GPR_FLAGS := -mbmi -mbmi2 -mpopcnt -mlzcnt -madx -mmovbe
 COMMON_FLAGS := -m64 -mcmodel=kernel -march=x86-64 -mtune=$(KERNEL_TUNE) -mno-red-zone -ffreestanding -fno-pie -fno-pic \
   -fno-stack-protector -msse2 -mfpmath=sse
 CXXFLAGS += $(COMMON_FLAGS) -std=c++20 -O2 -g -Wall -Wextra -Werror \

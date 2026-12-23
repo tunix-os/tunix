@@ -95,9 +95,11 @@ KERNEL_LINK_OBJS := $(KERNEL_OBJS)
 endif
 
 SHA256_LEAF := $(BUILD_DIR)/kernel/arch/$(ARCH)/sha256_ni.o
-audit_gprs = $(PYTHON) tools/check_gpr.py --objdump "$(OBJDUMP)" --sha256-leaf "$(SHA256_LEAF)" $(GPR_OBJS)
+PATTERN_LEAF := $(BUILD_DIR)/kernel/arch/$(ARCH)/page_pattern.o
+audit_gprs = $(PYTHON) tools/check_gpr.py --objdump "$(OBJDUMP)" --sha256-leaf "$(SHA256_LEAF)" \
+  --pattern-leaf "$(PATTERN_LEAF)" $(GPR_OBJS)
 .PHONY: check-gpr
-check-gpr: $(GPR_OBJS) $(SHA256_LEAF)
+check-gpr: $(GPR_OBJS) $(SHA256_LEAF) $(PATTERN_LEAF)
 	$(audit_gprs)
 
 .PHONY: kernel force-kernel-flags
@@ -129,8 +131,8 @@ endif
 
 # Production C++ and its entire hard-IRQ call chain never implicitly use SIMD.
 # Explicit state tests are isolated SIMD code; their IRQ handlers opt in.
-# ChaCha borrows full xstate in random.cpp. SHA-NI preserves only the XMM
-# registers used by its assembly leaf. Its C++ dispatch stays in the GPR audit.
+# ChaCha borrows full xstate in random.cpp. SHA-NI and the page scanner save only
+# the XMM registers their assembly uses. All three dispatchers stay in the GPR audit.
 $(BUILD_DIR)/kernel/crypto/sha256.o: private CPPFLAGS += -DTUNIX_SHA256_KERNEL
 $(BUILD_DIR)/kernel/%.o: kernel/%.cpp mk/config.mk mk/kernel.mk $(BUILD_DIR)/kernel/flags
 	@mkdir -p "$(@D)"

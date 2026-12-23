@@ -126,11 +126,16 @@ pthreads, fork/exec, shared resize, direct mappings and loader lifetimes. See
 
 ## Compressed-store foundation
 
-`compression.cpp` wraps the pinned freestanding LZ4 block codec. Resident external
-Scratch is shared by no simultaneous operations; neither encoding nor decoding
-allocates or borrows task extended state. The kernel compiler/GPR audit prohibits
-implicit SIMD. LZ4 output must fit the requested savings bound, including rounded
-size-class admission. Repeated-word pages use handle metadata only.
+`compression.cpp` first checks whether the page repeats a single 64-bit
+word. It tests the prefix with general registers so ordinary pages can fail
+quickly. The remaining scan uses an [XMM routine](x86-execution.md#interrupt-and-extended-state-ownership)
+that stops at the first mismatching 128-byte group. A matching page needs
+only the word in its handle. Restore fills the page with `REP STOSQ`.
+
+Other pages use the pinned freestanding LZ4 block codec. Each operation
+exclusively borrows a resident workspace. The codec uses general registers
+and requires no allocation. The encoded result must meet the requested
+savings after size-class rounding.
 
 `compressed_store.cpp` owns eight lock-sharded packed pools. Pool selection is a
 locality hint, not worker affinity. A stable 32-byte refcounted handle identifies

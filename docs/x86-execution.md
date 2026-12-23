@@ -19,7 +19,7 @@ are required by admission and enabled on every CPU. Always-on KPTI uses paired
 roots, with supervisor-only entry code/data/stacks in the restricted user root.
 
 Ordinary kernel C++ uses `-mgeneral-regs-only`. After admission, the compiler may use
-BMI1/BMI2, POPCNT, LZCNT, and ADX. `KERNEL_TUNE` controls scheduling/tuning without
+BMI1/BMI2, POPCNT, LZCNT, ADX and MOVBE. `KERNEL_TUNE` controls scheduling/tuning without
 changing admission; its default is `generic`. SIMD tests are isolated translation
 units. `make check-gpr` checks the production objects for FP/SIMD instructions.
 The build uses the kernel code model, no red zone, no host libc/libstdc++, no
@@ -37,9 +37,14 @@ exceptions/RTTI, and no global constructors. Heap allocation is explicit through
 | MONITOR/MWAIT or MONITORX/MWAITX | Shallow idle only, with ARAT and IF-enabled wakeups |
 | x2APIC / TSC deadline | Optional independently validated controller/event backends |
 
-Cache flush helpers require valid mapped kernel storage and do not promise
-persistent-memory durability. Prefetch helpers are available for measured use;
-the kernel does not indiscriminately prefetch every allocation. PCID setup is
+IOMMU table publication and Intel scanout use `flush_cache_range` on stable,
+mapped RAM. Each page uses the executing CPU's CLFLUSH granularity, falling
+back to eight-byte steps for invalid geometry. A fence completes each page
+before migration can resume. Callers still own device invalidation and
+completion. A cache flush alone gives no persistent-memory guarantee.
+
+Prefetch helpers are available for measured use.
+The kernel does not indiscriminately prefetch every allocation. PCID setup is
 per CPU: full roots use tag 0 and restricted roots tag 1. User tags are invalidated
 before scheduler reuse; entry/exit uses no-flush only with PCID. No-PCID machines
 flush on both root transitions. INVPCID also accelerates context-0 invalidation
@@ -123,11 +128,18 @@ and restores interrupted state before IRET. Nested explicit SIMD handlers have
 separate images. Entry checks the remaining stack space before reserving each
 spill. New handlers default to the general-register path.
 
-The [SHA-256 assembly routine](crypto-provenance.md#sha-256-execution-paths)
-saves and restores XMM0–8 on the current stack and wipes the spill before
-releasing preemption. Legacy encodings leave the upper YMM/ZMM lanes intact.
-`check-gpr` checks the assembly separately for wider register use, VEX/EVEX
-vector instructions and outgoing calls. IRQs can still interrupt the hash.
+| Kernel operation | Register ownership |
+| --- | --- |
+| [SHA-256](crypto-provenance.md#sha-256-execution-paths) | The assembly routine saves XMM0–8 on the current stack. |
+| [Repeated VM pages](vm-pages.md#compressed-store-foundation) | The scanner saves XMM0–3 after a scalar prefix check. |
+| [Fortuna output](random.md#acceleration-and-validation) | ChaCha borrows the full enabled state using a per-CPU slot. |
+| [ext4 CRC32C](ext4.md#implementation-map) | The SSE4.2 CRC instructions operate on general registers. |
+
+The two XMM routines use legacy encodings to leave upper YMM/ZMM lanes intact.
+`check-gpr` checks each assembly object for unexpected register use, VEX/EVEX
+vector instructions and outgoing calls. Interrupts remain enabled if the caller
+enabled them. Each routine restores the caller's registers and wipes its
+spill before releasing preemption.
 
 All thread switches eagerly save/restore FP/SIMD state regardless of the IRQ
 entry path. IRQ-return preemption leaves the interrupted frame on its thread

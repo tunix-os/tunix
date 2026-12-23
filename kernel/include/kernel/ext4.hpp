@@ -99,6 +99,16 @@ constexpr uint64_t combine(uint32_t lo, uint32_t hi) {
 /// CRC32C without final inversion, as used for ext4 and JBD2 metadata.
 uint32_t crc(uint32_t seed, const void* bytes, size_t length);
 
+struct CrcStream {
+    const uint8_t* data; ///< Resident bytes, unaligned starts allowed.
+    uint32_t state;      ///< Initial seed on entry, uncomplemented CRC32C on return.
+};
+
+/** Advance three independent CRCs by length bytes each without copying.
+ * The group width hides instruction latency. It imposes no limit on the
+ * number of blocks or tags in a transaction. */
+void crc_three(CrcStream (&streams)[3], size_t length);
+
 /// Checksum domains bind records to a filesystem and, where applicable, an owner.
 struct Checksums {
     uint32_t seed = 0;

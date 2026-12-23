@@ -14,6 +14,7 @@
 #include <kernel/irq_state.hpp>
 #include <kernel/preempt.hpp>
 #include <tunix/crypto/sha256.hpp>
+#include <kernel/compression.hpp>
 
 namespace kernel::x86 {
 namespace {
@@ -220,7 +221,7 @@ void run(void*) {
 
 // Called between the register snapshots in xstate_test.S. Keep the caller
 // GPR-only even though the rest of the xstate test deliberately compiles SSE.
-extern "C" void x86_sha256_probe() {
+extern "C" void x86_kernel_simd_probe() {
     // Two batches of unaligned blocks and a tail needing two padding blocks.
     alignas(64) static constexpr uint8_t zeros[1 + 2 * 4096 + 57]{};
     constexpr uint8_t expected[] = {0x6e, 0xd3, 0x81, 0xcc, 0x26, 0xb8, 0x39, 0x51,
@@ -234,6 +235,7 @@ extern "C" void x86_sha256_probe() {
     hash.init();
     hash.update(zeros + 1, sizeof(zeros) - 1);
     hash.finish(digest);
+    check(vm::compressed::detail::repeated_page(zeros + 1, 0));
     check(depth == preempt::depth() && enabled == interrupts_enabled());
     for (unsigned i = 0; i < sizeof(digest); ++i)
         check(digest[i] == expected[i]);

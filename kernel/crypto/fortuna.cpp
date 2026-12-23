@@ -32,17 +32,12 @@
 
 namespace kernel::crypto {
 void wipe(void* pointer, size_t bytes) {
-    auto* p = static_cast<volatile uint8_t*>(pointer);
-    while (bytes--)
-        *p++ = 0;
-}
-
-bool Counter::add(uint64_t blocks) {
-    const auto old = low;
-    low += blocks;
-    if (low < old && ++high == 0)
-        return false;
-    return true;
+    if (!bytes)
+        return;
+    // Make every byte observable to the compiler even under LTO. The x86
+    // memory primitives can still clear an entire image with REP STOS.
+    __builtin_memset(pointer, 0, bytes);
+    asm volatile("" : : "r"(pointer) : "memory");
 }
 
 void Fortuna::initialize() {
@@ -98,8 +93,7 @@ bool Fortuna::reserve(size_t bytes, FortunaOutput& output) {
     if (!seeded_ || !bytes || bytes > 4096)
         return false;
     output.counter = counter_;
-    for (unsigned i = 0; i < 32; ++i)
-        output.key[i] = key_[i];
+    __builtin_memcpy(output.key, key_, sizeof(key_));
     // Reserve consumer blocks, then an additional private block for rekeying.
     auto next = counter_;
     if (!next.add((bytes + 63) / 64) || (next.low == UINT64_MAX && next.high == UINT64_MAX)) {

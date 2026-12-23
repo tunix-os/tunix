@@ -516,7 +516,11 @@ long Journal::log_full() {
         auto* first = page;
         __builtin_memset(scratch_, 0, size_);
         header(scratch_, descriptor, sequence_);
-        unsigned at = 12;
+        // Hash only escaped payloads and finish all tags before sealing this
+        // descriptor. The dirty list and home-byte restoration stay in order.
+        CrcStream streams[3];
+        uint8_t* tags[3];
+        unsigned at = 12, pending = 0;
         for (unsigned n = 0; page && n < capacity; ++n, page = page->dirty_next) {
             page->escaped = be(page->bytes) == magic;
             if (page->escaped)
@@ -525,13 +529,22 @@ long Journal::log_full() {
             put_be(scratch_ + at + 4, (page->escaped ? escape : 0) | (n ? same_uuid : 0) |
                                           (!page->dirty_next || n + 1 == capacity ? last_tag : 0));
             put_be(scratch_ + at + 8, page->block >> 32);
-            put_be(scratch_ + at + 12, crc(payload_seed, page->bytes, size_));
+            streams[pending] = {page->bytes, payload_seed};
+            tags[pending++] = scratch_ + at + 12;
+            if (pending == 3) {
+                crc_three(streams, size_);
+                for (unsigned i = 0; i < pending; ++i)
+                    put_be(tags[i], streams[i].state);
+                pending = 0;
+            }
             at += 16;
             if (!n) {
                 __builtin_memcpy(scratch_ + at, super_ + 48, 16);
                 at += 16;
             }
         }
+        for (unsigned i = 0; i < pending; ++i)
+            put_be(tags[i], crc(payload_seed, streams[i].data, size_));
         put_be(scratch_ + size_ - 4, crc(seed_, scratch_, size_));
         unsigned n = 0;
         auto submit = [&](const uint8_t* bytes) -> long {

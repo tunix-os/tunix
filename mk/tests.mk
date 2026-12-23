@@ -214,7 +214,8 @@ $(BUILD_DIR)/tests/console_test: tests/console_test.cpp kernel/console.cpp kerne
 	  -DTUNIX_SCHED_DEBUG=0 -DTUNIX_LOG_LEVEL=4 -fsanitize=address,undefined \
 	  -fno-sanitize-recover=all tests/console_test.cpp kernel/console.cpp kernel/debug.cpp -pthread -o "$@"
 
-$(BUILD_DIR)/tests/cpu_policy_test: tests/cpu_policy_test.cpp kernel/include/kernel/cpu_policy.hpp
+$(BUILD_DIR)/tests/cpu_policy_test: tests/cpu_policy_test.cpp kernel/include/kernel/cpu_policy.hpp \
+  kernel/include/kernel/x86_features.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include \
 	  -fsanitize=undefined -fno-sanitize-recover=all "$<" -o "$@"
@@ -256,7 +257,7 @@ test-kvm-monitor:
 test-baseline: disk
 	$(PYTHON) tools/smoke.py --qemu "$(QEMU)" --disk "$(DISK_IMAGE)" --accel tcg --cpu qemu64 \
 	  --expect 'tunix: CPU requires Zen 3/Tiger Lake feature baseline (INVPCID/PKU/SHSTK)'
-	@for feature in ssse3 sha-ni bmi2 smep smap invpcid pku cet-ss; do \
+	@for feature in ssse3 sha-ni movbe bmi2 smep smap invpcid pku cet-ss; do \
 	  $(PYTHON) tools/smoke.py --qemu "$(QEMU)" --disk "$(DISK_IMAGE)" \
 	    --accel kvm --cpu "$(KVM_TEST_CPU),$$feature=off" \
 	    --expect 'tunix: CPU requires Zen 3/Tiger Lake feature baseline (INVPCID/PKU/SHSTK)' || exit 1; \
@@ -1357,7 +1358,7 @@ test-fat32-io test-fat32-io-uefi: fat32-images
 # Compile the shared ext2/ext4 engine once under both sanitizers. The
 # unsanitized large-file benchmark below consumes the same source list.
 EXT_FS_SOURCES := $(addprefix kernel/fs/,ext2.cpp ext2_index.cpp ext2_hash.cpp ext2_htree.cpp \
-    posix_acl.cpp ext_attributes.cpp ext2_mutation.cpp ext2_index_mutation.cpp ext4.cpp ext4_read.cpp \
+    posix_acl.cpp ext_attributes.cpp ext2_mutation.cpp ext2_index_mutation.cpp ext4.cpp ext4_crc.cpp ext4_read.cpp \
     ext4_mutation.cpp ext4_extents.cpp ext4_placement.cpp ext4_journal.cpp ext4_fast_commit.cpp)
 EXT_FS_HEADERS := $(wildcard kernel/include/kernel/ext[24]*.hpp) kernel/include/kernel/posix_acl.hpp \
     kernel/include/kernel/ext_bitmap.hpp kernel/include/kernel/file_layout.hpp \
@@ -2142,7 +2143,8 @@ $(BUILD_DIR)/tests/fortuna_sha_ni_test: private SHA_TEST_FLAGS = -DTUNIX_SHA256_
 $(BUILD_DIR)/tests/fortuna_sha_ni_test: kernel/arch/x86_64/sha256_ni.S
 $(BUILD_DIR)/tests/fortuna_test $(BUILD_DIR)/tests/fortuna_sha_ni_test: tests/fortuna_test.cpp \
   kernel/crypto/fortuna.cpp kernel/crypto/sha256.cpp kernel/crypto/chacha.cpp \
-  kernel/crypto/chacha_simd.cpp kernel/include/kernel/fortuna.hpp include/tunix/crypto/sha256.hpp
+  kernel/crypto/chacha_simd.cpp kernel/crypto/chacha_core.hpp \
+  kernel/include/kernel/fortuna.hpp include/tunix/crypto/sha256.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include $(SHA_TEST_FLAGS) \
 	  -fsanitize=address,undefined -fno-pie -no-pie $(filter %.cpp %.S,$^) -lcrypto -o "$@"
@@ -2978,19 +2980,22 @@ $(BUILD_DIR)/tests/compression_lz4.o: third_party/lz4/lz4.c third_party/lz4/lz4.
 	@mkdir -p "$(@D)"
 	$(HOST_CC) -O2 -g $(LZ4_FLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all -c "$<" -o "$@"
 
-$(BUILD_DIR)/tests/compression_test: tests/compression_test.cpp kernel/mm/compressed_store.cpp kernel/mm/compression.cpp kernel/include/kernel/compression.hpp $(BUILD_DIR)/tests/compression_lz4.o
+COMPRESSION_TEST_SOURCES := tests/compression_test.cpp kernel/mm/compressed_store.cpp \
+  kernel/mm/compression.cpp kernel/arch/x86_64/page_pattern.S
+$(BUILD_DIR)/tests/compression_test: $(COMPRESSION_TEST_SOURCES) kernel/include/kernel/compression.hpp \
+  $(BUILD_DIR)/tests/compression_lz4.o
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include -Ithird_party/lz4 \
-	  -fsanitize=address,undefined -fno-sanitize-recover=all -pthread tests/compression_test.cpp \
-	  kernel/mm/compressed_store.cpp kernel/mm/compression.cpp $(BUILD_DIR)/tests/compression_lz4.o -ldl -o "$@"
+	  -fsanitize=address,undefined -fno-sanitize-recover=all -pthread $(COMPRESSION_TEST_SOURCES) \
+	  $(BUILD_DIR)/tests/compression_lz4.o -ldl -o "$@"
 
 .PHONY: test-compression-tsan
 test-compression-tsan:
 	@mkdir -p "$(BUILD_DIR)/tests"
 	$(HOST_CC) -O1 -g $(LZ4_FLAGS) -fsanitize=thread -c third_party/lz4/lz4.c -o "$(BUILD_DIR)/tests/compression_lz4_tsan.o"
 	$(HOST_CXX) -std=c++20 -O1 -g -Wall -Wextra -Werror -Ikernel/include -Ithird_party/lz4 \
-	  -fsanitize=thread -fno-pie -no-pie -pthread tests/compression_test.cpp \
-	  kernel/mm/compressed_store.cpp kernel/mm/compression.cpp "$(BUILD_DIR)/tests/compression_lz4_tsan.o" -ldl -o "$(BUILD_DIR)/tests/compression_tsan"
+	  -fsanitize=thread -fno-pie -no-pie -pthread $(COMPRESSION_TEST_SOURCES) \
+	  "$(BUILD_DIR)/tests/compression_lz4_tsan.o" -ldl -o "$(BUILD_DIR)/tests/compression_tsan"
 	"$(BUILD_DIR)/tests/compression_tsan"
 
 # Actual C-locale converter/storage, built with target public headers and host
@@ -3171,8 +3176,12 @@ test: test-storage-layout
 test-storage-layout: $(BUILD_DIR)/tests/storage_layout_test
 	$(PYTHON) tools/partition_fixture.py "$(BUILD_DIR)/tests/storage-layout-fixtures"
 	$(BUILD_DIR)/tests/storage_layout_test "$(BUILD_DIR)/tests/storage-layout-fixtures"
-STORAGE_LAYOUT_TEST_SOURCES := tests/storage_layout_test.cpp tests/hardware_heap.cpp kernel/block/storage_layout.cpp kernel/block/partition.cpp kernel/crypto/sha256.cpp kernel/crypto/fortuna.cpp kernel/crypto/chacha.cpp
-$(BUILD_DIR)/tests/storage_layout_test: $(STORAGE_LAYOUT_TEST_SOURCES) tests/partition_fixture.hpp kernel/include/kernel/storage_layout.hpp include/tunix/storage.h
+STORAGE_LAYOUT_TEST_SOURCES := tests/storage_layout_test.cpp tests/hardware_heap.cpp \
+  kernel/block/storage_layout.cpp kernel/block/partition.cpp kernel/crypto/sha256.cpp \
+  kernel/crypto/fortuna.cpp kernel/crypto/chacha.cpp
+$(BUILD_DIR)/tests/storage_layout_test: $(STORAGE_LAYOUT_TEST_SOURCES) kernel/crypto/chacha_core.hpp \
+  kernel/include/kernel/fortuna.hpp tests/partition_fixture.hpp kernel/include/kernel/storage_layout.hpp \
+  include/tunix/storage.h
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-pie -no-pie -Ikernel/include -Iinclude $(STORAGE_LAYOUT_TEST_SOURCES) -o "$@"
 
@@ -3815,8 +3824,13 @@ $(BUILD_DIR)/tests/intel_modes_test: tests/display/intel_modes_test.cpp kernel/d
 	  -fsanitize=address,undefined -fno-sanitize-recover=all -Wl,--gc-sections -Ikernel/include -Iinclude \
 	  $(filter %.cpp,$^) -o "$@"
 
-.PHONY: test-ext4
-test-ext4: $(BUILD_DIR)/tests/ext4_test $(BUILD_DIR)/tests/ext4_placement_test
+.PHONY: test-ext4-crc test-ext4
+test-ext4-crc: $(BUILD_DIR)/tests/ext4_crc_test
+	"$<"
+$(BUILD_DIR)/tests/ext4_crc_test: tests/ext4_crc_test.cpp $(BUILD_DIR)/tests/ext-fs/ext4_crc.o
+	$(HOST_CXX) $(EXT_FS_FLAGS) -no-pie $^ -o "$@"
+
+test-ext4: $(BUILD_DIR)/tests/ext4_test $(BUILD_DIR)/tests/ext4_placement_test test-ext4-crc
 	"$(BUILD_DIR)/tests/ext4_placement_test"
 	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/ext4_fixture.py "$(BUILD_DIR)/tests/ext4" --test "$<"
 

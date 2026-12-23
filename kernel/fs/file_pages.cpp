@@ -526,12 +526,10 @@ long fill_pages_impl(void* context, uint64_t first, void* const* output, unsigne
         const auto remaining = s.size - (first + i) * 4096;
         residents[i]->valid = remaining < 4096 ? unsigned(remaining) : 4096;
         auto* out = static_cast<uint8_t*>(output[i]);
-        if (tuning::get(tuning::read_zero_full)) {
-            for (unsigned byte = 0; byte < 4096; ++byte)
-                out[byte] = 0;
-        } else {
+        if (tuning::get(tuning::read_zero_full))
+            __builtin_memset(out, 0, cache::page_size);
+        else
             d.layouts[i].clear_holes(out);
-        }
         for (unsigned j = 0; j < d.layouts[i].count; ++j) {
             const auto& e = d.layouts[i].extents[j];
             if (e.disk > d.length() || e.bytes > d.length() - e.disk) {
@@ -552,9 +550,9 @@ long fill_pages_impl(void* context, uint64_t first, void* const* output, unsigne
     if (!error) {
         for (unsigned i = 0; i < count; ++i) {
             const auto tail = s.size - (first + i) * 4096;
-            if (tail < 4096)
-                for (unsigned byte = unsigned(tail); byte < 4096; ++byte)
-                    static_cast<uint8_t*>(output[i])[byte] = 0;
+            if (tail < cache::page_size)
+                __builtin_memset(static_cast<uint8_t*>(output[i]) + tail, 0,
+                                 cache::page_size - tail);
         }
         error = attach_many(residents, count);
         if (!error)
@@ -605,21 +603,27 @@ long stage_log(Source& s, const Resident& r, const void* input) {
     return 0;
 }
 
+// The group-sync path can supply a prefilled snapshot. Always clear the
+// bytes past EOF before a final sector is submitted, including on scratch reuse.
+void stage_page(uint8_t* snapshot, const void* input, unsigned valid) {
+    if (input && valid)
+        x86::copy_ram(snapshot, input, valid);
+    if (valid < cache::page_size)
+        __builtin_memset(snapshot + valid, 0, cache::page_size - valid);
+}
+
 long write_page(void* context, uint64_t page, const void* input) {
     auto& s = *static_cast<Source*>(context);
     auto& d = *s.domain;
     auto* r = find(s, page);
-    if (!r || !r->active)
+    if (!r || !r->active || r->valid > cache::page_size || !input)
         return -TU_EIO;
     if (s.logs_data()) {
         if (auto e = stage_log(s, *r, input))
             return e;
         return d.commit_data(d.transaction);
     }
-    const auto* in = static_cast<const uint8_t*>(input);
-    const auto valid = r->valid;
-    for (unsigned i = 0; i < 4096; ++i)
-        d.staging[i] = i < valid ? in[i] : 0;
+    stage_page(d.staging, input, r->valid);
     for (unsigned i = 0; i < r->layout.count; ++i) {
         const auto& e = r->layout.extents[i];
         if (auto error = d.raw_write(e.disk, d.staging + e.offset, e.bytes))
@@ -637,9 +641,7 @@ long plan_page(Source& s, uint64_t page, unsigned slot, unsigned& spans, const v
     if (!r || !r->active || r->valid > cache::page_size)
         return -TU_EIO;
     auto* snapshot = d.write_batch + slot * cache::page_size;
-    if (input)
-        x86::copy_ram(snapshot, input, r->valid);
-    __builtin_memset(snapshot + r->valid, 0, cache::page_size - r->valid);
+    stage_page(snapshot, input, r->valid);
     for (unsigned j = 0; j < r->layout.count; ++j) {
         const auto& e = r->layout.extents[j];
         if (e.disk > d.length() || e.bytes > d.length() - e.disk || spans >= block::read_span_limit)
@@ -1196,12 +1198,10 @@ bool Source::schedule_reads(uint64_t start, uint64_t end, bool eager) {
         for (unsigned i = 0; i < count; ++i) {
             auto* r = w.residents[i];
             auto* output = static_cast<uint8_t*>(w.pages.data(i));
-            if (tuning::get(tuning::read_zero_full)) {
-                for (unsigned j = 0; j < 4096; ++j)
-                    output[j] = 0;
-            } else {
+            if (tuning::get(tuning::read_zero_full))
+                __builtin_memset(output, 0, cache::page_size);
+            else
                 r->layout.clear_holes(output);
-            }
             for (unsigned j = 0; j < r->layout.count; ++j) {
                 const auto& e = r->layout.extents[j];
                 if (e.disk > d.length() || e.bytes > d.length() - e.disk) {
@@ -2588,8 +2588,8 @@ long Source::writable(uint64_t page, cache::FramePin* pins, unsigned& count) {
     cache::Lease lease;
     if (auto error = acquire(page, lease))
         return error;
-    for (unsigned i = 0; i < 4096; ++i)
-        domain->admission[i] = lease.data()[i];
+    // Snapshot while the source lease still pins the canonical cache page.
+    x86::copy_ram(domain->admission, lease.data(), cache::page_size);
     lease.reset();
     // Admission clears privilege bits and allocates holes before a writable PTE.
     // It may withdraw this page's extents; no cache lease survives the callback.

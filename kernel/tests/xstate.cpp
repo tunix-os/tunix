@@ -179,7 +179,17 @@ bool extended_state_self_test(bool migrate) {
                          (migrate ? (1ull << 33) : 0);
             p.fs = 0x100000 + slot * 4096;
             p.gs = 0x200000 + slot * 4096;
+            // A reused thread image contains old register values. The reset
+            // must clear every extended byte without touching alignment slack.
+            const size_t length = x86::xstate::bytes();
+            __builtin_memset(p.initial, 0xa5, blocks * sizeof(ImageBlock));
             x86::xstate::initialize_image(p.initial);
+            if (p.initial[0] != 0x7f || p.initial[1] != 3 || p.initial[24] != 0x80 ||
+                p.initial[25] != 0x1f)
+                return false;
+            for (size_t i = x86::xstate::initial_bytes; i < blocks * sizeof(ImageBlock); ++i)
+                if (p.initial[i] != (i < length ? 0 : 0xa5))
+                    return false;
             store16(p.initial, 0x37f | ((local + 1) << 10));
             store32(p.initial + 24, 0x1f80 | ((local + 1) << 13));
             fill(p.initial + 160, 256, slot * 128 + 1);
