@@ -1404,6 +1404,8 @@ disk-exec-images: check-qemu
 	$(MAKE) disk disk-uefi disk-exec-programs check-gpr BUILD_DIR="$(BUILD_DIR)/disk-exec" DISK_EXEC_TEST=1 EXT2_TEST=1 AHCI_BOOT=1 AHCI_TEST=1 IOMMU_BOOT=1 IOMMU_LAB=0 IOMMU_USER_LAB=0 PCI_RESOURCES=0 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0
 test-disk-exec test-disk-exec-uefi: disk-exec-images
 	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/ahci_test.py --vendor "$(IOMMU_TEST_VENDOR)" --profile exec --nic \
+	  $(if $(filter 1,$(LX_WORKER_TEST)),--linux-qualifier "$(LX_QUALIFY)") \
+	  $(if $(filter 1,$(LX_BENCHMARK)),--linux-benchmark --vcpu-pins "$(SERVICE_BENCH_VCPU_CPUS)" --helper-cpus "$(SERVICE_BENCH_HELPER_CPUS)") \
 	  $(if $(filter %-uefi,$@),--uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)") \
 	  --executables "$(BUILD_DIR)/disk-exec/userspace" \
 	  --disk "$(BUILD_DIR)/disk-exec/images/tunix$(if $(filter %-uefi,$@),-uefi).img" --output "$(BUILD_DIR)/disk-exec/results"

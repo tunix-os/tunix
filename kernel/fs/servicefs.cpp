@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (c) 2026 Tunix contributors
 
+#include "snapshot.hpp"
 #include <kernel/mount_namespace.hpp>
 #include <kernel/servicefs.hpp>
 #include <kernel/vfs_namespace.hpp>
@@ -17,23 +18,15 @@ namespace kernel::servicefs {
 namespace {
 unsigned instances;
 
-bool charge_metadata(task_resource::Ticket& charge, size_t bytes) {
-    return task_resource::reserve(charge, task_resource::Kind::metadata,
-                                  task_resource::Origin::user, bytes) == task_resource::Error::none;
-}
-
-struct Snapshot {
-    task_resource::Ticket charge, payload_charge;
-    bool complete = false;
-    long result = 0;
-    size_t bytes = 0;
-    uint8_t* data = nullptr;
-};
+using vfs::snapshots::charge_metadata;
+using vfs::snapshots::Snapshot;
 
 struct Slot {
     ObjectNode identity, pending;
     Request request{};
     Snapshot& snapshot;
+    bool complete = false;
+    long result = 0;
     thread::WaitQueue completion;
     bool fetched = false, indexed = false;
 
@@ -91,7 +84,7 @@ void update_pending(Instance& state) {
 Slot* fetched(Instance& state, uint64_t id) {
     auto* node = state.requests.find(id);
     auto* slot = node ? static_cast<Slot*>(node->object) : nullptr;
-    return slot && slot->fetched && !slot->snapshot.complete ? slot : nullptr;
+    return slot && slot->fetched && !slot->complete ? slot : nullptr;
 }
 
 void unlink(Instance& state, Slot& slot) {
@@ -108,8 +101,8 @@ void unlink(Instance& state, Slot& slot) {
 // The caller reacquires state.lock before its request frame can disappear.
 void finish(Instance& state, Slot& slot, long result) {
     unlink(state, slot);
-    slot.snapshot.result = result;
-    __atomic_store_n(&slot.snapshot.complete, true, __ATOMIC_RELEASE);
+    slot.result = result;
+    __atomic_store_n(&slot.complete, true, __ATOMIC_RELEASE);
     slot.completion.wake_one();
 }
 
@@ -169,15 +162,9 @@ long prepare(vfs::File& file, unsigned, const security::Credentials& credentials
     auto& state = instance(*file.node);
     if (!active(state))
         return -TU_EIO;
-    task_resource::Ticket charge;
-    if (!charge_metadata(charge, sizeof(Snapshot)))
+    auto* snapshot = vfs::snapshots::begin(file);
+    if (!snapshot)
         return -TU_ENOMEM;
-    auto* storage = memory::allocate(sizeof(Snapshot), alignof(Snapshot));
-    if (!storage)
-        return -TU_ENOMEM;
-    auto* snapshot = new (storage) Snapshot;
-    snapshot->charge = static_cast<task_resource::Ticket&&>(charge);
-    file.context = snapshot;
     // The caller owns the request until the open returns. Provider messages
     // carry its immutable identity and never gain a pointer to the caller.
     Slot slot(*snapshot);
@@ -198,13 +185,13 @@ long prepare(vfs::File& file, unsigned, const security::Credentials& credentials
     if (state.notify)
         state.notify(state.lifetime);
     const auto done = [](void* pointer) {
-        return __atomic_load_n(&static_cast<const Snapshot*>(pointer)->complete, __ATOMIC_ACQUIRE);
+        return __atomic_load_n(&static_cast<const Slot*>(pointer)->complete, __ATOMIC_ACQUIRE);
     };
-    const auto waited = slot.completion.wait(done, snapshot, clock::now() + 5000000000ull, true);
+    const auto waited = slot.completion.wait(done, &slot, clock::now() + 5000000000ull, true);
     long result;
     {
         LockedIrq guard(state.lock);
-        result = snapshot->complete                          ? snapshot->result
+        result = slot.complete                               ? slot.result
                  : waited == thread::WaitResult::interrupted ? -TU_EINTR
                                                              : -TU_EIO;
         unlink(state, slot);
@@ -213,43 +200,7 @@ long prepare(vfs::File& file, unsigned, const security::Credentials& credentials
     return result;
 }
 
-long read_at(vfs::File& file, vfs::Transfer& transfer, size_t bytes, uint64_t offset) {
-    const auto& snapshot = *static_cast<const Snapshot*>(file.context);
-    const auto n = offset >= snapshot.bytes          ? 0
-                   : bytes < snapshot.bytes - offset ? bytes
-                                                     : snapshot.bytes - offset;
-    return !n || transfer.out(transfer.context, 0, snapshot.data + offset, n) ? long(n)
-                                                                              : -TU_EFAULT;
-}
-
-long read(vfs::File& file, vfs::Transfer& transfer, size_t bytes) {
-    int64_t position;
-    if (!vfs::position_begin(file, position))
-        return -TU_EINTR;
-    const auto result = read_at(file, transfer, bytes, uint64_t(position));
-    vfs::position_end(file, result > 0 ? position + result : position);
-    return result;
-}
-
-void close(vfs::File& file) {
-    if (!file.context)
-        return;
-    auto* snapshot = static_cast<Snapshot*>(file.context);
-    memory::deallocate(snapshot->data);
-    snapshot->~Snapshot();
-    memory::deallocate(snapshot);
-}
-
-constexpr vfs::Operations files = [] {
-    vfs::Operations result{read, nullptr, nullptr, close};
-    result.stat = [](vfs::File& file, tunix_stat& output) {
-        vfs::stat(*file.node, output);
-        output.st_size = static_cast<Snapshot*>(file.context)->bytes;
-    };
-    result.read_at = read_at;
-    result.open_unlocked = prepare;
-    return result;
-}();
+constexpr auto files = vfs::snapshots::files(prepare);
 constexpr vfs::Operations directories{};
 }
 

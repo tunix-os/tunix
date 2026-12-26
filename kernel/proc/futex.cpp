@@ -47,31 +47,93 @@ bool same_key(const FutexKey& a, const FutexKey& b) {
            (a.object ? a.offset == b.offset : a.space == b.space && a.address == b.address);
 }
 
-long wake(const FutexKey& key, unsigned count) {
+struct KeyLease {
+    FutexKey key;
+
+    ~KeyLease() {
+        release_futex_key(key);
+    }
+};
+
+long wake_locked(const FutexKey& key, unsigned count, uint32_t mask = UINT32_MAX) {
     auto& b = bucket(key);
     unsigned woke = 0;
-    {
-        LockedIrq guard(b.lock);
-        COUNT(wake_calls);
-        for (auto* waiter = b.waiters; waiter && woke < count; waiter = waiter->next) {
-            COUNT(scanned);
-            if (same_key(*waiter->key, key) && !waiter->notified &&
-                !__atomic_load_n(&waiter->key->invalidated, __ATOMIC_ACQUIRE)) {
-                __atomic_store_n(&waiter->notified, true, __ATOMIC_RELEASE);
-                // Bucket membership pins this stack-owned queue until notification
-                // completes. Lock order is bucket -> queue -> thread -> run queue;
-                // predicates and timer callbacks never acquire the bucket lock.
-                if (waiter->poll)
-                    waiter->poll->notify();
-                else
-                    waiter->queue.wake_one();
-                ++woke;
-                COUNT(matched);
-            }
+    COUNT(wake_calls);
+    for (auto* waiter = b.waiters; waiter && woke < count; waiter = waiter->next) {
+        COUNT(scanned);
+        if ((waiter->mask & mask) && same_key(*waiter->key, key) && !waiter->notified &&
+            !__atomic_load_n(&waiter->key->invalidated, __ATOMIC_ACQUIRE)) {
+            __atomic_store_n(&waiter->notified, true, __ATOMIC_RELEASE);
+            // Bucket membership pins this stack-owned queue until notification
+            // completes. Lock order is bucket -> queue -> thread -> run queue;
+            // predicates and timer callbacks never acquire the bucket lock.
+            if (waiter->poll)
+                waiter->poll->notify();
+            else
+                waiter->queue.wake_one();
+            ++woke;
+            COUNT(matched);
         }
     }
     return woke;
 }
+
+long wake(const FutexKey& key, unsigned count, uint32_t mask = UINT32_MAX) {
+    LockedIrq guard(bucket(key).lock);
+    return wake_locked(key, count, mask);
+}
+
+struct PairedWake {
+    const FutexKey &first, &second;
+    unsigned n1, n2;
+    bool both = false;
+    long count = 0;
+
+    static bool valid(void* context) {
+        const auto& op = *static_cast<PairedWake*>(context);
+        return !__atomic_load_n(&op.first.invalidated, __ATOMIC_ACQUIRE) &&
+               !__atomic_load_n(&op.second.invalidated, __ATOMIC_ACQUIRE);
+    }
+
+    static void commit(void* context) {
+        auto& op = *static_cast<PairedWake*>(context);
+        op.count = wake_locked(op.first, op.n1);
+        if (op.both)
+            op.count += wake_locked(op.second, op.n2);
+    }
+};
+}
+
+long futex_wake_op(uintptr_t first, unsigned first_count, uintptr_t second, unsigned second_count,
+                   bool private_key, FutexTransform transform, uint32_t operand) {
+    if ((first | second) & 3 || first_count > INT32_MAX || second_count > INT32_MAX)
+        return -TU_EINVAL;
+    auto& space = *current_task()->process->space;
+    KeyLease a, b;
+    uint64_t observed;
+    if (!acquire_futex_key(space, first, private_key, a.key, observed) ||
+        !acquire_futex_key(space, second, private_key, b.key, observed))
+        return -TU_EFAULT;
+    // No key lookup, fault or COW while holding a bucket. Lock each bucket
+    // once, in increasing array order, including when both keys are aliases.
+    auto* x = &bucket(a.key);
+    auto* y = &bucket(b.key);
+    PairedWake pair{a.key, b.key, first_count, second_count};
+    const FutexTransition action{&pair, PairedWake::commit, &(x < y ? x : y)->lock,
+                                 PairedWake::valid, x == y ? nullptr : &(x < y ? y : x)->lock};
+    for (;;) {
+        const auto before = observed;
+        const auto update = transform(uint32_t(before), operand);
+        pair.both = update.wake_second;
+        if (exchange_futex_word(space, b.key, observed, update.replacement, &action))
+            return pair.count;
+        // On contention, recompute *both* decisions against the new value.
+        // A strong CAS with an unchanged word failed admission, not a race.
+        if (before == observed)
+            return -TU_EFAULT;
+        if (thread::interruption_pending())
+            return -TU_EINTR;
+    }
 }
 
 void futex_subscribe(FutexWaiter& waiter) {
@@ -131,7 +193,7 @@ bool futex_statistics(tunix_futex_stats& out) {
 #endif
 }
 
-long futex(uintptr_t address, int operation, uint64_t value, uintptr_t timeout) {
+long futex(uintptr_t address, int operation, uint64_t value, uintptr_t timeout, uint32_t mask) {
     auto& space = *current_task()->process->space;
     uint64_t observed;
     const auto command = operation & ~TU_FUTEX_PRIVATE;
@@ -147,13 +209,7 @@ long futex(uintptr_t address, int operation, uint64_t value, uintptr_t timeout) 
 
     // Pin the backing identity and populate outside bucket/queue locks. Shared
     // predicates read the retained object frame, not a potentially remapped VA.
-    struct KeyLease {
-        FutexKey key;
-
-        ~KeyLease() {
-            release_futex_key(key);
-        }
-    } lease;
+    KeyLease lease;
 
     if (!acquire_futex_key(space, address, operation & TU_FUTEX_PRIVATE, lease.key, observed, wide))
         return -TU_EFAULT;
@@ -163,7 +219,7 @@ long futex(uintptr_t address, int operation, uint64_t value, uintptr_t timeout) 
             return -TU_EINVAL;
         if (__atomic_load_n(&lease.key.invalidated, __ATOMIC_ACQUIRE))
             return -TU_EFAULT;
-        return wake(lease.key, value);
+        return wake(lease.key, value, mask);
     }
     if (operation != TU_FUTEX_WAIT && !absolute && !wide)
         return -TU_ENOSYS;
@@ -180,6 +236,7 @@ long futex(uintptr_t address, int operation, uint64_t value, uintptr_t timeout) 
         return -TU_EINVAL;
     }
     Waiter waiter{&lease.key, value, false, false, nullptr, nullptr, current_task()->thread, {}};
+    waiter.mask = mask;
     futex_subscribe(waiter);
     InterruptWait registration(waiter.queue);
     const auto probe = [](void* pointer) {

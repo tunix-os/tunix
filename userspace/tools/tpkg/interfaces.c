@@ -35,12 +35,49 @@ static Offset library_relations(sqlite3* db, Repo* repo, Offset offset, const ch
     return offset;
 }
 
+// No native library, conventional virtual package or another worker's
+// runtime can satisfy these identities. Bind a version to its SONAME so
+// e.g. a GLIBCXX version on the wrong library cannot satisfy a requirement.
+static void linux_relations(sqlite3* db, Repo* repo, Solvable* item, const char* images) {
+    sqlite3_stmt* edges = statement(
+        db, "WITH edges(op,lib,ver) AS ("
+            " SELECT json_extract(e.value,'$[0]'),json_extract(e.value,'$[1]'),"
+            " json_extract(e.value,'$[2]') FROM json_each(?1) i,json_each(i.value,'$.links') e"
+            " UNION ALL SELECT 'need','ld-linux-x86-64.so.2','' FROM json_each(?1)"
+            " WHERE json_extract(value,'$.interpreter')!='')"
+            " SELECT DISTINCT op,json_array('linux-x86_64',lib,ver) FROM edges"
+            " UNION SELECT 'unique',json_array('linux-x86_64',lib,'') FROM edges"
+            " WHERE op='provide' AND ver='' ORDER BY 1");
+    bind_text(edges, 1, images);
+    while (row(edges)) {
+        const char* op = column(edges, 0);
+        Id id = pool_str2id(repo->pool, column(edges, 1), 1);
+        if (!strcmp(op, "provide"))
+            item->provides = repo_addid(repo, item->provides, id);
+        else if (!strcmp(op, "unique"))
+            item->conflicts = repo_addid(repo, item->conflicts, id);
+        else if (!strcmp(op, "need"))
+            item->requires = repo_addid(repo, item->requires, id);
+        else
+            fail("unknown Linux dependency");
+    }
+    finish(edges);
+}
+
 void solver_interfaces(sqlite3* db, Repo* repo, Solvable* item, const char* manifest,
                        const char* supplement) {
     sqlite3_stmt* source =
-        statement(db, "SELECT json_type(?1,'$.interfaces'),json_extract(?1,'$.interfaces')");
+        statement(db, "SELECT json_type(?1,'$.interfaces'),json_extract(?1,'$.interfaces'),"
+                      "json_extract(?1,'$.linux_abi.images')");
     bind_text(source, 1, manifest);
     row(source);
+    if (sqlite3_column_type(source, 2) != SQLITE_NULL) {
+        if (supplement)
+            fail("Linux package cannot provide native interfaces");
+        linux_relations(db, repo, item, column(source, 2));
+        finish(source);
+        return;
+    }
     const char* contract = supplement;
     if (sqlite3_column_type(source, 0) != SQLITE_NULL) {
         if (supplement || strcmp(column(source, 0), "object"))

@@ -13,6 +13,7 @@ include mk/images.mk
 include mk/diagnostic.mk
 include mk/qemu.mk
 include mk/tests.mk
+include mk/lx.mk
 include mk/docs.mk
 include mk/ports.mk
 include mk/fs-ports.mk
@@ -27,6 +28,20 @@ help:
 	  'make kernel           Build only the kernel ELF' \
 	  'make userspace        Build bundled static userspace ELF programs and libc' \
 	  'make sdk              Export the native static/shared C SDK under BUILD_DIR/sdk' \
+	  'make lxqualify        Build the offline Linux ELF and wheel checker' \
+	  'make test-lxqualify   Test ELF, CET and dependency checks without running inputs' \
+	  'make test-lx-linux    Run pinned Python wheels under locked SHSTK in Linux KVM' \
+	  'make linux-run        Build the optional confined Linux worker launcher' \
+	  'make lx-glibc         Build a private Linux glibc with Tunix image admission' \
+	  'make test-lx-tunix[-uefi]  Exercise Linux workers and the loader on a disposable Tunix disk' \
+	  'make lx-runtime       Stage an isolated Linux runtime under BUILD_DIR/lx/root' \
+	  'make lx-packages      Package the launcher, runtime, utilities and Python for tpkg' \
+	  'make test-lx-packages[-uefi]  Exercise installed Linux packages, dependencies and removal' \
+	  'make test-lx-python[-uefi]    Run upstream CPython regression suites in a Tunix worker' \
+	  'make test-lx-qualification[-uefi]  Compare extension evidence from Linux and Tunix guests' \
+	  'make test-lx-desktop[-uefi]   Exercise Linux Wayland, D-Bus, GTK and Qt clients' \
+	  'make test-lx-render    Check Linux EGL, VirGL and Wayland presentation under UEFI' \
+	  'make benchmark-lx[-uefi]  Compare Linux ABI, native Tunix and Linux KVM costs' \
 	  'make ports-list       List native package recipes' \
 	  'make ports-plan       Explain demo package reuse and rebuilds without compiling' \
 	  'make port-build PORT=bash  Build/stage a package and its dependencies' \

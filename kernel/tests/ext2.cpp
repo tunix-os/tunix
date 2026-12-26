@@ -303,7 +303,26 @@ void boot_test() {
     auto* library_backing = kernel::memory::allocate(sizeof(Filesystem), alignof(Filesystem));
     require(library_backing);
     auto* library_fs = new (library_backing) Filesystem;
+#if TUNIX_LX_WORKER_TEST
+    // The Linux fixture supplies a separate disposable volume for /work.
+    // Only the marked fixture can ever be opened for writing. Leave the
+    // runtime and all of the test executables on the first disk read-only.
+    auto* secondary = block::device(1);
+    partition::ReadOnlyView probe;
+    constexpr char marker[] = "tunix-lx-work";
+    char found[sizeof(marker)];
+    require(secondary && !probe.open_disk(*secondary) && !probe.read(0, found, sizeof(found)));
+    for (size_t i = 0; i < sizeof(marker); ++i)
+        require(found[i] == marker[i]);
+    require(probe.discover(scratch->workspace, scratch->catalog) == partition::Error::none &&
+            scratch->catalog.count == 1);
+    probe.reset();
+    require(
+        !library_fs->open_writable(*secondary, scratch->catalog.entries[0].number, true, format) &&
+        !library_fs->attach(library));
+#else
     require(!library_fs->open(whole, entry, format) && !library_fs->attach(library));
+#endif
 #endif
     scratch->~Scratch();
     kernel::memory::deallocate(scratch);

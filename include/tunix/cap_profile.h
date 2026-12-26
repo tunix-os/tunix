@@ -19,8 +19,20 @@ struct tunix_cap_generation {
     char entry[4096];
 };
 
-enum tunix_cap_operation { TU_CAP_PUBLISH, TU_CAP_DISABLE, TU_CAP_RUN, TU_CAP_STATUS,
-    TU_CAP_FORK_MONITOR, TU_CAP_FORK_SESSION, TU_CAP_ADMIT_SESSION, TU_CAP_ADMIT_SESSION_VECTOR };
+enum tunix_cap_operation {
+    TU_CAP_PUBLISH,
+    TU_CAP_DISABLE,
+    TU_CAP_RUN,
+    TU_CAP_STATUS,
+    TU_CAP_FORK_MONITOR,
+    TU_CAP_FORK_SESSION,
+    TU_CAP_ADMIT_SESSION,
+    TU_CAP_ADMIT_SESSION_VECTOR,
+    /** Boot-namespace administrator only. Add/remove one 32-byte Linux
+     * qualification measurement. No privilege or profile is conferred. */
+    TU_CAP_LINUX_APPROVE,
+    TU_CAP_LINUX_WITHDRAW
+};
 
 #define TU_CAP_COMPAT_VIEW 1u
 #define TU_CAP_PROFILE_SCOPE (-3) /* TU_NS_COMPAT: use the process-bound compatibility grant. */

@@ -50,6 +50,65 @@ long usage_query(uintptr_t address) {
     return copy_to(*caller.space, address, &out, sizeof(out)) ? 0 : -TU_EFAULT;
 }
 
+// Linux x86-64 rusage. Only time is currently measured per process. Keep
+// the unmaintained counters zero, including the reserved legacy fields.
+static long copy_usage(uintptr_t address, const account::Usage& usage) {
+    struct Usage {
+        int64_t user_sec, user_us, system_sec, system_us;
+        int64_t counters[14];
+    };
+
+    static_assert(sizeof(Usage) == 144);
+    if (usage.overflow)
+        return -TU_EOVERFLOW;
+    const Usage record{int64_t(usage.user / 1000000000),
+                       int64_t(usage.user % 1000000000 / 1000),
+                       int64_t(usage.kernel / 1000000000),
+                       int64_t(usage.kernel % 1000000000 / 1000),
+                       {}};
+    return copy_to(*current_task()->process->space, address, &record, sizeof(record)) ? 0
+                                                                                      : -TU_EFAULT;
+}
+
+long linux_usage(int who, uintptr_t address) {
+    if (who == -1) // RUSAGE_CHILDREN
+        return copy_usage(address, collected_usage(*current_task()->process));
+    if (who != 0 && who != 1)
+        return -TU_EINVAL;
+    account::Usage self;
+    if (!self_times(who ? TU_USAGE_THREAD : TU_USAGE_PROCESS, self))
+        return -TU_EIO;
+    return copy_usage(address, self);
+}
+
+long linux_child_usage(Process& child, bool exited, uintptr_t address) {
+    account::Usage value;
+    if (exited)
+        value = child.final_usage;
+    else if (!process::usage_times(*child.kernel_owner, value))
+        return -TU_EIO;
+    value.add(collected_usage(child));
+    return copy_usage(address, value);
+}
+
+long linux_times(uintptr_t address) {
+    constexpr uint64_t tick = 10000000; // Linux x86-64 USER_HZ = 100.
+    if (address) {
+        account::Usage self;
+        if (!self_times(TU_USAGE_PROCESS, self))
+            return -TU_EIO;
+        auto& process = *current_task()->process;
+        const auto children = collected_usage(process);
+        if (self.overflow || children.overflow)
+            return -TU_EOVERFLOW;
+        const uint64_t ticks[]{self.user / tick, self.kernel / tick, children.user / tick,
+                               children.kernel / tick};
+        if (!copy_to(*process.space, address, ticks, sizeof(ticks)))
+            return -TU_EFAULT;
+    }
+    return long(clock::now() / tick);
+}
+
 long cpu_clock(unsigned kind, uint64_t& value) {
     account::Usage self;
     if (!self_times(kind == TU_CLOCK_PROCESS_CPUTIME ? TU_USAGE_PROCESS : TU_USAGE_THREAD, self))

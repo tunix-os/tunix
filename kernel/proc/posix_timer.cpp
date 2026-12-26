@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Tunix contributors
 
 #include "user_internal.hpp"
+#include "linux_events.hpp"
 #include <kernel/clock.hpp>
 #include <kernel/heap.hpp>
 #include <kernel/interval_timer_model.hpp>
@@ -56,9 +57,8 @@ struct PosixTimer {
     unsigned references = 1;
     thread::Mutex control;
     SpinLock state;
-    timer::Timer event;
+    timer::ProcessTimer event;
     uint64_t interval = 0, deadline = 0, wall_generation = 0;
-    uint32_t event_cpu = UINT32_MAX;
     int outstanding = 0, last_overrun = 0;
     bool wall = false, deadline_linked = false, active = false;
     bool retired = false, notifies = false, callback = false;
@@ -556,27 +556,7 @@ void stop_timer(PosixTimer& value, bool retire) {
     }
     if (value.wall)
         wall_updated();
-    if (value.event_cpu == UINT32_MAX)
-        return;
-
-    struct Request {
-        timer::Timer* event;
-        bool stopped = false;
-    } request{&value.event};
-
-    do {
-        if (!smp::call(
-                x86::CpuId{value.event_cpu},
-                [](void* pointer) {
-                    auto& request = *static_cast<Request*>(pointer);
-                    request.stopped = timer::cancel(*request.event);
-                },
-                &request))
-            debug::panic("posix-timer", "timer cancellation RPC unavailable");
-        if (!request.stopped)
-            thread::yield();
-    } while (!request.stopped);
-    value.event_cpu = UINT32_MAX;
+    value.event.stop();
 }
 
 tunix_timespec convert(uint64_t ns) {
@@ -792,24 +772,8 @@ long set_timer(PosixTimer& value, uintptr_t flags, uintptr_t input, uintptr_t ou
         LockedIrq state(value.state);
         activate();
     }
-    if (spec) {
-        value.event_cpu = x86::current_cpu().id.value;
-
-        struct Request {
-            timer::Timer* event;
-            uint64_t deadline;
-        } request{&value.event, deadline};
-
-        if (!smp::call(
-                x86::CpuId{value.event_cpu},
-                [](void* pointer) {
-                    auto& request = *static_cast<Request*>(pointer);
-                    if (!timer::arm(*request.event, request.deadline))
-                        debug::panic("posix-timer", "quiescent arm rejected");
-                },
-                &request))
-            debug::panic("posix-timer", "timer arm RPC unavailable");
-    }
+    if (spec)
+        value.event.start(deadline);
     return 0;
 }
 
@@ -819,7 +783,7 @@ void PosixTimer::expire(void* pointer) {
     {
         LockedIrq state(value.state);
         notification = expire_locked(value, clock::now());
-        if (value.active && !timer::arm(value.event, value.deadline))
+        if (value.active && !value.event.reload(value.deadline))
             debug::panic("posix-timer", "periodic arm rejected");
     }
     notification.publish();
@@ -841,7 +805,7 @@ bool PosixTimer::recycle(void* pointer, QueuedSignal* entry, tunix_siginfo_v2* d
 }
 }
 
-long set_cpu_limit(Process& process, tunix_rlimit limit, bool inherited) {
+long set_cpu_limit(Process& process, tunix_rlimit limit, bool inherited, tunix_rlimit* old) {
     if (limit.current > limit.maximum)
         return -TU_EINVAL;
     Gate control(process.cpu_limit_gate);
@@ -849,6 +813,8 @@ long set_cpu_limit(Process& process, tunix_rlimit limit, bool inherited) {
     {
         LockedIrq authority(process.authority_lock);
         previous = process.resource_limits.cpu;
+        if (old)
+            *old = previous;
         if (!inherited && limit.maximum > previous.maximum &&
             (process.credentials.user.effective || confinement::active(process)))
             return -TU_EPERM;
@@ -999,6 +965,7 @@ void retire_cpu_timer_watch(CpuTimerWatch& watch) {
 void recheck_realtime_timers(uint64_t generation, bool previous_valid, uint64_t previous,
                              uint64_t replacement) {
     const auto cutoff = previous_valid && previous > replacement ? previous : replacement;
+    linux_events::step_clock(generation, cutoff);
     while (process_wall(cutoff, generation, true)) {
     }
     wall_updated();

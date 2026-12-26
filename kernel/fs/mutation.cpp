@@ -459,8 +459,13 @@ long allocate(File& file, int64_t offset, int64_t length, FileSizeLimit& limit, 
     const auto type = (file.node ? file.node->mode : status.st_mode) & TU_S_IFMT;
     if (type == TU_S_IFIFO)
         return -TU_ESPIPE;
-    if (!file.node || type != TU_S_IFREG)
+    if (type != TU_S_IFREG)
         return -TU_ENODEV;
+    // A memfd is a regular file without a mount or a path to notify.
+    if (!file.node)
+        return file.operations->allocate
+                   ? file.operations->allocate(file, offset, length, limit, mode)
+                   : -TU_ENODEV;
     if (mount_restrictions(file.entry) & mount_readonly)
         return -TU_EROFS;
     const auto error = file.operations->allocate

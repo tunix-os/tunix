@@ -439,7 +439,7 @@ uint64_t file_size_limit(const Process& process) {
     return __atomic_load_n(&process.resource_limits.fsize.current, __ATOMIC_ACQUIRE);
 }
 
-long resource_syscall(int operation, uint64_t resource, uintptr_t address) {
+long resource_syscall(int operation, uint64_t resource, uintptr_t address, uintptr_t previous) {
     auto& p = *current_task()->process;
     if (operation == TU_TASK_USAGE) {
         if (resource != sizeof(tunix_task_usage))
@@ -512,9 +512,11 @@ long resource_syscall(int operation, uint64_t resource, uintptr_t address) {
     tunix_rlimit value;
     if (operation == TU_SETRLIMIT && !copy_from(*p.space, &value, address, sizeof(value)))
         return -TU_EFAULT;
-    if (operation == TU_SETRLIMIT && resource == TU_RLIMIT_CPU)
-        return set_cpu_limit(p, value);
-    {
+    tunix_rlimit original;
+    if (operation == TU_SETRLIMIT && resource == TU_RLIMIT_CPU) {
+        if (auto error = set_cpu_limit(p, value, false, previous ? &original : nullptr))
+            return error;
+    } else {
         LockedIrq guard(p.authority_lock);
         auto* limit = select(p.resource_limits, resource);
         if (!limit)
@@ -522,6 +524,8 @@ long resource_syscall(int operation, uint64_t resource, uintptr_t address) {
         if (operation == TU_GETRLIMIT) {
             value = *limit;
         } else if (operation == TU_SETRLIMIT) {
+            if (previous)
+                original = *limit;
             if (value.current > value.maximum)
                 return -TU_EINVAL;
             if (value.maximum > limit->maximum &&
@@ -536,11 +540,15 @@ long resource_syscall(int operation, uint64_t resource, uintptr_t address) {
                 __atomic_store_n(&limit->current, value.current, __ATOMIC_RELEASE);
             } else
                 *limit = value;
-            return 0;
         } else {
             return -TU_ENOSYS;
         }
     }
+    // A prlimit64 write commits even when the subsequent old-limit copy
+    // faults. Caller memory must never be touched under the authority lock.
+    if (operation == TU_SETRLIMIT)
+        return !previous || copy_to(*p.space, previous, &original, sizeof(original)) ? 0
+                                                                                     : -TU_EFAULT;
     return copy_to(*p.space, address, &value, sizeof(value)) ? 0 : -TU_EFAULT;
 }
 

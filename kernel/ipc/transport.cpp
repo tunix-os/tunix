@@ -2024,6 +2024,28 @@ static long stream_option(vfs::File& file, int option, uintptr_t value, uintptr_
                : -TU_EFAULT;
 }
 
+long socket_name(int descriptor, uintptr_t address, uintptr_t length) {
+    auto& process = *user::current_task()->process;
+    vfs::File* file;
+    if (const auto error = vfs::get(*process.files, descriptor, TU_RIGHT_SOCKET_CONTROL, file))
+        return error;
+    const bool unnamed =
+        transport_file(*file) && socket(*static_cast<Endpoint*>(file->context)->transport);
+    vfs::put(file);
+    if (!unnamed)
+        return -TU_ENOTSOCK;
+
+    const uint16_t family = TU_AF_UNIX;
+    const uint32_t size = sizeof(family);
+    uint32_t capacity;
+    auto& space = *process.space;
+    if (!user::copy_from(space, &capacity, length, sizeof(capacity)) ||
+        (capacity && !user::copy_to(space, address, &family, capacity < size ? capacity : size)) ||
+        !user::copy_to(space, length, &size, sizeof(size)))
+        return -TU_EFAULT;
+    return 0;
+}
+
 long socket_option(int descriptor, int level, int option, uintptr_t value, uintptr_t length,
                    bool set) {
     auto& process = *user::current_task()->process;
@@ -2319,7 +2341,7 @@ long message_header(int descriptor, vfs::File* transport_file_override, uintptr_
     auto& header = message.header;
     // Connection-oriented wrappers report no source address through recvmsg.
     // Their local and remote bind addresses remain available through name queries.
-    if ((header.name || header.namelen) && (!transport_file_override || sending))
+    if (sending && (header.name || header.namelen))
         return -TU_ENOTSUP;
     if (header.iovlen > TU_IOV_MAX)
         return -TU_EMSGSIZE;

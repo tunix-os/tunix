@@ -12,6 +12,7 @@
 #include <kernel/tuning.hpp>
 #include <kernel/console.hpp>
 #include <tunix/image_layout.hpp>
+#include <tunix/linux_elf.hpp>
 #include <tunix/elf_properties.hpp>
 #include <kernel/clock.hpp>
 #include <kernel/file_pages.hpp>
@@ -37,6 +38,7 @@
 #include <kernel/xstate.hpp>
 #include <kernel/futex_wait.hpp>
 
+extern "C" const char linux_vdso_start[];
 extern "C" char user_copy_start[], user_copy_instruction[], user_copy_recovery[], user_copy_end[];
 extern "C" char user_robust_unlock[], user_robust_cas_done[], user_robust_clear[];
 extern "C" char entry_text_start[], entry_text_end[], entry_data_start[], entry_data_end[];
@@ -87,6 +89,9 @@ struct SharedObject {
     struct alignas(64) Domain {
         thread::Mutex lock;
         ObjectIndex pages; ///< Populated slots only, keyed by the full page index.
+        // stat() samples ownership without nesting domain locks under
+        // metadata. Publish per shard to avoid a global fault-side counter.
+        size_t slots = 0;
 
         SharedPage* find(size_t index) const {
             auto* node = pages.find(index);
@@ -98,6 +103,7 @@ struct SharedObject {
             owned::retain(page);
             if (!pages.insert(slot.node, index, &slot))
                 debug::panic("shared-vm", "duplicate page slot");
+            __atomic_store_n(&slots, pages.count(), __ATOMIC_RELAXED);
         }
 
         void detach_from(size_t first, SharedPage*& retired) {
@@ -107,6 +113,7 @@ struct SharedObject {
                 slot->retired_next = retired;
                 retired = slot;
             }
+            __atomic_store_n(&slots, pages.count(), __ATOMIC_RELAXED);
         }
     } domains[32];
 
@@ -134,6 +141,9 @@ struct Backing {
     Arena arena = Arena::none; ///< Return unmapped holes to the matching placement cursor.
     bool anonymous = false;    ///< Ordinary private mmap. Excludes ELF, stack and JIT setup.
     vfs::Image image{};
+    // Borrowed only by the opener of /proc/self/maps while its immutable
+    // catalog is live. Linux workers never share an mm across domains.
+    const char* guest_name = nullptr;
     const uint8_t* data = nullptr;
     size_t file_bytes = 0;
     size_t image_offset = 0;
@@ -2564,6 +2574,22 @@ void UserLayout::initialize() {
     stack_ceiling = stack_top - (bits[0] & (window / 8 - memory::page_size));
 }
 
+bool visit_regions(Space& space, void* context,
+                   bool (*visit)(void*, const Region&, bool, const char*)) {
+    Guard guard(space, true);
+    // In-order AVL traversal. Depth is logarithmic in the charged region count.
+    const auto walk = [&](const auto& self, const Region* node) -> bool {
+        if (!node)
+            return true;
+        const auto* b = node->backing;
+        return self(self, node->left) &&
+               visit(context, *node, b && (b->file_shared || b->shared_writes()),
+                     b ? b->guest_name : nullptr) &&
+               self(self, node->right);
+    };
+    return walk(walk, space.regions.root());
+}
+
 bool valid_range(uintptr_t address, size_t bytes) {
     return address >= bottom && address < top && bytes <= top - address;
 }
@@ -2789,6 +2815,11 @@ static Space* fork_space_attempt(Space& parent, uintptr_t inherited_shadow, Shar
         child->layout = parent.layout;
         child->image_code_only = parent.image_code_only;
         child->restricted_code = parent.restricted_code;
+        child->abi = parent.abi;
+        child->linux_program = parent.linux_program;
+        child->program_break = parent.program_break;
+        child->linux_auxv = parent.linux_auxv;
+        child->linux_auxv_bytes = parent.linux_auxv_bytes;
         child->jit_disabled = parent.jit_disabled;
         child->checked_copy = parent.checked_copy;
         child->clock_page = parent.clock_page;
@@ -3250,7 +3281,8 @@ bool revoke_service_mapping(Space& space, uintptr_t address, void* owner) {
 }
 
 bool map_image(Space& space, uintptr_t address, size_t bytes, unsigned permissions,
-               const vfs::Image& image, size_t file_offset, size_t file_bytes, size_t page_offset) {
+               const vfs::Image& image, size_t file_offset, size_t file_bytes, size_t page_offset,
+               const char* guest_name) {
     if (!image.size() || file_offset > image.size() || file_bytes > image.size() - file_offset ||
         !page_range(address, bytes) || !permissions_valid(permissions) || page_offset > bytes ||
         file_bytes > bytes - page_offset)
@@ -3260,6 +3292,7 @@ bool map_image(Space& space, uintptr_t address, size_t bytes, unsigned permissio
         return false;
     auto& backing = *region->backing;
     backing.image = image;
+    backing.guest_name = guest_name;
     if (space.admitted_code_only())
         backing.image_allowed = permissions;
     backing.page_cache = image.page_cache();
@@ -3404,7 +3437,7 @@ long map_image_view(Space& space, uintptr_t hint, size_t bytes, unsigned permiss
     }
 }
 
-long map_library(Space& space, const vfs::Image& image) {
+long map_library(Space& space, const vfs::Image& image, bool qualified, const char* name) {
     if (space.cap_generation)
         if (auto error = space.cap_generation->check(image))
             return error;
@@ -3423,10 +3456,18 @@ long map_library(Space& space, const vfs::Image& image) {
     if (auto error = image.read(header.phoff, headers.data, header.phnum * sizeof(Phdr)))
         return error;
     tunix::loader::ImageLayout layout;
+    const auto read_image = [&](uint64_t at, void* out, size_t n) {
+        return !image.read(at, out, n);
+    };
+    tunix::elf::X86Features features;
     if (!tunix::loader::image_layout(header, headers.data, image.size(), layout) ||
-        !tunix::elf::shadow_stack_property_read(
-            [&](uint64_t at, void* out, size_t n) { return !image.read(at, out, n); }, image.size(),
-            header.phoff, header.phnum, sizeof(Phdr)))
+        !tunix::elf::x86_features(read_image, image.size(), header.phoff, header.phnum,
+                                  sizeof(Phdr), features) ||
+        (!features.shadow_stack() && !(qualified && space.abi == ExecutionAbi::linux_x86_64)) ||
+        (space.abi == ExecutionAbi::linux_x86_64 &&
+         (!tunix::loader::linux_isa(features.isa_needed, x86::xstate::userspace_features()) ||
+          !tunix::loader::linux_object(header, headers.data, tunix::loader::LinuxUse::library,
+                                       read_image))))
         return -TU_ENOEXEC;
 
     // Prepare every segment and gap before publication. There is no MAP_FIXED
@@ -3451,6 +3492,7 @@ long map_library(Space& space, const vfs::Image& image) {
         regions[count++] = r;
         if (segment) {
             r->backing->image = image;
+            r->backing->guest_name = name;
             if (space.admitted_code_only())
                 r->backing->image_allowed = r->permissions;
             r->backing->page_cache = page_cache;
@@ -3484,8 +3526,10 @@ long map_library(Space& space, const vfs::Image& image) {
     // A fresh DSO draw is independent of the main executable, interpreter
     // and mapping cursor. Reuse the normal loader alignment checks.
     uint64_t bits = 0;
-    if (space.layout.seeded && !random::bytes(&bits, sizeof(bits)))
+    if (space.layout.seeded && !random::bytes(&bits, sizeof(bits))) {
+        cancel();
         return -TU_EAGAIN;
+    }
     const auto start = placement(Arena::library, bits);
     FutureMapping publication(space);
     for (;;) {
@@ -3696,6 +3740,13 @@ void release_shared(SharedObject& object) {
 
 size_t shared_size(const SharedObject& object) {
     return __atomic_load_n(&object.bytes, __ATOMIC_ACQUIRE);
+}
+
+size_t shared_pages_backed(const SharedObject& object) {
+    size_t pages = 0;
+    for (const auto& domain : object.domains)
+        pages += __atomic_load_n(&domain.slots, __ATOMIC_RELAXED);
+    return pages;
 }
 
 uint64_t shared_identity(const SharedObject& object) {
@@ -5505,20 +5556,37 @@ bool install_clock_page(Space& space) {
     if (space.clock_page)
         return false;
     const size_t bytes = 4096 + clock::user_page().extra_floor_bytes;
-    const auto address = find_mapping(space, 0, bytes, Arena::helper);
-    if (!address)
+    const size_t prefix = space.abi == ExecutionAbi::linux_x86_64 ? 4096 : 0;
+    const auto base = find_mapping(space, 0, bytes + prefix, Arena::helper);
+    if (!base)
         return false;
+    const auto address = base + prefix;
+    memory::Mapping vdso{};
+    if (prefix && (!memory::query({uintptr_t(linux_vdso_start)}, vdso) ||
+                   vdso.cache != memory::Cache::write_back || (vdso.physical.value & 4095)))
+        return false;
+
+    // Prepare both descriptions and every PTE before publishing either
+    // borrowed mapping. A fork can share the kernel-owned immutable frames.
+    for (size_t offset = 0; offset < bytes + prefix; offset += 4096) {
+        auto* entry = leaf(space, base + offset, true);
+        if (!entry || *entry)
+            return false;
+    }
     auto* region = new_region(address, address + bytes, read);
     if (!region)
         return false;
-    // Prepare all page tables before publishing any borrowed frame. Fork and
-    // teardown retain their ordinary protected kernel-page region semantics.
-    for (size_t offset = 0; offset < bytes; offset += 4096) {
-        auto* entry = leaf(space, address + offset, true);
-        if (!entry || *entry) {
+    if (prefix) {
+        auto* code = new_region(base, address, read | execute);
+        if (!code) {
             release_region(region);
             return false;
         }
+        code->kind = RegionKind::kernel_page;
+        *leaf(space, base, false) = vdso.physical.value | present | user | borrowed;
+        insert_region(space, *code);
+        placed(space, *code, Arena::helper);
+        ++space.page_count;
     }
     region->kind = RegionKind::kernel_page;
     for (size_t offset = 0; offset < bytes; offset += 4096) {
@@ -5629,7 +5697,8 @@ bool store_word(Space& space, uintptr_t address, uint32_t value) {
 bool exchange_futex_word(Space& space, const FutexKey& key, uint64_t& expected,
                          uint64_t replacement, const FutexTransition* transition) {
     const auto address = key.address;
-    if (!key.wide || key.space != &space || __atomic_load_n(&key.invalidated, __ATOMIC_ACQUIRE))
+    if ((address & (key.wide ? 7 : 3)) || key.space != &space ||
+        __atomic_load_n(&key.invalidated, __ATOMIC_ACQUIRE))
         return false;
     for (;;) {
         if (populate(space, address, true) != FaultResult::resolved)
@@ -5656,6 +5725,18 @@ bool exchange_futex_word(Space& space, const FutexKey& key, uint64_t& expected,
             auto exchange = [&] {
                 if (transition && transition->allowed && !transition->allowed(transition->context))
                     return false;
+                if (!key.wide) {
+                    // Robust list and wake-op words occupy exactly 32 bits.
+                    // Never touch the neighboring word of a packed semaphore.
+                    auto value = uint32_t(expected);
+                    const bool success = __atomic_compare_exchange_n(
+                        reinterpret_cast<uint32_t*>(word), &value, uint32_t(replacement), false,
+                        __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+                    expected = value;
+                    if (transition && transition->committed && success)
+                        transition->committed(transition->context);
+                    return success;
+                }
                 const bool success = __atomic_compare_exchange_n(
                     word, &expected, replacement, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
                 if (transition && transition->committed && success)
@@ -5664,7 +5745,12 @@ bool exchange_futex_word(Space& space, const FutexKey& key, uint64_t& expected,
             };
             if (transition && transition->interlock) {
                 LockedIrq serialize(*transition->interlock);
-                exchanged = exchange();
+                if (transition->second) {
+                    LockedIrq pair(*transition->second);
+                    exchanged = exchange();
+                } else {
+                    exchanged = exchange();
+                }
             } else
                 exchanged = exchange();
         }

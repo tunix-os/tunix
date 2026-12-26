@@ -10,6 +10,8 @@
 #include <sys/stat.h>
 #include <tunix/elf_properties.hpp>
 #include <tunix/loader_object.hpp>
+#include <tunix/image_layout.hpp>
+#include <tunix/linux_runtime.h>
 #include <tunix/loader_path.hpp>
 #include <unistd.h>
 
@@ -29,6 +31,9 @@ bool segment_contains(const Program& program, uint64_t address, uint64_t length)
 
 extern "C" int tpkg_inspect_image(int fd, const char* path, mode_t mode,
                                   void (*dependency)(void*, const char*), void* context) {
+    // A capability profile is always native, including dynamic dependencies.
+    if (dependency && !strncmp(path, TU_LINUX_RUNTIME "/", sizeof(TU_LINUX_RUNTIME)))
+        return false;
     struct stat status{};
     if (fstat(fd, &status) || status.st_size < 0)
         return false;

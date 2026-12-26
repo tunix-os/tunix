@@ -47,6 +47,8 @@ def main():
     parser.add_argument('--wave7-tools', action='store_true')
     parser.add_argument('--storage-tools', action='store_true')
     parser.add_argument('--tpkg-tools', action='store_true')
+    parser.add_argument('--linux-packages', type=Path)
+    parser.add_argument('--linux-render', action='store_true')
     parser.add_argument('--root-fs', choices=root_image.FILESYSTEM_FEATURES,
                         default=root_image.DEFAULT_FILESYSTEM)
     parser.add_argument('--transport', choices=('ahci', 'nvme'), default='ahci')
@@ -63,7 +65,7 @@ def main():
     if args.cache_scale is not None and not 128 <= args.cache_scale <= GUEST_MEMORY_MIB // 2:
         parser.error('the pressure fixture needs a file between 128 MiB and half the guest RAM')
     build = args.build_dir.resolve()
-    if sum((args.pressure, args.coreutils, args.utilities, args.utilities_benchmark, args.bash_tools, args.terminal_tools, args.vim, args.https_tools, args.wave7_tools, args.htop, args.storage_tools, args.tpkg_tools)) > 1:
+    if sum((args.pressure, args.coreutils, args.utilities, args.utilities_benchmark, args.bash_tools, args.terminal_tools, args.vim, args.https_tools, args.wave7_tools, args.htop, args.storage_tools, args.tpkg_tools, bool(args.linux_packages))) > 1:
         parser.error('select one guest fixture')
     if (args.pipe_benchmark or args.jobserver_make) and not args.bash_tools:
         parser.error('pipe and jobserver fixtures require --bash-tools')
@@ -152,6 +154,7 @@ def main():
     vm = build / 'ports-vm'
     subprocess.run(['make', 'disk', 'disk-uefi', 'root-programs', 'check-gpr', 'BUILD_DIR=' + str(vm),
                     'ROOT_DISK=1', 'ROOT_TRANSPORT=' + args.transport, 'ROOT_BOOT_TEST=1', 'BUSYBOX=1', 'BASH=0',
+                    *(['MESA_VIRGL=1', 'QEMU_GPU=1'] if args.linux_render else []),
                     'SELF_TESTS=0', 'SCHED_DEBUG=0'], check=True, close_fds=False)
     if args.vm_benchmark:
         fragment = args.vm_benchmark == 'fragment'
@@ -230,6 +233,24 @@ def main():
                     '--output', str(vm / ('https-benchmark-results' if args.https_benchmark else
                                          'https-uefi-results' if args.uefi else 'https-results')),
                     *(['--uefi'] if args.uefi else [])], check=True)
+        return
+    if args.linux_packages:
+        from lx.tunix_fixture import package_cases
+        with tempfile.TemporaryDirectory(prefix='lx-root-', dir=build) as tmp:
+            root = Path(tmp) / 'disk.img'
+            overlay = Path(tmp) / 'packages'
+            shutil.copytree(build / 'ports-root', overlay, symlinks=True)
+            package_cases(args.linux_packages, overlay)
+            create(root, vm / 'userspace', 'busybox', login='autologin', packages=overlay,
+                   size_mb=1024)
+            subprocess.run([*harness, '--shell', '--shell-kind', 'busybox', '--one-disk',
+                            '--sdk-smoke', '--native-product', 'lx-packages', '--root-source', root,
+                            '--memory-mib', str(GUEST_MEMORY_MIB), '--executables', vm / 'userspace',
+                            '--vendor', args.vendor, '--transport', args.transport,
+                            '--disk', vm / ('images/tunix-uefi.img' if args.uefi else 'images/tunix.img'),
+                            '--output', vm / 'lx-packages-results',
+                            *(['--linux-render'] if args.linux_render else []),
+                            *(['--uefi'] if args.uefi else [])], check=True)
         return
     if args.tpkg_tools:
         import tpkg_fixture

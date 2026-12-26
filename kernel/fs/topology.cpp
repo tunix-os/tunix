@@ -97,7 +97,7 @@ MountView* MountTopology::covering(const Path& path) const {
 long MountTopology::insert(MountView& view) {
     if ((view.restrictions & ~mount_restriction_mask) || !view.root || !view.backing ||
         !view.identity || view.root->node->mount != view.backing ||
-        (view.directory_root ? bool(root_ || view.covered) : view.backing->root != view.root) ||
+        (view.directory_root ? (root_ && !rooted()) : view.backing->root != view.root) ||
         (view.root->node->mode & TU_S_IFMT) != TU_S_IFDIR)
         return -TU_EINVAL;
     if (view.published_once)
@@ -114,7 +114,7 @@ long MountTopology::insert(MountView& view) {
             return -TU_EXDEV;
         if ((view.covered->node->mode & TU_S_IFMT) != TU_S_IFDIR)
             return -TU_ENOTDIR;
-        // Mount stacking/root covers and bind subtrees are separate extensions.
+        // Mount stacking and covering an attachment root are unsupported.
         // This also ensures every covered parent is older than the new view.
         if (view.covered.get() == view.covered.view()->root || covering(view.covered) ||
             !__atomic_load_n(&view.covered->linked, __ATOMIC_ACQUIRE))

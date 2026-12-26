@@ -5,20 +5,10 @@
 #include "thread_internal.hpp"
 #include <tunix/sync.h>
 
-extern "C" {
-int __tunix_mwaitx(const void*, uint32_t, uint32_t);
-int __tunix_umwait(const void*, uint32_t, uint32_t);
-#if TUNIX_SELF_TESTS
-int __tunix_wait_probe_failure();
-extern char __tunix_wait_probe_end[], __tunix_wait_probe_return[];
-#endif
-extern char __tunix_mwaitx_begin[], __tunix_mwaitx_end[], __tunix_mwaitx_fault[];
-extern char __tunix_umwait_begin[], __tunix_umwait_end[], __tunix_umwait_fault[];
-}
+#include "wait_probe.hpp"
 
 namespace {
-uint64_t usable;
-unsigned cpus = 1, ticks = 1;
+tunix::sync::WaitProbe probe;
 int selected = TUNIX_SYNC_AUTO;
 int automatic_mode = TUNIX_SYNC_PAUSE;
 #if TUNIX_SELF_TESTS || TUNIX_PERF_TESTS
@@ -32,17 +22,7 @@ __thread tunix_sync_stats counters;
 
 void probe_fault(int, siginfo_t*, void* context) {
     auto& frame = *static_cast<ucontext_t*>(context);
-    if (frame.rip >= uintptr_t(__tunix_mwaitx_begin) && frame.rip < uintptr_t(__tunix_mwaitx_end))
-        frame.rip = uintptr_t(__tunix_mwaitx_fault);
-    else if (frame.rip >= uintptr_t(__tunix_umwait_begin) &&
-             frame.rip < uintptr_t(__tunix_umwait_end))
-        frame.rip = uintptr_t(__tunix_umwait_fault);
-#if TUNIX_SELF_TESTS
-    else if (frame.rip == uintptr_t(__tunix_wait_probe_failure))
-        frame.rip = uintptr_t(__tunix_wait_probe_return);
-#endif
-    else
-        _exit(127); // Never conceal an unrelated startup fault.
+    frame.rip = tunix::sync::WaitProbe::recover(frame.rip);
 }
 }
 
@@ -52,67 +32,21 @@ void initialize_wait() {
     if (tunix_syscall6(TU_ARCH_PRCTL, TU_ARCH_WAIT_INFO, uintptr_t(&info), 0, 0, 0, 0) ||
         info.version != 1 || info.bytes != sizeof(info))
         return;
-    cpus = info.cpus;
-    // TSC deadline arithmetic is only used with a qualified common rate. Each
-    // attempt gets at most 500 ns (4096 ticks), independent of loop/migration.
-#if !TUNIX_SELF_TESTS
-    if (!info.features || !info.tsc_hz)
-        return;
-#endif
-    const uint64_t budget = info.tsc_hz / 2000000;
-    ticks = budget ? (budget > 4096 ? 4096 : unsigned(budget)) : 1;
-    // Probe once before constructors/threads, restoring dispositions and mask.
-    // CPUID can be exposed by a VMM that still faults on actual CPL3 execution.
-    const int saved_errno = errno;
-
-    struct sigaction action = {};
-    struct sigaction old_ill = {};
-    struct sigaction old_segv = {};
-
-    action.sa_sigaction = probe_fault;
-    action.sa_flags = SA_SIGINFO;
-    sigset_t mask, temporary;
-    pthread_sigmask(SIG_SETMASK, nullptr, &mask);
-    temporary = mask;
-    sigdelset(&temporary, SIGILL);
-    sigdelset(&temporary, SIGSEGV);
-    if (sigaction(SIGILL, &action, &old_ill)) {
-        errno = saved_errno;
-        return;
-    }
-    if (sigaction(SIGSEGV, &action, &old_segv)) {
-        sigaction(SIGILL, &old_ill, nullptr);
-        errno = saved_errno;
-        return;
-    }
-    pthread_sigmask(SIG_SETMASK, &temporary, nullptr);
-#if TUNIX_SELF_TESTS
-    if (__tunix_wait_probe_failure())
-        _exit(127);
-#endif
-    alignas(64) uint32_t word = 0;
-    if (info.tsc_hz && (info.features & TU_WAIT_MWAITX) && __tunix_mwaitx(&word, 0, ticks))
-        usable |= TU_WAIT_MWAITX;
-    if (info.tsc_hz && (info.features & TU_WAIT_WAITPKG) && __tunix_umwait(&word, 0, ticks))
-        usable |= TU_WAIT_WAITPKG;
-    pthread_sigmask(SIG_SETMASK, &mask, nullptr);
-    sigaction(SIGSEGV, &old_segv, nullptr);
-    sigaction(SIGILL, &old_ill, nullptr);
-    errno = saved_errno;
+    probe.qualify(info, probe_fault);
     // Prefer an execution-qualified hardware wait for bounded contention.
-    if (usable & TU_WAIT_MWAITX)
+    if (probe.usable & TU_WAIT_MWAITX)
         automatic_mode = TUNIX_SYNC_MWAITX;
-    else if (usable & TU_WAIT_WAITPKG)
+    else if (probe.usable & TU_WAIT_WAITPKG)
         automatic_mode = TUNIX_SYNC_WAITPKG;
 }
 
 static inline bool hardware_wait(int mode, const void* word, uint32_t expected) {
     if (mode == TUNIX_SYNC_MWAITX) {
         COUNT(hardware_attempts);
-        __tunix_mwaitx(word, expected, ticks);
+        __tunix_mwaitx(word, expected, probe.ticks);
     } else if (mode == TUNIX_SYNC_WAITPKG) {
         COUNT(hardware_attempts);
-        __tunix_umwait(word, expected, ticks);
+        __tunix_umwait(word, expected, probe.ticks);
     } else {
         return false;
     }
@@ -120,7 +54,7 @@ static inline bool hardware_wait(int mode, const void* word, uint32_t expected) 
 }
 
 bool wait_publication(const uint64_t* position, uint64_t expected) {
-    if (cpus < 2)
+    if (probe.cpus < 2)
         return false;
     int mode = __atomic_load_n(&selected, __ATOMIC_RELAXED);
     if (mode == TUNIX_SYNC_AUTO)
@@ -140,7 +74,7 @@ void brief_wait(uint32_t* word, uint32_t expected, WaitKind kind) {
         if (mode == TUNIX_SYNC_WAITPKG && kind == WaitKind::lock)
             mode = TUNIX_SYNC_PAUSE;
     }
-    if (cpus < 2 || mode == TUNIX_SYNC_PARK)
+    if (probe.cpus < 2 || mode == TUNIX_SYNC_PARK)
         return;
     // Fixed attempt count also bounds spinning when the TSC is not qualified.
     // No repeated RMW while another CPU owns the object.
@@ -204,8 +138,8 @@ int deadline(clockid_t clock, const timespec* time) {
 extern "C" int tunix_sync_set_wait(int mode) {
     if (mode < TUNIX_SYNC_AUTO || mode > TUNIX_SYNC_WAITPKG)
         return EINVAL;
-    if ((mode == TUNIX_SYNC_MWAITX && !(usable & TU_WAIT_MWAITX)) ||
-        (mode == TUNIX_SYNC_WAITPKG && !(usable & TU_WAIT_WAITPKG)))
+    if ((mode == TUNIX_SYNC_MWAITX && !(probe.usable & TU_WAIT_MWAITX)) ||
+        (mode == TUNIX_SYNC_WAITPKG && !(probe.usable & TU_WAIT_WAITPKG)))
         return ENOTSUP;
     __atomic_store_n(&selected, mode, __ATOMIC_RELAXED);
     return 0;
@@ -226,7 +160,7 @@ extern "C" void tunix_sync_get_stats(tunix_sync_stats* out, int reset) {
 
 // Read-only startup result; diagnostics need not enable test counters or policy overrides.
 extern "C" uint64_t tunix_sync_usable_waits() {
-    return usable;
+    return probe.usable;
 }
 
 extern "C" int tunix_wait32(uint32_t* word, uint32_t expected, const timespec* deadline,

@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Tunix contributors
 
 #include "funded.hpp"
+#include "../fs/pageable_file.hpp"
 #include <kernel/ipc.hpp>
 #include <tunix/memfd.h>
 #include <tunix/nic_queue.h>
@@ -31,6 +32,7 @@ void stat(vfs::File& file, tunix_stat& out) {
     out.st_nlink = file.operations->seekable ? 0 : 1;
     out.st_ino = user::shared_identity(*shared.object);
     out.st_size = user::shared_size(*shared.object);
+    out.st_blocks = int64_t(user::shared_pages_backed(*shared.object) * (4096 / 512));
     out.st_blksize = 4096;
 }
 
@@ -39,38 +41,11 @@ void stat(vfs::File& file, tunix_stat& out) {
 constexpr vfs::Operations operations{nullptr, nullptr, nullptr, release, nullptr,
                                      nullptr, stat,    false,   true};
 
-long sequential(vfs::File& file, vfs::Transfer& transfer, size_t bytes, bool writing) {
-    int64_t cursor;
-    if (!vfs::position_begin(file, cursor))
-        return -TU_EINTR;
-    uint64_t offset = cursor;
-    const bool append = writing && (__atomic_load_n(&file.flags, __ATOMIC_ACQUIRE) & TU_O_APPEND);
-    auto& object = *static_cast<SharedFile*>(file.context)->object;
-    const auto result = user::shared_io(object, transfer, bytes, offset, writing, append);
-    vfs::position_end(file, result > 0 ? int64_t(offset) : cursor);
-    return result;
+user::SharedObject& backing(vfs::File& file) {
+    return *static_cast<SharedFile*>(file.context)->object;
 }
 
-constexpr auto memory_operations = [] {
-    auto ops = operations;
-    ops.seekable = true;
-    ops.read = [](vfs::File& file, vfs::Transfer& t, size_t n) {
-        return sequential(file, t, n, false);
-    };
-    ops.write = [](vfs::File& file, vfs::Transfer& t, size_t n) {
-        return sequential(file, t, n, true);
-    };
-    ops.read_at = [](vfs::File& file, vfs::Transfer& t, size_t n, uint64_t offset) {
-        return user::shared_io(*static_cast<SharedFile*>(file.context)->object, t, n, offset, false,
-                               false);
-    };
-    ops.write_at = [](vfs::File& file, vfs::Transfer& t, size_t n, uint64_t offset) {
-        return user::shared_io(*static_cast<SharedFile*>(file.context)->object, t, n, offset, true,
-                               false);
-    };
-    ops.sync = [](vfs::File&, vfs::SyncIntent) { return 0L; };
-    return ops;
-}();
+constexpr auto memory_operations = vfs::pageable_file<backing>(operations);
 
 bool shared_description(const vfs::File& file) {
     return file.operations == &operations || file.operations == &memory_operations;

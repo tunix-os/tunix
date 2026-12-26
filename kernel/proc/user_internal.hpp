@@ -23,6 +23,7 @@
 #include <kernel/terminal_control.hpp>
 #include <kernel/clock_references.hpp>
 #include <kernel/timer.hpp>
+#include <kernel/poll.hpp>
 
 namespace kernel::block {
 struct Device;
@@ -120,6 +121,9 @@ struct Task {
     tunix_siginfo_v2 info[TU_SIGRTMIN]{};
     SignalQueue realtime[TU_SIGRTMAX - TU_SIGRTMIN + 1]{};
     uintptr_t clear_tid = 0;
+    // Linux TASK_COMM_LEN includes the trailing zero. This thread-owned
+    // diagnostic label never replaces a trusted image or service identity.
+    char linux_comm[16]{};
     uintptr_t robust_head = 0;
     uint64_t robust_owner = 0;
     ObjectIndex priority_locks;                     ///< Owning task, then off-stack retirement.
@@ -194,9 +198,8 @@ struct RealTimer {
     static void expire(void*);
     thread::Mutex control; ///< Syscall replacement/query and final retirement gate.
     SpinLock state;        ///< Short active/deadline/reload exclusion with expiry.
-    timer::Timer event;    ///< Intrusive, allocation-free owner-CPU backend.
+    timer::ProcessTimer event; ///< Intrusive, allocation-free owner-CPU backend.
     uint64_t deadline = 0, interval = 0;
-    uint32_t owner = UINT32_MAX;            ///< Control-only backend CPU; never task affinity.
     bool active = false;                    ///< State lock; an expired callback may still be owned.
     bool retained = false, retired = false; ///< Control lock; exit makes retirement permanent.
 };
@@ -285,6 +288,7 @@ struct Process {
     bool shutdown_terminated = false; ///< Written only by PID 1's shutdown sweep.
     State state = State::building;
     bool dying = false, stopped = false, executed = false;
+    bool waiting_exec = false; ///< Linux COW vfork, released on exec or final exit.
     int status = 0;
     bool stop_event = false, continue_event = false, stop_reported = false;
     uint64_t job_event_epoch = 0; ///< Distinguishes reports across unlocked copyout.
@@ -330,6 +334,10 @@ struct Process {
     bool capability_mode = false; // Irreversible, inherited by every child.
     uint64_t capabilities = 0;    // Explicit device authority, independent of UID.
     thread::WaitQueue events;
+    // A signalfd follows the reader, even across fork. Event sets in a
+    // Linux worker have private descriptor tables and detach before exit.
+    ipc::PollSource signal_events;
+    bool signal_observed = false;
 };
 
 namespace confinement {
@@ -455,15 +463,18 @@ void retain(Process& process); // Caller already owns a pin; never revive a raw 
 void put(Process& process);
 long create_child(x86::InterruptFrame& frame, uint64_t flags, uintptr_t stack, uintptr_t parent_tid,
                   uintptr_t child_tid, uintptr_t tls, uintptr_t scheduling = 0,
-                  unsigned handoff = 0);
-long wait_child(int32_t pid, uintptr_t status, unsigned options);
-long wait_child_info(int type, uint32_t id, uintptr_t info, unsigned options);
+                  unsigned handoff = 0, bool suspend_parent = false);
+long wait_child(int32_t pid, uintptr_t status, unsigned options, uintptr_t usage = 0);
+long wait_child_info(int type, uint32_t id, uintptr_t info, unsigned options, uintptr_t usage = 0);
 [[noreturn]] void exit_task(int status, bool group);
 void terminate(Process& process, int status);
 long process_query(uintptr_t address);
 long hardware_query(uintptr_t address);
 long system_query(uintptr_t address);
 long usage_query(uintptr_t address);
+long linux_usage(int who, uintptr_t address);
+long linux_times(uintptr_t address);
+long linux_child_usage(Process&, bool exited, uintptr_t address);
 long cpu_clock(unsigned kind, uint64_t& value);
 long clock_reference(uint64_t operation, uintptr_t address);
 long thread_schedule(uint64_t operation, uintptr_t argument);
@@ -510,6 +521,9 @@ void auto_reap(Process&);
 long signal_action(int signo, uintptr_t action, uintptr_t previous);
 long signal_mask(int how, uintptr_t mask, uintptr_t previous);
 long signal_pending(uintptr_t mask);
+/// Consume one pending signal from this thread or process. Retire queue storage
+/// outside tasks_lock. Signal descriptors never take another task's pending bits.
+bool take_pending_signal(uint64_t mask, tunix_siginfo_v2& result);
 long signal_accept(uintptr_t mask, uintptr_t info, uintptr_t timeout, size_t info_bytes);
 long signal_altstack(uintptr_t sp, uintptr_t replacement, uintptr_t previous);
 long signal_suspend(uintptr_t mask, bool pause);
@@ -549,7 +563,8 @@ void drop_prepared_signal(QueuedSignal*);
 void post_signal(Process& process, int signo, const tunix_siginfo& info, Task* target = nullptr);
 void wake_interruptible(Process& process);
 bool no_zombie(Process& process);
-long futex(uintptr_t address, int operation, uint64_t value, uintptr_t timeout);
+long futex(uintptr_t address, int operation, uint64_t value, uintptr_t timeout,
+           uint32_t mask = UINT32_MAX);
 void futex_wake_address(Space& space, uintptr_t address);
 void futex_wake_key(const FutexKey&, unsigned count);
 bool futex_has_waiters(const FutexKey&);

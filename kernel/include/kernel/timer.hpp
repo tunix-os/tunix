@@ -47,6 +47,33 @@ bool arm(Timer& timer, uint64_t absolute_ns, uint64_t period_ns = 0);
 // False means the consumer has claimed/is executing the callback: cancellation
 // is requested but the object is not quiescent. Retry from process context.
 bool cancel(Timer& timer);
+
+/**
+ * A process-owned one-shot. Serialize start and stop in thread context,
+ * with no spinlocks held. Stop before reusing or releasing storage, even
+ * after expiry. Ownership of the timer never pins the calling thread.
+ */
+class ProcessTimer {
+public:
+    constexpr ProcessTimer(Timer::Callback fn, void* arg) : event_(fn, arg) {}
+
+    void start(uint64_t absolute_ns);
+    void stop();
+
+    bool quiescent() const {
+        return owner_ == UINT32_MAX;
+    }
+
+    /// Only the owner's deferred callback may reload, while still active.
+    bool reload(uint64_t absolute_ns) {
+        return arm(event_, absolute_ns);
+    }
+
+private:
+    Timer event_;
+    uint32_t owner_ = UINT32_MAX; ///< Control path only. Stable until stop.
+};
+
 void initialize_local();
 void refresh(); // Owner CPU, IF clear; recompute timer/quantum/maintenance minimum.
 bool self_test();

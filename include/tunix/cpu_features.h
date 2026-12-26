@@ -11,6 +11,7 @@
 #define TU_CPU_AVX512 (1ULL << 1) /* F, BW and VL plus enabled extended state */
 #define TU_CPU_ERMS (1ULL << 2)
 #define TU_CPU_FSRM (1ULL << 3)
+#define TU_CPU_X86_64_V4 (1ULL << 4) /* Full psABI v4, including DQ and CD */
 #ifdef __cplusplus
 extern "C" {
 #endif

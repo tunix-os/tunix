@@ -27,5 +27,5 @@
     "ca-certificates",
     "libarchive13t64>=3.8.11"
   ],
-  "package_revision": 4
+  "package_revision": 6
 }

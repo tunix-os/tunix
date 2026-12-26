@@ -3,6 +3,8 @@
 
 #include "account_launch.hpp"
 #include "worker.hpp"
+#include "linux_signal.hpp"
+#include <kernel/event_set.hpp>
 #include <kernel/disk_driver.hpp>
 #include <kernel/display_surface.hpp>
 #include <kernel/local_socket.hpp>
@@ -28,7 +30,7 @@
 #include <tunix/stream_service.h>
 #include <kernel/servicefs.hpp>
 #include <tunix/loader_handoff.hpp>
-#include <tunix/loader_object.hpp>
+#include <tunix/linux_elf.hpp>
 #include <kernel/owned_array.hpp>
 #include <kernel/terminal_direct.hpp>
 #include <tunix/checked_copy.h>
@@ -52,6 +54,7 @@
 #include <kernel/x86_io.hpp>
 #include <new>
 #include <kernel/terminal.hpp>
+#include <kernel/pty.hpp>
 #include <kernel/terminal_service.hpp>
 #include <kernel/usb/service.hpp>
 #include <kernel/keyboard.hpp>
@@ -214,7 +217,7 @@ void destroy_task_storage(Task* task) {
 }
 
 void destroy_process_storage(Process* process) {
-    if (process->real_timer.retained || process->real_timer.owner != UINT32_MAX)
+    if (process->real_timer.retained || !process->real_timer.event.quiescent())
         debug::panic("itimer", "process freed before timer quiescence");
     if (process->service.held()) {
         LockedIrq guard(service_lock);
@@ -552,6 +555,13 @@ Task* prepare_task(Process& p, const x86::InterruptFrame& frame, const Task* sou
     task->admission = static_cast<ResourceCharge&&>(admission);
     slot.owner = nullptr; // The task now owns the slot through destroy_task_storage.
     task->process = &p;
+    if (p.space->abi == ExecutionAbi::linux_x86_64) {
+        // The source is the calling task. A new process made by a native
+        // supervisor starts with its image basename instead.
+        const auto* name = source ? source->linux_comm : p.observed_name;
+        for (size_t i = 0; i + 1 < sizeof(task->linux_comm) && name[i]; ++i)
+            task->linux_comm[i] = name[i];
+    }
     if (source && !fresh_stack && !copy_signal_frames(*task, *source)) {
         destroy_task_storage(task);
         return nullptr;
@@ -657,20 +667,8 @@ void discard_task(Task& task) {
     put(p);
 }
 
-struct [[gnu::packed]] Elf {
-    uint8_t ident[16];
-    uint16_t type, machine;
-    uint32_t version;
-    uint64_t entry, phoff, shoff;
-    uint32_t flags;
-    uint16_t ehsize, phentsize, phnum, shentsize, shnum, shstrndx;
-};
-
-struct [[gnu::packed]] Segment {
-    uint32_t type, flags;
-    uint64_t offset, address, physical, file_bytes, memory_bytes, alignment;
-};
-
+using Elf = tunix::loader::Elf;
+using Segment = tunix::loader::Phdr;
 static_assert(sizeof(Elf) == 64 && sizeof(Segment) == 56);
 
 struct Loaded {
@@ -698,9 +696,13 @@ bool load_object(Space& space, const Image& image, Loaded& result, bool interpre
         !tunix::loader::valid_program_header_count(elf.phnum) || elf.phoff > bytes ||
         size_t(elf.phnum) * sizeof(Segment) > bytes - elf.phoff)
         return false;
-    if (!tunix::elf::shadow_stack_property_read(
-            [&](uint64_t at, void* out, size_t n) { return !image.read(at, out, n); }, bytes,
-            elf.phoff, elf.phnum, elf.phentsize))
+    const auto read_image = [&](uint64_t at, void* out, size_t n) {
+        return !image.read(at, out, n);
+    };
+    tunix::elf::X86Features features;
+    if (!tunix::elf::x86_features(read_image, bytes, elf.phoff, elf.phnum, elf.phentsize,
+                                  features) ||
+        !features.shadow_stack())
         return false;
     auto allocation_failed = [&] {
         if (load_error)
@@ -711,6 +713,13 @@ bool load_object(Space& space, const Image& image, Loaded& result, bool interpre
         return allocation_failed();
     if (image.read(elf.phoff, result.segments.data, elf.phnum * sizeof(Segment)))
         return false;
+    if (space.abi == ExecutionAbi::linux_x86_64) {
+        using tunix::loader::LinuxUse;
+        const auto use = interpreter ? LinuxUse::interpreter : LinuxUse::program;
+        if (!tunix::loader::linux_isa(features.isa_needed, x86::xstate::userspace_features()) ||
+            !tunix::loader::linux_object(elf, result.segments.data, use, read_image))
+            return false;
+    }
     result.elf = &elf;
     if (elf.type == 3) {
         uintptr_t span = 0;
@@ -781,11 +790,14 @@ bool load_object(Space& space, const Image& image, Loaded& result, bool interpre
             return false;
         const auto base = address & ~uintptr_t(4095);
         const auto end = (address + segment.memory_bytes + 4095) & ~uintptr_t(4095);
+        const char* guest = space.linux_program;
+        if (interpreter && space.abi == ExecutionAbi::linux_x86_64)
+            guest = tunix::loader::linux_interpreter;
         if (!map_image(space, base, end - base,
                        read | ((segment.flags & 2) ? unsigned(write) : 0u) |
                            ((segment.flags & 1) ? unsigned(execute) : 0u),
                        image, segment.file_bytes ? segment.offset : 0, segment.file_bytes,
-                       address - base))
+                       address - base, guest))
             return false;
         const auto phbytes = size_t(elf.phnum) * sizeof(Segment);
         if (elf.phoff >= segment.offset && elf.phoff - segment.offset <= segment.file_bytes &&
@@ -820,10 +832,7 @@ bool relocate_static(Space& space, const Loaded& object, bool allow_ifunc = fals
     if (!object.dynamic)
         return seal_relro(space, object);
 
-    struct Dynamic {
-        int64_t tag;
-        uint64_t value;
-    };
+    using Dynamic = tunix::loader::Dynamic;
 
     uintptr_t rela = 0, plt = 0;
     size_t bytes = 0, stride = 24, plt_bytes = 0, plt_type = 7;
@@ -928,6 +937,11 @@ bool relocate_static(Space& space, const Loaded& object, bool allow_ifunc = fals
     return seal_relro(space, object);
 }
 
+struct WorkerImage {
+    ExecutionAbi abi = ExecutionAbi::native;
+    const char* program = nullptr; // Stable catalog identity, never argv[0].
+};
+
 Space* load(const Image& image, x86::InterruptFrame& frame, uintptr_t& tls,
             const security::Credentials* authority = nullptr,
             service_image::Role required_role = service_image::Role::none,
@@ -937,7 +951,8 @@ Space* load(const Image& image, x86::InterruptFrame& frame, uintptr_t& tls,
             cap_profile::Generation* generation = nullptr,
             const disk_driver::Candidate* driver = nullptr, bool disable_jit = false,
             const Image* loader_source = nullptr, bool restricted = false,
-            workload::Controller* controller = nullptr) {
+            workload::Controller* controller = nullptr, WorkerImage worker = {}) {
+    const auto abi = worker.abi;
     if (load_error)
         *load_error = -TU_ENOEXEC;
     service_image::Role identity;
@@ -946,6 +961,10 @@ Space* load(const Image& image, x86::InterruptFrame& frame, uintptr_t& tls,
          !(driver && driver->authenticates(image, required_role)))) {
         return nullptr;
     }
+    if (abi == ExecutionAbi::linux_x86_64 &&
+        (!confined || !restricted || !disable_jit || secure || generation || driver ||
+         identity != service_image::Role::none))
+        return nullptr;
     auto* space = create_space();
     if (!space) {
         if (load_error)
@@ -961,6 +980,8 @@ Space* load(const Image& image, x86::InterruptFrame& frame, uintptr_t& tls,
     // Role images, credential transitions and capability profiles all enter
     // through admitted ELF code. Dropping a profile at fork cannot lift this.
     space->assign_budget(controller);
+    space->abi = abi;
+    space->linux_program = worker.program;
     space->jit_disabled = disable_jit;
     space->restricted_code = restricted;
     space->image_code_only = disable_jit || secure || required_role != service_image::Role::none ||
@@ -982,7 +1003,24 @@ Space* load(const Image& image, x86::InterruptFrame& frame, uintptr_t& tls,
     space->image_phnum = main.elf->phnum;
     space->image_base = main.bias;
     entry = main.entry;
-    if (main.interpreter.data) {
+    if (abi == ExecutionAbi::linux_x86_64) {
+        // A single catalog can mix static and dynamic programs. Only map
+        // its pinned interpreter when this image requests one. A standalone
+        // static launch still must not supply an unexpected second image.
+        if (!main.phdr || (!main.interpreter.data && loader_source && !worker.program))
+            goto fail;
+        if (main.interpreter.data) {
+            if (!loader_source ||
+                !load_object(*space, *loader_source, interpreter, true, load_error))
+                goto fail;
+            entry = interpreter.entry;
+            space->interpreter_base = interpreter.bias;
+        }
+        // The Linux CRT or its interpreter owns TLS, IFUNC and RELRO.
+        // Never install native bootstrap helpers in this address space.
+        space->program_break = space->layout[Arena::heap].start;
+        tls = 0;
+    } else if (main.interpreter.data) {
         if (confined && !loader_source) {
             if (load_error)
                 *load_error = -TU_EPERM;
@@ -1017,12 +1055,12 @@ Space* load(const Image& image, x86::InterruptFrame& frame, uintptr_t& tls,
     } else if (loader_source || !relocate_static(*space, main, true)) {
         goto fail;
     }
-    if (!install_copy_helper(*space) || !install_clock_page(*space)) {
+    if (!install_clock_page(*space) || !install_copy_helper(*space)) {
         if (load_error)
             *load_error = -TU_ENOMEM;
         goto fail;
     }
-    {
+    if (abi == ExecutionAbi::native) {
         // Variant-II static TLS precedes the thread pointer. The existing
         // bootstrap TCB keeps self at FS:0 and errno at FS:8.
         const size_t alignment = main.tls && main.tls->alignment ? main.tls->alignment : 1;
@@ -1077,17 +1115,17 @@ Space* load(const Image& image, x86::InterruptFrame& frame, uintptr_t& tls,
         if (!copy_to(*space, space->tls_layout, &layout, sizeof(layout)) ||
             !protect(*space, space->tls_layout, descriptor_bytes, read))
             goto fail;
-        frame = {};
-        frame.rip = entry;
-        frame.cs = x86::user_code_selector;
-        frame.ss = x86::user_data_selector;
-        frame.rflags = 0x202;
-        frame.rsp = space->layout.stack_ceiling;
-        if (!create_main_stack(*space, frame.rsp, stack_limit)) {
-            if (load_error)
-                *load_error = stack_limit < 4096 ? -TU_E2BIG : -TU_ENOMEM;
-            goto fail;
-        }
+    }
+    frame = {};
+    frame.rip = entry;
+    frame.cs = x86::user_code_selector;
+    frame.ss = x86::user_data_selector;
+    frame.rflags = 0x202;
+    frame.rsp = space->layout.stack_ceiling;
+    if (!create_main_stack(*space, frame.rsp, stack_limit)) {
+        if (load_error)
+            *load_error = stack_limit < 4096 ? -TU_E2BIG : -TU_ENOMEM;
+        goto fail;
     }
     space->initial_shadow = map_shadow_stack(*space);
     if (!space->initial_shadow)
@@ -1291,58 +1329,61 @@ long initial_stack(Space& space, x86::InterruptFrame& frame, const Arguments& ar
     // retains the guard because the child inherits active protected frames.
     uint64_t seed[2];
     const bool seeded = random::bytes(seed, sizeof(seed));
+    const bool linux_worker = space.abi == ExecutionAbi::linux_x86_64;
+    if (linux_worker && !seeded)
+        return -TU_EAGAIN; // A Linux CRT expects AT_RANDOM on entry.
     const auto seed_address = frame.rsp - (seeded ? sizeof(seed) : 0);
     const auto path_bytes = executable ? string_bytes(executable) : 0;
     const auto path_address = seed_address - path_bytes;
     const auto strings = path_address - args.used;
-    const uintptr_t auxv[] = {6,
-                              4096, // AT_PAGESZ
-                              9,
-                              space.image_entry, // AT_ENTRY, including when ld.so starts first
-                              3,
-                              space.image_phdr, // AT_PHDR
-                              4,
-                              sizeof(Segment), // AT_PHENT
-                              5,
-                              space.image_phnum, // AT_PHNUM
-                              7,
-                              space.interpreter_base, // AT_BASE
-                              11,
-                              identity.user.real,
-                              12,
-                              identity.user.effective,
-                              13,
-                              identity.group.real,
-                              14,
-                              identity.group.effective,
-                              seeded ? 25u : 1u,
-                              seeded ? seed_address : 0, // AT_RANDOM or AT_IGNORE
-                              23,
-                              secure, // AT_SECURE is a kernel decision.
-                              31,
-                              executable ? path_address
-                                         : 0, // AT_EXECFN comes from the pinned image path.
-                              TU_AT_CHECKED_COPY_V1,
-                              space.checked_copy,
-                              TU_AT_ROBUST_UNLOCK_V1,
-                              robust_unlock_helper(space),
-                              tunix::loader::auxiliary,
-                              0, // Filled by the native interpreter.
-                              TU_AT_CPU_FEATURES_V1,
-                              x86::xstate::userspace_features(),
-                              TU_AT_STATIC_IFUNC_V1,
-                              space.static_ifunc,
-                              TU_AT_PHYSICAL_PAGES_V1,
-                              memory::pages.managed_pages(),
-                              tunix::clock::auxiliary,
-                              space.clock_page,
-                              tunix::tls::auxiliary,
-                              space.tls_layout,
-                              0,
-                              0};
+
+    struct Auxiliary {
+        uintptr_t key, value;
+    };
+
+    const Auxiliary common[] = {
+        {6, 4096},                   // AT_PAGESZ
+        {9, space.image_entry},      // AT_ENTRY, including when ld.so starts first
+        {3, space.image_phdr},       // AT_PHDR
+        {4, sizeof(Segment)},        // AT_PHENT
+        {5, space.image_phnum},      // AT_PHNUM
+        {7, space.interpreter_base}, // AT_BASE
+        {11, identity.user.real},
+        {12, identity.user.effective},
+        {13, identity.group.real},
+        {14, identity.group.effective},
+        {seeded ? 25u : 1u, seeded ? seed_address : 0}, // AT_RANDOM or AT_IGNORE
+        {23, secure},                                   // AT_SECURE is a kernel decision.
+    };
+    const Auxiliary native[] = {
+        {31, executable ? path_address : 0}, // AT_EXECFN comes from the pinned image path.
+        {TU_AT_CHECKED_COPY_V1, space.checked_copy},
+        {TU_AT_ROBUST_UNLOCK_V1, robust_unlock_helper(space)},
+        {tunix::loader::auxiliary, 0}, // Filled by the native interpreter.
+        {TU_AT_CPU_FEATURES_V1, x86::xstate::userspace_features()},
+        {TU_AT_STATIC_IFUNC_V1, space.static_ifunc},
+        {TU_AT_PHYSICAL_PAGES_V1, memory::pages.managed_pages()},
+        {tunix::clock::auxiliary, space.clock_page},
+        {tunix::tls::auxiliary, space.tls_layout},
+        {0, 0},
+    };
+    const Auxiliary linux_tail[] = {
+        {TU_AT_CHECKED_COPY_V1, space.checked_copy},
+        {17, 100},                     // Linux x86 AT_CLKTCK
+        {33, space.clock_page - 4096}, // AT_SYSINFO_EHDR, immediately before the clock page
+        {executable ? 31u : 1u, executable ? path_address : 0}, // AT_EXECFN or AT_IGNORE
+        {0, 0},
+    };
+    const auto* tail = linux_worker ? linux_tail : native;
+    const auto tail_bytes = linux_worker ? sizeof(linux_tail) : sizeof(native);
     const size_t pointers = size_t(args.argc) + args.envc + 3;
     const auto high = frame.rsp;
-    frame.rsp = (strings - pointers * sizeof(uintptr_t) - sizeof(auxv)) & ~uintptr_t(15);
+    const auto vector_bytes = pointers * sizeof(uintptr_t);
+    frame.rsp = (strings - vector_bytes - sizeof(common) - tail_bytes) & ~uintptr_t(15);
+    if (linux_worker) {
+        space.linux_auxv = frame.rsp + vector_bytes;
+        space.linux_auxv_bytes = sizeof(common) + tail_bytes;
+    }
     if (high - frame.rsp > (limit & ~uint64_t(4095)))
         return -TU_E2BIG;
     if (frame.rsp < space.main_stack_low && !grow_main_stack(space, frame.rsp, limit))
@@ -1350,7 +1391,8 @@ long initial_stack(Space& space, x86::InterruptFrame& frame, const Arguments& ar
     if ((seeded && !copy_to(space, seed_address, seed, sizeof(seed))) ||
         (path_bytes && !copy_to(space, path_address, executable, path_bytes)) ||
         !copy_to(space, strings, args.data, args.used) ||
-        !copy_to(space, frame.rsp + pointers * sizeof(uintptr_t), auxv, sizeof(auxv)))
+        !copy_to(space, frame.rsp + vector_bytes, common, sizeof(common)) ||
+        !copy_to(space, frame.rsp + vector_bytes + sizeof(common), tail, tail_bytes))
         return -TU_ENOMEM;
 
     // Stream pointer slots in small batches. No argument-sized kernel stack
@@ -1459,6 +1501,13 @@ void reap_task(Task& task) {
     ipc::retire_posix_queue_notifications(p);
     retire_callbacks(p);
     auto* files = p.files;
+    // A binding may retain the files past the process itself. No other
+    // process can own a Linux worker's table. Unlink signalfd event watches
+    // while their per-process source still exists.
+    if (p.signal_observed && files->event_domain) {
+        service_binding::FilesChange enrollment(*files);
+        ipc::event_set_retire(*files, -1);
+    }
     vfs::record_exit(*files, {p.incarnation, p.pid});
     p.files = nullptr;
     release_files(files);
@@ -1843,7 +1892,8 @@ long enter_fs_context(FsContext& replacement) {
 }
 
 long create_child(x86::InterruptFrame& frame, uint64_t flags, uintptr_t stack, uintptr_t parent_tid,
-                  uintptr_t child_tid, uintptr_t tls, uintptr_t scheduling, unsigned handoff) {
+                  uintptr_t child_tid, uintptr_t tls, uintptr_t scheduling, unsigned handoff,
+                  bool suspend_parent) {
     auto& caller = *current_task();
     auto& parent = *caller.process;
     if (__atomic_load_n(&parent.dying, __ATOMIC_ACQUIRE))
@@ -2027,10 +2077,36 @@ long create_child(x86::InterruptFrame& frame, uint64_t flags, uintptr_t stack, u
         workload::start(*child);
         job_lifecycle(*child);
     }
+    // A child may auto-reap as soon as it starts. Save its ID now, and
+    // hold its exact identity (not a PID lookup) for the vfork rendezvous.
+    const auto result = same_process ? tid : child->pid;
+    if (suspend_parent) {
+        retain(*child);
+        child->waiting_exec = true;
+    }
     __atomic_store_n(&task->visible, true, __ATOMIC_RELEASE);
     thread::start(*task->thread);
     parent.image_lock.unlock();
-    return same_process ? tid : child->pid;
+    if (suspend_parent) {
+        struct Join {
+            Process& child;
+            Process& parent;
+        } join{*child, parent};
+
+        {
+            InterruptWait wait(child->events);
+            child->events.wait(
+                [](void* pointer) {
+                    auto& state = *static_cast<Join*>(pointer);
+                    return !__atomic_load_n(&state.child.waiting_exec, __ATOMIC_ACQUIRE) ||
+                           !__atomic_load_n(&state.child.task_count, __ATOMIC_ACQUIRE) ||
+                           __atomic_load_n(&state.parent.dying, __ATOMIC_ACQUIRE);
+                },
+                &join, UINT64_MAX, false);
+        }
+        put(*child);
+    }
+    return result;
 }
 
 void terminate(Process& p, int status) {
@@ -2115,7 +2191,12 @@ void discard_child_statuses(Process& parent) {
 }
 
 static long report_child(Process& parent, ChildSelector selector, unsigned options,
-                         uintptr_t result_address, bool structured) {
+                         uintptr_t result_address, bool structured, uintptr_t usage) {
+    auto copy_info = [&](const tunix_siginfo_v2& info) {
+        if (parent.space->abi == ExecutionAbi::linux_x86_64)
+            return !result_address || linux_signal::copy_info(*parent.space, result_address, info);
+        return copy_to(*parent.space, result_address, &info, sizeof(info));
+    };
     for (;;) {
         ChildReport report;
         bool any;
@@ -2138,12 +2219,17 @@ static long report_child(Process& parent, ChildSelector selector, unsigned optio
                     info.code = TU_CLD_CONTINUED;
                     info.status = TU_SIGCONT;
                 }
-                copied = copy_to(*parent.space, result_address, &output, sizeof(output));
+                copied = copy_info(output);
             } else {
                 copied = !result_address ||
                          copy_to(*parent.space, result_address, &report.status, sizeof(int));
             }
-            const bool consume = copied && !(options & TU_WNOWAIT);
+            // A bad second destination must not consume the first successful
+            // wait. Keep the same child claim until both copyouts complete.
+            const long error = !copied ? -TU_EFAULT
+                               : usage ? linux_child_usage(*selected, report.exited, usage)
+                                       : 0;
+            const bool consume = !error && !(options & TU_WNOWAIT);
             const bool reap = consume && report.exited;
             {
                 LockedIrq guard(selected->tasks_lock);
@@ -2166,8 +2252,8 @@ static long report_child(Process& parent, ChildSelector selector, unsigned optio
             parent.events.wake_all();
             // An automatic collector may have removed the pinned zombie while
             // copyout slept. Report no child instead of a second successful reap.
-            if (!copied)
-                return -TU_EFAULT;
+            if (error)
+                return error;
             if (!collected)
                 return -TU_ECHILD;
             return structured ? 0 : child_pid;
@@ -2176,7 +2262,7 @@ static long report_child(Process& parent, ChildSelector selector, unsigned optio
             return -TU_ECHILD;
         if (options & TU_WNOHANG) {
             const tunix_siginfo_v2 empty{};
-            if (structured && !copy_to(*parent.space, result_address, &empty, sizeof(empty)))
+            if (structured && !copy_info(empty))
                 return -TU_EFAULT;
             return 0;
         }
@@ -2198,7 +2284,7 @@ static long report_child(Process& parent, ChildSelector selector, unsigned optio
     }
 }
 
-long wait_child(int32_t pid, uintptr_t status_address, unsigned options) {
+long wait_child(int32_t pid, uintptr_t status_address, unsigned options, uintptr_t usage) {
     if (options & ~(TU_WNOHANG | TU_WUNTRACED | TU_WCONTINUED))
         return -TU_EINVAL;
     if (pid == INT32_MIN)
@@ -2209,15 +2295,16 @@ long wait_child(int32_t pid, uintptr_t status_address, unsigned options) {
         : pid < -1 ? ChildSelector{TU_P_PGID, -pid}
         : pid == 0 ? ChildSelector{TU_P_PGID, __atomic_load_n(&parent.group, __ATOMIC_ACQUIRE)}
                    : ChildSelector{TU_P_ALL, 0};
-    return report_child(parent, selector, options | TU_WEXITED, status_address, false);
+    return report_child(parent, selector, options | TU_WEXITED, status_address, false, usage);
 }
 
-long wait_child_info(int type, uint32_t id, uintptr_t result_address, unsigned options) {
+long wait_child_info(int type, uint32_t id, uintptr_t result_address, unsigned options,
+                     uintptr_t usage) {
     constexpr unsigned events = TU_WEXITED | TU_WUNTRACED | TU_WCONTINUED;
     if (!(options & events) || (options & ~(events | TU_WNOWAIT | TU_WNOHANG)) ||
         (type != TU_P_ALL && type != TU_P_PID && type != TU_P_PGID) || (type == TU_P_PID && !id))
         return -TU_EINVAL;
-    if (!result_address)
+    if (!result_address && current_task()->process->space->abi != ExecutionAbi::linux_x86_64)
         return -TU_EFAULT;
     if (type != TU_P_ALL && id > INT32_MAX)
         return -TU_ECHILD;
@@ -2225,7 +2312,7 @@ long wait_child_info(int type, uint32_t id, uintptr_t result_address, unsigned o
     if (type == TU_P_PGID && !id)
         id = __atomic_load_n(&parent.group, __ATOMIC_ACQUIRE);
     return report_child(parent, {type, type == TU_P_ALL ? 0 : int32_t(id)}, options, result_address,
-                        true);
+                        true, usage);
 }
 
 long process_group(int operation, int32_t pid, int32_t group) {
@@ -2288,6 +2375,13 @@ long capability_profile_control(x86::InterruptFrame& frame, unsigned operation, 
         process.no_new_privileges || service_role(process) != service_image::Role::none ||
         !cap_profile::boot_view(process))
         return -TU_EPERM;
+    if (operation == TU_CAP_LINUX_APPROVE || operation == TU_CAP_LINUX_WITHDRAW) {
+        if (process.domain || process.space->cap_generation || process.space->remote_session ||
+            process.account_launch || process.secure_exec)
+            return -TU_EPERM;
+        return confinement::qualification_control(process, data,
+                                                  operation == TU_CAP_LINUX_WITHDRAW);
+    }
     if (operation == TU_CAP_PUBLISH)
         return cap_profile::publish(process, data);
     if (operation == TU_CAP_DISABLE || operation == TU_CAP_STATUS) {
@@ -2341,8 +2435,18 @@ long execute_image(x86::InterruptFrame& frame, uintptr_t path, uintptr_t argv, u
     char name[TU_PATH_MAX] = "fd-exec";
     vfs::Path resolved;
     Image image;
+    const bool linux_exec = p.space->abi == ExecutionAbi::linux_x86_64;
+    const Image* linux_loader = nullptr;
+    const char* linux_name = nullptr;
     bool pinned = false;
-    if (launch) {
+    if (linux_exec) {
+        if (from_fd || launch || generation)
+            return -TU_EPERM;
+        if (auto error = string(*p.space, path, name, sizeof(name)))
+            return error;
+        if (auto error = confinement::executable(p, name, image, linux_loader, linux_name))
+            return error;
+    } else if (launch) {
         if (auto error = launch->prepare_exec(p))
             return error;
         __builtin_memcpy(name, launch->path, sizeof(name));
@@ -2387,7 +2491,7 @@ long execute_image(x86::InterruptFrame& frame, uintptr_t path, uintptr_t argv, u
             return error;
     }
 
-    if (!from_fd && !generation)
+    if (!linux_exec && !from_fd && !generation)
         if (auto error = resolve_scripts(p, launch ? launch->target : authority, name, image, args,
                                          resolved, launch))
             return error;
@@ -2415,8 +2519,9 @@ long execute_image(x86::InterruptFrame& frame, uintptr_t path, uintptr_t argv, u
     long load_error;
     auto* space =
         load(image, replacement, tls, &identity.credentials, service_image::Role::none, &load_error,
-             identity.secure, p.filesystem->mounts, limit, confined, generation, nullptr,
-             p.space->jit_disabled, nullptr, confinement::active(p), p.controller);
+             identity.secure, p.filesystem->mounts, limit, confined || linux_exec, generation,
+             nullptr, p.space->jit_disabled, linux_loader, confinement::active(p), p.controller,
+             {p.space->abi, linux_name});
     if (!space)
         return load_error;
     space->thp_disabled = unsigned(thp_control(*p.space, false));
@@ -2431,7 +2536,7 @@ long execute_image(x86::InterruptFrame& frame, uintptr_t path, uintptr_t argv, u
     for (; observed + 1 < sizeof(observed_name) && command[observed]; ++observed)
         observed_name[observed] = command[observed];
     observed_name[observed] = 0;
-    const char* executable = nullptr;
+    const char* executable = linux_name;
     if (resolved && !identity.secure && !confined && space->interpreter_base &&
         vfs::path(resolved, name, sizeof(name), p.filesystem->mounts) > 0)
         executable = name;
@@ -2542,10 +2647,19 @@ long execute_image(x86::InterruptFrame& frame, uintptr_t path, uintptr_t argv, u
     __atomic_add_fetch(&p.image_epoch, uint64_t(1), __ATOMIC_RELEASE);
     retire_callbacks(p);
     __builtin_memcpy(p.observed_name, observed_name, sizeof(observed_name));
+    if (linux_exec) {
+        static_assert(sizeof(observed_name) >= sizeof(task.linux_comm));
+        __builtin_memcpy(task.linux_comm, observed_name, sizeof(task.linux_comm) - 1);
+        task.linux_comm[sizeof(task.linux_comm) - 1] = 0;
+    }
     __builtin_memcpy(p.observed_args, observed_args, sizeof(observed_args));
     p.observed_args_flags = observed_flags;
     if (replacement_files) {
         auto* old_files = p.files;
+        if (p.signal_observed && old_files->event_domain) {
+            service_binding::FilesChange enrollment(*old_files);
+            ipc::event_set_retire(*old_files, -1);
+        }
         vfs::record_exec(*old_files, *replacement_files, {p.incarnation, p.pid}, identity.secure);
         p.files = replacement_files;
         release_files(old_files);
@@ -2604,6 +2718,8 @@ long execute_image(x86::InterruptFrame& frame, uintptr_t path, uintptr_t argv, u
     }
     vfs::close_exec(*p.files);
     mark_executed(p);
+    if (__atomic_exchange_n(&p.waiting_exec, false, __ATOMIC_RELEASE))
+        p.events.wake_all();
     frame = replacement;
     return 0;
 }

@@ -2,5 +2,6 @@
 ports/**/patches/*.patch -whitespace
 ports/qt6-base/host/*.patch -whitespace
 toolchain/patches/*.patch -whitespace
+tools/lx/glibc/*.patch -whitespace
 # Preserve the upstream license text verbatim.
 ports/ca-certificates/files/LICENSE -whitespace

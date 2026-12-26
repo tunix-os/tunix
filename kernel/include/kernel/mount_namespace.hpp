@@ -65,7 +65,22 @@ long namespace_propagation(MountNamespace&, const Path&, MountPropagation, const
 
 /// Workers detach from propagation. A subtree also changes the namespace
 /// root to a visible directory and requires cwd to be the very same path.
-enum class MountClone { inherit, detached, subtree };
+enum class MountClone { inherit, detached, subtree, readonly_tree };
+
+/// Mount only the kernel's fixed logical devices in an unpublished worker view.
+long project_worker_devices(MountNamespace& destination, const Path& target);
+Path worker_devices();
+/// Caller owns an unpublished worker namespace. Install a fresh memory-backed
+/// filesystem at /tmp or the private logical /dev/shm, or return -errno.
+long project_scratch(MountNamespace&, const Path& target, const security::Credentials&);
+/// Create the unshared root for one private attachment. No inherited paths.
+long private_scratch(const security::Credentials&, Path& result);
+
+/// Project one visible directory into a still-private, rooted worker view.
+/// Recheck source ancestry and reject nested covers which would be bypassed
+/// by a nonrecursive projection. The caller holds both namespace references.
+long project_directory(MountNamespace& source, const Path& directory, MountNamespace& destination,
+                       const Path& target, bool writable);
 
 /**
  * Outputs must start empty. Failure leaves them empty and source state intact.

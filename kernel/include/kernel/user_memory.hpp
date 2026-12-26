@@ -58,6 +58,9 @@ struct SharedAttachment {
     void (*release)(void*) = nullptr;
 };
 
+/** Immutable after publication. Shared code and its syscall numbers have one ABI. */
+enum class ExecutionAbi : uint8_t { native, linux_x86_64 };
+
 /** Reference-counted address space with topology leases and sharded page locks. */
 struct Space {
     // Set at most once. Background collapse and file revocation can observe
@@ -80,6 +83,12 @@ struct Space {
     cap_profile::Generation* cap_generation = nullptr;
     bool image_code_only = false; ///< Only admitted ELF code or explicitly granted native JIT.
     bool restricted_code = false; ///< Application ceiling requires ELF or native JIT publication.
+    ExecutionAbi abi = ExecutionAbi::native;
+    const char* linux_program = nullptr; ///< Borrowed from the process domain until VM retirement.
+    uintptr_t linux_auxv =
+        0; ///< Own initial stack, only for Linux inspection, never trusted input.
+    size_t linux_auxv_bytes = 0;
+    uintptr_t program_break = 0; ///< Linux brk in bytes. Writers serialize on image_lock.
 
     bool admitted_code_only() const {
         return image_code_only || restricted_code;
@@ -223,6 +232,10 @@ bool revoke_service_mapping(Space&, uintptr_t address, void* owner);
 bool install_copy_helper(Space&);
 bool install_clock_page(Space&);
 bool recover_copy_fault(const Space&, uintptr_t& instruction, uint64_t error);
+/// Read-only VMA export in address order. Callback runs with the VM topology
+/// pinned. It must not fault, allocate, block or retain region references.
+bool visit_regions(Space&, void*,
+                   bool (*)(void*, const Region&, bool shared, const char* guest_name));
 bool valid_range(uintptr_t address, size_t bytes);
 Space* create_space();
 // Only the surviving thread carries a shadow return chain into a private child.
@@ -237,15 +250,21 @@ bool share_process_space(Space& space);
 void release_space(Space& space); // Last reference requires all CPUs off this root.
 /**
  * Every lazy region retains the immutable image through split/fork/unmap.
+ * A guest label must be permanent or borrowed from the worker's sealed
+ * domain. Never pass a caller-owned string or supervisor path.
  */
 bool map_image(Space& space, uintptr_t address, size_t bytes, unsigned permissions,
-               const vfs::Image&, size_t file_offset, size_t file_bytes, size_t page_offset);
+               const vfs::Image&, size_t file_offset, size_t file_bytes, size_t page_offset,
+               const char* guest_name = nullptr);
 /** Map an admitted ET_DYN image atomically at a randomized free load bias.
  * Reads/validates metadata outside VM locks. Clean complete pages share canonical
  * cache frames; relocations/data take private COW faults, tails/BSS stay zeroed.
  * Returns a base address or native -errno; no user copyout follows publication.
  */
-long map_library(Space&, const vfs::Image&);
+/// A measured Linux DSO may lack a declaration, never a valid ELF layout.
+/// Callers must verify catalog membership against the pinned description.
+long map_library(Space&, const vfs::Image&, bool qualified = false,
+                 const char* guest_name = nullptr);
 /// Private, read-only source view used to parse ELF metadata without a file copy.
 long map_image_view(Space&, uintptr_t hint, size_t bytes, unsigned permissions, const vfs::Image&,
                     uint64_t offset, unsigned placement = 0);
@@ -317,10 +336,17 @@ SharedObject* create_shared(size_t bytes, uint32_t uid, long& error, bool pageab
 /// leases the object in thread context. Offset advances by the transferred bytes.
 long shared_io(SharedObject&, vfs::Transfer&, size_t bytes, uint64_t& offset, bool write,
                bool append);
+/// Back a validated, nonempty memfd range without changing existing bytes.
+/// The caller holds write authority. May block for page allocation and reclaim.
+/// Returns negative errno on failure with the old extent intact.
+long allocate_memfd(SharedObject&, size_t offset, size_t length, vfs::FileSizeLimit&);
 uint64_t wired_shared_usage(bool objects);
 void retain_shared(SharedObject& object);
 void release_shared(SharedObject& object);
 size_t shared_size(const SharedObject& object);
+/// Nonblocking sample of populated slots, including compressed pages.
+/// Requires a live object reference. Sparse holes consume no backing.
+size_t shared_pages_backed(const SharedObject&);
 uint64_t shared_identity(const SharedObject& object);
 bool initialize_shared(SharedObject& unpublished, const void* data, size_t bytes);
 /** Sleepable named-object extent transaction; caller retains object and checks
@@ -383,6 +409,8 @@ struct FutexTransition {
     void (*committed)(void*);
     SpinLock* interlock = nullptr;
     bool (*allowed)(void*) = nullptr;
+    /// Optional distinct second lock. Caller orders the pair by bucket index.
+    SpinLock* second = nullptr;
 };
 
 /** Compare and exchange a writable ordinary word under its VM read lease.

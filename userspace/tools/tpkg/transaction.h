@@ -28,6 +28,8 @@ void finish(sqlite3_stmt* stmt);
 /* ELF admission shared by package import and capability manifest resolution. */
 int tpkg_inspect_image(int fd, const char* path, mode_t mode,
                        void (*dependency)(void*, const char*), void* context);
+int tpkg_elf_compatible(int fd, const char* path, mode_t mode);
+int tpkg_linux_image(sqlite3* db, int fd, const char* path, mode_t mode, const char* metadata);
 void cap_copy_policy(sqlite3* db, sqlite3_int64 prior, sqlite3_int64 next);
 void cap_copy_rows(sqlite3* db, const char* sql, sqlite3_int64 prior, sqlite3_int64 next);
 int cap_valid_closure(sqlite3* db, sqlite3_int64 id);

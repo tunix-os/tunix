@@ -9,7 +9,12 @@ struct Process;
 struct FsContext;
 }
 
+namespace kernel::vfs {
+class Path;
+}
 namespace kernel::compatibility {
+/// Only a previously authorized live compatibility subtree may be reused.
+bool published_root(const vfs::Path&);
 uint64_t incarnation();
 long populate(int scope, user::FsContext&, uint64_t& transaction);
 void cancel(uint64_t transaction);

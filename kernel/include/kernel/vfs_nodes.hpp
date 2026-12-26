@@ -74,6 +74,10 @@ struct Mount {
     uint64_t notification_epoch = 0; ///< Advances on final withdrawal, before republication.
     uint32_t child_interest = 0;     ///< Atomic union of directory interest in ordinary file I/O.
     uint64_t child_counts[6]{};      ///< Counts by ABI bit ACCESS through OPEN, across all UIDs.
+    /// Private, non-republishable backing only. Release namespace-owned links
+    /// iteratively when the last view (including open path pins) goes away.
+    /// Called in thread context with the view's root reference still held.
+    void (*drain)(Mount&) = nullptr;
     unsigned published_views = 0, published_roots = 0; ///< Ancestry-protected observation counts.
     unsigned filesystem_options = 0; ///< Effective backend policy, shared by every view.
     void (*publication_changed)(Mount&) =
@@ -141,7 +145,7 @@ struct MountView {
     fsnotify::Mark* retired_marks = nullptr; ///< Last view takes the backing list in O(1).
     MountView* retirement_next = nullptr;    ///< Private batch link after publication is withdrawn.
     uint64_t propagation = 0; ///< Active group token, ancestry writer protected; cleared on detach.
-    bool directory_root = false; ///< Immutable subtree boundary on a private namespace root.
+    bool directory_root = false; ///< Immutable directory boundary in a private rooted namespace.
     bool published_once = false; ///< Ancestry writer protected; never republish a retired view.
 };
 

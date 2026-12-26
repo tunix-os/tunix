@@ -1,0 +1,183 @@
+.\" SPDX-License-Identifier: GPL-2.0-or-later
+.\" Copyright (c) 2026 Tunix contributors
+.Dd December 26, 2026
+.Dt LINUX-RUN 1
+.Os Tunix
+.Sh NAME
+.Nm linux-run
+.Nd run a Linux x86-64 ELF program in a confined Tunix process
+.Sh SYNOPSIS
+.Nm
+.Op Fl Fl installed | Fl Fl runtime Ar directory
+.Op Ar options
+.Op Fl Fl
+.Ar program
+.Op Ar argument ...
+.Nm
+.Fl Fl standalone | Fl Fl interpreter Ar file
+.Op Fl Fl library Ar name file
+.Op Ar options
+.Op Fl Fl
+.Ar program
+.Op Ar argument ...
+.Nm
+.Fl Fl approve Ar measurement
+.Nm
+.Fl Fl withdraw Ar measurement
+.Sh DESCRIPTION
+.Nm
+launches one process and waits for it.
+The caller retains the native Tunix ABI.
+The child starts with the caller's credentials, no new privileges, a
+fixed C.UTF-8 environment and any transferable standard streams.
+Standard input is read-only.
+Standard output and standard error are write-only.
+No inherited application environment, working directory, network access
+or host filesystem lookup is implicit.
+.Pp
+By default, give an absolute program name from the installed catalog.
+For example,
+.Pa /usr/bin/python3.13
+selects
+.Pa /linux/usr/bin/python3.13
+on Tunix.
+The runtime appears as the read-only root, with a private
+.Pa /tmp ,
+a restricted
+.Pa /dev
+and a view of the current process at
+.Pa /proc/self .
+Mandatory hardware shadow stacks apply in every mode.
+.Sh OPTIONS
+.Ss Runtime and files
+.Bl -tag -width Ds
+.It Fl Fl installed
+Select the default runtime installed by
+.Xr tpkg 1
+under
+.Pa /linux .
+.It Fl Fl runtime Ar directory
+Use a prepared runtime rooted at
+.Ar directory .
+.It Fl Fl standalone
+Run a static executable from the caller's filesystem without a runtime.
+.It Fl Fl external
+Use an executable from the caller's filesystem with the installed or explicitly selected runtime.
+The worker receives it under
+.Pa /app/BASENAME
+without access to its parent directory.
+.It Fl Fl interpreter Ar file
+Supply the adapted loader explicitly for a program requesting
+.Pa /lib64/ld-linux-x86-64.so.2 .
+This bypasses the installed runtime and is mutually exclusive with other runtime selectors.
+.It Fl Fl library Ar name file
+Offer a library by immutable source under the absolute guest
+.Ar name .
+Repeat for dependencies or plugins.
+The loader searches
+.Pa /lib
+and
+.Pa /usr/lib .
+.It Fl Fl read-only Ar directory target
+Expose a caller directory at an existing absolute directory in the runtime.
+Repeat for additional directories.
+.It Fl Fl read-write Ar directory target
+As above, allowing persistent changes within the caller's permissions.
+Directory grants do not grant executable mappings.
+.It Fl Fl no-tmp
+Omit private temporary storage.
+Explicitly projecting a directory at
+.Pa /tmp
+also replaces that mount.
+.It Fl Fl cwd Ar directory
+Start in the absolute directory inside the selected runtime.
+The default is the worker root.
+.It Fl Fl argv0 Ar name
+Set the first argument without changing the selected executable.
+Useful with a Python virtual environment.
+.El
+.Ss Optional access
+.Bl -tag -width Ds
+.It Fl Fl children
+Allow separate child processes, signals to descendants and exec of
+programs in the runtime catalog.
+Ordinary threads do not need this option.
+.It Fl Fl dns
+Allow name resolution through the caller's network provider.
+.It Fl Fl network
+Allow Internet sockets and name resolution.
+.It Fl Fl local
+Allow named Unix sockets in the worker view.
+.It Fl Fl ipc
+Allow domain-local named IPC.
+With private temporary storage, create a separate
+.Pa /dev/shm .
+.It Fl Fl fd-passing
+Allow ancillary descriptor transfers subject to object rights.
+.It Fl Fl tty
+Allow termios and window-size changes on the delegated stdin PTY slave.
+Restore the saved attributes on return.
+.It Fl Fl compat
+Project the caller's existing read-only compatibility views into the runtime.
+.It Fl Fl wayland
+Pass a connected Wayland socket at descriptor 3.
+Uses the caller's private runtime directory and display name.
+Implies descriptor passing.
+.It Fl Fl session-bus
+Expose the caller's specific D-Bus listener as
+.Pa /run/bus .
+Requires a single Unix pathname address.
+Implies descriptor passing.
+.It Fl Fl render
+Allow a Tunix render connection and descriptor passing.
+Does not grant control of the display or access to device registers.
+.It Fl Fl no-direct
+Omit the optional direct service I/O adapter.
+The same permissions apply to mediated I/O.
+.It Fl Fl
+End option parsing.
+.El
+.Ss Qualification
+.Bl -tag -width Ds
+.It Fl Fl qualified
+Request an approved set of Linux extension libraries.
+Requires a non-root account, matching user IDs, a runtime, a declared
+main image and interpreter, and the exact approved library set.
+Only the runtime, private scratch and restricted standard streams are
+available.
+.It Fl Fl approve Ar measurement
+For this boot, allow a reviewed execution graph to use unmarked DSOs.
+Use the 64 lowercase hexadecimal digits of the graph SHA-256 reported
+by the qualification tool.
+Requires local unconfined root in the boot view.
+.It Fl Fl withdraw Ar measurement
+Remove that approval for future launches.
+Already admitted workers retain their pinned sources.
+.El
+.Sh FILES
+.Bl -tag -width Ds
+.It Pa /linux
+Installed Linux runtime.
+.It Pa /linux/etc/linux-run.d/*.list
+Program and library names supplied by individual packages.
+.El
+.Sh EXIT STATUS
+.Nm
+returns the worker's exit status, or 128 plus the terminating signal number.
+It returns 2 for invalid usage and 126 for launch, wait or terminal restoration
+failure.
+.Sh EXAMPLES
+.Bd -literal -offset indent
+linux-run --standalone ./my-static-program
+linux-run /usr/bin/echo hello
+linux-run --read-only . /input -- /usr/bin/ls /input
+linux-run --children -- /bin/sh -c 'echo hello | cat'
+.Ed
+.Sh SEE ALSO
+.Xr confine 1 ,
+.Xr tpkg 1 ,
+.Xr workload 1
+.Sh CAVEATS
+The syscall set is partial.
+A successful launch does not establish full application compatibility.
+A Linux shared object cannot be loaded into a native process with this tool.

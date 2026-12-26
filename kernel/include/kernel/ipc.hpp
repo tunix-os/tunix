@@ -37,7 +37,9 @@ long message_send(int id, uintptr_t address, size_t bytes, unsigned flags);
 long message_receive(int id, uintptr_t address, size_t bytes, int64_t type, unsigned flags);
 long semaphore_get(int key, int count, unsigned flags);
 long semaphore_control(int id, unsigned number, int command, uintptr_t argument);
-long semaphore_operate(int id, uintptr_t operations, size_t count);
+/// Apply one entire operation vector or wait until the monotonic deadline in ns.
+/// UINT64_MAX waits indefinitely. Timeout leaves values and SEM_UNDO unchanged.
+long semaphore_operate(int id, uintptr_t operations, size_t count, uint64_t deadline = UINT64_MAX);
 void semaphore_exit(user::Process& process);
 
 /** Charge actual local IPC backing against a share of managed RAM. Separate

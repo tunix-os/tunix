@@ -204,6 +204,8 @@ def exercise_sdk_shell(qmp, serial, *, benchmark=False, pressure=False, coreutil
         commands = [('platform-bench', 'platform benchmark passed')]
     elif native_product in ('vm', 'vm-fragment'):
         commands = [('vm-bench', 'VM benchmark passed')]
+    elif native_product == 'lx-packages':
+        commands = [('lx-packages', 'Linux runtime package integration passed')]
     elif native_product == 'cache-scale':
         commands = [('cache-pressure', 'VM cache growth, pressure reclaim and regrowth passed')]
     elif native_product == 'mesa':
@@ -248,6 +250,8 @@ def exercise_sdk_shell(qmp, serial, *, benchmark=False, pressure=False, coreutil
                 "SDK pressure failure", "Coreutils failure", "Coreutils unexpected",
                 "Coreutils abnormal", "Wave3 failure", "Wave3 unexpected",
                 "Wave3 benchmark failure", "VM benchmark failure", "platform failure", "inotify failure", "GVfs failure", "Userfs failure", "[panic]")
+    if native_product == 'lx-packages':
+        failures += ('Linux package failure',)
     if native_product == 'gvfs':
         # The process which reports a critical can be a bus-activated
         # daemon. Its exit alone does not determine the command status.
@@ -259,11 +263,12 @@ def exercise_sdk_shell(qmp, serial, *, benchmark=False, pressure=False, coreutil
             key = {'/': 'slash', '-': 'minus', ' ': 'spc', '\n': 'ret'}.get(char, char)
             qmp_commands(qmp, [('human-monitor-command', {'command-line': 'sendkey ' + key + ' 10'})])
             time.sleep(.025)
-        long_native = native_product and native_product not in ('gvfs', 'vm', 'vm-fragment', 'platform', 'userfs', 'inotify', 'mesa', 'wayland-wire', 'wayland-scene', 'wlroots', 'tvvt-desktop', 'tvvt-upgrade', *QT_PRODUCTS)
+        long_native = native_product and native_product not in ('lx-packages', 'gvfs', 'vm', 'vm-fragment', 'platform', 'userfs', 'inotify', 'mesa', 'wayland-wire', 'wayland-scene', 'wlroots', 'tvvt-desktop', 'tvvt-upgrade', *QT_PRODUCTS)
         deadline = time.monotonic() + (14400 if native_product == "cmake" else 3600 if long_native else 600 if maintainer or compiler_install else 120 if utilities or utilities_benchmark else 60)
         cursor = start
         transcript = bytearray()
         qt_key = False
+        linux_capture = False
         while time.monotonic() < deadline:
             with serial.open('rb') as console:
                 console.seek(cursor)
@@ -278,6 +283,11 @@ def exercise_sdk_shell(qmp, serial, *, benchmark=False, pressure=False, coreutil
             if native_product and len(transcript) > 65536:
                 del transcript[:-65536]
             observed = SGR.sub(b'', transcript).decode(errors='replace')
+            if (native_product == 'lx-packages' and not linux_capture and
+                    'Linux Wayland EGL: resized frame visible' in observed):
+                from lx.tunix_fixture import capture_scanout
+                capture_scanout(qmp.parent)
+                linux_capture = True
             if native_product in QT_PRODUCTS:
                 if 'tunix virgl:' in observed or 'refused VirGL' in observed:
                     raise RuntimeError('Qt graphics operation failed: ' + observed)
@@ -479,7 +489,7 @@ def run(args):
     if measure_wayland:
         from wayland_latency import renderer_helpers
         args.helper_cpus = renderer_helpers(args.vcpu_pins, args.helper_cpus)
-    clean_shutdown = args.native_product in ('cmake', 'cmake-matrix', 'vm', 'vm-fragment', 'platform', 'cache-scale', 'gvfs', 'userfs', 'inotify', 'driver-sdk', 'mesa',
+    clean_shutdown = args.native_product in ('cmake', 'cmake-matrix', 'vm', 'vm-fragment', 'platform', 'cache-scale', 'lx-packages', 'gvfs', 'userfs', 'inotify', 'driver-sdk', 'mesa',
                                                'wayland-wire', 'wayland-scene', 'wlroots', 'tvvt-desktop', 'tvvt-upgrade', *QT_PRODUCTS)
     args.output.mkdir(parents=True, exist_ok=True)
     label = ('uefi' if args.uefi else 'bios') + '-' + args.vendor + '-' + args.profile + ('-nvme' if args.transport == 'nvme' else '') + ('-nic' if args.nic else '') + ('-production' if args.production else '') + ('-shell' if args.shell else '') + ('-one-disk' if args.one_disk else '')
@@ -488,9 +498,18 @@ def run(args):
     if args.multi_controller:
         label += "-multi-controller"
     executable_hashes = {}
+    worker_images = {}
     if args.profile == 'exec':
         boot_bytes = args.disk.read_bytes() if not args.uefi else None
-        for name in ['disk-static.elf', 'disk-dynamic.elf', 'libdisk.so', 'ld.so']:
+        names = ['disk-static.elf', 'disk-dynamic.elf', 'libdisk.so', 'ld.so']
+        if args.linux_qualifier:
+            from lx.tunix_fixture import prepare
+            label += '-linux-bench' if args.linux_benchmark else '-linux'
+            (args.output / (label + '.wheels.json')).unlink(missing_ok=True)
+            worker_images = prepare(args.linux_qualifier, args.executables,
+                                    args.output / (label + '.inventory.json'))
+            names.extend(worker_images)
+        for name in names:
             payload = (args.executables / name).read_bytes()
             executable_hashes[name] = hashlib.sha256(payload).hexdigest()
             if boot_bytes is not None and name != 'ld.so':
@@ -528,6 +547,9 @@ def run(args):
             if args.profile in ('ext2', 'exec', 'ext2-write'):
                 path.write_bytes(ext2_fixture.disk(work / f'ext{n}', args.executables if args.profile == 'exec' else None, args.executables if args.profile == 'ext2-write' else None, indexed=args.ext2_indexed,
                                                    block=args.ext2_block_bytes,
+                                                   extra_programs=worker_images,
+                                                   linux_root=(args.linux_qualifier.parent / 'root'
+                                                               if args.linux_qualifier and not n else None),
                                                    ext4_features='fast_commit' if args.root_fs == 'ext4' else None,
                                                    ext4_data=args.ext4_data))
             if args.profile in ('root', 'root-recovery'):
@@ -577,7 +599,7 @@ def run(args):
                 os.fsync(stream.fileno())
                 original_hashes.append(hashlib.file_digest(stream, 'sha256').hexdigest())
         qmp, qtest = work / 'qmp', work / 'qtest'
-        benchmark = any((args.app_bench, args.fsbench, args.httpget_profile, args.https_benchmark,
+        benchmark = any((args.linux_benchmark, args.app_bench, args.fsbench, args.httpget_profile, args.https_benchmark,
                          args.openssh_raw_port, args.unix_socket_benchmark, args.dbus_benchmark, args.scheduler_probe,
                          args.sdk_benchmark, args.utilities_benchmark, args.pipe_benchmark,
                          args.native_product == 'cmake-matrix'))
@@ -627,7 +649,7 @@ def run(args):
             command += ['-device', 'pcie-root-port,id=usbrp,bus=pcie.0,addr=6,chassis=6',
                         '-device', 'qemu-xhci,id=usb,bus=usbrp,addr=0,msi=on,msix=off',
                         '-device', 'usb-mouse,bus=usb.0,port=1']
-        if args.native_product in ('qt6-egl', 'quickshell-egl') or args.mesa_virgl or args.wayland_egl or args.wayland_latency or args.tvvt_native == 'egl':
+        if args.linux_render or args.native_product in ('qt6-egl', 'quickshell-egl') or args.mesa_virgl or args.wayland_egl or args.wayland_latency or args.tvvt_native == 'egl':
             command[command.index('-display') + 1] = 'egl-headless'
             command += ['-vga', 'none', '-device', 'pcie-root-port,id=gpurp,bus=pcie.0,addr=2,chassis=1',
                         '-device', graphics_device('virtio-vga-gl', 'xres=1920,yres=1080'),
@@ -656,7 +678,7 @@ def run(args):
             if 'AuthenticAMD' in Path('/proc/cpuinfo').read_text():
                 command[command.index('-cpu') + 1] += ',topoext=on'
             command[command.index('-machine') + 1] += ',smp-cache.0.cache=l3,smp-cache.0.topology=die'
-        if (args.scheduler_probe or args.tvvt_native_latency or args.tvvt_suite == 'platform-benchmark'
+        if (args.linux_benchmark or args.scheduler_probe or args.tvvt_native_latency or args.tvvt_suite == 'platform-benchmark'
                 or (args.sdk_benchmark and args.native_product in ('userfs', 'platform'))):
             import interactive_fixture
             interactive_fixture.configure_topology(command, args.vcpu_pins)
@@ -688,7 +710,7 @@ def run(args):
             command += ['-device', (f'nvme-ns,drive=data{n},bus=storage,nsid={n+1},shared=off,logical_block_size=512,physical_block_size=4096' if args.transport == 'nvme' else f'ide-hd,drive=data{n},bus={port},logical_block_size=512,physical_block_size=4096,werror=report,rerror=report')]
         if (args.scheduler_probe or args.httpget_profile or args.sdk_benchmark or
                 args.utilities_benchmark or args.https_benchmark or args.pipe_benchmark or
-                args.htop or args.openssh_raw_port or args.unix_socket_benchmark or args.dbus_benchmark or args.app_bench or measure_wayland):
+                args.htop or args.openssh_raw_port or args.unix_socket_benchmark or args.dbus_benchmark or args.app_bench or measure_wayland or args.linux_benchmark):
             command = ['taskset', '-c', ','.join(map(str, args.helper_cpus)), *command]
         network = contextlib.nullcontext((None, None))
         if args.dhcp_peer:
@@ -714,7 +736,7 @@ def run(args):
             if guest:
                 guest.close()
             try:
-                gpu_port = (2,) if args.native_product in QT_PRODUCTS or args.mesa_virgl or args.wayland_output or args.wayland_egl or args.wayland_seat or args.wayland_login or args.wayland_latency else ()
+                gpu_port = (2,) if args.linux_render or args.native_product in QT_PRODUCTS or args.mesa_virgl or args.wayland_output or args.wayland_egl or args.wayland_seat or args.wayland_login or args.wayland_latency else ()
                 nic_port = (3,) if args.nic else ()
                 storage_ports = (5, 6) if args.multi_controller else (5,)
                 usb_port = (6,) if args.wayland_seat or args.wayland_greeter or args.tvvt_native else ()
@@ -724,7 +746,7 @@ def run(args):
                 affinity = None
                 if (args.scheduler_probe or args.httpget_profile or args.sdk_benchmark or
                         args.utilities_benchmark or args.https_benchmark or args.pipe_benchmark or
-                        args.htop or args.openssh_raw_port or args.unix_socket_benchmark or args.dbus_benchmark or args.app_bench or measure_wayland):
+                        args.htop or args.openssh_raw_port or args.unix_socket_benchmark or args.dbus_benchmark or args.app_bench or measure_wayland or args.linux_benchmark):
                     from qemu_affinity import (pin_vcpus, pin_helpers, host_topology, validate_pins,
                                                verify_affinity)
                     pins, helpers = args.vcpu_pins, args.helper_cpus
@@ -973,6 +995,14 @@ def run(args):
                     prompt_ready = has_shell_prompt(text) if args.shell or args.busybox_default else 'keytest: ready>' in text
                     if benchmark and prompt_ready and f'init: native wait backend={wait}' not in text:
                         raise RuntimeError(f'benchmark requires qualified {wait.upper()} in userspace')
+                    if args.linux_benchmark and 'cpu=0' in text and 'measurement_start' not in affinity:
+                        if 'LX clocks:' in text:
+                            raise RuntimeError('late benchmark placement')
+                        affinity['moved_helpers'] = pin_helpers(process, affinity)
+                        affinity['measurement_start'] = verify_affinity(process, affinity)
+                    if args.linux_benchmark and prompt_ready and 'measurement_end' not in affinity:
+                        affinity['measurement_end'] = verify_affinity(process, affinity)
+                        (args.output / (label + '.affinity.json')).write_text(json.dumps(affinity, indent=2))
                     if args.app_bench and prompt_ready:
                         from app_benchmark import exercise
                         from qemu_affinity import pin_helpers, verify_affinity
@@ -1495,6 +1525,10 @@ def run(args):
                                         assert saved == expected, 'HTTP persistent payload mismatch: ' + file
                                     print('PASS: native httpget binary/chunked downloads persisted, truncated response preserved previous file')
                         continue
+                    if args.linux_qualifier and n == 1:
+                        from lx.tunix_fixture import verify_work
+                        verify_work(path)
+                        continue
                     if args.profile in ('fat32', 'ext2', 'exec'):
                         assert disk_digest(path) == original_hashes[n], 'filesystem read changed disk'
                         continue
@@ -1536,6 +1570,13 @@ def run(args):
                 if args.production:
                     detail = 'production driver and keyboard startup; disks unchanged'
                 elif clean_shutdown:
+                    if args.linux_render:
+                        guest_log = serial.read_bytes()
+                        if any(marker not in guest_log for marker in
+                               (b'Linux EGL: GLES renderer: virgl', b'Linux EGL: GL renderer: virgl',
+                                b'Linux EGL: texture, blend and readback passed',
+                                b'Linux Wayland EGL: resized frame visible')):
+                            raise RuntimeError('missing Linux ABI VirGL readback')
                     if args.mesa_virgl:
                         guest_log = serial.read_bytes()
                         if not captured_egl:
@@ -1549,6 +1590,11 @@ def run(args):
                               'userspace mutations, abrupt VM stop, persistent bytes and clean e2fsck')
                 elif args.profile == 'exec':
                     detail = 'disk-only static/dynamic execution, image lifetimes and unchanged disk hashes'
+                    if args.linux_qualifier:
+                        from lx.tunix_fixture import verify_run
+                        verify_run(args.linux_qualifier.parent, serial, wait if args.linux_benchmark else None)
+                        detail = ('native disk execution, confined Linux glibc worker, CPython, '
+                                  'services, unchanged runtime and verified workspace writes')
                 elif args.profile == 'fat32-write':
                     detail = 'writable FAT32, independent fsck/mtools and persistent bytes'
                 elif args.profile in ('fat32', 'ext2'):
@@ -1601,6 +1647,8 @@ if __name__ == '__main__':
     parser.add_argument('--transport', choices=('ahci', 'nvme'), default='ahci')
     parser.add_argument('--vendor', choices=['amd', 'intel'], default='amd')
     parser.add_argument('--executables', type=Path)
+    parser.add_argument('--linux-benchmark', action='store_true', help='pin and verify Linux ABI timing runs')
+    parser.add_argument('--linux-qualifier', type=Path, help='preflight and require Linux worker tests')
     parser.add_argument('--root-source', type=Path)
     parser.add_argument('--mount-fs', action='store_true')
     parser.add_argument('--boot-fsck', action='store_true', help='Dirty the mount fixture and exercise embedded checkers')
@@ -1682,13 +1730,14 @@ if __name__ == '__main__':
     parser.add_argument('--fsbench-crash', action='store_true', help='Abrupt stop after unsynced writes; verify synchronized baseline and fsck repair')
     parser.add_argument('--fsbench-large', type=int, default=0, metavar='MiB')
     parser.add_argument('--dg-run', action='store_true')
-    parser.add_argument('--native-product', choices=('perl', 'libtool', 'cmake', 'cmake-matrix', 'vm', 'vm-fragment', 'platform', 'cache-scale', 'gvfs', 'userfs', 'inotify', 'driver-sdk', 'mesa', 'wayland-wire', 'wayland-scene', 'wlroots', 'tvvt-desktop', 'tvvt-upgrade', *QT_PRODUCTS))
+    parser.add_argument('--native-product', choices=('perl', 'libtool', 'cmake', 'cmake-matrix', 'vm', 'vm-fragment', 'platform', 'cache-scale', 'lx-packages', 'gvfs', 'userfs', 'inotify', 'driver-sdk', 'mesa', 'wayland-wire', 'wayland-scene', 'wlroots', 'tvvt-desktop', 'tvvt-upgrade', *QT_PRODUCTS))
     parser.add_argument('--wayland-output', action='store_true')
     parser.add_argument('--wayland-seat', action='store_true')
     parser.add_argument('--wayland-latency-trace', action='store_true')
     parser.add_argument('--wayland-latency', action='store_true')
     parser.add_argument('--wayland-egl', action='store_true')
     parser.add_argument('--mesa-virgl', action='store_true')
+    parser.add_argument('--linux-render', action='store_true')
     parser.add_argument('--maintainer-tools', action='store_true')
     parser.add_argument('--compiler-install', action='store_true')
     parser.add_argument('--rebuilt-ed', action='store_true')
@@ -1870,6 +1919,10 @@ if __name__ == '__main__':
         parser.error('--fsbench-crash requires the root BusyBox fsbench fixture')
     if args.profile == 'exec' and not args.executables:
         parser.error('exec requires --executables')
+    if args.linux_benchmark and not args.linux_qualifier:
+        parser.error('--linux-benchmark requires --linux-qualifier')
+    if args.linux_qualifier and args.profile != 'exec':
+        parser.error('--linux-qualifier requires --profile exec')
     if args.production and args.profile != 'normal':
         parser.error('--production requires --profile normal')
     if args.busybox_default and args.profile != 'fat32-write':

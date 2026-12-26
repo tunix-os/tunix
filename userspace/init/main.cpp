@@ -17,6 +17,12 @@ extern "C" void user_service_tests();
 #include <tunix/device_manager.h>
 #include <tunix/network_service.h>
 #include <tunix/network_context.h>
+#if TUNIX_LX_WORKER_TEST
+#include <time.h>
+#include <tunix/network_management.h>
+#include <tunix/mount_namespace.h>
+#include <tunix/compatibility.h>
+#endif
 #if TUNIX_SELF_TESTS || TUNIX_GPU_SESSION_TEST
 #include "gpu_qualification.hpp"
 #endif
@@ -1377,6 +1383,9 @@ static void disk_exec_tests() {
     close(201);
     print("userspace: disk static/dynamic exec, TLS, COW, permissions and rollback passed\n");
 }
+#if TUNIX_LX_WORKER_TEST
+#include "linux_worker.inc"
+#endif
 #endif
 
 #if TUNIX_EXT2_TEST && !TUNIX_EXT2_WRITE_TEST
@@ -2100,7 +2109,7 @@ extern "C" int main(int argc, char** argv, char**) {
 #elif TUNIX_EXT2_TEST
     ext2_tests();
 #endif
-#if TUNIX_DISK_EXEC_TEST
+#if TUNIX_DISK_EXEC_TEST && !TUNIX_LX_WORKER_TEST
         disk_exec_tests();
 #endif
 #if TUNIX_NIC_LAB || TUNIX_NIC_BOOT_TEST
@@ -2339,6 +2348,9 @@ extern "C" int main(int argc, char** argv, char**) {
         print("init: signed compatibility service ready; views require compat-run\n");
     else
         printf("init: compatibility startup failed errno=%d\n", errno);
+#if TUNIX_LX_WORKER_TEST
+    linux_worker_tests(compatibility.scope());
+#endif
 #if TUNIX_LOG_DISK && TUNIX_ROOT_DISK
     // Exclusive numbered files retain previous boots, including the last log
     // after a forced reset. At most sixteen 4-MiB collectors' files are kept;

@@ -15,6 +15,10 @@
 #include <kernel/fd_table.hpp>
 #include <kernel/owned_array.hpp>
 
+namespace kernel::user {
+struct SharedObject;
+}
+
 namespace kernel::ipc {
 struct EventDomain;
 }
@@ -219,6 +223,9 @@ struct Operations {
     /// Per-descriptor close, after withdrawal. Can fail without resurrecting the slot.
     long (*flush)(File&) = nullptr;
     bool read_empty = false; ///< Fixed-record descriptors may reject short reads, including zero.
+    /// Storage shared by byte I/O and file mappings on volatile files.
+    /// The caller pins this file and applies ordinary file and mount rights.
+    user::SharedObject& (*pages)(File&) = nullptr;
 };
 
 struct File {
@@ -355,6 +362,11 @@ long install_pair(Files& files, File& first, File& second, bool cloexec, Transfe
 long install_reference(Files& files, File& file, bool cloexec, uint64_t rights = TU_RIGHT_ALL);
 /** Borrow the immutable source only while retaining the owning File. */
 const Image* file_image(const File&);
+/// Borrow the original source identity through an independent image view.
+const File& image_origin(const File&);
+/// Open a read-only worker image with an independent cursor. The descriptor
+/// must pin a source and authorize all requested rights. Returns FD or -errno.
+long reopen_image(Files&, const Descriptor&, uint64_t rights);
 /// Install a pinned image in a private launch table. The caller checks permissions.
 /// Returns a read-only script FD, an execute-only monitor FD, or negative errno.
 long install_launch_image(Files&, const Path&, const Image&, bool execute);
@@ -418,7 +430,8 @@ void retain_file(File&);
 long open(Files& files, const Path& base, const char* path, unsigned flags,
           const security::Credentials* credentials = nullptr, bool confined = false,
           unsigned mode = 0666, unsigned mask = 0022, bool secure = false,
-          MountNamespace* space = nullptr, uint64_t inherited = TU_RIGHT_ALL);
+          MountNamespace* space = nullptr, uint64_t inherited = TU_RIGHT_ALL,
+          bool sink_only = false);
 long close(Files& files, int descriptor);
 /// Ignore vacant slots and close each live descriptor in the inclusive range.
 void close_range(Files&, unsigned first, unsigned last);
@@ -427,13 +440,19 @@ void close_range(Files&, unsigned first, unsigned last);
 void cloexec_range(Files&, unsigned first, unsigned last);
 long duplicate(Files& files, int fd, int minimum, int target, bool cloexec,
                bool fcntl_minimum = false);
+/// Change only O_NONBLOCK, atomically with respect to F_SETFL on an alias.
+long set_nonblocking(Files&, int fd, bool enabled);
 long fcntl(Files& files, int fd, int command, uint64_t value);
 long read(File& file, Transfer& transfer, size_t bytes);
 long write(File& file, Transfer& transfer, size_t bytes);
 long ioctl(File& file, uint64_t command, Transfer& transfer, uint64_t value);
 long seek(File& file, int64_t offset, int origin);
 long advise(Files&, int fd, int64_t offset, int64_t length, unsigned hint);
-long entries(File& file, Transfer& transfer, size_t bytes, MountNamespace* space = nullptr);
+/// A foreign ABI can pack a different wire record. Return the number of bytes
+/// committed or a negative errno. The file cursor advances only on success.
+using EntryWriter = long (*)(Transfer&, size_t offset, size_t remaining, const tunix_dirent&);
+long entries(File& file, Transfer& transfer, size_t bytes, MountNamespace* space = nullptr,
+             EntryWriter encode = nullptr);
 
 /**
  * Serialize offsets across I/O without holding a mutex across backend waits or

@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Tunix contributors
 
 #include "transaction.h"
+#include <tunix/linux_runtime.h>
 
 #include <archive.h>
 #include <archive_entry.h>
@@ -11,8 +12,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
-
-int tpkg_elf_compatible(int fd, const char* path, mode_t mode);
 
 static void archive_check(struct archive* reader, int good) {
     if (!good)
@@ -46,6 +45,20 @@ void check_manifest(sqlite3* db, const char* json) {
             strlen(version))
         fail("invalid package version");
     finish(test);
+    sqlite3_stmt* abi = statement(
+        db, "SELECT json_type(?1,'$.linux_abi') IS NULL OR ("
+            "json_extract(?1,'$.linux_abi.version')=?2 AND "
+            "json_extract(?1,'$.linux_abi.architecture')='x86_64' AND "
+            "json_type(?1,'$.linux_abi.images')='object' AND "
+            "json_type(?1,'$.provides') IS NULL AND json_type(?1,'$.config_files') IS NULL AND "
+            "json_extract(?1,'$.name') GLOB 'linux-*' AND "
+            "json_type(?1,'$.capability_profiles') IS NULL AND "
+            "json_type(?1,'$.interfaces') IS NULL)");
+    bind_text(abi, 1, json);
+    sqlite3_bind_int(abi, 2, TU_LINUX_RUNTIME_ABI);
+    if (!row(abi) || !sqlite3_column_int(abi, 0))
+        fail("unsupported Linux runtime or mixed native package");
+    finish(abi);
     sqlite3_stmt* transfers = statement(
         db, "SELECT (json_type(?1,'$.replaces_files') IS NULL OR"
             " json_type(?1,'$.replaces_files')='array') AND NOT EXISTS("
@@ -64,8 +77,52 @@ static int entry_name(const char* actual, const char* path, int directory) {
            (!actual[prefix + len] || (directory && !strcmp(actual + prefix + len, "/")));
 }
 
+#define LINUX_CATALOG TU_LINUX_RUNTIME "/etc/linux-run.d/"
+
+// Only the runtime and the conventional per-package copyright file may
+// create host directories. Match complete components, including the
+// runtime root itself. Executable sources are checked separately below.
+static int foreign_directory(const char* path, const char* notice) {
+    const char* runtime = TU_LINUX_RUNTIME "/";
+    const size_t n = strlen(path);
+    return (!strncmp(runtime, path, n) && runtime[n] == '/') ||
+           (!strncmp(notice, path, n) && notice[n] == '/');
+}
+
+// A .list is an index, not a second source of launch policy. Verify its
+// complete content against this package's checked image records. One row
+// of scratch is sufficient regardless of the size of the catalog.
+static void check_catalog(sqlite3* db, int fd) {
+    sqlite3_stmt* images =
+        statement(db, "SELECT CASE json_extract(record,'$.role') WHEN 'program' THEN 'exec '"
+                      " ELSE 'dso ' END || substr(path,?) || char(10) FROM linux_images"
+                      " WHERE json_extract(record,'$.role')!='interpreter' ORDER BY path");
+    sqlite3_bind_int(images, 1, sizeof(TU_LINUX_RUNTIME));
+    off_t offset = 0;
+    char line[4096 + sizeof("exec \n")];
+    while (row(images)) {
+        const char* expected = column(images, 0);
+        size_t bytes = strlen(expected);
+        if (bytes > sizeof(line) || pread(fd, line, bytes, offset) != (ssize_t)bytes ||
+            memcmp(line, expected, bytes))
+            fail("Linux catalog and package images disagree");
+        offset += bytes;
+    }
+    finish(images);
+    if (!offset || pread(fd, line, 1, offset) != 0)
+        fail("empty or overlong Linux catalog");
+}
+
+static int compatible(sqlite3* db, int fd, const char* path, mode_t mode, const char* metadata) {
+    if (metadata && !strncmp(path, LINUX_CATALOG, sizeof(LINUX_CATALOG) - 1))
+        check_catalog(db, fd);
+    return metadata ? tpkg_linux_image(db, fd, path, mode, metadata)
+                    : tpkg_elf_compatible(fd, path, mode);
+}
+
 static void write_payload(struct transaction* tx, struct archive* reader, const char* slot,
-                          mode_t mode, const char* expected, const char* path) {
+                          mode_t mode, const char* expected, const char* path,
+                          const char* linux_metadata) {
     int fd = openat(tx->stage, slot, O_RDWR | O_EXCL | O_CREAT | O_NOFOLLOW, 0600);
     io_check(fd >= 0, "create staged payload");
     // Keep each write within the native filesystem's bounded I/O window.
@@ -92,8 +149,11 @@ static void write_payload(struct transaction* tx, struct archive* reader, const 
     hash_fd(fd, digest);
     if (strcmp(digest, expected))
         fail("payload SHA-256 mismatch");
-    if (!tpkg_elf_compatible(fd, path, mode))
+    if (!compatible(tx->db, fd, path, mode, linux_metadata)) {
+        fprintf(stderr, "tpkg: rejected /%s (%s)\n", path,
+                linux_metadata ? (*linux_metadata ? "Linux image" : "Linux data") : "native");
         fail("payload ELF is incompatible with the Tunix runtime");
+    }
     io_check(!fchmod(fd, mode) && !fsync(fd) && !close(fd), "sync staged payload");
 }
 
@@ -126,10 +186,14 @@ void transaction_add(struct transaction* tx, int fd, int manual, int upgrade, co
     check_manifest(db, manifest);
     if (expected && strcmp(expected, manifest))
         fail("archive manifest differs from signed catalog");
-    sqlite3_stmt* meta = statement(db, "SELECT json_extract(?1,'$.name')");
+    sqlite3_stmt* meta = statement(db, "SELECT json_extract(?1,'$.name'),"
+                                       "json_type(?1,'$.linux_abi') IS NOT NULL");
     bind_text(meta, 1, manifest);
     row(meta);
     const char* name = column(meta, 0);
+    const int foreign = sqlite3_column_int(meta, 1);
+    char notice[256];
+    snprintf(notice, sizeof(notice), "usr/share/doc/%s/copyright", name);
     if (image_managed_package(name))
         fail("the package is managed by the boot image");
 
@@ -154,6 +218,26 @@ void transaction_add(struct transaction* tx, int fd, int manual, int upgrade, co
     row(pkg);
     finish(pkg);
 
+    // Index the signed image records once. A scan per data file makes
+    // packages containing entire language runtimes needlessly quadratic.
+    sqlite3_stmt* lookup = NULL;
+    int remaining = 0, catalog = 0;
+    if (foreign) {
+        if (supplement)
+            fail("Linux package cannot provide native interfaces");
+        query(db, "CREATE TEMP TABLE IF NOT EXISTS linux_images("
+                  "path TEXT PRIMARY KEY,record TEXT NOT NULL) WITHOUT ROWID;"
+                  "DELETE FROM linux_images");
+        sqlite3_stmt* index =
+            statement(db, "INSERT INTO linux_images "
+                          "SELECT key,value FROM json_each(?,'$.linux_abi.images')");
+        bind_text(index, 1, manifest);
+        row(index);
+        remaining = sqlite3_changes(db);
+        finish(index);
+        lookup = statement(db, "SELECT record,json_extract(record,'$.sha256') FROM linux_images "
+                               "WHERE path=?");
+    }
     sqlite3_stmt* entries = statement(
         db,
         "SELECT key,json_extract(value,'$.kind'),json_extract(value,'$.mode'),"
@@ -170,6 +254,35 @@ void transaction_add(struct transaction* tx, int fd, int manual, int upgrade, co
         const char *hash = column(entries, 3), *target = column(entries, 4);
         const char* hardlink = column(entries, 5);
         int mode = sqlite3_column_int(entries, 2), directory = !strcmp(kind, "directory");
+        const int in_runtime = !strncmp(path, TU_LINUX_RUNTIME "/", sizeof(TU_LINUX_RUNTIME));
+        const char* record = "";
+        if (lookup) {
+            sqlite3_reset(lookup);
+            bind_text(lookup, 1, path);
+            if (row(lookup)) {
+                record = column(lookup, 0);
+                if (!*record || strcmp(column(lookup, 1), hash))
+                    fail("Linux image record does not match payload inventory");
+                --remaining;
+            }
+        }
+        if ((!foreign && in_runtime) ||
+            (foreign && directory && !in_runtime && !foreign_directory(path, notice)) ||
+            (foreign && !directory && !in_runtime &&
+             (strcmp(path, notice) || strcmp(kind, "file") || (mode & 0111))) ||
+            (*record && (!in_runtime || strcmp(kind, "file"))) ||
+            (!strcmp(path, TU_LINUX_RUNTIME) && !directory))
+            fail("Linux payload outside its private runtime");
+        if (foreign && !strncmp(path, LINUX_CATALOG, sizeof(LINUX_CATALOG) - 1)) {
+            char owned_list[sizeof(LINUX_CATALOG) + 128 + sizeof(".list")];
+            snprintf(owned_list, sizeof(owned_list), LINUX_CATALOG "%s.list", name);
+            if (strcmp(owned_list, path) || strcmp(kind, "file") || *record)
+                fail("unowned Linux catalog");
+            catalog = 1;
+        }
+        if (*record && strpbrk(path, "\n\r"))
+            fail("invalid Linux image name");
+        const char* linux_metadata = in_runtime ? record : NULL;
         const char* reserved[] = {"etc/tunix/driver-keys", "etc/tunix/drivers",
                                   "usr/share/tunix/driver-abi"};
         for (unsigned i = 0; i < sizeof(reserved) / sizeof(*reserved); ++i) {
@@ -237,7 +350,7 @@ void transaction_add(struct transaction* tx, int fd, int manual, int upgrade, co
                     fail("unknown package hardlink target");
                 int linked = openat(tx->stage, column(source, 0), O_RDONLY | O_NOFOLLOW);
                 io_check(linked >= 0, "inspect staged hardlink");
-                if (!tpkg_elf_compatible(linked, path, mode))
+                if (!compatible(db, linked, path, mode, linux_metadata))
                     fail("incompatible package hardlink destination");
                 io_check(!close(linked), "close staged hardlink");
                 io_check(!linkat(tx->stage, column(source, 0), tx->stage, slot, 0),
@@ -246,7 +359,7 @@ void transaction_add(struct transaction* tx, int fd, int manual, int upgrade, co
             } else {
                 if (archive_entry_filetype(header) != AE_IFREG || archive_entry_hardlink(header))
                     fail("package regular-file mismatch");
-                write_payload(tx, reader, slot, (mode_t)mode, hash, path);
+                write_payload(tx, reader, slot, (mode_t)mode, hash, path, linux_metadata);
             }
         } else {
             fail("unsupported package payload type");
@@ -264,6 +377,17 @@ void transaction_add(struct transaction* tx, int fd, int manual, int upgrade, co
         sqlite3_bind_int(insert, 8, config || (!strncmp(path, "etc/", 4) && !strcmp(kind, "file")));
         row(insert);
         sqlite3_reset(insert);
+    }
+    if (lookup) {
+        finish(lookup);
+        if (remaining)
+            fail("unused Linux image record");
+        sqlite3_stmt* required =
+            statement(db, "SELECT 1 FROM linux_images "
+                          "WHERE json_extract(record,'$.role')!='interpreter' LIMIT 1");
+        if (row(required) != catalog)
+            fail("missing Linux image catalog");
+        finish(required);
     }
     archive_check(reader, archive_read_next_header(reader, &header) == ARCHIVE_EOF);
     archive_check(reader, archive_read_free(reader) == ARCHIVE_OK);

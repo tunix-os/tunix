@@ -6,6 +6,7 @@
 #endif
 #include <kernel/record_locks.hpp>
 #include <kernel/ipc.hpp>
+#include <kernel/local_socket.hpp>
 #include <kernel/device_nodes.hpp>
 #include <kernel/whole_file_lock.hpp>
 #include <kernel/event_set.hpp>
@@ -120,10 +121,27 @@ struct SlotName {
 
 constinit SlotName fd_names[initial_descriptors]{};
 constexpr unsigned device_directories = fd_directory + 4;
-constexpr unsigned static_count = device_directories + unsigned(devtree::Directory::count) - 1;
+constexpr unsigned worker_dev = device_directories + unsigned(devtree::Directory::count) - 1;
+
+// Only stateless software devices. This is intentionally a separate root
+// and inode set, so it cannot reach the host devfs, devpts or driver nodes.
+struct LogicalDevice {
+    const char* name;
+    uint32_t minor;
+    const Operations* operations;
+};
+
+extern const Operations null_ops, zero_ops;
+constexpr LogicalDevice logical_devices[]{{"null", 3, &null_ops},
+                                          {"zero", 5, &zero_ops},
+                                          {"random", 8, &random::operations},
+                                          {"urandom", 9, &random::operations}};
+constexpr unsigned worker_fd_directory =
+    worker_dev + 2 + sizeof(logical_devices) / sizeof(*logical_devices);
+constexpr unsigned static_count = worker_fd_directory + 4; // fd and the three stdio links
 constinit Node nodes[static_count]{};
 constinit Dentry dentries[static_count]{};
-Mount root_mount{}, dev_mount{};
+Mount root_mount{}, dev_mount{}, worker_dev_mount{};
 bool initialized;
 Dentry* runtime_root;
 
@@ -261,7 +279,7 @@ long memory_read_at(File& file, Transfer& transfer, size_t bytes, uint64_t offse
 }
 
 long image_read_at(File& file, Transfer& transfer, size_t bytes, uint64_t offset) {
-    auto& image = *static_cast<Image*>(file.context);
+    const auto& image = *file_image(file);
     const auto available = offset < image.size() ? image.size() - offset : 0;
     const auto count = bytes < available ? bytes : available;
     if (image.data())
@@ -290,6 +308,16 @@ constexpr Operations image_ops{.read = image_read,
                                        memory::deallocate(image);
                                    },
                                .read_at = image_read_at};
+
+// A library can be opened repeatedly and by multiple workers. Give each
+// Linux open its own file position without reopening a path. The retained
+// source remains the authority key until the last view is released.
+constexpr Operations image_view_ops{
+    .read = image_read,
+    .write = nullptr,
+    .ioctl = nullptr,
+    .release = [](File& file) { put(static_cast<File*>(file.context)); },
+    .read_at = image_read_at};
 
 // Only a kernel-prepared account session can create this non-transferable
 // descriptor. fexecve consumes the already checked bytes, never reopens a path.
@@ -373,22 +401,27 @@ constexpr uint64_t fd_inode(unsigned slot) {
     return 12000 + uint64_t(slot);
 }
 
-void initialize_fd_name(SlotName& alias, unsigned slot) {
-    format_fd_name(slot, alias.name);
-    alias.node = {&dev_mount, fd_inode(slot), TU_S_IFCHR | 0666, slot, nullptr, 0, &directory_ops};
-    alias.node.transient_identity = true; // Slot names are process-relative and reusable.
-    alias.entry = {alias.name, &dentries[fd_directory], &alias.node};
+bool fd_alias_directory(const Dentry* entry) {
+    return entry == &dentries[fd_directory] || entry == &dentries[worker_fd_directory];
 }
 
-long fd_alias_path(unsigned slot, Path& result) {
-    if (slot < initial_descriptors) {
+void initialize_fd_name(SlotName& alias, unsigned slot, Dentry& parent) {
+    format_fd_name(slot, alias.name);
+    alias.node = {parent.node->mount, fd_inode(slot), TU_S_IFCHR | 0666, slot, nullptr, 0,
+                  &directory_ops};
+    alias.node.transient_identity = true; // Slot names are process-relative and reusable.
+    alias.entry = {alias.name, &parent, &alias.node};
+}
+
+long fd_alias_path(Dentry& parent, unsigned slot, Path& result) {
+    if (&parent == &dentries[fd_directory] && slot < initial_descriptors) {
         result = Path(&fd_names[slot].entry);
         return 0;
     }
     auto* alias = make<SlotName>();
     if (!alias)
         return -TU_ENOMEM;
-    initialize_fd_name(*alias, slot);
+    initialize_fd_name(*alias, slot, parent);
     // The dentry's initial node reference owns the allocation. Path retirement
     // drops the node after reading its ancestry, so the dentry hook is a no-op.
     alias->entry.destroy = [](Dentry*) {};
@@ -397,7 +430,7 @@ long fd_alias_path(unsigned slot, Path& result) {
         storage->~SlotName();
         memory::deallocate(storage);
     };
-    retain(dev_mount);
+    retain(*alias->node.mount);
     retain(*alias->entry.parent);
     result = Path::adopt(&alias->entry);
     return 0;
@@ -414,7 +447,7 @@ Dentry* parent_of(Dentry& entry) {
 }
 
 long immutable_lookup(Dentry& directory, const char* name, Path& result) {
-    if (&directory == &dentries[fd_directory]) {
+    if (fd_alias_directory(&directory)) {
         unsigned slot = 0;
         if (!*name || (*name == '0' && name[1]))
             return -TU_ENOENT;
@@ -436,7 +469,7 @@ long immutable_lookup(Dentry& directory, const char* name, Path& result) {
         }
         // Only the name is returned. Replacing the caller's old Path may release
         // a backing mount, so do it after dropping the descriptor-table lock.
-        return fd_alias_path(slot, result);
+        return fd_alias_path(directory, slot, result);
     }
     for (auto& entry : dentries)
         if (entry.name && &entry != &directory && entry.parent == &directory &&
@@ -469,7 +502,7 @@ long immutable_entry_path(Dentry& directory, int64_t index, Path& result, const 
 
 long immutable_entry(File& file, int64_t index, tunix_dirent& output) {
     auto& directory = *file.entry;
-    if (&directory == &dentries[fd_directory] && index >= 2) {
+    if (fd_alias_directory(&directory) && index >= 2) {
         auto* files = user::current_files();
         if (!files)
             return 0;
@@ -511,6 +544,8 @@ long immutable_readlink(const Node& node, char* target, size_t bytes) {
     return long(node.bytes);
 }
 
+const Filesystem logical_devfs{"logical-devfs", immutable_lookup, immutable_entry,   true, false,
+                               nullptr,         nullptr,          immutable_readlink};
 const Filesystem embedded_fs{"embedded", immutable_lookup, immutable_entry, false,
                              true,       nullptr,          nullptr,         immutable_readlink};
 
@@ -535,7 +570,7 @@ bool device_authorize(const Node& node, const security::Credentials& credentials
 devtree::Directory device_directory(Dentry& entry) {
     if (&entry == &dentries[2])
         return devtree::Directory::root;
-    for (unsigned i = device_directories; i < static_count; ++i)
+    for (unsigned i = device_directories; i < worker_dev; ++i)
         if (&entry == &dentries[i])
             return devtree::Directory(i + 1 - device_directories);
     return devtree::Directory::count;
@@ -681,6 +716,10 @@ Node& device_directory_node(devtree::Directory dir) {
     return nodes[device_slot(dir)];
 }
 
+Path worker_devices() {
+    return Path(&dentries[worker_dev]);
+}
+
 bool initialize() {
     if (initialized)
         return false;
@@ -709,6 +748,22 @@ bool initialize() {
                        device.operations};
         dentries[slot] = {device.name, &dentries[2], &nodes[slot]};
     }
+    worker_dev_mount = {&dentries[worker_dev], nullptr, 0x4c584445, &logical_devfs};
+    directory_node(worker_dev, "dev", worker_dev, worker_dev_mount, 1);
+    auto next = worker_dev + 1;
+    for (const auto& device : logical_devices) {
+        nodes[next] = {&worker_dev_mount,
+                       next - worker_dev + 1,
+                       TU_S_IFCHR | 0666u,
+                       (uint64_t(1) << 32) | device.minor,
+                       nullptr,
+                       0,
+                       device.operations};
+        dentries[next] = {device.name, &dentries[worker_dev], &nodes[next]};
+        ++next;
+    }
+    directory_node(next, "shm", worker_dev, worker_dev_mount, next - worker_dev + 1);
+    directory_node(worker_fd_directory, "fd", worker_dev, worker_dev_mount, 11000);
     terminal::initialize_consoles();
     for (unsigned index = 1; index < TU_TERMINAL_VT_COUNT; ++index) {
         const auto slot = other_ttys + index - 1;
@@ -732,19 +787,23 @@ bool initialize() {
     device_dir(Dir::id, "by-id");
     device_dir(Dir::alias, "by-name");
     for (unsigned i = 0; i < initial_descriptors; ++i)
-        initialize_fd_name(fd_names[i], i);
+        initialize_fd_name(fd_names[i], i, dentries[fd_directory]);
     constexpr const char* aliases[]{"stdin", "stdout", "stderr"};
     constexpr const char* targets[]{"fd/0", "fd/1", "fd/2"};
     for (unsigned i = 0; i < 3; ++i) {
-        auto slot = fd_directory + 1 + i;
-        nodes[slot] = {&dev_mount,
-                       11001 + i,
-                       TU_S_IFLNK | 0777,
-                       0,
-                       reinterpret_cast<const uint8_t*>(targets[i]),
-                       4,
-                       &regular_ops};
-        dentries[slot] = {aliases[i], &dentries[2], &nodes[slot]};
+        auto alias = [&](unsigned base, unsigned parent, Mount& mount) {
+            const auto slot = base + 1 + i;
+            nodes[slot] = {&mount,
+                           11001 + i,
+                           TU_S_IFLNK | 0777,
+                           0,
+                           reinterpret_cast<const uint8_t*>(targets[i]),
+                           4,
+                           &regular_ops};
+            dentries[slot] = {aliases[i], &dentries[parent], &nodes[slot]};
+        };
+        alias(fd_directory, 2, dev_mount);
+        alias(worker_fd_directory, worker_dev, worker_dev_mount);
     }
     directory_node(11, "lib", 0, root_mount, 20);
     directory_node(18 + TUNIX_BASH, "mnt", 0, root_mount, 28);
@@ -1333,7 +1392,7 @@ long executable_image(const File& file, Image& output, const security::Credentia
         output = *static_cast<const Image*>(file.context);
         return 0;
     }
-    if (file.operations == &image_ops)
+    if (file_image(file))
         return -TU_ENOTSUP; // This descriptor reads a snapshot, not the current inode bytes.
     if ((__atomic_load_n(&file.flags, __ATOMIC_ACQUIRE) & TU_O_ACCMODE) == TU_O_WRONLY)
         return -TU_EBADF;
@@ -1549,8 +1608,30 @@ long install_launch_image(Files& files, const Path& entry, const Image& image, b
     return fd;
 }
 
+const File& image_origin(const File& file) {
+    return file.operations == &image_view_ops ? *static_cast<File*>(file.context) : file;
+}
+
 const Image* file_image(const File& file) {
-    return file.operations == &image_ops ? static_cast<const Image*>(file.context) : nullptr;
+    const auto& source = image_origin(file);
+    return source.operations == &image_ops ? static_cast<const Image*>(source.context) : nullptr;
+}
+
+long reopen_image(Files& files, const Descriptor& source, uint64_t rights) {
+    if ((rights & ~source.rights) || source.file->operations != &image_ops)
+        return -TU_EPERM;
+    auto* file = make<File>();
+    if (!file)
+        return -TU_ENOMEM;
+    retain_file(*source.file);
+    file->context = source.file;
+    file->node = source.file->node;
+    file->entry = source.file->entry;
+    file->operations = &image_view_ops;
+    const long fd = install(files, file, true, rights);
+    if (fd < 0)
+        put(file);
+    return fd;
 }
 
 long pin_description(Files& files, int fd, uint64_t rights, Descriptor& result) {
@@ -1588,7 +1669,7 @@ long delegate_worker(Files& parent, int source, Files& child, int target, uint64
         launch_executable(file))
         return -TU_EPERM;
     if (!file.node && !file.operations->transferable && !ipc::worker_transport(file) &&
-        !ipc::worker_scope(file))
+        !ipc::worker_scope(file) && !local_socket::worker_client(file))
         return -TU_ENOTSUP;
     if (!add_slot(file))
         return -TU_EOVERFLOW;
@@ -1811,7 +1892,7 @@ static long publish_alias(Files& files, int alias, unsigned flags, Reservation& 
 
 long open(Files& files, const Path& base, const char* name, unsigned flags,
           const security::Credentials* credentials, bool confined, unsigned creation_mode,
-          unsigned mask, bool secure, MountNamespace* space, uint64_t inherited) {
+          unsigned mask, bool secure, MountNamespace* space, uint64_t inherited, bool sink_only) {
 #if !__STDC_HOSTED__
     storage_profile::Scope profile(storage_profile::Phase::vfs_open);
 #endif
@@ -1874,6 +1955,13 @@ long open(Files& files, const Path& base, const char* name, unsigned flags,
             resolve_view_locked(space ? &namespace_topology_locked(*space) : nullptr, base, name,
                                 node, credentials, confined, !exclusive && !(flags & TU_O_NOFOLLOW),
                                 flags & TU_O_CREAT ? &parent : nullptr, leaf, trust, &walk);
+        // An ambient write in a read-only worker may only discard bytes.
+        // Check the resolved inode under the same topology lease as open.
+        // In particular a missing O_CREAT name must never reach creation.
+        if (sink_only &&
+            (error || node->node->mount != &worker_dev_mount ||
+             (node->node->operations != &null_ops && node->node->operations != &zero_ops)))
+            return -TU_EPERM;
         if (error) {
             if (error != -TU_ENOENT || !(flags & TU_O_CREAT) || !parent)
                 return error;
@@ -1923,7 +2011,7 @@ long open(Files& files, const Path& base, const char* name, unsigned flags,
         // O_CREAT succeeds with its requested access even if the new mode removes it.
         if (!created && credentials && !permitted(*node->node, authority, access))
             return -TU_EACCES;
-        if (node->parent == &dentries[fd_directory]) {
+        if (fd_alias_directory(node->parent)) {
             if (flags & (TU_O_IMAGE | TU_O_IMAGE_SOURCE))
                 return -TU_EINVAL;
             alias = int(node->node->device);
@@ -2187,41 +2275,47 @@ long duplicate(Files& files, int fd, int minimum, int target, bool cloexec, bool
     }
 }
 
+static long change_status(Files& files, int fd, uint64_t value, unsigned mask) {
+    File* file;
+    const auto error = get(files, fd, TU_RIGHT_SETFL, file);
+    if (error)
+        return error;
+    const auto update_flags = [&]() -> long {
+        if (value & ~(uint64_t(TU_O_ACCMODE) | TU_O_NONBLOCK | TU_O_APPEND | TU_O_SYNC))
+            return -TU_EINVAL;
+        if (file->append_only && (mask & TU_O_APPEND) && !(value & TU_O_APPEND))
+            return -TU_EPERM;
+        if (!lock(file->flags_lock))
+            return -TU_EINTR;
+        __atomic_store_n(&file->flags,
+                         (__atomic_load_n(&file->flags, __ATOMIC_RELAXED) & ~mask) |
+                             unsigned(value & mask),
+                         __ATOMIC_RELEASE);
+        file->flags_lock.unlock();
+        return 0;
+    };
+    long result;
+    {
+        service_binding::DescriptionChange changing(*file);
+        result = update_flags();
+        if (!result)
+            changing.published(__atomic_load_n(&file->flags, __ATOMIC_ACQUIRE));
+    }
+    put(file); // Final backend release cannot retain the authority gate.
+    return result;
+}
+
+long set_nonblocking(Files& files, int fd, bool enabled) {
+    return change_status(files, fd, enabled ? TU_O_NONBLOCK : 0, TU_O_NONBLOCK);
+}
+
 long fcntl(Files& files, int fd, int command, uint64_t value) {
     if (command == TU_F_DUPFD || command == TU_F_DUPFD_CLOEXEC)
         return value > INT32_MAX
                    ? -TU_EINVAL
                    : duplicate(files, fd, int(value), -1, command == TU_F_DUPFD_CLOEXEC, true);
-    if (command == TU_F_SETFL) {
-        File* file;
-        const auto error = get(files, fd, TU_RIGHT_SETFL, file);
-        if (error)
-            return error;
-        const auto update_flags = [&]() -> long {
-            if (value & ~(uint64_t(TU_O_ACCMODE) | TU_O_NONBLOCK | TU_O_APPEND | TU_O_SYNC))
-                return -TU_EINVAL;
-            if (file->append_only && !(value & TU_O_APPEND))
-                return -TU_EPERM;
-            if (!lock(file->flags_lock))
-                return -TU_EINTR;
-            __atomic_store_n(
-                &file->flags,
-                (__atomic_load_n(&file->flags, __ATOMIC_RELAXED) & (TU_O_ACCMODE | TU_O_SYNC)) |
-                    unsigned(value & (TU_O_NONBLOCK | TU_O_APPEND)),
-                __ATOMIC_RELEASE);
-            file->flags_lock.unlock();
-            return 0;
-        };
-        long result;
-        {
-            service_binding::DescriptionChange changing(*file);
-            result = update_flags();
-            if (!result)
-                changing.published(__atomic_load_n(&file->flags, __ATOMIC_ACQUIRE));
-        }
-        put(file); // Final backend release cannot retain the authority gate.
-        return result;
-    }
+    if (command == TU_F_SETFL)
+        return change_status(files, fd, value, TU_O_NONBLOCK | TU_O_APPEND);
     LockedIrq guard(files.lock);
     auto* opened = files.lookup(fd);
     if (!opened)
@@ -2398,7 +2492,7 @@ static long visible_entry(File& file, tunix_dirent& entry) {
         visible = file.entry;
     else if (equal(entry.d_name, ".."))
         visible = parent_published(file.entry);
-    else if (!fs.deferred && file.entry.get() != &dentries[fd_directory] &&
+    else if (!fs.deferred && !fd_alias_directory(file.entry.get()) &&
              (!fs.entry_identity ||
               (topology && topology->may_cover_child(file.entry, entry.d_ino)))) {
         const auto error = fs.lookup(*file.entry, entry.d_name, visible);
@@ -2460,10 +2554,11 @@ static long prepare_entries(File& file, int64_t position, tunix_dirent* records,
     return count;
 }
 
-static long read_entries(File& file, Transfer& transfer, size_t bytes, MountNamespace* space) {
+static long read_entries(File& file, Transfer& transfer, size_t bytes, MountNamespace* space,
+                         EntryWriter encode) {
     if (!file.node || !directory(*file.node))
         return -TU_ENOTDIR;
-    if (bytes < sizeof(tunix_dirent))
+    if (!encode && bytes < sizeof(tunix_dirent))
         return -TU_EINVAL;
     int64_t position;
     if (!position_begin(file, position))
@@ -2475,8 +2570,8 @@ static long read_entries(File& file, Transfer& transfer, size_t bytes, MountName
     static_assert(window > 0);
     tunix_dirent records[window];
     size_t done = 0;
-    while (bytes - done >= sizeof(tunix_dirent)) {
-        const auto room = (bytes - done) / sizeof(tunix_dirent);
+    while (encode ? done < bytes || !done : bytes - done >= sizeof(tunix_dirent)) {
+        const auto room = encode ? window : (bytes - done) / sizeof(tunix_dirent);
         const auto count =
             prepare_entries(file, position, records, room < window ? room : window, space);
         if (count <= 0) {
@@ -2487,20 +2582,25 @@ static long read_entries(File& file, Transfer& transfer, size_t bytes, MountName
         // copy nor speculative enumeration advances the shared description.
         for (long i = 0; i < count; ++i) {
             const auto& entry = records[i];
-            if (!transfer.out(transfer.context, done, &entry, sizeof(entry))) {
+            const auto written = encode ? encode(transfer, done, bytes - done, entry)
+                                 : transfer.out(transfer.context, done, &entry, sizeof(entry))
+                                     ? long(sizeof(entry))
+                                     : -TU_EFAULT;
+            if (written <= 0 || size_t(written) > bytes - done) {
                 position_end(file, position);
-                return done ? long(done) : -TU_EFAULT;
+                return done ? long(done) : written < 0 ? written : -TU_EIO;
             }
             position = entry.d_off;
-            done += sizeof(entry);
+            done += size_t(written);
         }
     }
     position_end(file, position);
     return long(done);
 }
 
-long entries(File& file, Transfer& transfer, size_t bytes, MountNamespace* space) {
-    const auto result = read_entries(file, transfer, bytes, space);
+long entries(File& file, Transfer& transfer, size_t bytes, MountNamespace* space,
+             EntryWriter encode) {
+    const auto result = read_entries(file, transfer, bytes, space, encode);
     if (result >= 0)
         fsnotify::location(file.entry, TU_IN_ACCESS);
     return result;

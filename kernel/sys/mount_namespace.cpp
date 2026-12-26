@@ -4,6 +4,7 @@
 #include <kernel/compatibility.hpp>
 #include "../proc/user_internal.hpp"
 #include "../proc/worker.hpp"
+#include "../proc/exec_arguments.hpp"
 #include <kernel/heap.hpp>
 #include <tunix/mount_namespace.h>
 #include <new>
@@ -95,7 +96,67 @@ struct Pin {
 };
 }
 
-long confinement::private_filesystem(Process& child, Process& parent, const tunix_worker& request) {
+static long project(FsContext& destination, Process& parent, Process& child,
+                    const tunix_worker_directory* input) {
+    tunix_worker_directory entry{};
+    if (!copy_from(*parent.space, &entry, uintptr_t(input), sizeof(entry)))
+        return -TU_EFAULT;
+    const bool writable = entry.flags & TU_WORKER_WRITABLE;
+    if (entry.flags && entry.flags != TU_WORKER_COMPAT_VIEW && entry.flags != TU_WORKER_WRITABLE)
+        return -TU_EINVAL;
+    if (writable && !confinement::allows(child, TU_ALLOW_MUTATE_PATHS))
+        return -TU_EPERM;
+    const auto needed = TU_RIGHT_ALL & ~(writable ? uint64_t(0) : confinement::path_mutations);
+    Pin pin;
+    if (auto error = vfs::get(*parent.files, entry.source, needed, pin.file))
+        return error;
+    const auto& path = pin.file->entry;
+    if (!path || !vfs::directory(*path))
+        return -TU_ENOTDIR;
+    if (entry.flags == TU_WORKER_COMPAT_VIEW && !compatibility::published_root(path))
+        return -TU_EPERM;
+    if (!path.view() || path->node->mount->filesystem->deferred)
+        return -TU_ENOTSUP;
+    if (!vfs::permitted(*path->node, child.credentials, 1))
+        return -TU_EACCES;
+    Arguments name(TU_PATH_MAX + sizeof(uintptr_t));
+    if (auto error = name.append_user(*parent.space, uintptr_t(entry.target)))
+        return error;
+    if (name.data[0] != '/')
+        return -TU_EINVAL;
+    vfs::Path target;
+    if (auto error = vfs::resolve(destination.root, name.data, target, &child.credentials, false,
+                                  false, destination.mounts))
+        return error;
+    return vfs::project_directory(*parent.filesystem->mounts, path, *destination.mounts, target,
+                                  writable);
+}
+
+// Resolve an initial working directory only in the completed worker
+// namespace. This cannot grant authority to walk from the caller's cwd.
+static long initial_directory(FsContext& context, Process& parent, Process& child,
+                              const char* path) {
+    Arguments name(TU_PATH_MAX + sizeof(uintptr_t));
+    if (auto error = name.append_user(*parent.space, uintptr_t(path)))
+        return error;
+    if (name.data[0] != '/')
+        return -TU_EINVAL;
+    vfs::Path target;
+    if (auto error = vfs::resolve(context.root, name.data, target, &child.credentials, false, true,
+                                  context.mounts))
+        return error;
+    if (!vfs::directory(*target))
+        return -TU_ENOTDIR;
+    if (!vfs::permitted(*target->node, child.credentials, 1))
+        return -TU_EACCES;
+    context.cwd.swap(target);
+    return 0;
+}
+
+long confinement::private_filesystem(Process& child, Process& parent,
+                                     const tunix_linux_worker& extended) {
+    const auto& request = extended.base;
+    const bool restricted = request.flags & TU_WORKER_LINUX_X86_64;
     const auto fd = request.mounts;
     const auto subtree = bool(request.flags & TU_WORKER_ROOT_FD);
     Pin pin;
@@ -107,7 +168,8 @@ long confinement::private_filesystem(Process& child, Process& parent, const tuni
         // Retain the exact directory and let the snapshot validate its view.
         const uint64_t required =
             TU_RIGHT_ALL &
-            ~((request.allowed & TU_ALLOW_MUTATE_PATHS) ? uint64_t(0) : path_mutations);
+            ~((!restricted && (request.allowed & TU_ALLOW_MUTATE_PATHS)) ? uint64_t(0)
+                                                                         : path_mutations);
         if (auto error = vfs::get(*parent.files, fd, required, pin.file))
             return error;
         const auto& path = pin.file->entry;
@@ -138,10 +200,52 @@ long confinement::private_filesystem(Process& child, Process& parent, const tuni
     const auto error = vfs::clone_mount_namespace(
         *source->mounts, root, subtree ? root : source->cwd, result->mounts, result->root,
         result->cwd, child.credentials.user.effective,
-        subtree ? vfs::MountClone::subtree : vfs::MountClone::detached);
+        !subtree     ? vfs::MountClone::detached
+        : restricted ? vfs::MountClone::readonly_tree
+                     : vfs::MountClone::subtree);
+    if (!error) {
+        if (request.flags & TU_WORKER_LINUX_DEVICES) {
+            vfs::Path target;
+            long failure = vfs::resolve(result->root, "/dev", target, &child.credentials, false,
+                                        false, result->mounts);
+            if (!failure)
+                failure = vfs::project_worker_devices(*result->mounts, target);
+            if (!failure)
+                failure = mount_self(*result, child.credentials);
+            if (!failure && (request.flags & TU_WORKER_LINUX_SCRATCH)) {
+                auto scratch = [&](const char* path) -> long {
+                    vfs::Path cover;
+                    if (auto error =
+                            vfs::namespace_resolve(*result->mounts, result->root, path, cover,
+                                                   &child.credentials, false, false))
+                        return error;
+                    return vfs::project_scratch(*result->mounts, cover, child.credentials);
+                };
+                failure = scratch("/tmp");
+                if (!failure && (request.allowed & TU_ALLOW_NAMED_IPC))
+                    failure = scratch("/dev/shm");
+            }
+            if (failure) {
+                release_fs_context(result);
+                return failure;
+            }
+        }
+        for (size_t i = 0; i < extended.directory_count; ++i) {
+            if (auto failure = project(*result, parent, child, extended.directories + i)) {
+                release_fs_context(result);
+                return failure;
+            }
+        }
+    }
     if (error) {
         release_fs_context(result);
         return error;
+    }
+    if (extended.working_directory) {
+        if (auto failure = initial_directory(*result, parent, child, extended.working_directory)) {
+            release_fs_context(result);
+            return failure;
+        }
     }
     result->creation_mask = child.filesystem->creation_mask;
     release_fs_context(child.filesystem);

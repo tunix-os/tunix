@@ -32,6 +32,69 @@ void clear_pending(Task& task) {
                  &empty, sizeof(empty));
 }
 
+// Linux UAPI robust_list_head: the singly linked list is circular, and the
+// futex word may precede the link. glibc tags PI links in bit 0. We do not
+// implement the Linux PI ownership protocol or modify those futexes.
+struct LinuxHead {
+    uintptr_t first;
+    intptr_t offset;
+    uintptr_t pending;
+};
+
+static_assert(sizeof(LinuxHead) == 24);
+
+void linux_abandon(Task& task, Space& space, uintptr_t entry, intptr_t offset, bool pending) {
+    if (!entry || entry & 1)
+        return;
+    const uintptr_t address = entry + uintptr_t(offset);
+    if ((offset < 0 ? address > entry : address < entry) || (address & 3))
+        return;
+    Key key;
+    uint64_t value;
+    if (!acquire_futex_key(space, address, false, key.value, value))
+        return;
+    constexpr uint32_t tid_mask = 0x3fffffff, owner_died = 0x40000000, waiters = 0x80000000;
+    if (pending && !value) {
+        // The unlock CAS may have finished just before its wake.
+        futex_wake_key(key.value, 1);
+        return;
+    }
+    if ((value & tid_mask) != uint32_t(task.tid))
+        return;
+    for (;;) {
+        auto expected = value;
+        if (exchange_futex_word(space, key.value, expected, owner_died | (value & waiters))) {
+            if (value & waiters)
+                futex_wake_key(key.value, 1);
+            return;
+        }
+        if (expected == value || expected != (value | waiters))
+            return;
+        value = expected;
+    }
+}
+
+void linux_retire(Task& task, Space& space) {
+    LinuxHead head;
+    const auto sentinel = task.robust_head;
+    task.robust_head = 0;
+    if (!copy_from(space, &head, sentinel, sizeof(head)))
+        return;
+    // Match Linux ROBUST_LIST_LIMIT, including for cyclic/malformed lists.
+    auto entry = head.first;
+    for (unsigned budget = 2048; budget && entry && entry != sentinel; --budget) {
+        uintptr_t next;
+        if (!copy_from(space, &next, entry & ~uintptr_t(1), sizeof(next)))
+            break;
+        if (entry != head.pending)
+            linux_abandon(task, space, entry, head.offset, false);
+        entry = next;
+        if (!(budget & 63))
+            thread::yield();
+    }
+    linux_abandon(task, space, head.pending, head.offset, true);
+}
+
 bool abandon(Task& task, Space& space, Key& key, uint64_t value) {
     if (!owns(task, value))
         return false;
@@ -102,13 +165,16 @@ long robust_unlock(Task& task, uintptr_t entry) {
 }
 
 void robust_return(Task& task, const x86::InterruptFrame& frame) {
-    if (robust_unlock_committed(*task.process->space, frame.rip, frame.rflags))
+    if (task.process->space->abi == ExecutionAbi::native &&
+        robust_unlock_committed(*task.process->space, frame.rip, frame.rflags))
         clear_pending(task);
 }
 
 void robust_retire(Task& task, Space& space) {
     if (!task.robust_head)
         return;
+    if (space.abi == ExecutionAbi::linux_x86_64)
+        return linux_retire(task, space);
     tunix_robust_head head;
     if (copy_from(space, &head, task.robust_head, sizeof(head))) {
         // Retirement work is bounded by the process's mapping footprint.

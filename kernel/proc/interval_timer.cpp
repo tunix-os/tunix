@@ -4,7 +4,6 @@
 #include "user_internal.hpp"
 #include <kernel/interval_timer_model.hpp>
 #include <kernel/clock.hpp>
-#include <kernel/smp.hpp>
 
 namespace kernel::user {
 namespace {
@@ -40,32 +39,6 @@ void disable(RealTimer& value) {
     value.deadline = 0;
 }
 
-// The control mutex serializes callers. No spinlock spans an owner-CPU RPC or
-// a yield: an executing callback must remain able to finish on that CPU.
-void quiesce(RealTimer& value) {
-    if (value.owner == UINT32_MAX)
-        return;
-
-    struct Request {
-        timer::Timer* event;
-        bool done = false;
-    } request{&value.event};
-
-    do {
-        if (!smp::call(
-                x86::CpuId{value.owner},
-                [](void* pointer) {
-                    auto& request = *static_cast<Request*>(pointer);
-                    request.done = timer::cancel(*request.event);
-                },
-                &request))
-            debug::panic("itimer", "owner cancellation RPC unavailable");
-        if (!request.done)
-            thread::yield();
-    } while (!request.done);
-    value.owner = UINT32_MAX;
-}
-
 long replace(Process& process, tunix_itimerval input, uintptr_t previous, uint32_t* seconds) {
     uint64_t delay, period;
     if (!model::duration(input.it_value, delay) || !model::duration(input.it_interval, period))
@@ -93,7 +66,7 @@ long replace(Process& process, tunix_itimerval input, uintptr_t previous, uint32
         if (!model::deadline(clock::now(), delay, deadline))
             return -TU_EINVAL;
         disable(value);
-        quiesce(value);
+        value.event.stop();
         {
             LockedIrq guard(value.state);
             value.interval = period;
@@ -105,24 +78,7 @@ long replace(Process& process, tunix_itimerval input, uintptr_t previous, uint32
                 retain(process);
                 value.retained = true;
             }
-            value.owner = x86::current_cpu().id.value;
-
-            struct Request {
-                timer::Timer* event;
-                uint64_t deadline;
-            } request{&value.event, deadline};
-
-            if (!smp::call(
-                    x86::CpuId{value.owner},
-                    [](void* pointer) {
-                        auto& request = *static_cast<Request*>(pointer);
-                        // Periodic reload is committed by our callback under state
-                        // exclusion, not by a second independent timer period.
-                        if (!timer::arm(*request.event, request.deadline))
-                            debug::panic("itimer", "quiescent timer rejected");
-                    },
-                    &request))
-                debug::panic("itimer", "owner arm RPC unavailable");
+            value.event.start(deadline);
         } else if (value.retained) {
             value.retained = false;
             release = true;
@@ -153,7 +109,7 @@ void RealTimer::expire(void* pointer) {
             value.deadline = model::next(value.deadline, value.interval, now);
             value.active = value.deadline != 0;
         }
-        if (value.active && !timer::arm(value.event, value.deadline))
+        if (value.active && !value.event.reload(value.deadline))
             debug::panic("itimer", "callback reload rejected");
     }
     // The control path retains the Process until this entire callback is
@@ -169,7 +125,7 @@ void retire_interval_timer(Process& process) {
         Control control(value);
         value.retired = true;
         disable(value);
-        quiesce(value);
+        value.event.stop();
         if (value.retained) {
             value.retained = false;
             release = true;

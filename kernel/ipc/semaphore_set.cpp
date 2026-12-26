@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Tunix contributors
 
 #include "funded.hpp"
+#include "status.hpp"
 #include <kernel/ipc_namespace.hpp>
 #include <kernel/ipc.hpp>
 #include <kernel/heap.hpp>
@@ -350,8 +351,7 @@ long semaphore_control(int id, unsigned number, int command, uintptr_t argument)
     if ((command == TU_GETALL || command == TU_SETALL) && !storage.reserve(set.count))
         return -TU_ENOMEM;
     auto* values = storage.data;
-    if (command == TU_IPC_SET &&
-        !user::copy_from(*process.space, &status, argument, sizeof(status)))
+    if (command == TU_IPC_SET && !read_status(*process.space, argument, status))
         return -TU_EFAULT;
     if (command == TU_SETALL &&
         !user::copy_from(*process.space, values, argument, set.count * sizeof(values[0])))
@@ -444,15 +444,14 @@ long semaphore_control(int id, unsigned number, int command, uintptr_t argument)
         retire_undo(set);
         put(&set); // Namespace reference; the lease still pins blocked operations.
     }
-    if ((command == TU_IPC_STAT &&
-         !user::copy_to(*process.space, argument, &status, sizeof(status))) ||
+    if ((command == TU_IPC_STAT && !write_status(*process.space, argument, status, set.key)) ||
         (command == TU_GETALL &&
          !user::copy_to(*process.space, argument, values, set.count * sizeof(values[0]))))
         return -TU_EFAULT;
     return result;
 }
 
-long semaphore_operate(int id, uintptr_t address, size_t count) {
+long semaphore_operate(int id, uintptr_t address, size_t count, uint64_t deadline) {
     auto& process = *user::current_task()->process;
     if (user::capability_mode(process))
         return -TU_EPERM;
@@ -617,7 +616,7 @@ long semaphore_operate(int id, uintptr_t address, size_t count) {
                     return __atomic_load_n(&context.set->sequence, __ATOMIC_ACQUIRE) !=
                            context.sequence;
                 },
-                &context, UINT64_MAX, true);
+                &context, deadline, true);
         }
         {
             LockedIrq guard(set.lock);
@@ -625,6 +624,8 @@ long semaphore_operate(int id, uintptr_t address, size_t count) {
             if (set.removed)
                 return -TU_EIDRM;
         }
+        if (waited == thread::WaitResult::timed_out)
+            return -TU_EAGAIN;
         if (waited == thread::WaitResult::interrupted)
             return -TU_EINTR;
     }

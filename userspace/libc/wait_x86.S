@@ -1,6 +1,14 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /* Copyright (c) 2026 Tunix contributors */
 
+/* crt glibc's cet.h emits the GNU property note and matching ENDBR
+ * entries when built for the Linux ABI. Internal probe resumes are
+ * sigreturn targets, never indirect function calls. */
+#if defined(TUNIX_LINUX_TRANSPORT)
+#include <cet.h>
+#else
+#define _CET_ENDBR
+#endif
 .text
 /* One bounded attempt, with the acquire recheck after arming. x86 loads provide
  * acquire ordering; the C++ caller supplies the compiler boundary. A context
@@ -9,6 +17,7 @@
 .global __tunix_mwaitx, __tunix_mwaitx_begin, __tunix_mwaitx_end, __tunix_mwaitx_fault
 .type __tunix_mwaitx,@function
 __tunix_mwaitx:
+    _CET_ENDBR
     push %rbx
     mov %edx,%ebx
     mov %rdi,%rax
@@ -34,6 +43,7 @@ __tunix_mwaitx_fault:
 .global __tunix_umwait, __tunix_umwait_begin, __tunix_umwait_end, __tunix_umwait_fault
 .type __tunix_umwait,@function
 __tunix_umwait:
+    _CET_ENDBR
     mov %edx,%r8d
 __tunix_umwait_begin:
     umonitor %rdi
@@ -60,6 +70,7 @@ __tunix_umwait_fault:
 .global __tunix_wait_probe_failure, __tunix_wait_probe_end, __tunix_wait_probe_return
 .type __tunix_wait_probe_failure,@function
 __tunix_wait_probe_failure:
+    _CET_ENDBR
     ud2
 __tunix_wait_probe_end:
     mov $1,%eax

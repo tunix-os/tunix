@@ -24,6 +24,12 @@ It creates no pathname. Close the descriptor after mapping or sending it with
 | `MAP_PRIVATE` | A memory file can supply private COW pages. Fork, restore and protection changes preserve COW. |
 | `F_GET_SEALS`, `F_ADD_SEALS` | Query or monotonically add restrictions. The descriptor needs stat or seal authority respectively. |
 
+Large reads into eligible private anonymous buffers can use a single copy.
+The kernel pins a window of resident file pages and checks the entire
+destination before copying. A hole, a compressed page or a potential user
+fault returns the remaining range to staged I/O. The same path serves
+[Linux worker temporary files](linux-abi.md).
+
 [Seal semantics](https://man7.org/linux/man-pages/man2/F_ADD_SEALS.2const.html)
 are object-wide, including after descriptor transfer.
 

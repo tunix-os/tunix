@@ -4,6 +4,9 @@
 #include <tunix.h>
 #include <string.h>
 #include <tunix/service.h>
+#ifdef TUNIX_LX_WORKER_TEST
+#include "linux_worker.hpp"
+#endif
 
 // This ELF is installed only in the ext2 fixture, never in the kernel image.
 namespace {
@@ -33,6 +36,15 @@ extern "C" int main(int argc, char** argv, char** envp) {
         return 11; // Set-ID transitions remain deferred even for valid disk ELFs.
     if (fcntl(200, F_GETFD) < 0 || fcntl(201, F_GETFD) != -1 || errno != EBADF)
         return 12;
+#ifdef TUNIX_LX_WORKER_TEST
+    if (!strcmp(argv[0], "/mnt/disk-static")) {
+        if (const auto result = linux_worker_test::run()) {
+            dprintf(1, "Linux worker: check %d failed (errno %d)\n", result, errno);
+            return result;
+        }
+        dprintf(1, "Linux worker: static, dynamic, CET, retirement and confinement passed\n");
+    }
+#endif
     const auto child = fork();
     if (child < 0)
         return 13;

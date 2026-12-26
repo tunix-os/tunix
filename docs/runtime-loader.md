@@ -1,9 +1,10 @@
 # Native runtime loading
 
 `<dlfcn.h>` provides `dlopen`, `dlsym`, `dlclose` and thread-local, consuming
-`dlerror`. This is a native source-port interface, not Linux or BSD binary
-compatibility. It requires a program started by `/lib/ld-tunix.so`; existing static
-programs, including BusyBox, do not acquire a second libc through a plugin.
+`dlerror`. This native source-port interface requires a program started by
+`/lib/ld-tunix.so`. Static programs, including BusyBox, cannot acquire a
+second libc through a plugin. [Confined Linux workers](linux-abi.md) use
+a separate Linux glibc runtime in their own process.
 
 The [native SDK](ports.md) links ordinary dynamic programs and libraries to one
 `/lib/libc.so.1`, with a shared allocator, thread registry, errno and loader state.

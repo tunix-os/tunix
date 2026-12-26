@@ -521,10 +521,101 @@ long namespace_path(MountNamespace& space, const Path& path, char* output, size_
     return path_scoped_locked(space.topology, path, output, capacity);
 }
 
+// A private worker root has no propagation or device authority. Explicit
+// projections cover directories on that root, never directories inside an
+// earlier projection or a hidden backing mount. Caller owns the write gate.
+static long publish_projection(MountNamespace& destination, MountView& view,
+                               bool logical_device_child = false) {
+    const auto& target = view.covered;
+    if (!destination.topology.rooted() ||
+        (target.view() != destination.topology.root().view() &&
+         !(logical_device_child && target.view() &&
+           target.view()->root == worker_devices().get())) ||
+        !destination.topology.beneath(destination.topology.root(), target, true))
+        return -TU_EXDEV;
+    if (mount_detail::epoch == UINT64_MAX)
+        return -TU_ENOSPC;
+    auto error = destination.topology.insert(view);
+    if (!error)
+        mount_detail::changed();
+    return error;
+}
+
+long project_worker_devices(MountNamespace& destination, const Path& target) {
+    if (!target || !directory(*target))
+        return -TU_ENOTDIR;
+    const auto source = worker_devices();
+    auto* view = allocate_view(source, {}, mount_readonly | mount_noexec | mount_nosuid);
+    if (!view)
+        return -TU_ENOMEM;
+    view->covered = target;
+    long result;
+    {
+        NamespaceWrite ancestry;
+        Write to(destination);
+        result = publish_projection(destination, *view);
+    }
+    release(view);
+    return result;
+}
+
+long project_scratch(MountNamespace& destination, const Path& target,
+                     const security::Credentials& owner) {
+    if (!target || !directory(*target))
+        return -TU_ENOTDIR;
+    Path root;
+    if (auto error = private_scratch(owner, root))
+        return error;
+    // The immutable mountpoint confers no authority on its backing. The new
+    // write domain starts empty and is never reachable from the caller.
+    auto* view = allocate_view(root, {}, mount_nodev | mount_noexec | mount_nosuid);
+    if (!view)
+        return -TU_ENOMEM;
+    view->covered = target;
+    long result;
+    {
+        NamespaceWrite ancestry;
+        Write to(destination);
+        result = publish_projection(destination, *view, true);
+    }
+    release(view);
+    return result;
+}
+
+long project_directory(MountNamespace& source, const Path& directory, MountNamespace& destination,
+                       const Path& target, bool writable) {
+    if (&source == &destination || !directory.view() || !target.view())
+        return -TU_EXDEV;
+    // A grant is independent of the runtime's read-only cover. All limits
+    // of the source still apply. A projected path never authorizes execution.
+    const auto restrictions = mount_restrictions(directory) | mount_noexec | mount_nodev |
+                              mount_nosuid | (writable ? 0u : unsigned(mount_readonly));
+    auto* view = allocate_view(directory, {}, restrictions);
+    if (!view)
+        return -TU_ENOMEM;
+    view->directory_root = true;
+    view->covered = target;
+    const auto result = [&]() -> long {
+        NamespaceWrite ancestry;
+        Read from(source);
+        Write to(destination);
+        if (!source.topology.beneath(source.topology.root(), directory, true))
+            return -TU_EXDEV;
+        for (auto* child = source.topology.first(); child; child = child->published_next)
+            if (child->covered.view() == directory.view() &&
+                source.topology.beneath(directory, child->covered))
+                return -TU_EBUSY;
+        return publish_projection(destination, *view);
+    }();
+    release(view);
+    return result;
+}
+
 long clone_mount_namespace(MountNamespace& source, const Path& root, const Path& cwd,
                            MountNamespace*& result, Path& new_root, Path& new_cwd,
                            uint32_t creator_uid, MountClone mode) {
-    const bool subtree = mode == MountClone::subtree;
+    const bool restricted = mode == MountClone::readonly_tree;
+    const bool subtree = mode == MountClone::subtree || restricted;
     if ((subtree && !root.same_location(cwd)) || result || new_root || new_cwd ||
         &new_root == &new_cwd || !root || !cwd || !directory(*root) || !directory(*cwd))
         return -TU_EINVAL;
@@ -619,10 +710,13 @@ long clone_mount_namespace(MountNamespace& source, const Path& root, const Path&
         Path covered;
         if (i)
             covered = Path(*prepared.views[entry.parent], original->covered.get());
-        auto* view = allocate_view(entry.original, covered, original->restrictions);
+        auto restrictions = original->restrictions;
+        if (restricted)
+            restrictions |= mount_readonly | mount_nosuid | mount_nodev | mount_noexec;
+        auto* view = allocate_view(entry.original, covered, restrictions);
         if (!view)
             return -TU_ENOMEM;
-        view->directory_root = !i && (subtree || original->directory_root);
+        view->directory_root = (!i && subtree) || original->directory_root;
         prepared.views[i] = view;
         if (!entry.shared && entry.master && !entry.storage.prepare())
             return -TU_ENOMEM;

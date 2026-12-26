@@ -3,16 +3,11 @@
 
 #pragma once
 #include <tunix.h>
+#include "wait_event.hpp"
 
 namespace tunix::sync {
 void initialize_wait(); // Single-threaded startup, before any application constructor.
-enum class WaitKind { event, lock };
 enum class Cancellation { disabled, deferred };
-// Qualified hardware waits for events; WAITPKG lock acquisition prefers PAUSE.
-void brief_wait(uint32_t*, uint32_t, WaitKind = WaitKind::event);
-// Monitor a 64-bit publication once, with a bounded timer. Recheck the
-// whole word after return. False when no qualified hardware wait exists.
-bool wait_publication(const uint64_t* position, uint64_t expected);
 int park(uint32_t*, uint32_t, const timespec* = nullptr, bool shared = false,
          clockid_t clock = CLOCK_MONOTONIC, Cancellation = Cancellation::disabled);
 int park64(uint64_t*, uint64_t, const timespec* = nullptr, bool shared = true,

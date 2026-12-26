@@ -56,7 +56,9 @@ struct tunix_worker_fd {
 };
 
 /** A read-only shared library. The worker may load exactly this object at this
- * absolute name. No pathname lookup is needed after launch. */
+ * absolute name. No pathname lookup is needed after launch. The source needs
+ * transfer, read, stat and read-mapping rights. Linux also requires seek for
+ * independent file positions on repeated opens. */
 struct tunix_worker_library {
     const char* path;
     int32_t source; /**< O_TUNIX_IMAGE_SOURCE descriptor. */
@@ -68,13 +70,43 @@ struct tunix_worker_library {
  * and full FD rights except mutation rights for a read-only ambient view. */
 #define TU_WORKER_ROOT_FD (1u << 0)
 
+/** Request the confined Linux x86-64 syscall and startup ABI. Only a static
+ * SHSTK-declaring image or an explicit interpreter and library set are
+ * supported. PATHS requires a private ROOT_FD. EXEC only selects programs
+ * from the worker's immutable catalog. Never inferred by ordinary exec.
+ * @see @ref linux_abi "Confined Linux workers"
+ */
+#define TU_WORKER_LINUX_X86_64 (1u << 1)
+
+/** Permit termios and window-size changes on the exact PTY slave explicitly
+ * delegated as stdin. Only an unconfined launcher with IOCTL rights can opt
+ * in. No physical terminal, master or session/foreground control is granted. */
+#define TU_WORKER_LINUX_TERMINAL (1u << 2)
+
+/** Private /dev with null, zero, random sources and local fd aliases.
+ * /dev/fd duplicates current slots with attenuated rights. No host devfs. */
+#define TU_WORKER_LINUX_DEVICES (1u << 3)
+
+/** Linux qualification v1. Requires a non-root worker, a declared program
+ * and interpreter, and no writable host tree. An exact, administrator-approved dependency set
+ * may include unmarked DSOs. Hardware SHSTK remains active and locked.
+ * @see @ref linux_abi "Confined Linux workers"
+ */
+#define TU_WORKER_LINUX_QUALIFIED (1u << 4)
+
+/** Give the worker private pageable /tmp, with no backing in the caller's
+ * filesystem. With TU_ALLOW_NAMED_IPC, also provide a separate /dev/shm.
+ * Requires LINUX_DEVICES, PATHS and MUTATE_PATHS. Follows worker fork/exec.
+ * Mounts are nodev, nosuid and noexec. Last view drops all remaining names. */
+#define TU_WORKER_LINUX_SCRATCH (1u << 5)
+
 struct tunix_worker {
     uint32_t version, size;
     uint64_t allowed;
-    int32_t executable;  /**< O_EXEC descriptor of a native ELF image. */
-    int32_t interpreter; /**< O_EXEC interpreter, -1 for a static image. */
+    int32_t executable;  /**< O_EXEC descriptor of the requested ELF image. */
+    int32_t interpreter; /**< O_EXEC interpreter, -1 for a static-only launch. */
     int32_t mounts;      /**< -1 for current, a COPY+JOIN namespace, or a directory with ROOT_FD. */
-    uint32_t flags;      /**< Zero or TU_WORKER_ROOT_FD. */
+    uint32_t flags;      /**< Zero or TU_WORKER_* options. */
     char* const* argv;
     char* const* environment; /**< NULL for an empty environment. */
     const struct tunix_worker_fd* descriptors;
@@ -84,6 +116,50 @@ struct tunix_worker {
     /** Optional private uname/gethostname label (1-64 printable ASCII bytes,
      * no spaces). NULL inherits the supervisor's label. Never an identity. */
     const char* hostname;
+};
+
+/** Additional programs use this value in tunix_worker_library.reserved.
+ * The source must be transferable O_EXEC. Each exec rechecks ELF admission.
+ * A dynamic image uses the original interpreter. A static image in the same
+ * catalog skips it and receives AT_BASE zero. No lookup in writable data. */
+#define TU_WORKER_LINUX_PROGRAM 1u
+
+/** Project a directory into the private worker root at an existing absolute
+ * directory. No hidden backing directories, devices or new executable rights.
+ * The source FD must have the same rights as a corresponding ROOT_FD. */
+struct tunix_worker_directory {
+    const char* target;
+    int32_t source;
+    uint32_t flags; /**< Zero for read-only or TU_WORKER_WRITABLE. */
+};
+
+#define TU_WORKER_WRITABLE 1u
+/** Require a live, authorized compatibility-provider root as the source.
+ * The destination is immutable and acquires no provider-management rights. */
+#define TU_WORKER_COMPAT_VIEW 2u
+
+/** Bind a worker's exact absolute AF_UNIX connect name to the current
+ * socket inode in the supervisor's namespace. No directory access or
+ * ability to bind the name. Replacing a closed server needs a new grant.
+ */
+struct tunix_worker_socket {
+    const char* target;
+    const char* source;
+};
+
+/** Optional Linux launch extension. Set base.size to sizeof(tunix_linux_worker)
+ * and pass &base. The kernel snapshots all inputs before publication. The
+ * runtime tree stays read-only even when a writable directory is supplied. */
+struct tunix_linux_worker {
+    struct tunix_worker base;
+    const char* program; /**< Absolute guest name of base.executable, required for exec. */
+    const struct tunix_worker_directory* directories;
+    uint64_t directory_count;
+    const struct tunix_worker_socket* sockets;
+    uint64_t socket_count;
+    /** Absolute guest path resolved after the private mounts are complete.
+     * NULL starts at the worker root. No supervisor cwd crosses this boundary. */
+    const char* working_directory;
 };
 
 #ifdef __cplusplus

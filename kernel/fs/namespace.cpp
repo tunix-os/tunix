@@ -7,66 +7,11 @@
 #include <kernel/vfs_namespace.hpp>
 #include <kernel/heap.hpp>
 #include <kernel/debug.hpp>
-#include <kernel/object_index.hpp>
+#include "managed.hpp"
 #include <new>
 
 namespace kernel::vfs {
-struct Directory {
-    thread::Mutex lock;
-    ObjectIndex names, cookies;
-    uint64_t revision = 1, next_cookie = 2;
-};
-
-namespace {
-Mount* published_mounts;
-uint64_t mount_count, inode_count, dentry_count;
-
-struct Lock {
-    thread::Mutex* mutex;
-
-    explicit Lock(thread::Mutex* value) : mutex(value) {
-        if (mutex && !mutex->lock())
-            debug::panic("namespace", "invalid mutation context");
-    }
-
-    ~Lock() {
-        if (mutex)
-            mutex->unlock();
-    }
-};
-
-struct Inode {
-    Node node{};
-    thread::Mutex metadata;
-    Directory directory;
-};
-
-struct Entry {
-    Dentry entry{};
-    ObjectNode name_index, cookie_index;
-    char name[TU_NAME_MAX + 1]{};
-};
-
-template <class T> T* allocate() {
-    auto* storage = memory::allocate(sizeof(T), alignof(T));
-    return storage ? new (storage) T{} : nullptr;
-}
-
-long valid_name(const char* name) {
-    if (!name || !*name)
-        return -TU_EINVAL;
-    if (name[0] == '.' && (!name[1] || (name[1] == '.' && !name[2])))
-        return -TU_EINVAL;
-    unsigned n = 0;
-    while (name[n]) {
-        if (n == TU_NAME_MAX)
-            return -TU_ENAMETOOLONG;
-        if (name[n++] == '/')
-            return -TU_EINVAL;
-    }
-    return 0;
-}
-
+namespace managed {
 unsigned __int128 name_key(const char* name) {
     uint64_t value = UINT64_C(14695981039346656037);
     while (*name)
@@ -124,7 +69,7 @@ void remove(Directory& directory, Dentry& entry) {
     ++directory.revision;
 }
 
-void links(Node& node, int delta, bool clear = false) {
+void links(Node& node, int delta, bool clear) {
     Lock guard(node.metadata_lock);
     if (clear)
         node.links = 0;
@@ -179,6 +124,49 @@ long enumerate(File& file, int64_t cookie, tunix_dirent& result) {
     return 1;
 }
 
+void prepare(Entry& entry, const char* name, Dentry* parent, Node& node) {
+    copy(entry.name, name);
+    entry.entry.name = entry.entry.mutable_name = entry.name;
+    entry.entry.parent = parent ? parent : &entry.entry;
+    if (parent)
+        retain(*parent);
+    entry.entry.node = &node;
+    retain(node);
+    entry.entry.linked = false;
+}
+}
+
+namespace {
+using namespace managed;
+Mount* published_mounts;
+uint64_t mount_count, inode_count, dentry_count;
+
+struct Inode {
+    Node node{};
+    thread::Mutex metadata;
+    Directory directory;
+};
+
+template <class T> T* allocate() {
+    auto* storage = memory::allocate(sizeof(T), alignof(T));
+    return storage ? new (storage) T{} : nullptr;
+}
+
+long valid_name(const char* name) {
+    if (!name || !*name)
+        return -TU_EINVAL;
+    if (name[0] == '.' && (!name[1] || (name[1] == '.' && !name[2])))
+        return -TU_EINVAL;
+    unsigned n = 0;
+    while (name[n]) {
+        if (n == TU_NAME_MAX)
+            return -TU_ENAMETOOLONG;
+        if (name[n++] == '/')
+            return -TU_EINVAL;
+    }
+    return 0;
+}
+
 const Filesystem filesystem{"managed-namespace", lookup, enumerate, true, true};
 const Operations directory_operations{};
 
@@ -187,14 +175,7 @@ Entry* make_entry(const char* name, Dentry* parent, Node& node) {
     if (!value)
         return nullptr;
     __atomic_add_fetch(&dentry_count, uint64_t(1), __ATOMIC_RELAXED);
-    copy(value->name, name);
-    value->entry.name = value->entry.mutable_name = value->name;
-    value->entry.parent = parent ? parent : &value->entry;
-    if (parent)
-        retain(*parent);
-    value->entry.node = &node;
-    retain(node);
-    value->entry.linked = false;
+    managed::prepare(*value, name, parent, node);
     value->entry.destroy = [](Dentry* entry) {
         auto* value = reinterpret_cast<Entry*>(entry);
         __atomic_sub_fetch(&dentry_count, uint64_t(1), __ATOMIC_RELAXED);
@@ -460,9 +441,14 @@ long namespace_rename(const Path& source, const char* old_name, const Path& dest
         return -TU_ENOTDIR;
     if (source->node->mount != destination->node->mount)
         return -TU_EXDEV;
+    NamespaceWrite topology(nullptr, source, destination);
+    return managed::rename_locked(source, old_name, destination, new_name, true);
+}
+
+long managed::rename_locked(const Path& source, const char* old_name, const Path& destination,
+                            const char* new_name, bool announce) {
     Path replaced, old_parent;
     {
-        NamespaceWrite topology(nullptr, source, destination);
         auto& from = *source->node->children;
         auto& to = *destination->node->children;
         // Rename owns the topology writer; no other directory mutation can
@@ -514,7 +500,8 @@ long namespace_rename(const Path& source, const char* old_name, const Path& dest
         }
         fsnotify::move_name(*entry, *destination, new_name);
         insert(to, *entry);
-        fsnotify::moved(*source->node, old_name, *destination->node, *entry, target);
+        if (announce)
+            fsnotify::moved(*source->node, old_name, *destination->node, *entry, target);
     }
     return 0;
 }

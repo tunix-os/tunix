@@ -9,6 +9,8 @@
 #include <kernel/clock.hpp>
 #include <kernel/apic.hpp>
 #include <kernel/thread.hpp>
+#include <kernel/smp.hpp>
+#include <kernel/debug.hpp>
 
 namespace kernel::timer {
 namespace {
@@ -159,6 +161,41 @@ bool cancel(Timer& timer) {
     if (earliest)
         reprogram();
     return !busy;
+}
+
+void ProcessTimer::start(uint64_t absolute_ns) {
+    // Select and arm as a single local operation, even if the caller migrated
+    // during preparation. No cross-CPU rendezvous is needed for a fresh arm.
+    x86::IrqGuard guard;
+    if (owner_ != UINT32_MAX || !arm(event_, absolute_ns))
+        debug::panic("timer", "process timer armed before retirement");
+    owner_ = x86::current_cpu().id.value;
+}
+
+void ProcessTimer::stop() {
+    if (owner_ == UINT32_MAX)
+        return;
+
+    struct Request {
+        Timer& event;
+        bool done = false;
+    } request{event_};
+
+    // Absence from the deadline tree does not retire a claimed callback.
+    // The caller has withdrawn its reload permission before this point.
+    do {
+        if (!smp::call(
+                x86::CpuId{owner_},
+                [](void* pointer) {
+                    auto& request = *static_cast<Request*>(pointer);
+                    request.done = cancel(request.event);
+                },
+                &request))
+            debug::panic("timer", "process timer owner RPC unavailable");
+        if (!request.done)
+            thread::yield();
+    } while (!request.done);
+    owner_ = UINT32_MAX;
 }
 
 void refresh() {

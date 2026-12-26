@@ -1,0 +1,6 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later
+ * Copyright (c) 2026 Tunix contributors */
+{
+    global: __tunix_transport_v1; __tunix_transport_stats_v1;
+    local: *;
+};

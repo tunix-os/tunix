@@ -19,6 +19,10 @@ namespace kernel::local_socket {
 long create(int type, int protocol);
 /// Classify an already pinned description. Operations recheck the requested FD rights.
 bool matches(const vfs::File&);
+/// Permit explicit delegation of a connected client, never a named
+/// listener, a server's accepted peer or a mutable datagram destination.
+/// Caller holds a descriptor reference and may hold the file-table lock.
+bool worker_client(const vfs::File&);
 long address(int fd, unsigned operation, uintptr_t address, uintptr_t length);
 long listen(int fd, int backlog);
 long accept(int fd, uintptr_t address, uintptr_t length, unsigned flags);

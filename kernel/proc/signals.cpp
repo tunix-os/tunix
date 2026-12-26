@@ -8,8 +8,8 @@
 #include <kernel/ram_copy.hpp>
 #include <kernel/memory.hpp>
 #include "user_internal.hpp"
+#include "linux_signal.hpp"
 #include <kernel/terminal.hpp>
-#include <kernel/heap.hpp>
 #include <kernel/x86_io.hpp>
 #include <stddef.h>
 #include <tunix/jump.h>
@@ -113,11 +113,32 @@ void pop_signal_frame(Task& task) {
         task.signal_spare = save;
 }
 
+// Linux libc can unwind out of a handler entirely in userspace. On the
+// same downward-growing shadow stack, passing a saved SSP abandons that
+// handler. At equality preserve an interrupted restorer between RET and
+// rt_sigreturn, identified by the stack slot it just consumed. Never import
+// the skipped user frames or restore their xstate. Only the current task
+// changes this list, at delivery and return, not on every system call.
+void discard_unwound_linux_frames(Task& task, uintptr_t ssp, uintptr_t rsp) {
+    while (const auto* save = task.signal_frame) {
+        if (ssp < save->shadow_ssp || (ssp == save->shadow_ssp && rsp == save->address + 8))
+            break;
+        pop_signal_frame(task);
+    }
+}
+
 // Called with tasks_lock held. The accepting task's wait predicate only
 // examines this publication, so notifying cannot invert the task/queue locks.
 void notify_acceptor(Task& task) {
     __atomic_store_n(&task.signal_wait_notified, true, __ATOMIC_RELEASE);
     task.interrupt_wait->wake_one();
+}
+
+// tasks_lock -> source -> queue. Poll callbacks only schedule a recheck,
+// never query or take a pending signal under the source lock.
+void notify_signal_source(Process& p) {
+    if (p.signal_observed)
+        p.signal_events.notify();
 }
 
 tunix_sigaction action(Process& p, int signo, bool delivery = false) {
@@ -329,6 +350,7 @@ long publish_queued(Process& process, Task* target, QueuedSignal* entry) {
             auto& queue = target ? target->realtime[index] : process.queued[signo];
             append_signal(queue, entry);
             (target ? target->pending : process.pending) |= bit(signo);
+            notify_signal_source(process);
             entry = nullptr; // Queue owns the charge.
             for (auto* task = target ? target : process.tasks; task;
                  task = target ? nullptr : task->next) {
@@ -508,6 +530,7 @@ void post_alarm(Process& p) {
             p.info[TU_SIGALRM] = {{TU_SIGALRM, 128, 0, 0, {0}}, 0, 0};
         p.coalesced |= bit(TU_SIGALRM);
         p.pending |= bit(TU_SIGALRM);
+        notify_signal_source(p);
         for (auto* t = p.tasks; t; t = t->next) {
             if (t->signal_wait_set & bit(TU_SIGALRM)) {
                 notify_acceptor(*t);
@@ -583,6 +606,7 @@ static void post_ordinary(Process& p, int signo, const tunix_siginfo_v2& info, T
                 p.coalesced |= bit(signo);
                 p.pending |= bit(signo);
             }
+            notify_signal_source(p);
             for (auto* t = p.tasks; t; t = t->next) {
                 if (target && target != t)
                     continue;
@@ -627,12 +651,16 @@ long signal_action(int signo, uintptr_t address, uintptr_t previous) {
         return -TU_EINVAL;
     auto& p = *current_task()->process;
     tunix_sigaction replacement{};
-    constexpr uint64_t flags = TU_SA_NOCLDSTOP | TU_SA_NOCLDWAIT | TU_SA_SIGINFO | TU_SA_RESTART |
-                               TU_SA_NODEFER | TU_SA_RESETHAND | TU_SA_ONSTACK | TU_SA_INFO_V2;
+    const bool linux_worker = p.space->abi == ExecutionAbi::linux_x86_64;
+    const uint64_t flags = TU_SA_NOCLDSTOP | TU_SA_NOCLDWAIT | TU_SA_SIGINFO | TU_SA_RESTART |
+                           TU_SA_NODEFER | TU_SA_RESETHAND | TU_SA_ONSTACK |
+                           (linux_worker ? linux_signal::restorer : TU_SA_INFO_V2);
     if (address) {
         if (!copy_from(*p.space, &replacement, address, sizeof(replacement)))
             return -TU_EFAULT;
         if ((replacement.flags & ~flags) || (replacement.mask & ~supported) ||
+            (linux_worker && replacement.handler > 1 &&
+             !(replacement.flags & linux_signal::restorer)) ||
             (replacement.handler > 1 && (!executable(*p.space, replacement.handler) ||
                                          !executable(*p.space, replacement.restorer))))
             return -TU_EINVAL;
@@ -739,6 +767,23 @@ long signal_altstack(uintptr_t sp, uintptr_t input, uintptr_t output) {
     return 0;
 }
 
+bool take_pending_signal(uint64_t mask, tunix_siginfo_v2& info) {
+    auto& task = *current_task();
+    auto& process = *task.process;
+    QueuedSignal* retired;
+    {
+        LockedIrq guard(process.tasks_lock);
+        const auto local = task.pending & mask & ~unmaskable;
+        const auto ready = local ? local : process.pending & mask & ~unmaskable;
+        if (!ready)
+            return false;
+        const int signo = __builtin_ctzll(ready) + 1;
+        retired = local ? take_signal(task, signo, info) : take_signal(process, signo, info);
+    }
+    finish_signal(retired, &info);
+    return true;
+}
+
 long signal_accept(uintptr_t mask, uintptr_t output, uintptr_t timeout, size_t info_bytes) {
     if (info_bytes && info_bytes != sizeof(tunix_siginfo_v2))
         return -TU_EINVAL;
@@ -808,8 +853,13 @@ long signal_accept(uintptr_t mask, uintptr_t output, uintptr_t timeout, size_t i
                : waited == thread::WaitResult::interrupted ? -TU_EINTR
                                                            : -TU_EINVAL;
     const auto bytes = info_bytes ? sizeof(info) : sizeof(info.base);
-    if (output && !copy_to(*process.space, output, &info, bytes))
-        return -TU_EFAULT;
+    if (output) {
+        const bool copied = process.space->abi == ExecutionAbi::linux_x86_64
+                                ? linux_signal::copy_info(*process.space, output, info)
+                                : copy_to(*process.space, output, &info, bytes);
+        if (!copied)
+            return -TU_EFAULT;
+    }
     return info.base.signo;
 }
 
@@ -955,6 +1005,7 @@ long signal_send(int32_t pid, int signo, int32_t tid, uint64_t incarnation) {
                     if (!(t->pending & bit(signo)))
                         t->info[signo] = info;
                     t->pending |= bit(signo);
+                    notify_signal_source(*p);
                     if (t->signal_wait_set & bit(signo))
                         notify_acceptor(*t);
                     else if (!(__atomic_load_n(&t->mask, __ATOMIC_ACQUIRE) & bit(signo)))
@@ -1166,32 +1217,42 @@ long signal_return(x86::InterruptFrame& frame) {
     auto& p = *task.process;
     if (!task.signal_frame)
         return -TU_EINVAL;
-    auto& save = *task.signal_frame;
-    tunix_signal_frame user_frame;
-    if (frame.rsp != save.address + 8 ||
-        !copy_from(*p.space, &user_frame, save.address, sizeof(user_frame))) {
+    const auto ssp = x86::rdmsr(0x6a7);
+    if (p.space->abi == ExecutionAbi::linux_x86_64)
+        discard_unwound_linux_frames(task, ssp, frame.rsp);
+    if (!task.signal_frame || ssp != task.signal_frame->shadow_ssp ||
+        !valid_shadow_stack(task.shadow_base, ssp)) {
         terminate(p, TU_SIGSEGV);
         return -TU_EFAULT;
     }
+    auto& save = *task.signal_frame;
     auto replacement = save.frame;
-    auto* destination = reinterpret_cast<uint8_t*>(&replacement);
-    const auto* source = reinterpret_cast<const uint8_t*>(&user_frame.context);
-    for (size_t i = 0; i < offsetof(tunix_context, signal_mask); ++i)
-        destination[offsetof(x86::InterruptFrame, r15) + i] = source[i];
+    uint64_t mask = 0;
+    const auto import = [&] {
+        if (p.space->abi == ExecutionAbi::linux_x86_64)
+            return linux_signal::restore(task, replacement, mask);
+        tunix_signal_frame user_frame;
+        if (!copy_from(*p.space, &user_frame, save.address, sizeof(user_frame)))
+            return false;
+        auto* destination = reinterpret_cast<uint8_t*>(&replacement);
+        const auto* source = reinterpret_cast<const uint8_t*>(&user_frame.context);
+        for (size_t i = 0; i < offsetof(tunix_context, signal_mask); ++i)
+            destination[offsetof(x86::InterruptFrame, r15) + i] = source[i];
+        mask = user_frame.context.signal_mask;
+        return true;
+    };
+    if (frame.rsp != save.address + 8 || !import()) {
+        terminate(p, TU_SIGSEGV);
+        return -TU_EFAULT;
+    }
     if (!valid_context(p, replacement)) {
         terminate(p, TU_SIGSEGV);
         return -TU_EFAULT;
     }
     sanitize(replacement);
-    __atomic_store_n(&task.mask, user_frame.context.signal_mask & supported & ~unmaskable,
-                     __ATOMIC_RELEASE);
+    __atomic_store_n(&task.mask, mask & supported & ~unmaskable, __ATOMIC_RELEASE);
     // User-supplied XRSTOR headers/MXCSR could fault in ring 0. The protected
     // image restores the interrupted state without trusting those encodings.
-    if (x86::rdmsr(0x6a7) != save.shadow_ssp ||
-        !valid_shadow_stack(task.shadow_base, save.shadow_ssp)) {
-        terminate(p, TU_SIGSEGV);
-        return -TU_EFAULT;
-    }
     x86_xstate_restore(save.image());
     pop_signal_frame(task);
     frame = replacement;
@@ -1321,6 +1382,10 @@ void deliver_signals(x86::InterruptFrame& frame) {
                 task.syscall_number | (task.syscall_cancel_point ? TU_SYSCALL_CANCEL_POINT : 0);
             frame.rip -= 2; // Retry the two-byte SYSCALL after sigreturn.
         }
+        const bool linux_worker = p.space->abi == ExecutionAbi::linux_x86_64;
+        const auto ssp = x86::rdmsr(0x6a7);
+        if (linux_worker)
+            discard_unwound_linux_frames(task, ssp, frame.rsp);
         auto* allocated = allocate_signal_frame(task);
         if (!allocated) {
             terminate(p, TU_SIGSEGV);
@@ -1331,7 +1396,7 @@ void deliver_signals(x86::InterruptFrame& frame) {
         auto& save = *allocated;
         save.frame = frame;
         save.mask = (task.suspended_mask || task.wait_mask) ? task.previous_mask : task.mask;
-        save.shadow_ssp = x86::rdmsr(0x6a7);
+        save.shadow_ssp = ssp;
         if (!valid_shadow_stack(task.shadow_base, save.shadow_ssp) ||
             !ensure_shadow_push(task, save.shadow_ssp) ||
             !write_shadow_stack(*p.space, save.shadow_ssp - 8, a.restorer)) {
@@ -1347,24 +1412,31 @@ void deliver_signals(x86::InterruptFrame& frame) {
             start_alternate ? task.alternate_stack + task.alternate_stack_size : frame.rsp;
         const auto base = on_alternate || start_alternate ? task.alternate_stack : bottom;
         const bool extended = a.flags & TU_SA_INFO_V2;
-        const auto bytes = extended ? sizeof(SignalDeliveryFrame) : sizeof(tunix_signal_frame);
+        const auto bytes = linux_worker ? sizeof(linux_signal::Frame)
+                           : extended   ? sizeof(SignalDeliveryFrame)
+                                        : sizeof(tunix_signal_frame);
         if (top - base < 128 + bytes + 15 + 8) {
             terminate(p, TU_SIGSEGV);
             continue;
         }
         save.address = ((top - 128 - bytes) & ~uintptr_t(15)) - 8;
-        SignalDeliveryFrame user_frame{};
-        auto& signal_frame = user_frame.legacy;
-        signal_frame.return_address = a.restorer;
-        signal_frame.info = info.base;
-        if (extended)
-            user_frame.extended = info;
-        auto* destination = reinterpret_cast<uint8_t*>(&signal_frame.context);
-        const auto* source = reinterpret_cast<const uint8_t*>(&frame);
-        for (size_t i = 0; i < offsetof(tunix_context, signal_mask); ++i)
-            destination[i] = source[offsetof(x86::InterruptFrame, r15) + i];
-        signal_frame.context.signal_mask = save.mask;
-        if (!copy_to(*p.space, save.address, &user_frame, bytes)) {
+        const auto publish = [&] {
+            if (linux_worker)
+                return linux_signal::publish(task, info, a.restorer, on_alternate);
+            SignalDeliveryFrame user_frame{};
+            auto& signal_frame = user_frame.legacy;
+            signal_frame.return_address = a.restorer;
+            signal_frame.info = info.base;
+            if (extended)
+                user_frame.extended = info;
+            auto* destination = reinterpret_cast<uint8_t*>(&signal_frame.context);
+            const auto* source = reinterpret_cast<const uint8_t*>(&frame);
+            for (size_t i = 0; i < offsetof(tunix_context, signal_mask); ++i)
+                destination[i] = source[offsetof(x86::InterruptFrame, r15) + i];
+            signal_frame.context.signal_mask = save.mask;
+            return copy_to(*p.space, save.address, &user_frame, bytes);
+        };
+        if (!publish()) {
             terminate(p, TU_SIGSEGV);
             continue;
         }
@@ -1381,9 +1453,11 @@ void deliver_signals(x86::InterruptFrame& frame) {
         frame.rsp = save.address;
         frame.rip = a.handler;
         frame.rdi = signo;
-        frame.rsi = save.address + (extended ? offsetof(SignalDeliveryFrame, extended)
-                                             : offsetof(tunix_signal_frame, info));
-        frame.rdx = save.address + offsetof(tunix_signal_frame, context);
+        frame.rsi = save.address + (linux_worker ? offsetof(linux_signal::Frame, info)
+                                    : extended   ? offsetof(SignalDeliveryFrame, extended)
+                                                 : offsetof(tunix_signal_frame, info));
+        frame.rdx = save.address + (linux_worker ? offsetof(linux_signal::Frame, context)
+                                                 : offsetof(tunix_signal_frame, context));
         frame.rflags &= ~((1ull << 8) | (1ull << 10)); // TF/DF are restored by sigreturn.
         return;
     }

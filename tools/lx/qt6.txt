@@ -1,0 +1,10 @@
+# Ubuntu 26.04 amd64v3, exact Qt 6 client closure and build headers.
+2aa12e74af93515322b17777bb504770e2568dce39b4d5f16080f25b15d11287 https://archive.ubuntu.com/ubuntu/pool/universe/libb/libb2/libb2-1_0.98.1-1.1build2_amd64v3.deb
+5ac53ab26dd8271863060e4ed21b1909f36e51f5fde26263989065b1615130a5 https://archive.ubuntu.com/ubuntu/pool/universe/q/qt6-base/libqt6core6t64_6.10.2+dfsg-7_amd64v3.deb
+605916c0449f4d30fd3e5fcaaa9c1dcb591caadaccd82104ca3feb24f493d455 https://archive.ubuntu.com/ubuntu/pool/universe/q/qt6-base/libqt6dbus6_6.10.2+dfsg-7_amd64v3.deb
+eb9da51f54e226e4189abf25cafad574f5ab614e546d68b317cdb63113a23192 https://archive.ubuntu.com/ubuntu/pool/universe/q/qt6-base/libqt6gui6_6.10.2+dfsg-7_amd64v3.deb
+78fdae630186712b6d6ca50714d80ce629ac67726b323529f324768bb33543b4 https://archive.ubuntu.com/ubuntu/pool/universe/q/qt6-base/libqt6waylandclient6_6.10.2+dfsg-7_amd64v3.deb
+13e4e4d7b11c41400c1b91868240de8a6dd1ef8d2ad49319712144f32a5f6e94 https://archive.ubuntu.com/ubuntu/pool/universe/q/qt6-base/libqt6widgets6_6.10.2+dfsg-7_amd64v3.deb
+15f888dff24fc79a528dca59a7a632311c04802acfabca719f430f8d85963b60 https://archive.ubuntu.com/ubuntu/pool/universe/q/qt6-base/qt6-base-dev_6.10.2+dfsg-7_amd64v3.deb
+02ebe336b8bf9c9328c487366b2a958f87b5ab9efd4d349cea12722c6670e9a1 https://archive.ubuntu.com/ubuntu/pool/universe/q/qt6-base/qt6-qpa-plugins_6.10.2+dfsg-7_amd64v3.deb
+8f5f9a7f9a0a0cf7b25493208a2558d92c2ed1e92a3ac8dbf14c472a264fd3f5 https://archive.ubuntu.com/ubuntu/pool/universe/q/qt6-base/libqt6wlshellintegration6_6.10.2+dfsg-7_amd64v3.deb

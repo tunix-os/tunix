@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Tunix contributors
 
 #include "socket_direct.hpp"
-#include "wait_internal.hpp"
+#include "wait_event.hpp"
 #include <tunix/checked_copy.h>
 #include <tunix/internal/unix_direct.hpp>
 #include <tunix/service_io.h>

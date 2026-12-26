@@ -21,7 +21,8 @@ enum {
     TU_COMPAT_UPTIME,
     TU_COMPAT_OSTYPE,
     TU_COMPAT_CPU_ONLINE,
-    TU_COMPAT_CPU_PRESENT
+    TU_COMPAT_CPU_PRESENT,
+    TU_COMPAT_MEMINFO
 };
 
 struct tunix_compat_request {

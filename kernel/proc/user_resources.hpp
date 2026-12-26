@@ -60,8 +60,10 @@ private:
 task_resource::Error reserve_user_task(Process&, ResourceCharge&, size_t bytes);
 bool reserve_user_process(Process&);
 void release_user_process(UserAccount*);
-long resource_syscall(int operation, uint64_t resource, uintptr_t address);
-long set_cpu_limit(Process&, tunix_rlimit, bool inherited = false);
+/// The optional old value of a replacement limit is sampled under the
+/// same owner lock. User copies run before and after the transaction.
+long resource_syscall(int operation, uint64_t resource, uintptr_t address, uintptr_t previous = 0);
+long set_cpu_limit(Process&, tunix_rlimit, bool inherited = false, tunix_rlimit* old = nullptr);
 void retire_cpu_limit(Process&);
 uint64_t file_size_limit(const Process&);
 UserAccount* admit_signal(Process& receiver);

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (c) 2026 Tunix contributors
 
+#include "dispatch.hpp"
 #include <tunix/vm.h>
 #include <tunix/memfd.h>
 #include <tunix/scheduling.h>
@@ -11,6 +12,7 @@
 #include <tunix/file_attributes.h>
 #include <tunix/xattr.h>
 #include <tunix_build_version.h>
+#include <kernel/console.hpp>
 #include <kernel/tuning.hpp>
 #include <kernel/file_pages.hpp>
 #include <kernel/vfs_nodes.hpp>
@@ -22,7 +24,6 @@
 #include <kernel/log.hpp>
 #include "../proc/user_internal.hpp"
 #include "../proc/worker.hpp"
-#include <kernel/console.hpp>
 #include <kernel/ipc.hpp>
 #include <kernel/event_set.hpp>
 #include <kernel/clock.hpp>
@@ -98,10 +99,12 @@ long map_request(Process& p, uintptr_t address, size_t length, unsigned prot, ui
             return result;
         auto& file = *description.file;
         if (const auto* image = vfs::file_image(file)) {
+            // A pinned, immutable image has the same bytes for private and
+            // shared metadata views. map_image_view enforces read-only for
+            // both the initial mapping and every subsequent mprotect.
+            constexpr auto required = TU_RIGHT_READ | TU_RIGHT_MAP_READ;
             result =
-                flags != TU_MAP_PRIVATE ? -TU_ENOTSUP
-                : (description.rights & (TU_RIGHT_READ | TU_RIGHT_MAP_READ)) !=
-                        (TU_RIGHT_READ | TU_RIGHT_MAP_READ)
+                (description.rights & required) != required
                     ? -TU_EPERM
                     : map_image_view(*p.space, address, length, prot, *image, offset, placement);
             vfs::put(description.file);
@@ -111,7 +114,9 @@ long map_request(Process& p, uintptr_t address, size_t length, unsigned prot, ui
             vfs::put(description.file);
             return -TU_ENOTSUP;
         }
-        if (file.node && file.node->file_source && file.operations == file.node->operations) {
+        auto* source = file.node ? file.node->file_source : nullptr;
+        if (file.node && (source || file.operations->pages) &&
+            file.operations == file.node->operations) {
             const auto mode = __atomic_load_n(&file.flags, __ATOMIC_ACQUIRE) & TU_O_ACCMODE;
             const auto rights = description.rights;
             const auto restrictions = vfs::mount_restrictions(file.entry);
@@ -123,14 +128,19 @@ long map_request(Process& p, uintptr_t address, size_t length, unsigned prot, ui
                 // image-source path; mutable file aliases cannot grant execute.
                 if (flags == TU_MAP_PRIVATE ||
                     (mode == TU_O_RDWR && !file.append_only && (rights & TU_RIGHT_WRITE) &&
-                     (!file.node->file_source->pager || file.node->file_source->pager->dirty) &&
+                     (!source || !source->pager || source->pager->dirty) &&
                      (rights & TU_RIGHT_MAP_WRITE) && !(restrictions & vfs::mount_readonly)))
                     allowed |= user::write;
             }
-            result = allowed
-                         ? map_file(*p.space, address, length, prot, file, *file.node->file_source,
-                                    offset, flags == TU_MAP_SHARED, allowed, placement)
-                         : -TU_EACCES;
+            if (!allowed || (prot & ~allowed))
+                result = -TU_EACCES;
+            else if (source)
+                result = map_file(*p.space, address, length, prot, file, *source, offset,
+                                  flags == TU_MAP_SHARED, allowed, placement);
+            else
+                result =
+                    map_shared(*p.space, address, length, prot, file.operations->pages(file),
+                               offset, allowed, nullptr, true, placement, flags == TU_MAP_PRIVATE);
             vfs::put(description.file);
             return result;
         }
@@ -175,7 +185,9 @@ long map_request(Process& p, uintptr_t address, size_t length, unsigned prot, ui
     return map_anonymous_checked(*p.space, address, length, prot, arena, placement);
 }
 
-long dispatch(x86::InterruptFrame& frame) {
+}
+
+long dispatch_native(x86::InterruptFrame& frame) {
     auto& task = *current_task();
     auto& p = *task.process;
     const auto a = frame.rdi, b = frame.rsi, c = frame.rdx, d = frame.r10, e = frame.r8;
@@ -412,10 +424,14 @@ long dispatch(x86::InterruptFrame& frame) {
             return local_socket::address(int(a), unsigned(frame.rax), b, c);
         return network_socket::address(int(a), frame.rax == TU_BIND ? 2 : 3, b, c);
     case TU_GETSOCKNAME:
-    case TU_GETPEERNAME:
-        if (socket_backend(int(a)) == SocketBackend::pathname)
+    case TU_GETPEERNAME: {
+        const auto backend = socket_backend(int(a));
+        if (backend == SocketBackend::pathname)
             return local_socket::address(int(a), unsigned(frame.rax), b, c);
+        if (backend == SocketBackend::anonymous)
+            return ipc::socket_name(int(a), b, c);
         return network_socket::address(int(a), frame.rax == TU_GETSOCKNAME ? 9 : 10, b, c);
+    }
     case TU_SENDMSG:
     case TU_RECVMSG: {
         const auto backend = socket_backend(int(a));
@@ -537,11 +553,12 @@ long dispatch(x86::InterruptFrame& frame) {
     case TU_EXIT_GROUP:
         exit_task((a & 255) << 8, true);
     case TU_WAITPID:
-        if (d)
-            return -TU_EINVAL; // rusage is not part of this initial wait ABI.
-        return wait_child(int32_t(a), b, unsigned(c));
+        if (d && p.space->abi != ExecutionAbi::linux_x86_64)
+            return -TU_EINVAL;
+        return wait_child(int32_t(a), b, unsigned(c), d);
     case TU_WAITID:
-        return wait_child_info(int(a), uint32_t(b), c, unsigned(d));
+        return wait_child_info(int(a), uint32_t(b), c, unsigned(d),
+                               p.space->abi == ExecutionAbi::linux_x86_64 ? e : 0);
     case TU_CAP_PROFILE:
         if (a > UINT32_MAX || c || d || e || frame.r9)
             return -TU_EINVAL;
@@ -771,9 +788,11 @@ long dispatch(x86::InterruptFrame& frame) {
                                               description))
             return error;
         const auto* image = vfs::file_image(*description.file);
-        const auto result = !confinement::admitted(p, *description.file) ? -TU_EPERM
-                            : image ? map_library(*p.space, *image)
-                                    : -TU_ENOTSUP;
+        const char* name = nullptr;
+        const auto result =
+            !confinement::admitted(p, *description.file, &name) ? -TU_EPERM
+            : image ? map_library(*p.space, *image, p.domain && p.domain->qualified, name)
+                    : -TU_ENOTSUP;
         vfs::put(description.file);
         return result;
     }
@@ -924,21 +943,26 @@ long dispatch(x86::InterruptFrame& frame) {
         return -TU_ENOSYS;
     }
 }
-}
 
 void syscall(x86::InterruptFrame& frame) {
     auto* task = current_task();
     if (!task)
         debug::panic("syscall", "entry without process");
-    task->syscall_cancel_point = (frame.rax & TU_SYSCALL_CANCEL_POINT) != 0;
-    frame.rax &= ~uint64_t(TU_SYSCALL_CANCEL_POINT);
+    // Bit 30 selects Linux x32. Only the native ABI may consume it as a
+    // cancellation annotation, including on a restarted call.
+    const bool linux_worker = task->process->space->abi == ExecutionAbi::linux_x86_64;
+    task->syscall_cancel_point = !linux_worker && (frame.rax & TU_SYSCALL_CANCEL_POINT);
+    if (task->syscall_cancel_point)
+        frame.rax &= ~uint64_t(TU_SYSCALL_CANCEL_POINT);
     task->syscall_number = frame.rax;
     task->terminal_retry = false;
     x86::enable_interrupts();
-    if (task->syscall_cancel_point) {
+    if (__builtin_expect(linux_worker, false)) {
+        frame.rax = uint64_t(dispatch_linux(*task, frame));
+    } else if (task->syscall_cancel_point) {
         const auto before =
             __atomic_fetch_or(&task->cancellation, Task::cancel_active, __ATOMIC_ACQ_REL);
-        auto result = (before & Task::cancel_pending) ? -TU_ECANCELED : dispatch(frame);
+        auto result = (before & Task::cancel_pending) ? -TU_ECANCELED : dispatch_native(frame);
         const auto after =
             __atomic_fetch_and(&task->cancellation, ~Task::cancel_active, __ATOMIC_ACQ_REL);
         // Committed results, including partial I/O, retain their meaning.
@@ -948,7 +972,7 @@ void syscall(x86::InterruptFrame& frame) {
         }
         frame.rax = uint64_t(result);
     } else {
-        frame.rax = uint64_t(dispatch(frame));
+        frame.rax = uint64_t(dispatch_native(frame));
     }
 #if TUNIX_SCHED_WAKE_PROFILE
     thread::profile_syscall(*task->thread, task->syscall_number, frame.rdi, long(frame.rax));

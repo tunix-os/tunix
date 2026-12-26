@@ -529,6 +529,27 @@ older and newer incompatible driver contracts in both installation and launch,
 and exercise ownership migration and the embedded fallback. Reuse the virtual
 NIC and virtio GPU tests for selection, launch and device retirement.
 
+## Linux runtime packages
+
+[Confined Linux workers](linux-abi.md) use optional packages built by
+`make -j32 lx-packages`. Install a dependency group together with
+`tpkg add`. The launcher is native. Foreign packages install under
+`/linux`, apart from package notices, and declare a
+`linux_abi` object in `package.json`.
+
+| Field | Meaning |
+| --- | --- |
+| `version`, `architecture` | Runtime contract revision and target machine. |
+| `images` | Installed relative path to each program, interpreter, library or qualification candidate. Records include SHA-256, CET declaration, ISA requirements, interpreter and dynamic link information. |
+| `qualification` | Candidate set, program and measured dependency graph for optional wheel libraries. |
+| `evidence` | Optional paired VM results. Provides context for local review. Has no authority to admit code. |
+
+Tpkg checks image records against the ELF bytes and the package's launch
+catalog. Linux providers and required symbol versions occupy a separate
+dependency namespace. A native library cannot satisfy a missing Linux
+provider, even when both publish the same SONAME. The kernel independently
+checks the live image sources during launch and mapping.
+
 ## Native libraries
 
 Binary packages follow Debian names for the outputs Tunix builds. The older

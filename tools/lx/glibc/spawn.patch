@@ -1,0 +1,216 @@
+SPDX-License-Identifier: LGPL-2.1-or-later
+Adapted from GNU libc 2.43 sysdeps/unix/sysv/linux/spawni.c
+Copyright (C) 2000-2026 Free Software Foundation, Inc.
+Copyright (c) 2026 Tunix contributors
+
+--- a/spawni.c
++++ b/spawni.c
+@@ -28,24 +28,10 @@
+ #include <sys/resource.h>
+ #include <clone_internal.h>
+ 
+-/* The Linux implementation of posix_spawn{p} uses the clone syscall directly
+-   with CLONE_VM and CLONE_VFORK flags and an allocated stack.  The new stack
+-   and start function solves most the vfork limitation (possible parent
+-   clobber due stack spilling). The remaining issue are:
+-
+-   1. That no signal handlers must run in child context, to avoid corrupting
+-      parent's state.
+-   2. The parent must ensure child's stack freeing.
+-   3. Child must synchronize with parent to enforce 2. and to possible
+-      return execv issues.
+-
+-   The first issue is solved by blocking all signals in child, even
+-   the NPTL-internal ones (SIGCANCEL and SIGSETXID).  The second and
+-   third issue is done by a stack allocation in parent, and by using a
+-   field in struct spawn_args where the child can write an error
+-   code. CLONE_VFORK ensures that the parent does not run until the
+-   child has either exec'ed successfully or exited.  */
+-
++/* Tunix: vfork suspends only the calling thread, with a private COW
++   address space and shadow stack.  Keep the glibc child actions and error
++   semantics.  A shared status word survives closefrom and cannot collide
++   with a file action.  No executable or descriptor authority is added.  */
+ 
+ /* The Unix standard contains a long explanation of the way to signal
+    an error after the fork() was successful.  Since no new wait status
+@@ -67,7 +53,7 @@
+   char *const *envp;
+   int xflags;
+   bool use_clone3;
+-  int err;
++  int *err;
+   int pidfd;
+ };
+ 
+@@ -303,7 +289,7 @@
+      (EINTERNALBUG) describing that, use ECHILD.  Another option would
+      be to set args->err to some negative sentinel and have the parent
+      abort(), but that seems needlessly harsh.  */
+-  args->err = errno ? : ECHILD;
++  *args->err = errno ? : ECHILD;
+   _exit (SPAWN_ERROR);
+ }
+ 
+@@ -320,16 +306,9 @@
+   struct posix_spawn_args args;
+   int ec;
+ 
+-  bool use_pidfd = xflags & SPAWN_XFLAGS_RET_PIDFD;
+-
+-  /* For CLONE_PIDFD, older kernels might not fail with unsupported flags or
+-     some versions might not support waitid (P_PIDFD).  So to avoid the need
+-     to handle the error on the helper process, check for full pidfd
+-     support.
+-     ENOSYS is returned because without proper waitid support, pidfd_spawn
+-     can not be used proporly independently of its arguments.  */
+-  if (use_pidfd && !__clone_pidfd_supported ())
+-    return ENOSYS;
++  if ((xflags & SPAWN_XFLAGS_RET_PIDFD)
++      || (attrp && (attrp->__flags & POSIX_SPAWN_SETCGROUP)))
++    return ENOTSUP;
+ 
+   /* To avoid imposing hard limits on posix_spawn{p} the total number of
+      arguments is first calculated to allocate a mmap to hold all possible
+@@ -348,28 +327,15 @@
+ 	return errno;
+       }
+ 
+-  /* Add a slack area for child's stack.  */
+-  size_t argv_size = (argc * sizeof (void *)) + 512;
+-  /* We need at least a few pages in case the compiler's stack checking is
+-     enabled.  In some configs, it is known to use at least 24KiB.  We use
+-     32KiB to be "safe" from anything the compiler might do.  Besides, the
+-     extra pages won't actually be allocated unless they get used.
+-     It also acts the slack for spawn_closefrom (including MIPS64 getdents64
+-     where it might use about 1k extra stack space).  */
+-  argv_size += (32 * 1024);
+-  size_t stack_size = ALIGN_UP (argv_size, GLRO(dl_pagesize));
+-  void *stack = __mmap (NULL, stack_size, GL (dl_stack_prot_flags),
+-			MAP_PRIVATE | MAP_ANONYMOUS | MAP_STACK, -1, 0);
+-  if (__glibc_unlikely (stack == MAP_FAILED))
++  int *status = __mmap (NULL, sizeof (int), PROT_READ | PROT_WRITE,
++                        MAP_SHARED | MAP_ANONYMOUS, -1, 0);
++  if (status == MAP_FAILED)
+     return errno;
+ 
+-  /* Disable asynchronous cancellation.  */
+   int state;
+   __pthread_setcancelstate (PTHREAD_CANCEL_DISABLE, &state);
+-
+-  /* Child must set args.err to something non-negative - we rely on
+-     the parent and child sharing VM.  */
+-  args.err = 0;
++  args.err = status;
++  args.use_clone3 = false;
+   args.file = file;
+   args.exec = exec;
+   args.fa = file_actions;
+@@ -386,94 +352,19 @@
+      process can still see SIG_DFL for SIGABRT, where it should be SIG_IGN.  */
+   __abort_lock_rdlock (&args.oldmask);
+ 
+-  /* The clone flags used will create a new child that will run in the same
+-     memory space (CLONE_VM) and the execution of calling thread will be
+-     suspend until the child calls execve or _exit.
+-
+-     Also since the calling thread execution will be suspend, there is not
+-     need for CLONE_SETTLS.  Although parent and child share the same TLS
+-     namespace, there will be no concurrent access for TLS variables (errno
+-     for instance).  */
+-  bool set_cgroup = attrp ? (attrp->__flags & POSIX_SPAWN_SETCGROUP) : false;
+-  struct clone_args clone_args =
+-    {
+-      /* Unsupported flags like CLONE_CLEAR_SIGHAND will be cleared up by
+-	 __clone_internal_fallback.  */
+-      .flags = (set_cgroup ? CLONE_INTO_CGROUP : 0)
+-	       | (use_pidfd ? CLONE_PIDFD : 0)
+-	       | CLONE_CLEAR_SIGHAND
+-	       | CLONE_VM
+-	       | CLONE_VFORK,
+-      .exit_signal = SIGCHLD,
+-      .stack = (uintptr_t) stack,
+-      .stack_size = stack_size,
+-      .cgroup = (set_cgroup ? attrp->__cgroup : 0),
+-      .pidfd = use_pidfd ? (uintptr_t) &args.pidfd : 0,
+-      /* This is require for clone fallback, where pidfd is returned
+-	 on parent_tid.  */
+-      .parent_tid = use_pidfd ? (uintptr_t) &args.pidfd : 0,
+-    };
+-#ifdef HAVE_CLONE3_WRAPPER
+-  args.use_clone3 = true;
+-  new_pid = __clone3 (&clone_args, sizeof (clone_args), __spawni_child,
+-		      &args);
+-  /* clone3 was added in 5.3 and CLONE_CLEAR_SIGHAND in 5.5.  */
+-  if (new_pid == -1 && (errno == ENOSYS || errno == EINVAL))
+-#endif
+-    {
+-      args.use_clone3 = false;
+-      if (!set_cgroup)
+-	new_pid = __clone_internal_fallback (&clone_args, __spawni_child,
+-					     &args);
+-      else
+-	{
+-	  /* No fallback for POSIX_SPAWN_SETCGROUP if clone3 is not
+-	     supported.  */
+-	  new_pid = -1;
+-#ifdef HAVE_CLONE3_WRAPPER
+-	  if (errno == ENOSYS)
+-#endif
+-	    errno = ENOTSUP;
+-	}
+-    }
+-
+-  /* It needs to collect the case where the auxiliary process was created
+-     but failed to execute the file (due either any preparation step or
+-     for execve itself).  */
+-  if (new_pid > 0)
+-    {
+-      /* Also, it handles the unlikely case where the auxiliary process was
+-	 terminated before calling execve as if it was successfully.  The
+-	 args.err is set to 0 as default and changed to a positive value
+-	 only in case of failure, so in case of premature termination
+-	 due a signal args.err will remain zeroed and it will be up to
+-	 caller to actually collect it.  */
+-      ec = args.err;
+-      if (ec > 0)
+-	{
+-	  /* There still an unlikely case where the child is cancelled after
+-	     setting args.err, due to a positive error value.  Also there is
+-	     possible pid reuse race (where the kernel allocated the same pid
+-	     to an unrelated process).  Unfortunately due synchronization
+-	     issues where the kernel might not have the process collected
+-	     the waitpid below can not use WNOHANG.  */
+-	  __waitid (use_pidfd ? P_PIDFD : P_PID,
+-		    use_pidfd ? args.pidfd : new_pid,
+-		    NULL,
+-		    WEXITED);
+-	  /* For pidfd we need to also close the file descriptor for the case
+-	     where execve fails.  */
+-	  if (use_pidfd)
+-	    __close_nocancel_nostatus (args.pidfd);
+-	}
+-    }
+-  else
+-    ec = errno;
+-
+-  __munmap (stack, stack_size);
+-
+-  if ((ec == 0) && (pid != NULL))
+-    *pid = use_pidfd ? args.pidfd : new_pid;
++  new_pid = __vfork ();
++  if (new_pid == 0)
++    {
++      __spawni_child (&args);
++      _exit (SPAWN_ERROR);
++    }
++  ec = new_pid < 0 ? errno : *status;
++  if (new_pid > 0 && ec)
++    while (__waitpid (new_pid, NULL, 0) < 0 && errno == EINTR)
++      continue;
++  __munmap (status, sizeof (int));
++  if (ec == 0 && pid != NULL)
++    *pid = new_pid;
+ 
+   __abort_lock_unlock (&args.oldmask);
+ 

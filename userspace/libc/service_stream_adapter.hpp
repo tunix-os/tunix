@@ -5,7 +5,7 @@
 #include "service_dispatch.hpp"
 #include <tunix/service_io.h>
 #include <tunix/checked_copy.h>
-#include "wait_internal.hpp"
+#include "wait_event.hpp"
 
 namespace tunix::dispatch {
 enum class Counter { requests, completed, waits, copy_faults, read_deliveries, read_cancellations };

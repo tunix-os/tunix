@@ -21,7 +21,7 @@ $(VERSION_HEADER): force-tunix-version
 	  '#define TUNIX_BASE_VERSION "$(TUNIX_BASE_VERSION)"' > "$@.tmp"
 	@cmp -s "$@.tmp" "$@" && unlink "$@.tmp" || mv -f "$@.tmp" "$@"
 
-VERSION_OBJECTS := $(addprefix $(BUILD_DIR)/,kernel/sys/syscall.o kernel/mm/memory.o userspace/drivers/intel-gpu/main.o \
+VERSION_OBJECTS := $(addprefix $(BUILD_DIR)/,kernel/sys/syscall.o kernel/sys/linux_x86_64.o kernel/mm/memory.o userspace/drivers/intel-gpu/main.o \
   $(addprefix userspace/services/,terminal/main.o input/main.o network/main.o \
     stream/main.o compat/main.o user/main.o storage/main.o device/main.o display/policy/main.o display/virtio/main.o nic/e1000e.o nic/virtio-net.o nic/rtl8169.o edu/main.o))
 $(VERSION_OBJECTS): $(VERSION_HEADER)

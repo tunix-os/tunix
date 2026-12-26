@@ -4,6 +4,7 @@
 
 """Create disposable ext2 images with standard tools, without mounting them."""
 import argparse
+import hashlib
 import os
 import shutil
 from pathlib import Path
@@ -21,7 +22,7 @@ def run(*args):
 
 
 def volume(directory, block=1024, inode_bytes=256, executables=None, tools=None, indexed=False,
-           ext4_features=None, blocks_per_group=None):
+           ext4_features=None, blocks_per_group=None, extra_programs=None, linux_root=None):
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
     root = directory / 'root'
@@ -71,6 +72,15 @@ def volume(directory, block=1024, inode_bytes=256, executables=None, tools=None,
                              ('libdisk.so', 'libdisk.so'), ('libtest.so', 'libtest.so')]:
             shutil.copyfile(executables / source, root / dest)
             os.chmod(root / dest, 0o644 if dest.startswith('lib') else 0o755)
+        for name, expected in (extra_programs or {}).items():
+            dest = root / name.removesuffix('.elf')
+            if not dest.resolve().is_relative_to(root.resolve()) or dest.exists():
+                raise ValueError(f'invalid extra program {name}')
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(executables / name, dest)
+            if hashlib.sha256(dest.read_bytes()).hexdigest() != expected:
+                raise ValueError(f'{name} changed after preflight')
+            os.chmod(dest, 0o755)
         for library in sorted(executables.glob('libdisk-tls-*.so')):
             shutil.copyfile(library, root / library.name)
             os.chmod(root / library.name, 0o644)
@@ -90,8 +100,17 @@ def volume(directory, block=1024, inode_bytes=256, executables=None, tools=None,
     if indexed:
         for n in range(64):
             (root / (f'index-{n:03d}-' + 'x' * 80)).write_bytes(b'indexed fixture\n')
+    if extra_programs and not linux_root:
+        (root / 'lx-work').mkdir()
+        (root / 'lx-work').chmod(0o777)
+    size = 64 << 20
+    if linux_root:
+        from lx.tunix_fixture import install_runtime
+        install_runtime(linux_root, root)
+        size += sum(path.lstat().st_size + block for path in root.rglob('*'))
+        size = (size + (1 << 20) - 1) & -(1 << 20)
     path = directory / 'ext2.raw'
-    with path.open('wb') as f: f.truncate(64 * 1024 * 1024)
+    with path.open('wb') as f: f.truncate(size)
     if ext4_features is None:
         fs = ['-t', 'ext2', '-O', 'none,filetype,ext_attr,sparse_super,large_file' +
               (',resize_inode,dir_index' if indexed else '')]
@@ -130,14 +149,17 @@ def volume(directory, block=1024, inode_bytes=256, executables=None, tools=None,
 
 
 def disk(directory, executables=None, tools=None, indexed=False, block=1024, ext4_features=None,
-         ext4_data=None):
+         ext4_data=None, extra_programs=None, linux_root=None):
     path = volume(directory, block=block, executables=executables, tools=tools, indexed=indexed,
-                  ext4_features=ext4_features)
+                  ext4_features=ext4_features, extra_programs=extra_programs, linux_root=linux_root)
     if ext4_data:
         option = 'journal_data' if ext4_data == 'journal' else 'journal_data_' + ext4_data
         run('tune2fs', '-o', option, str(path))
     data = path.read_bytes()
     prefix = bytearray(2048 * 512)
+    if extra_programs and not linux_root:
+        marker = b'tunix-lx-work\0'
+        prefix[:len(marker)] = marker
     prefix[510:512] = b'\x55\xaa'
     prefix[450] = 0x83
     struct.pack_into('<II', prefix, 454, 2048, len(data) // 512)

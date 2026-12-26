@@ -1,0 +1,5 @@
+# CPython 3.13, upstream Linux x86-64 wheels. Hashes from PyPI release metadata.
+# MarkupSafe (BSD-3-Clause), NumPy (see bundled licenses), orjson (MPL-2.0 AND (Apache-2.0 OR MIT)).
+434139499bb20b502ed3baa1f169e618f924a97e7a777fea1a49446d80106cf6 https://files.pythonhosted.org/packages/63/e0/cec6865dfe88cb48fedd4b20aed6af5158e41092adcbf3e028bcc6ec2108/markupsafe-3.0.4-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl
+824025655df929268bfe6b47ed91a00d14209a6f760847cf150be446829e1ce4 https://files.pythonhosted.org/packages/40/d6/68dd5a83914bbcaf32b3165993f7955979916708cb0156d1e28231e18803/numpy-2.5.5-cp313-cp313-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl
+cbed5f4c4b88d94bcc36115f4c3bb3aa25da1563a5c3328aa3acebce2b083040 https://files.pythonhosted.org/packages/45/46/f8d83189ff5b7b2ff225a58c5908618cc4e86afe09e65d17a30ac68c9da4/orjson-3.13.0-cp313-cp313-manylinux_2_17_x86_64.manylinux2014_x86_64.whl

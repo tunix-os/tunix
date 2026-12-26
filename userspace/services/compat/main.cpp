@@ -84,6 +84,17 @@ int format(SnapshotText& text, unsigned key) {
     info.bytes = sizeof(info);
     if (tunix_system_query_v4(&info))
         return errno;
+    if (key == TU_COMPAT_MEMINFO) {
+        const auto kib = [page = info.page_bytes](uint64_t count) {
+            return static_cast<unsigned long long>(count * (page / 1024));
+        };
+        return text.append("MemTotal: %llu kB\nMemFree: %llu kB\nMemAvailable: %llu kB\n"
+                           "Cached: %llu kB\n",
+                           kib(info.managed_pages), kib(info.free_pages + info.cached_pages),
+                           kib(info.available_pages), kib(info.file_cache_pages))
+                   ? 0
+                   : EOVERFLOW;
+    }
     const unsigned cpus = info.online_cpus;
     if (!cpus)
         return EAGAIN;

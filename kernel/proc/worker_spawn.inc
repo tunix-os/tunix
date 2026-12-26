@@ -39,36 +39,79 @@ template <class T> bool worker_vector(const T* entries, size_t count) {
 }
 
 long spawn_worker(Process& parent, uintptr_t address, uintptr_t policy) {
-    tunix_worker request{};
+    tunix_linux_worker extended{};
+    auto& request = extended.base;
     // Snapshot the original v1 prefix exactly once. An older caller's
     // buffer may end at a page boundary, before the hostname extension.
     constexpr auto prefix = __builtin_offsetof(tunix_worker, hostname);
     if (!copy_from(*parent.space, &request, address, prefix))
         return -TU_EFAULT;
-    if (request.size == sizeof(request)) {
-        if (!copy_from(*parent.space, &request.hostname, address + prefix,
-                       sizeof(request.hostname)))
+    if (request.size == sizeof(request) ||
+        (request.size == sizeof(extended) && (request.flags & TU_WORKER_LINUX_X86_64))) {
+        if (!copy_from(*parent.space, reinterpret_cast<char*>(&extended) + prefix, address + prefix,
+                       request.size - prefix))
             return -TU_EFAULT;
     } else if (request.size != prefix)
         return -TU_EINVAL;
-    if (request.version != TU_CONFINEMENT_VERSION || (request.flags & ~TU_WORKER_ROOT_FD) ||
+    const bool linux_worker = request.flags & TU_WORKER_LINUX_X86_64;
+    // A Linux program can use the ordinary confined object interfaces, but
+    // cannot acquire Tunix profiles, JIT, service discovery or arbitrary exec.
+    constexpr uint64_t linux_rights = TU_ALLOW_PATHS | TU_ALLOW_MUTATE_PATHS |
+                                      TU_ALLOW_LOCAL_NAMES | TU_ALLOW_NETWORK | TU_ALLOW_RESOLVE |
+                                      TU_ALLOW_CHILDREN | TU_ALLOW_EXEC | TU_ALLOW_SIGNAL_CHILDREN |
+                                      TU_ALLOW_NAMED_IPC | TU_ALLOW_SEND_FDS |
+                                      TU_ALLOW_RECEIVE_FDS | TU_ALLOW_DOMAIN_INFO | TU_ALLOW_RENDER;
+    const bool subtree = request.flags & TU_WORKER_ROOT_FD;
+    const bool qualified = request.flags & TU_WORKER_LINUX_QUALIFIED;
+    const bool scratch = request.flags & TU_WORKER_LINUX_SCRATCH;
+    if (scratch &&
+        (!(request.flags & TU_WORKER_LINUX_DEVICES) || !(request.allowed & TU_ALLOW_MUTATE_PATHS)))
+        return -TU_EINVAL;
+    if (qualified && (!linux_worker || !subtree || !extended.program ||
+                      request.allowed != (TU_ALLOW_PATHS | (scratch ? TU_ALLOW_MUTATE_PATHS : 0)) ||
+                      extended.directory_count || extended.socket_count || !request.library_count ||
+                      request.interpreter < 0 || (request.flags & TU_WORKER_LINUX_TERMINAL)))
+        return -TU_EPERM;
+    if (request.version != TU_CONFINEMENT_VERSION ||
+        (request.flags &
+         ~(TU_WORKER_ROOT_FD | TU_WORKER_LINUX_X86_64 | TU_WORKER_LINUX_TERMINAL |
+           TU_WORKER_LINUX_DEVICES | TU_WORKER_LINUX_QUALIFIED | TU_WORKER_LINUX_SCRATCH)) ||
+        ((request.flags & TU_WORKER_LINUX_DEVICES) && (!linux_worker || !subtree)) ||
+        ((request.flags & TU_WORKER_LINUX_TERMINAL) && !linux_worker) ||
+        (linux_worker &&
+         ((request.allowed & ~linux_rights) ||
+          (!subtree &&
+           (request.mounts != -1 || extended.working_directory || extended.directory_count ||
+            extended.socket_count ||
+            (request.allowed & (TU_ALLOW_PATHS | TU_ALLOW_MUTATE_PATHS | TU_ALLOW_EXEC)))) ||
+          ((request.allowed & TU_ALLOW_EXEC) && !extended.program) ||
+          ((request.allowed & TU_ALLOW_MUTATE_PATHS) && !scratch && !extended.directory_count))) ||
         ((request.flags & TU_WORKER_ROOT_FD) &&
          (request.mounts < 0 || !(request.allowed & TU_ALLOW_PATHS))) ||
         (request.allowed & ~TU_ALLOW_ALL) || request.interpreter < -1 ||
         (request.interpreter == -1 && request.library_count))
         return -TU_EINVAL;
     if (!worker_vector(request.descriptors, request.descriptor_count) ||
+        !worker_vector(extended.sockets, extended.socket_count) ||
+        !worker_vector(extended.directories, extended.directory_count) ||
         !worker_vector(request.libraries, request.library_count))
         return -TU_EFAULT;
     ImageGuard guard(parent);
     if (!guard)
         return -TU_EINTR;
     const auto needed = TU_ALLOW_CHILDREN | TU_ALLOW_EXEC | request.allowed |
+                        (extended.socket_count ? TU_ALLOW_LOCAL_NAMES : 0) |
                         (request.descriptor_count ? TU_ALLOW_SEND_FDS : 0);
     if (!confinement::allows(parent, needed) || parent.space->cap_generation ||
         parent.space->remote_session || parent.account_launch || parent.secure_exec ||
         service_role(parent) != service_image::Role::none || !device::may_fork(parent))
         return -TU_EPERM;
+
+    if (qualified) {
+        auto ids = credentials(parent).user;
+        if (!ids.real || ids.real != ids.effective || ids.real != ids.saved)
+            return -TU_EPERM;
+    }
 
     // Resolve all executable sources in the caller's authority. No script
     // expansion or set-ID transition is part of this descriptor-only API.
@@ -79,7 +122,9 @@ long spawn_worker(Process& parent, uintptr_t address, uintptr_t policy) {
         if (auto error = worker_image(parent, request.interpreter, interpreter))
             return error;
     WorkerLaunch launch;
-    if (auto error = confinement::create(parent, request, launch.domain))
+    const char* program_name = nullptr;
+    if (auto error = confinement::create(parent, extended, launch.domain, program, interpreter,
+                                         program_name))
         return error;
     task_resource::Error failure;
     if (policy) {
@@ -111,7 +156,7 @@ long spawn_worker(Process& parent, uintptr_t address, uintptr_t policy) {
     child.ceiling = request.allowed;
     if (request.allowed & (TU_ALLOW_NETWORK | TU_ALLOW_RESOLVE))
         child.network_context = parent.network_context;
-    if (auto error = confinement::private_filesystem(child, parent, request))
+    if (auto error = confinement::private_filesystem(child, parent, extended))
         return error;
     const auto slots = child.resource_limits.nofile.current;
     if (request.descriptor_count > slots)
@@ -123,9 +168,27 @@ long spawn_worker(Process& parent, uintptr_t address, uintptr_t policy) {
             return -TU_EFAULT;
         if (fd.target < 0 || unsigned(fd.target) >= slots)
             return -TU_EBADF;
+        if (qualified &&
+            (fd.target > 2 || (fd.rights & ~(TU_RIGHT_STAT | TU_RIGHT_POLL |
+                                             (fd.target ? TU_RIGHT_WRITE : TU_RIGHT_READ)))))
+            return -TU_EPERM;
         if (auto error =
                 vfs::delegate_worker(*parent.files, fd.source, *child.files, fd.target, fd.rights))
             return error;
+    }
+    if (request.flags & TU_WORKER_LINUX_TERMINAL) {
+        // Take the identity from the final, private table. An FD number
+        // looked up again in the supervisor could already name another TTY.
+        if (confinement::active(parent) || capability_mode(parent))
+            return -TU_EPERM;
+        vfs::File* file;
+        if (auto error = vfs::get(*child.files, 0, TU_RIGHT_READ | TU_RIGHT_IOCTL, file))
+            return error;
+        if (auto* tty = terminal::pty::endpoint(*file); tty && !terminal::pty::master(*file))
+            launch.domain->terminal = tty->authority.device_id;
+        vfs::put(file);
+        if (!launch.domain->terminal)
+            return -TU_ENOTTY;
     }
     const auto limit = child.resource_limits.stack.current;
     Arguments args(tunix_exec_arguments_limit(limit));
@@ -135,17 +198,20 @@ long spawn_worker(Process& parent, uintptr_t address, uintptr_t policy) {
     x86::InterruptFrame frame{};
     uintptr_t tls;
     long error;
-    child.space = load(program, frame, tls, &child.credentials, service_image::Role::none, &error,
-                       false, child.filesystem->mounts, limit, true, nullptr, nullptr,
-                       parent.space->jit_disabled || !(request.allowed & TU_ALLOW_JIT),
-                       request.interpreter == -1 ? nullptr : &interpreter, true, child.controller);
+    child.space =
+        load(program, frame, tls, &child.credentials, service_image::Role::none, &error, false,
+             child.filesystem->mounts, limit, true, nullptr, nullptr,
+             parent.space->jit_disabled || !(request.allowed & TU_ALLOW_JIT),
+             request.interpreter == -1 ? nullptr : &interpreter, true, child.controller,
+             {linux_worker ? ExecutionAbi::linux_x86_64 : ExecutionAbi::native, program_name});
     if (!child.space)
         return error;
     child.space->thp_disabled = unsigned(thp_control(*parent.space, false));
-    if (auto setup = initial_stack(*child.space, frame, args, child.credentials, false, limit))
+    if (auto setup =
+            initial_stack(*child.space, frame, args, child.credentials, false, limit, program_name))
         return setup;
     child.observed_args_flags = observe_arguments(child.observed_args, args);
-    const char* name = args.data;
+    const char* name = program_name ? program_name : args.data;
     for (const char* at = name; *at; ++at)
         if (*at == '/')
             name = at + 1;

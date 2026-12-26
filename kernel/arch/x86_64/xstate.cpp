@@ -131,10 +131,14 @@ void initialize_local() {
 
     const auto seven = cpuid(7);
     const uint32_t vector512 = (1u << 16) | (1u << 30) | (1u << 31);
-    const uint64_t usable =
-        (use_avx2 ? TU_CPU_AVX2 : 0) |
-        (((mask() & 0xe6) == 0xe6 && (seven.b & vector512) == vector512) ? TU_CPU_AVX512 : 0) |
-        ((seven.b & (1u << 9)) ? TU_CPU_ERMS : 0) | ((seven.d & (1u << 4)) ? TU_CPU_FSRM : 0);
+    // libc's vector copies need only F, BW and VL. A binary built for
+    // x86-64-v4 can also use DQ (bit 17) and CD (bit 28) unconditionally.
+    const uint32_t extra_v4 = (1u << 17) | (1u << 28);
+    const bool vectors = use_avx2 && (mask() & 0xe6) == 0xe6 && (seven.b & vector512) == vector512;
+    const uint64_t usable = (use_avx2 ? TU_CPU_AVX2 : 0) | (vectors ? TU_CPU_AVX512 : 0) |
+                            ((vectors && (seven.b & extra_v4) == extra_v4) ? TU_CPU_X86_64_V4 : 0) |
+                            ((seven.b & (1u << 9)) ? TU_CPU_ERMS : 0) |
+                            ((seven.d & (1u << 4)) ? TU_CPU_FSRM : 0);
     __atomic_fetch_and(&user_features, usable, __ATOMIC_RELEASE);
 
     // Enable architectural controls before executing XSETBV or restoring an

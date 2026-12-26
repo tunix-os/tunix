@@ -172,7 +172,8 @@ constexpr servicefs::Entry proc[]{{0, 0, "proc"},
                                   {0, TU_COMPAT_UPTIME, "uptime"},
                                   {0, 0, "sys"},
                                   {4, 0, "kernel"},
-                                  {5, TU_COMPAT_OSTYPE, "ostype"}};
+                                  {5, TU_COMPAT_OSTYPE, "ostype"},
+                                  {0, TU_COMPAT_MEMINFO, "meminfo"}};
 constexpr servicefs::Entry sys[]{{0, 0, "sys"},
                                  {0, 0, "devices"},
                                  {1, 0, "system"},
@@ -204,6 +205,10 @@ Tree* next_ready() {
     }
     return nullptr;
 }
+}
+
+bool published_root(const vfs::Path& path) {
+    return servicefs::owns_root(path, publication);
 }
 
 uint64_t incarnation() {

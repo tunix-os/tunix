@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Tunix contributors
 
 #include "funded.hpp"
+#include "status.hpp"
 #include <kernel/ipc_namespace.hpp>
 #include <kernel/ipc.hpp>
 #include <kernel/heap.hpp>
@@ -260,7 +261,7 @@ long sysv_memory_control(int id, int command, uintptr_t address) {
     auto& segment = *lease.segment;
     const auto credentials = user::credentials(process);
     tunix_shmid_ds status{};
-    if (command == TU_IPC_SET && !user::copy_from(*process.space, &status, address, sizeof(status)))
+    if (command == TU_IPC_SET && !read_status(*process.space, address, status))
         return -TU_EFAULT;
     bool retired = false;
     {
@@ -296,7 +297,7 @@ long sysv_memory_control(int id, int command, uintptr_t address) {
     }
     if (retired)
         put(segment);
-    if (command == TU_IPC_STAT && !user::copy_to(*process.space, address, &status, sizeof(status)))
+    if (command == TU_IPC_STAT && !write_status(*process.space, address, status, segment.key))
         return -TU_EFAULT;
     return 0;
 }

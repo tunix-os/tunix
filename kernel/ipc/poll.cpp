@@ -384,8 +384,8 @@ long poll(uintptr_t address, uint64_t count, int timeout) {
                       0);
 }
 
-long ppoll(uintptr_t address, uint64_t count, uintptr_t time, uintptr_t mask) {
-    uint64_t deadline = UINT64_MAX;
+long poll_deadline(uintptr_t time, uint64_t& deadline) {
+    deadline = UINT64_MAX;
     if (time) {
         tunix_timespec timeout;
         if (!user::copy_from(*user::current_task()->process->space, &timeout, time,
@@ -400,6 +400,13 @@ long ppoll(uintptr_t address, uint64_t count, uintptr_t time, uintptr_t mask) {
                                    ? UINT64_MAX
                                    : uint64_t(timeout.tv_sec) * 1000000000 + timeout.tv_nsec);
     }
+    return 0;
+}
+
+long ppoll(uintptr_t address, uint64_t count, uintptr_t time, uintptr_t mask) {
+    uint64_t deadline;
+    if (auto error = poll_deadline(time, deadline))
+        return error;
     return poll_until(address, count, deadline, mask);
 }
 

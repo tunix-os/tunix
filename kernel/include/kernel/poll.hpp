@@ -61,6 +61,8 @@ private:
 };
 
 long poll(uintptr_t address, uint64_t count, int timeout);
+/// Convert a userspace relative timespec to an absolute monotonic deadline.
+long poll_deadline(uintptr_t time, uint64_t& deadline);
 long ppoll(uintptr_t address, uint64_t count, uintptr_t time, uintptr_t mask);
 long event_wait(uintptr_t request);
 long select(int count, uintptr_t reads, uintptr_t writes, uintptr_t exceptions, uintptr_t time,
@@ -71,6 +73,8 @@ long socket_message(int descriptor, uintptr_t address, size_t bytes, unsigned fl
 long socket_message_header(int descriptor, uintptr_t address, unsigned flags, bool sending);
 long socket_pair(int domain, int type, int protocol, uintptr_t address);
 long socket_shutdown(int descriptor, int how);
+/// Unnamed sockets have a two-byte sockaddr containing only AF_UNIX.
+long socket_name(int descriptor, uintptr_t address, uintptr_t length);
 long socket_option(int descriptor, int level, int option, uintptr_t value, uintptr_t length,
                    bool set);
 }

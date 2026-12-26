@@ -42,6 +42,35 @@ int pass_and_close(int descriptor) {
     return received;
 }
 
+void memfd_read_windows() {
+    // Cross multiple resident windows with different alignment on the two sides.
+    // Leave a hole between initialized data and EOF to exercise the transition
+    // from the pinned path to normal, faultable I/O without replaying a prefix.
+    constexpr size_t prefix = 39 * 4096;
+    constexpr size_t bytes = prefix + 8192;
+    constexpr unsigned rw = PROT_READ | PROT_WRITE;
+    auto* arena =
+        static_cast<uint8_t*>(mmap(nullptr, 2 * bytes, rw, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+    const auto fd = memfd_create("read-window", MFD_CLOEXEC);
+    check(arena != MAP_FAILED && fd >= 0, "memfd read windows");
+    auto* output = arena + bytes;
+    for (size_t i = 0; i < prefix; ++i)
+        arena[i] = uint8_t(i + (i >> 12));
+    memset(output, 0x55, bytes);
+    check(write(fd, arena, prefix) == ssize_t(prefix) && !ftruncate(fd, bytes),
+          "memfd multi-window initialization");
+    check(pread(fd, output + 3, bytes - 3, 17) == ssize_t(bytes - 17) &&
+              !memcmp(output + 3, arena + 17, bytes - 17) && output[2] == 0x55 &&
+              output[bytes - 14] == 0x55,
+          "memfd unaligned read, sparse tail and exact EOF");
+    check(!mprotect(output + 32 * 4096, 4096, PROT_NONE) &&
+              pread(fd, output, prefix, 0) == 32 * 4096 && !memcmp(output, arena, 32 * 4096) &&
+              pread(fd, output + 32 * 4096, 4096, 0) == -1 && errno == EFAULT,
+          "memfd inaccessible destination preserves prefix");
+    check(!munmap(arena, 2 * bytes) && !ftruncate(fd, 0) && !close(fd),
+          "memfd read windows release source pins");
+}
+
 void memfd_tests() {
     constexpr unsigned rw = PROT_READ | PROT_WRITE;
     char name[251];
@@ -128,6 +157,7 @@ void* wait_remapped(void* pointer) {
 
 extern "C" void shared_memory_tests() {
     memfd_tests();
+    memfd_read_windows();
     check(tunix_shm_create(1, 0) == -1 && errno == EINVAL, "shared size alignment");
     const int object = tunix_shm_create(8192, O_CLOEXEC);
     check(object >= 0, "shared object creation");

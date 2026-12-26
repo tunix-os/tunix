@@ -13,6 +13,7 @@
 #include <kernel/vfs_mutation.hpp>
 #include <tunix/socket_options.h>
 #include "../proc/user_internal.hpp"
+#include "../proc/worker.hpp"
 #include <new>
 
 namespace kernel::ipc {
@@ -85,7 +86,9 @@ void install_lane(Socket& socket, vfs::File*& file) {
     }
     socket.relay.relay = &socket.events;
     file->operations->source(*file)->subscribe(socket.relay);
-    socket.lane = file;
+    // Publish the immutable connection without requiring the socket
+    // lock under a delegating parent's descriptor-table lock.
+    __atomic_store_n(&socket.lane, file, __ATOMIC_RELEASE);
     file = nullptr;
 }
 
@@ -227,14 +230,19 @@ bool copy_address(const Address& address, uintptr_t to, uint32_t capacity) {
 
 long find_peer(const Address& address, Peer& peer) {
     auto& process = caller();
-    if (user::capability_mode(process) ||
-        !user::confinement::allows(process, TU_ALLOW_PATHS | TU_ALLOW_LOCAL_NAMES))
+    if (user::capability_mode(process) || !user::confinement::allows(process, TU_ALLOW_PATHS))
         return -TU_EPERM;
     auto authority = user::credentials(process);
     vfs::Path path;
-    if (auto error = vfs::resolve(user::current_directory(process), address.path, path, &authority,
-                                  false, true, process.filesystem->mounts))
-        return error;
+    // The selector holds the original socket inode, not a borrowed host
+    // pathname. The worker itself connects and gets its own peer credentials.
+    if (!user::confinement::socket_target(process, address.path, path)) {
+        if (!user::confinement::allows(process, TU_ALLOW_LOCAL_NAMES))
+            return -TU_EPERM;
+        if (auto error = vfs::resolve(user::current_directory(process), address.path, path,
+                                      &authority, false, true, process.filesystem->mounts))
+            return error;
+    }
     auto& node = *path->node;
     if ((node.mode & TU_S_IFMT) != TU_S_IFSOCK)
         return -TU_ECONNREFUSED;
@@ -576,6 +584,14 @@ using namespace detail;
 
 bool matches(const vfs::File& file) {
     return file.operations == &operations;
+}
+
+bool worker_client(const vfs::File& file) {
+    if (!matches(file))
+        return false;
+    const auto& socket = *static_cast<const Socket*>(file.context);
+    return __atomic_load_n(&socket.lane, __ATOMIC_ACQUIRE) && socket.type == TU_SOCK_STREAM &&
+           !socket.accepted;
 }
 
 long create(int type, int protocol) {

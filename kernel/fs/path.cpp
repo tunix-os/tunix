@@ -55,8 +55,12 @@ void release(MountView* view) {
         view->covered.entry_ = nullptr;
         view->covered.view_ = nullptr;
         const auto notify = view->backing->view_retired;
-        if (!__atomic_fetch_sub(&view->backing->retained_views, 1u, __ATOMIC_ACQ_REL))
+        auto& mount = *view->backing;
+        const auto previous = __atomic_fetch_sub(&mount.retained_views, 1u, __ATOMIC_ACQ_REL);
+        if (!previous)
             debug::panic("vfs", "mount view accounting underflow");
+        if (previous == 1 && mount.drain)
+            mount.drain(mount);
         view->destroy(view);
         release(root);
         release(covered_entry);

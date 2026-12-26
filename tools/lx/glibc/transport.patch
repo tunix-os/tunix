@@ -1,0 +1,36 @@
+SPDX-License-Identifier: LGPL-2.1-or-later
+Adapted from GNU libc 2.43 nptl/cancellation.c
+Copyright (C) 2002-2026 Free Software Foundation, Inc.
+Copyright (c) 2026 Tunix contributors
+
+--- a/nptl/cancellation.c
++++ b/nptl/cancellation.c
+@@ -35,6 +35,28 @@
+      for thread terminatation to avoid call __syscall_do_cancel while
+      executing cleanup handlers.  */
+   int ch = atomic_load_relaxed (&pd->cancelhandling);
++#ifdef SHARED
++  /* Optional at process startup only. The weak symbol cannot change after
++     relocation. Preserve the native Linux cancellation boundary on fallback.
++     Never retry after a direct submission with an unknown outcome.  */
++  extern int __tunix_transport_v1 (long, long, long, long, long, long, long,
++                                  long *) __attribute__ ((weak));
++  if (__tunix_transport_v1 != NULL
++      && (nr == __NR_read || nr == __NR_write || nr == __NR_close
++          || nr == __NR_sendto || nr == __NR_recvfrom
++          || nr == __NR_sendmsg || nr == __NR_recvmsg || nr == __NR_poll))
++    {
++      if (cancel_enabled_and_canceled (ch))
++        __syscall_do_cancel ();
++      if (__tunix_transport_v1 (nr, a1, a2, a3, a4, a5, a6, &result))
++        {
++          if (result == -EINTR
++              && cancel_enabled_and_canceled (atomic_load_relaxed (&pd->cancelhandling)))
++            __syscall_do_cancel ();
++          return result;
++        }
++    }
++#endif
+   if (SINGLE_THREAD_P || !cancel_enabled (ch) || cancel_exiting (ch))
+     {
+       result = INTERNAL_SYSCALL_NCS_CALL (nr, a1, a2, a3, a4, a5, a6

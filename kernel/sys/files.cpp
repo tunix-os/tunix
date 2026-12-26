@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (c) 2026 Tunix contributors
 
+#include "dispatch.hpp"
 #include "../proc/user_internal.hpp"
 #include "../proc/worker.hpp"
+#include "../proc/exec_arguments.hpp"
 #include <kernel/vfs.hpp>
 #include <kernel/fsnotify.hpp>
 #include <kernel/inotify.hpp>
@@ -72,6 +74,31 @@ struct Pin {
         vfs::put(file);
     }
 };
+
+// Descriptor operations need no pathname walk. They still observe expired
+// metadata on a remote inode, including one unlinked since open.
+long refresh_description(Process& process, vfs::File& file) {
+    const auto& entry = file.entry;
+    if (!entry || !file.node->mount->filesystem->deferred)
+        return 0;
+    auto authority = credentials(process);
+    vfs::Walk walk(&authority);
+    return walk.run(false, process.filesystem->mounts, entry, {},
+                    [&] { return walk.refresh(entry, &file); });
+}
+
+long descriptor_status(Process& process, int fd, uintptr_t address, bool extended) {
+    Pin pin{};
+    if (auto error = vfs::get(*process.files, fd, TU_RIGHT_STAT, pin.file))
+        return error;
+    if (auto error = refresh_description(process, *pin.file))
+        return error;
+    tunix_stat status;
+    vfs::stat(*pin.file, status);
+    if (process.space->abi == ExecutionAbi::linux_x86_64)
+        return copy_linux_stat(*process.space, address, status, extended);
+    return copy_to(*process.space, address, &status, sizeof(status)) ? 0 : -TU_EFAULT;
+}
 
 long pathname(Space& space, uintptr_t address, char* output, size_t capacity) {
     // VM permissions are page granular. Snapshot up to one cache line at
@@ -176,6 +203,8 @@ long file_syscall(int operation, uint64_t a, uint64_t b, uint64_t c, uint64_t d,
         return finish(result, transfer.file_size);
     }
 
+    if (operation == TU_FSTAT)
+        return descriptor_status(process, int(a), b, false);
     auto* mounts = process.filesystem->mounts;
     const bool capability =
         capability_mode(process) || !confinement::allows(process, TU_ALLOW_PATHS);
@@ -577,17 +606,31 @@ long file_syscall(int operation, uint64_t a, uint64_t b, uint64_t c, uint64_t d,
             return -TU_EINVAL;
         }
         const int dirfd = at ? int(a) : TU_AT_FDCWD;
-        char name[TU_PATH_MAX];
-        const auto error = pathname(*process.space, at ? b : a, name, sizeof(name));
-        if (error)
-            return error;
         const auto open_flags = unsigned(at ? c : b);
+        const bool linux_worker = process.space->abi == ExecutionAbi::linux_x86_64;
+        const bool empty_path = linux_worker && operation == TU_FSTATAT && (d & 0x1000);
+        char name[TU_PATH_MAX];
+        if (empty_path && !b)
+            name[0] = 0;
+        else if (auto error = pathname(*process.space, at ? b : a, name, sizeof(name)))
+            return error;
+        if (empty_path) {
+            d &= ~uint64_t(0x1000);
+            if (!*name) {
+                if (dirfd != TU_AT_FDCWD)
+                    return descriptor_status(process, dirfd, c, e != 0);
+                name[0] = '.';
+                name[1] = 0;
+            }
+        }
         if (process.domain && (operation == TU_OPEN || operation == TU_OPENAT) && *name == '/' &&
-            open_flags == (TU_O_RDONLY | TU_O_CLOEXEC | TU_O_IMAGE_SOURCE)) {
+            (open_flags == (TU_O_RDONLY | TU_O_CLOEXEC | TU_O_IMAGE_SOURCE) ||
+             (linux_worker && open_flags == TU_O_CLOEXEC))) {
             // An exact image source is a delegated object, independent of
             // path authority. No directory, symlink or mount traversal.
             const auto fd = confinement::library(process, name);
-            if (fd != -TU_ENOENT || confined || !confinement::allows(process, TU_ALLOW_EXEC))
+            if (fd != -TU_ENOENT || confined ||
+                (!linux_worker && !confinement::allows(process, TU_ALLOW_EXEC)))
                 return fd;
         }
         const bool relative = dirfd != TU_AT_FDCWD && name[0] != '/';
@@ -595,7 +638,9 @@ long file_syscall(int operation, uint64_t a, uint64_t b, uint64_t c, uint64_t d,
         const bool delegated = confined || (opening && !ambient_writes && relative);
         if (delegated && (!relative || !confined_path(name)))
             return -TU_EPERM;
-        if (!ambient_writes && !relative &&
+        const bool sink_only =
+            linux_worker && !ambient_writes && !relative && opening && (open_flags & TU_O_ACCMODE);
+        if (!ambient_writes && !relative && !sink_only &&
             ((opening && (open_flags & (TU_O_ACCMODE | TU_O_CREAT | TU_O_TRUNC))) ||
              (access_check && (open_flags & 2))))
             return -TU_EPERM;
@@ -621,7 +666,8 @@ long file_syscall(int operation, uint64_t a, uint64_t b, uint64_t c, uint64_t d,
             if (!ambient_writes && !relative)
                 inherited &= ~changes;
             return vfs::open(files, base, name, open_flags, &authority, delegated,
-                             unsigned(at ? d : c), mask, secure, mounts, inherited);
+                             unsigned(at ? d : c), mask, secure, mounts,
+                             inherited | (sink_only ? uint64_t(TU_RIGHT_WRITE) : 0), sink_only);
         }
         if (operation == TU_FSTATAT && (d & ~uint64_t(TU_AT_SYMLINK_NOFOLLOW)))
             return -TU_EINVAL;
@@ -646,6 +692,8 @@ long file_syscall(int operation, uint64_t a, uint64_t b, uint64_t c, uint64_t d,
             tunix_fs_info info;
             if (auto error = vfs::information(node, info))
                 return error;
+            if (linux_worker)
+                return copy_linux_statfs(*process.space, b, info);
             return copy_to(*process.space, b, &info, sizeof(info)) ? 0 : -TU_EFAULT;
         }
         tunix_stat status;
@@ -663,6 +711,8 @@ long file_syscall(int operation, uint64_t a, uint64_t b, uint64_t c, uint64_t d,
             }
             return 0;
         }
+        if (linux_worker)
+            return copy_linux_stat(*process.space, at ? c : b, status, at && e != 0);
         return copy_to(*process.space, at ? c : b, &status, sizeof(status)) ? 0 : -TU_EFAULT;
     }
     if (operation == TU_GETCWD) {
@@ -775,7 +825,6 @@ long file_syscall(int operation, uint64_t a, uint64_t b, uint64_t c, uint64_t d,
     case TU_FCHDIR:
         required = TU_RIGHT_CHDIR;
         break;
-    case TU_FSTAT:
     case TU_FSTATFS:
         required = TU_RIGHT_STAT;
         break;
@@ -790,17 +839,9 @@ long file_syscall(int operation, uint64_t a, uint64_t b, uint64_t c, uint64_t d,
     pin.file = description.file;
     if (error)
         return error;
-    // Descriptor operations need no new pathname walk. They still observe
-    // expired metadata on a remote inode, including one unlinked since open.
-    if ((operation == TU_FSTAT || operation == TU_FCHDIR ||
-         (operation == TU_LSEEK && c == TU_SEEK_END)) &&
-        pin.file->entry && pin.file->node->mount->filesystem->deferred) {
-        auto authority = credentials(process);
-        vfs::Walk walk(&authority);
-        const auto& entry = pin.file->entry;
-        if (auto e =
-                walk.run(false, mounts, entry, {}, [&] { return walk.refresh(entry, pin.file); }))
-            return e;
+    if (operation == TU_FCHDIR || (operation == TU_LSEEK && c == TU_SEEK_END)) {
+        if (auto error = refresh_description(process, *pin.file))
+            return error;
     }
     if (operation == TU_IOCTL && b == TU_PTY_OPEN_PEER)
         return terminal::pty::open_peer(*pin.file, unsigned(c), description.rights);
@@ -863,7 +904,9 @@ long file_syscall(int operation, uint64_t a, uint64_t b, uint64_t c, uint64_t d,
     case TU_LSEEK:
         return vfs::seek(*pin.file, int64_t(b), int(c));
     case TU_GETDENTS:
-        return vfs::entries(*pin.file, transfer, c, mounts);
+        return vfs::entries(*pin.file, transfer, c, mounts,
+                            process.space->abi == ExecutionAbi::linux_x86_64 ? copy_linux_dirent
+                                                                             : nullptr);
     case TU_FCHDIR:
         if (!pin.file->node || !vfs::directory(*pin.file->node))
             return -TU_ENOTDIR;
@@ -875,15 +918,12 @@ long file_syscall(int operation, uint64_t a, uint64_t b, uint64_t c, uint64_t d,
             return -TU_EXDEV;
         set_directory(process, pin.file->entry);
         return 0;
-    case TU_FSTAT: {
-        tunix_stat status;
-        vfs::stat(*pin.file, status);
-        return copy_to(*process.space, b, &status, sizeof(status)) ? 0 : -TU_EFAULT;
-    }
     case TU_FSTATFS: {
         tunix_fs_info info;
         if (auto error = vfs::information(pin.file->entry, info))
             return error;
+        if (process.space->abi == ExecutionAbi::linux_x86_64)
+            return copy_linux_statfs(*process.space, b, info);
         return copy_to(*process.space, b, &info, sizeof(info)) ? 0 : -TU_EFAULT;
     }
     default:

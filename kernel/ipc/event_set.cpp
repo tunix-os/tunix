@@ -370,6 +370,38 @@ long event_set_create(unsigned flags) {
     return result;
 }
 
+namespace {
+// Linux x86-64 epoll_event uses a packed 64-bit token. Keep registrations
+// native and convert only at the syscall boundary. A batch always shrinks,
+// so compaction cannot overwrite the next source entry or its retry claim.
+struct [[gnu::packed]] LinuxEvent {
+    uint32_t events;
+    uint64_t token;
+};
+
+bool read_event(user::Space& space, uintptr_t address, tunix_ready_event& event) {
+    if (space.abi != user::ExecutionAbi::linux_x86_64)
+        return user::copy_from(space, &event, address, sizeof(event));
+    LinuxEvent input;
+    if (!user::copy_from(space, &input, address, sizeof(input)))
+        return false;
+    event = {input.events, 0, input.token};
+    return true;
+}
+
+bool write_events(user::Space& space, uintptr_t address, tunix_ready_event* events,
+                  unsigned count) {
+    if (space.abi != user::ExecutionAbi::linux_x86_64)
+        return user::copy_to(space, address, events, count * sizeof(*events));
+    auto* bytes = reinterpret_cast<unsigned char*>(events);
+    for (unsigned i = 0; i < count; ++i) {
+        const LinuxEvent wire{events[i].events, events[i].token};
+        __builtin_memcpy(bytes + i * sizeof(wire), &wire, sizeof(wire));
+    }
+    return user::copy_to(space, address, bytes, count * sizeof(LinuxEvent));
+}
+}
+
 long event_set_control(int fd, unsigned operation, int source, uintptr_t address) {
     auto& process = *user::current_task()->process;
     auto& files = *process.files;
@@ -377,7 +409,7 @@ long event_set_control(int fd, unsigned operation, int source, uintptr_t address
         return -TU_EINVAL;
     tunix_ready_event event{};
     if (operation != TUNIX_EVENT_DELETE) {
-        if (!user::copy_from(*process.space, &event, address, sizeof(event)))
+        if (!read_event(*process.space, address, event))
             return -TU_EFAULT;
         if (event.events & ~(interests | TUNIX_EVENT_ONESHOT | TUNIX_EVENT_EDGE))
             return -TU_EINVAL;
@@ -442,6 +474,14 @@ long event_set_control(int fd, unsigned operation, int source, uintptr_t address
 }
 
 long event_set_wait(int fd, uintptr_t output, int capacity, int timeout, uintptr_t mask) {
+    const uint64_t deadline = timeout < 0 ? UINT64_MAX
+                              : timeout   ? clock::now() + uint64_t(timeout) * 1000000
+                                          : 0;
+    return event_set_wait_until(fd, output, capacity, deadline, mask);
+}
+
+long event_set_wait_until(int fd, uintptr_t output, int capacity, uint64_t deadline,
+                          uintptr_t mask) {
     auto& process = *user::current_task()->process;
     if (capacity <= 0)
         return -TU_EINVAL;
@@ -484,9 +524,6 @@ long event_set_wait(int fd, uintptr_t output, int capacity, int timeout, uintptr
     long result;
     {
         user::InterruptWait wait(set->ready);
-        const uint64_t deadline = timeout < 0 ? UINT64_MAX
-                                  : timeout   ? clock::now() + uint64_t(timeout) * 1000000
-                                              : 0;
         for (;;) {
             unsigned candidates;
             {
@@ -500,10 +537,8 @@ long event_set_wait(int fd, uintptr_t output, int capacity, int timeout, uintptr
                                   desired < results.allocated ? desired : results.allocated)
                         : 0;
             if (count) {
-                result = user::copy_to(*process.space, output, results.entries,
-                                       count * sizeof(tunix_ready_event))
-                             ? long(count)
-                             : -TU_EFAULT;
+                result = write_events(*process.space, output, results.entries, count) ? long(count)
+                                                                                      : -TU_EFAULT;
                 if (result < 0)
                     retry_claims(*set, results.claims, count);
                 break;

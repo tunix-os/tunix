@@ -4,6 +4,12 @@ Use `<tunix/confinement.h>` to reduce a worker's authority. Start by
 choosing which objects it should keep, then choose the operations it can use
 to acquire more. Pass a connected socket when a worker only needs one peer.
 
+For a Linux x86-64 image, see [Confined Linux workers](linux-abi.md).
+Select the ABI at worker creation. A Linux worker can acquire a subset of
+the rights below, including private path lookup, cataloged exec and explicit
+endpoint grants. Its descendants keep the ABI and the ceiling. Ordinary
+Tunix exec never selects it from ELF contents.
+
 | Mechanism | Purpose |
 | --- | --- |
 | [Capability profile](capability-profiles.md) | Gives an approved image specific additional grants. |

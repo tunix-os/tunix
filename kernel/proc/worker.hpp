@@ -10,6 +10,7 @@
 
 namespace kernel::user {
 struct Process;
+struct FsContext;
 
 namespace confinement {
 struct Sources;
@@ -30,15 +31,27 @@ struct Domain {
     ipc::Namespace names;
     char hostname[sizeof(tunix_utsname::nodename)]{}; ///< Immutable, empty uses the system node.
     Sources* sources = nullptr;
+    bool qualified = false; ///< True only for a measured, restricted Linux dependency set.
+    uint64_t terminal = 0;  ///< Non-recycled PTY identity. Zero permits observation only.
 };
 
-long create(Process& parent, const tunix_worker&, Domain*&);
+/// Boot-view machine administrator only. Affects future launches.
+long qualification_control(Process&, uintptr_t digest, bool withdraw);
+long create(Process& parent, const tunix_linux_worker&, Domain*&, const vfs::Image&,
+            const vfs::Image&, const char*& name);
+/// Lookup a retained program and its interpreter. No script or VFS fallback.
+long executable(Process&, const char* path, vfs::Image&, const vfs::Image*&, const char*& name);
 void retain(Domain&);
 void leave(Domain&); ///< Last live member unlinks IPC names and releases library sources.
 void put(Domain&);   ///< Release the identity after registry and observation pins retire.
 long library(Process&, const char* path);
-bool admitted(const Process&, const vfs::File&);
-long private_filesystem(Process&, Process& parent, const tunix_worker&);
+/// Look up a delegated AF_UNIX destination. Returns a pinned inode, never
+/// a server connection. Normal connect checks still apply to the caller.
+bool socket_target(const Process&, const char* name, vfs::Path& result);
+bool admitted(const Process&, const vfs::File&, const char** label = nullptr);
+/// Publish a caller-relative, read-only /proc/self before starting the worker.
+long mount_self(FsContext& context, const security::Credentials& credentials);
+long private_filesystem(Process&, Process& parent, const tunix_linux_worker&);
 int32_t parent_id(Process&);
 }
 }

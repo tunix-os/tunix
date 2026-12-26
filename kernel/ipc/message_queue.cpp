@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Tunix contributors
 
 #include "funded.hpp"
+#include "status.hpp"
 #include <kernel/ipc_namespace.hpp>
 #include <kernel/ipc.hpp>
 #include <kernel/heap.hpp>
@@ -219,7 +220,7 @@ long message_control(int id, int command, uintptr_t address) {
     auto& queue = *lease.queue;
     const auto credentials = user::credentials(process);
     tunix_msqid_ds status{};
-    if (command == TU_IPC_SET && !user::copy_from(*process.space, &status, address, sizeof(status)))
+    if (command == TU_IPC_SET && !read_status(*process.space, address, status))
         return -TU_EFAULT;
     const bool resource_admin = command == TU_IPC_SET && user::may_administer_machine(process);
     bool changed = false, removed = false;
@@ -271,7 +272,7 @@ long message_control(int id, int command, uintptr_t address) {
         queue.changed.wake_all();
     if (removed)
         put(&queue);
-    if (command == TU_IPC_STAT && !user::copy_to(*process.space, address, &status, sizeof(status)))
+    if (command == TU_IPC_STAT && !write_status(*process.space, address, status, queue.key))
         return -TU_EFAULT;
     return 0;
 }
