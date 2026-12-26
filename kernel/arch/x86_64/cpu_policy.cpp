@@ -8,11 +8,11 @@ struct Cpuid {
     uint32_t a, b, c, d;
 };
 
-Cpuid cpuid(uint32_t leaf) {
+Cpuid cpuid(uint32_t leaf, uint32_t subleaf = 0) {
     Cpuid value;
     asm volatile("cpuid"
                  : "=a"(value.a), "=b"(value.b), "=c"(value.c), "=d"(value.d)
-                 : "a"(leaf), "c"(0));
+                 : "a"(leaf), "c"(subleaf));
     return value;
 }
 
@@ -43,6 +43,6 @@ extern "C" void x86_validate_boot_cpu() {
         unsupported();
     const auto one = cpuid(1), seven = cpuid(7), extended = cpuid(0x80000001), state = cpuid(0xd);
     if (!kernel::x86::supports_baseline({one.c, one.d, seven.b, seven.c, extended.c, extended.d,
-                                         state.a | uint64_t(state.d) << 32}))
+                                         state.a | uint64_t(state.d) << 32, cpuid(0xd, 1).a}))
         unsupported();
 }

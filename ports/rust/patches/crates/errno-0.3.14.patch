@@ -1,0 +1,10 @@
+--- a/src/unix.rs
++++ b/src/unix.rs
+@@ -90,6 +90,7 @@
+     #[cfg_attr(target_os = "haiku", link_name = "_errnop")]
+     #[cfg_attr(
+         any(
++            target_os = "tunix",
+             target_os = "linux",
+             target_os = "hurd",
+             target_os = "redox",

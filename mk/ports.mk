@@ -54,7 +54,7 @@ ports-stage: sdk
 	+$(PYTHON) tools/ports.py stage $(TPKG_SELECTION_FLAGS) $(foreach port,$(PORTS),--port "$(port)") --build-dir "$(BUILD_DIR)" --sdk "$(SDK_DIR)"
 endif
 test-ports:
-	$(PYTHON) tests/ports_test.py
+	$(PYTHON) tests/ports_test.py $(DEMO_PORTS)
 	$(PYTHON) tests/tpkg/dependency_tracker.py
 test: test-ports
 ifneq ($(strip $(PORTS) $(TPKG_LOCK)),)

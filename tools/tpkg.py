@@ -14,6 +14,7 @@ import operator
 import os
 from pathlib import Path, PurePosixPath
 import re
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -349,6 +350,24 @@ class Cache:
             pack(archive, manifest, root)
             digest = file_hash(archive)
             archive.replace(self.blob(digest))
+        return self._register(manifest, digest, compatible)
+
+    def retain(self, manifest, source, digest):
+        """Retain a verified producer archive without repacking or sharing writable inodes."""
+        if not SHA256.fullmatch(digest):
+            raise ValueError('invalid package digest')
+        destination = self.blob(digest)
+        if not destination.is_file() or file_hash(destination) != digest:
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(dir=destination.parent) as temporary:
+                pending = Path(temporary) / 'package'
+                shutil.copyfile(source, pending)
+                if file_hash(pending) != digest:
+                    raise ValueError('archive changed during publication: ' + str(source))
+                pending.replace(destination)
+        return self._register(manifest, digest, compatible=True)
+
+    def _register(self, manifest, digest, compatible):
         self._write_reference('build', manifest['build_key'], digest)
         self.index.remember(digest, manifest)
         if compatible:

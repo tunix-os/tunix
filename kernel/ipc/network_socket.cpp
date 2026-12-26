@@ -16,6 +16,7 @@
 #include <kernel/ram_copy.hpp>
 #include <kernel/tuning.hpp>
 #include <tunix/network_socket.hpp>
+#include <tunix/socket_options.h>
 #include <tunix/network_management.h>
 #include <tunix/network_context.h>
 #include <tunix/network_direct.hpp>
@@ -32,6 +33,7 @@ uint64_t next_endpoint = 1, next_request = 1;
 // covers all providers: a spurious scan grants no authority. Saturation fails
 // enrollment rather than wrapping a waiter into an indistinguishable epoch.
 uint64_t event_sequence = 1;
+constexpr uint64_t readiness_mask = TU_POLLIN | TU_POLLOUT | TU_POLLERR | TU_POLLHUP | TU_POLLRDHUP;
 
 void signal_provider() {
     auto value = __atomic_load_n(&event_sequence, __ATOMIC_RELAXED);
@@ -418,11 +420,12 @@ Provider* provider(uint64_t identity) {
 
 // Readiness waiters can reenter the broker. Hold each endpoint alive across
 // its wake, and walk only the affected provider's live identities.
-void wake_endpoint(Endpoint* e) {
+void wake_endpoint(Endpoint* e, bool notify_poll = true) {
     if (!e)
         return;
     e->changes.wake_all();
-    e->poll.notify();
+    if (notify_poll)
+        e->poll.notify();
     put_endpoint(*e);
 }
 
@@ -479,9 +482,14 @@ void disconnect_provider(uint64_t identity) {
     notify(identity);
 }
 
-Endpoint* publish_readiness(Endpoint& e, uint64_t sequence, uint64_t ready) {
+Endpoint* publish_readiness(Endpoint& e, uint64_t sequence, uint64_t ready, bool& notify_poll) {
     if (sequence <= e.ready_sequence)
         return nullptr;
+    // A lease waiter needs every sequence advance. A poll subscriber needs a
+    // new ready bit, not another writable edge on each unsuccessful read.
+    // If publications coalesced or arrived out of order a transition may be
+    // hidden in the gap, so recheck the current level in that case too.
+    notify_poll = (ready & ~e.ready) || (ready && sequence != e.ready_sequence + 1);
     e.ready = ready;
     e.ready_sequence = sequence;
     retain_endpoint(e);
@@ -1592,10 +1600,10 @@ long control(unsigned command, uintptr_t address, uint64_t scope) {
         if (address > UINTPTR_MAX - offset ||
             !user::copy_from(*process.space, &state, address + offset, sizeof(state)))
             return -TU_EFAULT;
-        if (state.reserved ||
-            state.ready & ~uint64_t(TU_POLLIN | TU_POLLOUT | TU_POLLERR | TU_POLLHUP))
+        if (state.reserved || state.ready & ~readiness_mask)
             return -TU_EINVAL;
         Endpoint* changed = nullptr;
+        bool notify_poll = false;
         {
             LockedIrq guard(lock);
             if (!provider(process.incarnation))
@@ -1603,9 +1611,9 @@ long control(unsigned command, uintptr_t address, uint64_t scope) {
             auto* e = lookup_endpoint(remote_endpoints, process.incarnation, state.endpoint);
             if (!e)
                 return -TU_ENOENT;
-            changed = publish_readiness(*e, state.sequence, state.ready);
+            changed = publish_readiness(*e, state.sequence, state.ready, notify_poll);
         }
-        wake_endpoint(changed);
+        wake_endpoint(changed, notify_poll);
         return 0;
     }
     if (command > unsigned(wire::Control::readiness))
@@ -1715,13 +1723,14 @@ long control(unsigned command, uintptr_t address, uint64_t scope) {
     }
     long result = 0;
     Endpoint* changed = nullptr;
+    bool notify_poll = false;
     ProviderRetirement retired;
     {
         LockedIrq guard(lock);
         auto* current = provider(process.incarnation);
         if (!current)
             return -TU_EIO;
-        if (m.reserved || m.readiness & ~uint64_t(TU_POLLIN | TU_POLLOUT | TU_POLLERR | TU_POLLHUP))
+        if (m.reserved || m.readiness & ~readiness_mask)
             return -TU_EINVAL;
         auto* node = requests.find(endpoint_key(process.incarnation, m.reply.request));
         auto* found = node ? static_cast<Rpc*>(node->object) : nullptr;
@@ -1753,12 +1762,12 @@ long control(unsigned command, uintptr_t address, uint64_t scope) {
                 unlink_rpc(*current, *found);
                 complete_rpc(*found);
                 if (auto* e = lookup_endpoint(endpoints, process.incarnation, r.cookie))
-                    changed = publish_readiness(*e, m.state_sequence, m.readiness);
+                    changed = publish_readiness(*e, m.state_sequence, m.readiness, notify_poll);
             }
         }
     }
     retired.fail_requests();
-    wake_endpoint(changed);
+    wake_endpoint(changed, notify_poll);
     if (result == -TU_EIO)
         notify(process.incarnation);
     return result;

@@ -4,6 +4,7 @@
 #pragma once
 #include <netinet/in.h>
 #include <netinet/tcp.h>
+#include <sys/epoll.h>
 
 static volatile sig_atomic_t tcp_pipe_signals;
 
@@ -134,6 +135,16 @@ static void tcp_live(unsigned interfaces) {
               receive_actual == receive_target,
           "TCP inherited explicit receive target");
     char bytes[32]{};
+    // A reactor drains the readable side to EAGAIN before it writes. Replaying
+    // the unrelated writable edge on that read can keep the drain loop alive.
+    const int set = epoll_create1(EPOLL_CLOEXEC);
+    epoll_event watch{}, ready{};
+    watch.events = EPOLLIN | EPOLLRDHUP | EPOLLOUT | EPOLLET;
+    check(set >= 0 && !epoll_ctl(set, EPOLL_CTL_ADD, accepted, &watch) &&
+              epoll_wait(set, &ready, 1, 5000) == 1 && ready.events == EPOLLOUT &&
+              recv(accepted, bytes, 1, MSG_DONTWAIT) == -1 && errno == EAGAIN &&
+              !epoll_wait(set, &ready, 1, 0),
+          "TCP EAGAIN leaves unrelated edge drained");
     auto* direct_control = network_enroll(client);
     auto* direct_response =
         reinterpret_cast<const network::direct::Response*>(direct_control->response_address);
@@ -143,6 +154,8 @@ static void tcp_live(unsigned interfaces) {
           "TCP libc uses shared socket binding");
     pollfd data{accepted, POLLIN, 0};
     check(poll(&data, 1, 5000) == 1 && (data.revents & POLLIN), "TCP data readiness");
+    check(epoll_wait(set, &ready, 1, 5000) == 1 && (ready.events & EPOLLIN) && !close(set),
+          "TCP data rearms the readable edge");
     check(recv(accepted, bad, 5, 0) == -1 && errno == EFAULT,
           "TCP failed receive copy cancels offer");
     check(recv(accepted, bytes, 2, MSG_PEEK) == 2 && !memcmp(bytes, "he", 2), "TCP receive peek");
@@ -227,7 +240,10 @@ static void tcp_live(unsigned interfaces) {
     check(send(client, "x", 1, 0) == -1 && errno == EPIPE && tcp_pipe_signals == 1,
           "TCP syscall delivers SIGPIPE");
     check(!sigaction(SIGPIPE, &old_action, nullptr), "TCP restore SIGPIPE handler");
-    check(poll(&data, 1, 5000) == 1 && recv(accepted, bytes, 1, 0) == 0, "TCP peer EOF");
+    data.events |= POLLRDHUP;
+    check(poll(&data, 1, 5000) == 1 && (data.revents & POLLRDHUP) && !(data.revents & POLLHUP) &&
+              recv(accepted, bytes, 1, 0) == 0,
+          "TCP peer FIN leaves reverse stream open");
     msghdr eof_message{};
     eof_message.msg_flags = MSG_TRUNC;
     check(recvmsg(accepted, &eof_message, 0) == 0 && !eof_message.msg_flags,

@@ -1,0 +1,89 @@
+--- a/src/sys/unix/mod.rs
++++ b/src/sys/unix/mod.rs
+@@ -20,6 +20,7 @@
+         any(
+             target_os = "android",
+             target_os = "illumos",
++            target_os = "tunix",
+             target_os = "linux",
+             target_os = "redox",
+         )
+@@ -62,6 +63,7 @@
+             target_os = "fuchsia",
+             target_os = "hermit",
+             target_os = "illumos",
++            target_os = "tunix",
+             target_os = "linux",
+         )
+     ), path = "waker/eventfd.rs")]
+--- a/src/sys/unix/net.rs
++++ b/src/sys/unix/net.rs
+@@ -19,6 +19,7 @@
+         target_os = "freebsd",
+         target_os = "hurd",
+         target_os = "illumos",
++        target_os = "tunix",
+         target_os = "linux",
+         target_os = "netbsd",
+         target_os = "openbsd",
+--- a/src/sys/unix/pipe.rs
++++ b/src/sys/unix/pipe.rs
+@@ -14,6 +14,7 @@
+         target_os = "freebsd",
+         target_os = "fuchsia",
+         target_os = "hurd",
++        target_os = "tunix",
+         target_os = "linux",
+         target_os = "netbsd",
+         target_os = "openbsd",
+@@ -586,7 +587,7 @@
+     }
+ }
+ 
+-#[cfg(not(any(target_os = "aix", target_os = "illumos", target_os = "solaris", target_os = "vita")))]
++#[cfg(not(any(target_os = "tunix", target_os = "aix", target_os = "illumos", target_os = "solaris", target_os = "vita")))]
+ fn set_nonblocking(fd: RawFd, nonblocking: bool) -> io::Result<()> {
+     let value = nonblocking as libc::c_int;
+     if unsafe { libc::ioctl(fd, libc::FIONBIO, &value) } == -1 {
+@@ -596,7 +597,7 @@
+     }
+ }
+ 
+-#[cfg(any(target_os = "aix", target_os = "illumos", target_os = "solaris", target_os = "vita"))]
++#[cfg(any(target_os = "tunix", target_os = "aix", target_os = "illumos", target_os = "solaris", target_os = "vita"))]
+ fn set_nonblocking(fd: RawFd, nonblocking: bool) -> io::Result<()> {
+     let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+     if flags < 0 {
+--- a/src/sys/unix/selector/epoll.rs
++++ b/src/sys/unix/selector/epoll.rs
+@@ -198,6 +198,20 @@
+         fn check_events(got: &u32, want: &libc::c_int) -> bool {
+             (*got as libc::c_int & want) != 0
+         }
++        #[cfg(target_os = "tunix")]
++        debug_detail!(
++            EventsDetails(u32),
++            check_events,
++            libc::EPOLLIN,
++            libc::EPOLLPRI,
++            libc::EPOLLOUT,
++            libc::EPOLLERR,
++            libc::EPOLLHUP,
++            libc::EPOLLET,
++            libc::EPOLLRDHUP,
++            libc::EPOLLONESHOT,
++        );
++        #[cfg(not(target_os = "tunix"))]
+         debug_detail!(
+             EventsDetails(u32),
+             check_events,
+--- a/src/sys/unix/tcp.rs
++++ b/src/sys/unix/tcp.rs
+@@ -69,6 +69,7 @@
+         target_os = "fuchsia",
+         target_os = "hurd",
+         target_os = "illumos",
++        target_os = "tunix",
+         target_os = "linux",
+         target_os = "netbsd",
+         target_os = "openbsd",

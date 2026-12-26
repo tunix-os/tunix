@@ -9,6 +9,7 @@
 #include <kernel/poll.hpp>
 #include <kernel/vfs.hpp>
 #include <tunix/event.h>
+#include <tunix/socket_options.h>
 #include "../proc/user_internal.hpp"
 #include <new>
 
@@ -20,7 +21,8 @@ struct EventDomain {
 };
 
 namespace {
-constexpr unsigned interests = TU_POLLIN | TU_POLLOUT | TU_POLLPRI | TU_POLLERR | TU_POLLHUP;
+constexpr unsigned interests =
+    TU_POLLIN | TU_POLLOUT | TU_POLLPRI | TU_POLLERR | TU_POLLHUP | TU_POLLRDHUP;
 constexpr size_t budget_denominator = 256;
 size_t wired_bytes;
 

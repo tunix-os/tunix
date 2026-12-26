@@ -309,7 +309,10 @@ MOD or slot replacement takes precedence.
 The owning process can also watch an event-set FD with poll or select. A queued candidate
 signals readability. The inner wait revalidates the source, so a wake may
 produce an empty result. Sources must support native readiness notifications.
-Nested persistent sets, RDHUP and a kqueue wrapper remain follow-up work.
+On Unix stream and TCP sockets, request `POLLRDHUP` or `EPOLLRDHUP` to
+observe read-half shutdown. Drain any remaining bytes before handling EOF.
+The peer may still be waiting for a reply. A half-close alone does not imply
+`POLLHUP`. Nested persistent sets and a kqueue wrapper remain unsupported.
 
 ### Event counters
 

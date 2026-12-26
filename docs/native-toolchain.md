@@ -6,6 +6,8 @@ build system, compile, link, run tests and stage an installation on a writable
 filesystem. The toolchain builds itself inside Tunix. Boot image construction still
 uses host tools, including GRUB and the service signer.
 
+The [Rust toolchain](rust.md) uses the same target GCC driver, startup files and unwinder.
+
 ## Build, host and target
 
 The existing wrapper SDK exports the public headers, CRT, loader and libc.

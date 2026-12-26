@@ -35,25 +35,30 @@ static void flush_geometry() {
 // admission, and CPU-mask boundary counts must avoid undefined shifts.
 int main() {
     flush_geometry();
-    const InstructionFeatures baseline{
-        baseline_one_c,      baseline_one_d,      baseline_seven_b,         baseline_seven_c,
-        baseline_extended_c, baseline_extended_d, baseline_xsave_components};
+    const InstructionFeatures baseline{baseline_one_c,
+                                       baseline_one_d,
+                                       baseline_seven_b,
+                                       baseline_seven_c,
+                                       baseline_extended_c,
+                                       baseline_extended_d,
+                                       baseline_xsave_components,
+                                       baseline_xsave_features};
     assert(supports_baseline(baseline));
     assert(baseline.one_c & (1u << 22)); // MOVBE is legal in admitted GPR-only code.
     // The userspace compiler baseline permits these crypto instructions.
     assert((baseline.one_c & ((1u << 1) | (1u << 25))) == ((1u << 1) | (1u << 25)));
     assert(baseline.seven_b & (1u << 29));
-    for (unsigned field = 0; field < 6; ++field) {
-        const uint32_t required[] = {baseline.one_c,   baseline.one_d,      baseline.seven_b,
-                                     baseline.seven_c, baseline.extended_c, baseline.extended_d};
+    assert((baseline.seven_b & (3u << 23)) == (3u << 23));
+    assert(baseline.xsave_features == 3);
+    using Features = InstructionFeatures;
+    for (auto field : {&Features::one_c, &Features::one_d, &Features::seven_b, &Features::seven_c,
+                       &Features::extended_c, &Features::extended_d, &Features::xsave_features}) {
         for (unsigned bit = 0; bit < 32; ++bit) {
-            if (!(required[field] & (1u << bit)))
+            if (!((baseline.*field) & (1u << bit)))
                 continue;
-            auto f = baseline;
-            uint32_t* fields[] = {&f.one_c,   &f.one_d,      &f.seven_b,
-                                  &f.seven_c, &f.extended_c, &f.extended_d};
-            *fields[field] &= ~(1u << bit);
-            assert(!supports_baseline(f));
+            auto missing = baseline;
+            missing.*field &= ~(1u << bit);
+            assert(!supports_baseline(missing));
         }
     }
     for (unsigned bit : {0u, 1u, 2u, 9u}) {

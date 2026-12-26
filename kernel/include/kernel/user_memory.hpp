@@ -422,7 +422,10 @@ size_t mapped_bytes(Space&);
 uintptr_t robust_unlock_helper(const Space&);
 bool robust_unlock_committed(const Space&, uintptr_t ip, uint64_t flags);
 
-constexpr size_t shadow_initial_bytes = 64 * 1024;
+// One sealed page covers 512 nested returns. Sealing and retiring each resident
+// page invalidate its direct-map alias on every CPU. Charge deeper calls as
+// they happen instead of paying those shootdowns for every short-lived thread.
+constexpr size_t shadow_initial_bytes = 4096;
 constexpr size_t shadow_stack_bytes = 8 * 1024 * 1024;
 constexpr size_t shadow_reservation_bytes = shadow_stack_bytes + 8192;
 /**

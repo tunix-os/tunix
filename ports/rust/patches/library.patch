@@ -1,0 +1,786 @@
+--- a/library/std/build.rs
++++ b/library/std/build.rs
+@@ -18,6 +18,7 @@
+ 
+     println!("cargo:rustc-check-cfg=cfg(restricted_std)");
+     if target_os == "linux"
++        || target_os == "tunix"
+         || target_os == "android"
+         || target_os == "netbsd"
+         || target_os == "dragonfly"
+--- a/library/std/src/os/unix/mod.rs
++++ b/library/std/src/os/unix/mod.rs
+@@ -37,6 +37,8 @@
+ 
+ #[cfg(not(doc))]
+ mod platform {
++    #[cfg(target_os = "tunix")]
++    pub use super::tunix::*;
+     #[cfg(target_os = "aix")]
+     pub use crate::os::aix::*;
+     #[cfg(target_os = "android")]
+@@ -87,6 +89,9 @@
+     pub use crate::os::vxworks::*;
+ }
+ 
++#[cfg(target_os = "tunix")]
++mod tunix;
++
+ pub mod ffi;
+ pub mod fs;
+ pub mod io;
+--- /dev/null
++++ b/library/std/src/os/unix/tunix.rs
+@@ -0,0 +1,97 @@
++//! Native stat fields backing std::os::unix, without a second copy of the ABI.
++
++#[allow(non_camel_case_types)]
++pub mod raw {
++    #[stable(feature = "raw_ext", since = "1.1.0")]
++    pub type dev_t = libc::dev_t;
++    #[stable(feature = "raw_ext", since = "1.1.0")]
++    pub type mode_t = libc::mode_t;
++    #[stable(feature = "raw_ext", since = "1.1.0")]
++    pub type ino_t = libc::ino_t;
++    #[stable(feature = "raw_ext", since = "1.1.0")]
++    pub type nlink_t = libc::nlink_t;
++    #[stable(feature = "raw_ext", since = "1.1.0")]
++    pub type off_t = libc::off_t;
++    #[stable(feature = "raw_ext", since = "1.1.0")]
++    pub type time_t = libc::time_t;
++    #[stable(feature = "raw_ext", since = "1.1.0")]
++    pub type blkcnt_t = libc::blkcnt_t;
++    #[stable(feature = "raw_ext", since = "1.1.0")]
++    pub type blksize_t = libc::blksize_t;
++    #[stable(feature = "raw_ext", since = "1.1.0")]
++    pub type pthread_t = libc::pthread_t;
++}
++
++pub mod fs {
++    use crate::sys::AsInner;
++
++    pub(crate) trait MetadataExt {
++        fn st_dev(&self) -> u64;
++        fn st_ino(&self) -> u64;
++        fn st_mode(&self) -> u32;
++        fn st_nlink(&self) -> u64;
++        fn st_uid(&self) -> u32;
++        fn st_gid(&self) -> u32;
++        fn st_rdev(&self) -> u64;
++        fn st_size(&self) -> u64;
++        fn st_atime(&self) -> i64;
++        fn st_atime_nsec(&self) -> i64;
++        fn st_mtime(&self) -> i64;
++        fn st_mtime_nsec(&self) -> i64;
++        fn st_ctime(&self) -> i64;
++        fn st_ctime_nsec(&self) -> i64;
++        fn st_blksize(&self) -> u64;
++        fn st_blocks(&self) -> u64;
++    }
++
++    impl MetadataExt for crate::fs::Metadata {
++        fn st_dev(&self) -> u64 {
++            self.as_inner().as_inner().st_dev as u64
++        }
++        fn st_ino(&self) -> u64 {
++            self.as_inner().as_inner().st_ino as u64
++        }
++        fn st_mode(&self) -> u32 {
++            self.as_inner().as_inner().st_mode as u32
++        }
++        fn st_nlink(&self) -> u64 {
++            self.as_inner().as_inner().st_nlink as u64
++        }
++        fn st_uid(&self) -> u32 {
++            self.as_inner().as_inner().st_uid as u32
++        }
++        fn st_gid(&self) -> u32 {
++            self.as_inner().as_inner().st_gid as u32
++        }
++        fn st_rdev(&self) -> u64 {
++            self.as_inner().as_inner().st_rdev as u64
++        }
++        fn st_size(&self) -> u64 {
++            self.as_inner().as_inner().st_size as u64
++        }
++        fn st_atime(&self) -> i64 {
++            self.as_inner().as_inner().st_atim.tv_sec as i64
++        }
++        fn st_atime_nsec(&self) -> i64 {
++            self.as_inner().as_inner().st_atim.tv_nsec as i64
++        }
++        fn st_mtime(&self) -> i64 {
++            self.as_inner().as_inner().st_mtim.tv_sec as i64
++        }
++        fn st_mtime_nsec(&self) -> i64 {
++            self.as_inner().as_inner().st_mtim.tv_nsec as i64
++        }
++        fn st_ctime(&self) -> i64 {
++            self.as_inner().as_inner().st_ctim.tv_sec as i64
++        }
++        fn st_ctime_nsec(&self) -> i64 {
++            self.as_inner().as_inner().st_ctim.tv_nsec as i64
++        }
++        fn st_blksize(&self) -> u64 {
++            self.as_inner().as_inner().st_blksize as u64
++        }
++        fn st_blocks(&self) -> u64 {
++            self.as_inner().as_inner().st_blocks as u64
++        }
++    }
++}
+--- a/library/std/src/sys/args/unix.rs
++++ b/library/std/src/sys/args/unix.rs
+@@ -82,6 +82,7 @@
+     target_os = "aix",
+     target_os = "nto",
+     target_os = "hurd",
++    target_os = "tunix",
+     target_os = "rtems",
+     target_os = "nuttx",
+ ))]
+--- a/library/std/src/sys/env_consts.rs
++++ b/library/std/src/sys/env_consts.rs
+@@ -147,6 +147,17 @@
+     pub const EXE_EXTENSION: &str = "";
+ }
+ 
++#[cfg(target_os = "tunix")]
++pub mod os {
++    pub const FAMILY: &str = "unix";
++    pub const OS: &str = "tunix";
++    pub const DLL_PREFIX: &str = "lib";
++    pub const DLL_SUFFIX: &str = ".so";
++    pub const DLL_EXTENSION: &str = "so";
++    pub const EXE_SUFFIX: &str = "";
++    pub const EXE_EXTENSION: &str = "";
++}
++
+ #[cfg(target_os = "illumos")]
+ pub mod os {
+     pub const FAMILY: &str = "unix";
+--- a/library/std/src/sys/fd/unix.rs
++++ b/library/std/src/sys/fd/unix.rs
+@@ -559,6 +559,7 @@
+         target_os = "cygwin",
+         target_os = "haiku",
+         target_os = "redox",
++        target_os = "tunix",
+         target_os = "vxworks",
+         target_os = "nto",
+         target_os = "wasi",
+@@ -583,6 +584,7 @@
+         target_os = "cygwin",
+         target_os = "haiku",
+         target_os = "redox",
++        target_os = "tunix",
+         target_os = "vxworks",
+         target_os = "nto",
+         target_os = "wasi",
+--- a/library/std/src/sys/fs/unix.rs
++++ b/library/std/src/sys/fs/unix.rs
+@@ -29,6 +29,7 @@
+     target_os = "illumos",
+     target_os = "nto",
+     target_os = "redox",
++    target_os = "tunix",
+     target_os = "solaris",
+     target_os = "vita",
+     target_os = "wasi",
+@@ -46,6 +47,7 @@
+     target_os = "linux",
+     target_os = "nto",
+     target_os = "redox",
++    target_os = "tunix",
+     target_os = "solaris",
+     target_os = "vita",
+     target_os = "wasi",
+@@ -411,6 +413,7 @@
+     target_os = "linux",
+     target_os = "nto",
+     target_os = "redox",
++    target_os = "tunix",
+     target_os = "solaris",
+     target_os = "vita",
+     target_os = "wasi",
+@@ -437,6 +440,7 @@
+     target_os = "linux",
+     target_os = "nto",
+     target_os = "redox",
++    target_os = "tunix",
+     target_os = "solaris",
+     target_os = "vita",
+     target_os = "wasi",
+@@ -463,6 +467,7 @@
+     target_os = "linux",
+     target_os = "nto",
+     target_os = "redox",
++    target_os = "tunix",
+     target_os = "solaris",
+     target_os = "vita",
+     target_os = "wasi",
+@@ -619,6 +624,7 @@
+         target_os = "horizon",
+         target_os = "vita",
+         target_os = "hurd",
++        target_os = "tunix",
+         target_os = "rtems",
+         target_os = "nuttx",
+     )))]
+@@ -643,7 +649,7 @@
+         SystemTime::new(self.stat.st_mtime as i64, 0)
+     }
+ 
+-    #[cfg(any(target_os = "horizon", target_os = "hurd", target_os = "nuttx"))]
++    #[cfg(any(target_os = "horizon", target_os = "hurd", target_os = "tunix", target_os = "nuttx"))]
+     pub fn modified(&self) -> io::Result<SystemTime> {
+         SystemTime::new(self.stat.st_mtim.tv_sec as i64, self.stat.st_mtim.tv_nsec as i64)
+     }
+@@ -654,6 +660,7 @@
+         target_os = "horizon",
+         target_os = "vita",
+         target_os = "hurd",
++        target_os = "tunix",
+         target_os = "rtems",
+         target_os = "nuttx",
+     )))]
+@@ -678,7 +685,7 @@
+         SystemTime::new(self.stat.st_atime as i64, 0)
+     }
+ 
+-    #[cfg(any(target_os = "horizon", target_os = "hurd", target_os = "nuttx"))]
++    #[cfg(any(target_os = "horizon", target_os = "hurd", target_os = "tunix", target_os = "nuttx"))]
+     pub fn accessed(&self) -> io::Result<SystemTime> {
+         SystemTime::new(self.stat.st_atim.tv_sec as i64, self.stat.st_atim.tv_nsec as i64)
+     }
+@@ -845,6 +852,7 @@
+         target_os = "linux",
+         target_os = "nto",
+         target_os = "redox",
++        target_os = "tunix",
+         target_os = "solaris",
+         target_os = "vita",
+         target_os = "wasi",
+@@ -943,6 +951,7 @@
+         target_os = "linux",
+         target_os = "nto",
+         target_os = "redox",
++        target_os = "tunix",
+         target_os = "solaris",
+         target_os = "vita",
+         target_os = "wasi",
+@@ -1137,6 +1146,7 @@
+         target_os = "linux",
+         target_os = "nto",
+         target_os = "redox",
++        target_os = "tunix",
+         target_os = "rtems",
+         target_os = "solaris",
+         target_os = "vita",
+@@ -1193,6 +1203,7 @@
+         target_os = "illumos",
+         target_os = "fuchsia",
+         target_os = "redox",
++        target_os = "tunix",
+         target_os = "aix",
+         target_os = "nto",
+         target_os = "vita",
+@@ -1210,6 +1221,7 @@
+         target_os = "illumos",
+         target_os = "fuchsia",
+         target_os = "redox",
++        target_os = "tunix",
+         target_os = "aix",
+         target_os = "nto",
+         target_os = "vita",
+@@ -2477,15 +2489,15 @@
+     Err(io::const_error!(io::ErrorKind::Unsupported, "lchown not supported by vxworks"))
+ }
+ 
+-#[cfg(not(any(target_os = "fuchsia", target_os = "vxworks", target_os = "wasi")))]
++#[cfg(not(any(target_os = "fuchsia", target_os = "tunix", target_os = "vxworks", target_os = "wasi")))]
+ pub fn chroot(dir: &Path) -> io::Result<()> {
+     run_path_with_cstr(dir, &|dir| cvt(unsafe { libc::chroot(dir.as_ptr()) }).map(|_| ()))
+ }
+ 
+-#[cfg(target_os = "vxworks")]
++#[cfg(any(target_os = "tunix", target_os = "vxworks"))]
+ pub fn chroot(dir: &Path) -> io::Result<()> {
+     let _ = dir;
+-    Err(io::const_error!(io::ErrorKind::Unsupported, "chroot not supported by vxworks"))
++    Err(io::const_error!(io::ErrorKind::Unsupported, "chroot not supported on this platform"))
+ }
+ 
+ #[cfg(not(target_os = "wasi"))]
+--- a/library/std/src/sys/io/error/unix.rs
++++ b/library/std/src/sys/io/error/unix.rs
+@@ -10,6 +10,7 @@
+             target_os = "fuchsia",
+             target_os = "l4re",
+             target_os = "hurd",
++            target_os = "tunix",
+         ),
+         link_name = "__errno_location"
+     )]
+@@ -109,6 +110,7 @@
+         libc::ECONNREFUSED => ConnectionRefused,
+         libc::ECONNRESET => ConnectionReset,
+         libc::EDEADLK => Deadlock,
++        #[cfg(not(target_os = "tunix"))]
+         libc::EDQUOT => QuotaExceeded,
+         libc::EEXIST => AlreadyExists,
+         libc::EFBIG => FileTooLarge,
+--- a/library/std/src/sys/net/connection/socket/mod.rs
++++ b/library/std/src/sys/net/connection/socket/mod.rs
+@@ -38,6 +38,7 @@
+ cfg_select! {
+     any(
+         target_os = "dragonfly",
++        target_os = "tunix",
+         target_os = "freebsd",
+         target_os = "openbsd",
+         target_os = "netbsd",
+--- a/library/std/src/sys/net/connection/socket/unix.rs
++++ b/library/std/src/sys/net/connection/socket/unix.rs
+@@ -71,6 +71,7 @@
+                 target_os = "freebsd",
+                 target_os = "illumos",
+                 target_os = "hurd",
++                target_os = "tunix",
+                 target_os = "linux",
+                 target_os = "netbsd",
+                 target_os = "openbsd",
+@@ -120,6 +121,7 @@
+                     target_os = "illumos",
+                     target_os = "linux",
+                     target_os = "hurd",
++                    target_os = "tunix",
+                     target_os = "netbsd",
+                     target_os = "openbsd",
+                     target_os = "cygwin",
+@@ -251,6 +253,7 @@
+                 target_os = "illumos",
+                 target_os = "linux",
+                 target_os = "hurd",
++                target_os = "tunix",
+                 target_os = "netbsd",
+                 target_os = "openbsd",
+                 target_os = "cygwin",
+@@ -579,7 +582,7 @@
+         Ok(local_creds_persistent != 0)
+     }
+ 
+-    #[cfg(not(any(target_os = "solaris", target_os = "illumos", target_os = "vita")))]
++    #[cfg(not(any(target_os = "solaris", target_os = "illumos", target_os = "tunix", target_os = "vita")))]
+     pub fn set_nonblocking(&self, nonblocking: bool) -> io::Result<()> {
+         let mut nonblocking = nonblocking as libc::c_int;
+         cvt(unsafe { libc::ioctl(self.as_raw_fd(), libc::FIONBIO, &mut nonblocking) }).map(drop)
+@@ -591,7 +594,7 @@
+         unsafe { setsockopt(self, libc::SOL_SOCKET, libc::SO_NONBLOCK, option) }
+     }
+ 
+-    #[cfg(any(target_os = "solaris", target_os = "illumos"))]
++    #[cfg(any(target_os = "solaris", target_os = "illumos", target_os = "tunix"))]
+     pub fn set_nonblocking(&self, nonblocking: bool) -> io::Result<()> {
+         // FIONBIO is inadequate for sockets on illumos/Solaris, so use the
+         // fcntl(F_[GS]ETFL)-based method provided by FileDesc instead.
+--- a/library/std/src/sys/pal/unix/futex.rs
++++ b/library/std/src/sys/pal/unix/futex.rs
+@@ -2,6 +2,7 @@
+     target_os = "linux",
+     target_os = "android",
+     all(target_os = "emscripten", target_feature = "atomics"),
++    target_os = "tunix",
+     target_os = "freebsd",
+     target_os = "openbsd",
+     target_os = "dragonfly",
+@@ -282,3 +283,53 @@
+ pub fn futex_wake_all(futex: &Atomic<u32>) {
+     unsafe { super::fuchsia::zx_futex_wake(futex, u32::MAX) };
+ }
++
++// The release store is visible to hardware waiters. Only enrolled kernel
++// waiters count towards the result of wake-one, as on FreeBSD.
++#[cfg(target_os = "tunix")]
++fn wait_tunix(
++    futex: &Atomic<u32>,
++    expected: u32,
++    timeout: Option<Duration>,
++    kind: libc::tunix_wait_kind,
++) -> bool {
++    use super::time::Timespec;
++    // The kernel uses an absolute nanosecond deadline. As on other Unix
++    // targets, treat a duration beyond its representable range as infinite.
++    let deadline = timeout
++        .and_then(|d| Timespec::now(libc::CLOCK_MONOTONIC).checked_add_duration(&d))
++        .and_then(|t| t.to_timespec())
++        .filter(|t| t.tv_sec as u64 <= (u64::MAX - 1 - t.tv_nsec as u64) / 1_000_000_000);
++    let ptr = deadline.as_ref().map_or(crate::ptr::null(), |t| t as *const _);
++    loop {
++        // SAFETY: the reference keeps the aligned private word live. A
++        // signal must not restart the timeout or lose a simultaneous wake.
++        match unsafe { libc::tunix_wait32(futex.as_ptr(), expected, ptr, kind) } {
++            libc::ETIMEDOUT => return false,
++            libc::EINTR => continue,
++            _ => return true,
++        }
++    }
++}
++
++#[cfg(target_os = "tunix")]
++pub fn futex_wait(futex: &Atomic<u32>, expected: u32, timeout: Option<Duration>) -> bool {
++    wait_tunix(futex, expected, timeout, libc::TUNIX_WAIT_EVENT)
++}
++
++#[cfg(target_os = "tunix")]
++pub fn futex_wait_lock(futex: &Atomic<u32>, expected: u32, timeout: Option<Duration>) -> bool {
++    wait_tunix(futex, expected, timeout, libc::TUNIX_WAIT_LOCK)
++}
++
++#[cfg(target_os = "tunix")]
++pub fn futex_wake(futex: &Atomic<u32>) -> bool {
++    unsafe { libc::tunix_wake32(futex.as_ptr(), 1) > 0 }
++}
++
++#[cfg(target_os = "tunix")]
++pub fn futex_wake_all(futex: &Atomic<u32>) {
++    unsafe {
++        libc::tunix_wake32(futex.as_ptr(), i32::MAX);
++    }
++}
+--- a/library/std/src/sys/pal/unix/mod.rs
++++ b/library/std/src/sys/pal/unix/mod.rs
+@@ -313,6 +313,11 @@
+         #[link(name = "log", cfg(not(target_feature = "crt-static")))]
+         unsafe extern "C" {}
+     }
++    target_os = "tunix" => {
++        // pthreads, dlopen and the clock page are part of Tunix libc.
++        #[link(name = "m")]
++        unsafe extern "C" {}
++    }
+     target_os = "freebsd" => {
+         #[link(name = "execinfo")]
+         #[link(name = "pthread")]
+--- a/library/std/src/sys/pal/unix/os.rs
++++ b/library/std/src/sys/pal/unix/os.rs
+@@ -343,6 +343,19 @@
+             Ok(PathBuf::from(OsStr::from_bytes(name)))
+         }
+     }
++}
++
++#[cfg(target_os = "tunix")]
++pub fn current_exe() -> io::Result<PathBuf> {
++    // AT_EXECFN contains the kernel-resolved native path, including for PATH
++    // searches. No /proc mount or access to the original argv is required.
++    let value = unsafe { libc::getauxval(libc::AT_EXECFN as _) };
++    let name = ptr::with_exposed_provenance::<c_char>(value as usize);
++    if name.is_null() {
++        return Err(io::ErrorKind::NotFound.into());
++    }
++    let bytes = unsafe { CStr::from_ptr(name) }.to_bytes();
++    Ok(PathBuf::from(OsStr::from_bytes(bytes)))
+ }
+ 
+ #[cfg(target_os = "redox")]
+--- a/library/std/src/sys/pal/unix/sync/mod.rs
++++ b/library/std/src/sys/pal/unix/sync/mod.rs
+@@ -2,6 +2,7 @@
+     target_os = "linux",
+     target_os = "android",
+     all(target_os = "emscripten", target_feature = "atomics"),
++    target_os = "tunix",
+     target_os = "freebsd",
+     target_os = "openbsd",
+     target_os = "dragonfly",
+--- a/library/std/src/sys/pipe/unix.rs
++++ b/library/std/src/sys/pipe/unix.rs
+@@ -15,6 +15,7 @@
+         any(
+             target_os = "android",
+             target_os = "dragonfly",
++            target_os = "tunix",
+             target_os = "freebsd",
+             target_os = "hurd",
+             target_os = "illumos",
+--- a/library/std/src/sys/process/unix/unix.rs
++++ b/library/std/src/sys/process/unix/unix.rs
+@@ -326,12 +326,14 @@
+             }
+         }
+         if let Some(chroot) = self.get_chroot() {
+-            #[cfg(not(target_os = "fuchsia"))]
++            #[cfg(not(any(target_os = "fuchsia", target_os = "tunix")))]
+             cvt(libc::chroot(chroot.as_ptr()))?;
+-            #[cfg(target_os = "fuchsia")]
++            #[cfg(any(target_os = "fuchsia", target_os = "tunix"))]
++            let _ = chroot;
++            #[cfg(any(target_os = "fuchsia", target_os = "tunix"))]
+             return Err(io::const_error!(
+                 io::ErrorKind::Unsupported,
+-                "chroot not supported by fuchsia"
++                "chroot not supported on this platform"
+             ));
+         }
+         if let Some(cwd) = self.get_cwd() {
+@@ -405,7 +407,7 @@
+             *sys::env::environ() = envp.as_ptr();
+         }
+ 
+-        libc::execvp(self.get_program_cstr().as_ptr(), self.get_argv().as_ptr());
++        libc::execvp(self.get_program_cstr().as_ptr(), self.get_argv().as_ptr().cast());
+         Err(io::Error::last_os_error())
+     }
+ 
+@@ -419,6 +421,7 @@
+     }
+ 
+     #[cfg(not(any(
++        target_os = "tunix",
+         target_os = "freebsd",
+         target_os = "illumos",
+         all(target_os = "linux", target_env = "gnu"),
+@@ -438,6 +441,7 @@
+     // Only support platforms for which posix_spawn() can return ENOENT
+     // directly.
+     #[cfg(any(
++        target_os = "tunix",
+         target_os = "freebsd",
+         target_os = "illumos",
+         all(target_os = "linux", target_env = "gnu"),
+@@ -596,7 +600,7 @@
+         /// Some platforms can set a new working directory for a spawned process in the
+         /// `posix_spawn` path. This function looks up the function pointer for adding
+         /// such an action to a `posix_spawn_file_actions_t` struct.
+-        #[cfg(not(any(all(target_os = "linux", target_env = "musl"), target_os = "cygwin")))]
++        #[cfg(not(any(all(target_os = "linux", target_env = "musl"), target_os = "tunix", target_os = "cygwin")))]
+         fn get_posix_spawn_addchdir() -> Option<PosixSpawnAddChdirFn> {
+             use crate::sys::weak::weak;
+ 
+@@ -632,7 +636,7 @@
+         /// of the symbol at compile time or know about it upfront.
+         ///
+         /// Cygwin doesn't support weak symbol, so just link it.
+-        #[cfg(any(all(target_os = "linux", target_env = "musl"), target_os = "cygwin"))]
++        #[cfg(any(all(target_os = "linux", target_env = "musl"), target_os = "tunix", target_os = "cygwin"))]
+         fn get_posix_spawn_addchdir() -> Option<PosixSpawnAddChdirFn> {
+             // Our minimum required musl supports this function, so we can just use it.
+             Some(libc::posix_spawn_file_actions_addchdir_np)
+@@ -1167,16 +1171,20 @@
+         #[cfg(not(any(target_os = "l4re", target_os = "rtems")))]
+         libc::SIGXFSZ => " (SIGXFSZ)",
+         #[cfg(not(any(target_os = "l4re", target_os = "rtems")))]
++        #[cfg(not(target_os = "tunix"))]
+         libc::SIGVTALRM => " (SIGVTALRM)",
+         #[cfg(not(target_os = "l4re"))]
++        #[cfg(not(target_os = "tunix"))]
+         libc::SIGPROF => " (SIGPROF)",
+         #[cfg(not(any(target_os = "l4re", target_os = "rtems")))]
+         libc::SIGWINCH => " (SIGWINCH)",
+         #[cfg(not(any(target_os = "haiku", target_os = "l4re")))]
++        #[cfg(not(target_os = "tunix"))]
+         libc::SIGIO => " (SIGIO)",
+         #[cfg(target_os = "haiku")]
+         libc::SIGPOLL => " (SIGPOLL)",
+         #[cfg(not(target_os = "l4re"))]
++        #[cfg(not(target_os = "tunix"))]
+         libc::SIGSYS => " (SIGSYS)",
+         // For information on Linux signals, run `man 7 signal`
+         #[cfg(all(
+--- a/library/std/src/sys/random/mod.rs
++++ b/library/std/src/sys/random/mod.rs
+@@ -21,6 +21,7 @@
+         target_os = "netbsd",
+         target_os = "openbsd",
+         target_os = "rtems",
++        target_os = "tunix",
+         target_os = "solaris",
+         target_os = "vita",
+         target_os = "nuttx",
+--- a/library/std/src/sys/sync/condvar/mod.rs
++++ b/library/std/src/sys/sync/condvar/mod.rs
+@@ -3,6 +3,7 @@
+         all(target_os = "windows", not(target_vendor="win7")),
+         target_os = "linux",
+         target_os = "android",
++        target_os = "tunix",
+         target_os = "freebsd",
+         target_os = "openbsd",
+         target_os = "dragonfly",
+--- a/library/std/src/sys/sync/mutex/futex.rs
++++ b/library/std/src/sys/sync/mutex/futex.rs
+@@ -1,5 +1,10 @@
+ use crate::sync::atomic::Ordering::{Acquire, Relaxed, Release};
+-use crate::sys::futex::{self, futex_wait, futex_wake};
++// Tunix libc already performs a bounded adaptive wait before parking.
++#[cfg(target_os = "tunix")]
++use crate::sys::futex::futex_wait_lock as futex_wait;
++#[cfg(not(target_os = "tunix"))]
++use crate::sys::futex::futex_wait;
++use crate::sys::futex::{self, futex_wake};
+ 
+ type Futex = futex::SmallFutex;
+ type State = futex::SmallPrimitive;
+@@ -66,7 +71,7 @@
+     }
+ 
+     fn spin(&self) -> State {
+-        let mut spin = 100;
++        let mut spin = if cfg!(target_os = "tunix") { 0 } else { 100 };
+         loop {
+             // We only use `load` (and not `swap` or `compare_exchange`)
+             // while spinning, to be easier on the caches.
+--- a/library/std/src/sys/sync/mutex/mod.rs
++++ b/library/std/src/sys/sync/mutex/mod.rs
+@@ -3,6 +3,7 @@
+         all(target_os = "windows", not(target_vendor = "win7")),
+         target_os = "linux",
+         target_os = "android",
++        target_os = "tunix",
+         target_os = "freebsd",
+         target_os = "openbsd",
+         target_os = "motor",
+--- a/library/std/src/sys/sync/once/mod.rs
++++ b/library/std/src/sys/sync/once/mod.rs
+@@ -13,6 +13,7 @@
+         target_os = "linux",
+         target_os = "android",
+         all(target_arch = "wasm32", target_feature = "atomics"),
++        target_os = "tunix",
+         target_os = "freebsd",
+         target_os = "motor",
+         target_os = "openbsd",
+--- a/library/std/src/sys/sync/rwlock/futex.rs
++++ b/library/std/src/sys/sync/rwlock/futex.rs
+@@ -1,5 +1,10 @@
+ use crate::sync::atomic::Ordering::{Acquire, Relaxed, Release};
+-use crate::sys::futex::{Futex, Primitive, futex_wait, futex_wake, futex_wake_all};
++// Tunix libc already performs a bounded adaptive wait before parking.
++#[cfg(target_os = "tunix")]
++use crate::sys::futex::futex_wait_lock as futex_wait;
++#[cfg(not(target_os = "tunix"))]
++use crate::sys::futex::futex_wait;
++use crate::sys::futex::{Futex, Primitive, futex_wake, futex_wake_all};
+ 
+ pub struct RwLock {
+     // The state consists of a 30-bit reader counter, a 'readers waiting' flag, and a 'writers waiting' flag.
+@@ -332,7 +337,7 @@
+     /// Spin for a while, but stop directly at the given condition.
+     #[inline]
+     fn spin_until(&self, f: impl Fn(Primitive) -> bool) -> Primitive {
+-        let mut spin = 100; // Chosen by fair dice roll.
++        let mut spin = if cfg!(target_os = "tunix") { 0 } else { 100 };
+         loop {
+             let state = self.state.load(Relaxed);
+             if f(state) || spin == 0 {
+--- a/library/std/src/sys/sync/rwlock/mod.rs
++++ b/library/std/src/sys/sync/rwlock/mod.rs
+@@ -3,6 +3,7 @@
+         all(target_os = "windows", not(target_vendor = "win7")),
+         target_os = "linux",
+         target_os = "android",
++        target_os = "tunix",
+         target_os = "freebsd",
+         target_os = "openbsd",
+         target_os = "dragonfly",
+--- a/library/std/src/sys/sync/thread_parking/mod.rs
++++ b/library/std/src/sys/sync/thread_parking/mod.rs
+@@ -4,6 +4,7 @@
+         target_os = "linux",
+         target_os = "android",
+         all(target_arch = "wasm32", target_feature = "atomics"),
++        target_os = "tunix",
+         target_os = "freebsd",
+         target_os = "openbsd",
+         target_os = "dragonfly",
+--- a/library/std/src/sys/thread/mod.rs
++++ b/library/std/src/sys/thread/mod.rs
+@@ -56,6 +56,7 @@
+             target_os = "l4re",
+             target_os = "emscripten",
+             target_os = "redox",
++            target_os = "tunix",
+             target_os = "hurd",
+             target_os = "aix",
+             target_os = "wasi",
+@@ -82,6 +83,7 @@
+             target_os = "l4re",
+             target_os = "emscripten",
+             target_os = "redox",
++            target_os = "tunix",
+             target_os = "hurd",
+             target_os = "aix",
+             target_os = "wasi",
+--- a/library/std/src/sys/thread/unix.rs
++++ b/library/std/src/sys/thread/unix.rs
+@@ -3,6 +3,7 @@
+     target_os = "l4re",
+     target_os = "emscripten",
+     target_os = "redox",
++    target_os = "tunix",
+     target_os = "hurd",
+     target_os = "aix",
+     target_os = "wasi",
+@@ -159,6 +160,7 @@
+ pub fn available_parallelism() -> io::Result<NonZero<usize>> {
+     cfg_select! {
+         any(
++            target_os = "tunix",
+             target_os = "android",
+             target_os = "emscripten",
+             target_os = "fuchsia",
+@@ -189,6 +191,42 @@
+                             return Ok(count)
+                         }
+                     }
++                }
++            }
++            #[cfg(target_os = "tunix")]
++            {
++                // The inline cpu_set_t holds one word. Larger hosts expose
++                // a variable-sized mask through the same pthread API.
++                let mut word = [libc::cpu_set_t { __bits: 0 }];
++                let mut extra = Vec::new();
++                let mut mask = &mut word[..];
++                loop {
++                    let err = unsafe {
++                        libc::pthread_getaffinity_np(
++                            libc::pthread_self(),
++                            size_of_val(mask),
++                            mask.as_mut_ptr(),
++                        )
++                    };
++                    if err == 0 {
++                        let count = mask.iter().map(|m| m.__bits.count_ones() as usize).sum();
++                        if let Some(count) = NonZero::new(count) {
++                            return Ok(count);
++                        }
++                    }
++                    if err != libc::EINVAL || mask.len() != 1 {
++                        break;
++                    }
++                    let cpus = unsafe { libc::sysconf(libc::_SC_NPROCESSORS_CONF) };
++                    if cpus <= 0 {
++                        break;
++                    }
++                    let words = (cpus as usize).div_ceil(libc::CPU_SETSIZE as usize);
++                    if words <= 1 {
++                        break;
++                    }
++                    extra.resize(words, libc::cpu_set_t { __bits: 0 });
++                    mask = &mut extra;
+                 }
+             }
+             match unsafe { libc::sysconf(libc::_SC_NPROCESSORS_ONLN) } {
+--- a/library/unwind/src/lib.rs
++++ b/library/unwind/src/lib.rs
+@@ -164,7 +164,7 @@
+ #[link(name = "gcc_s")]
+ unsafe extern "C" {}
+ 
+-#[cfg(target_os = "freebsd")]
++#[cfg(any(target_os = "freebsd", target_os = "tunix"))]
+ #[link(name = "gcc", kind = "static", modifiers = "-bundle", cfg(target_feature = "crt-static"))]
+ #[link(name = "gcc_eh", kind = "static", modifiers = "-bundle", cfg(target_feature = "crt-static"))]
+ #[link(name = "gcc_s", cfg(not(target_feature = "crt-static")))]

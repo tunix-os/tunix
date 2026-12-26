@@ -125,8 +125,9 @@ void initialize_cpu_local(CpuLocal& cpu) {
     const auto seven = cpuid(7);
     const auto extended_features = cpuid(0x80000001);
     const auto state = cpuid(0xd);
+    const auto save_features = cpuid(0xd, 1).a;
     if (!supports_baseline({leaf1.c, leaf1.d, seven.b, seven.c, extended_features.c,
-                            extended_features.d, state.a | uint64_t(state.d) << 32}))
+                            extended_features.d, state.a | uint64_t(state.d) << 32, save_features}))
         debug::panic("cpu", "Zen 3/Tiger Lake feature baseline (INVPCID/PKU/SHSTK) required");
     // Copy model text on its owning CPU before publication. Runtime inventory
     // queries never execute CPUID on whichever CPU happens to service a caller.
@@ -149,7 +150,7 @@ void initialize_cpu_local(CpuLocal& cpu) {
         ((seven.c & (1u << 22)) ? TU_DETAIL_RDPID : 0) |
         ((seven.b & (1u << 9)) ? TU_DETAIL_ERMS : 0) |
         ((seven.d & (1u << 4)) ? TU_DETAIL_FSRM : 0) |
-        ((cpuid(0xd, 1).a & 2) ? TU_DETAIL_XSAVEC : 0) |
+        ((save_features & 2) ? TU_DETAIL_XSAVEC : 0) |
         ((leaf1.c & (1u << 25)) ? TU_DETAIL_AES : 0) | ((seven.b & (1u << 29)) ? TU_DETAIL_SHA : 0);
     // Establish a known CET policy before CR4.CET is enabled after paging.
     // Native user shadow stacks are always on; only PL3_SSP varies by thread.

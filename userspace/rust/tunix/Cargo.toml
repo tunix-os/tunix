@@ -1,0 +1,10 @@
+[package]
+name = "tunix"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-2.0-or-later"
+description = "Owned Tunix descriptors, scoped discovery and capability controls"
+
+[dependencies]
+libc = "=0.2.178"
+tunix-sys = { version = "=0.1.0", path = "../tunix-sys" }

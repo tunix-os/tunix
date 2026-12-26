@@ -224,6 +224,8 @@ def exercise_sdk_shell(qmp, serial, *, benchmark=False, pressure=False, coreutil
         product = native_product.removesuffix('-egl')
         option = ' egl' if native_product.endswith('-egl') else ''
         commands = [(f'test-{product}{option}', f'{product} Tunix qualification passed')]
+    elif native_product == 'rust':
+        commands = [('native-build', 'Rust native qualification passed')]
     elif native_product == 'driver-sdk':
         commands = [('native-build', 'Native driver SDK qualification passed')]
     elif native_product:
@@ -300,8 +302,13 @@ def exercise_sdk_shell(qmp, serial, *, benchmark=False, pressure=False, coreutil
                 raise RuntimeError('SDK program exited without its success marker: ' + observed)
             if marker in observed and has_shell_prompt(observed):
                 print('PASS: native SDK ' + program)
+                prefixes = (marker, 'Wave3 benchmark ', 'SDK pipe ', 'inotify timing ',
+                            'GVfs timing ', 'userfs timing ')
+                if native_product == 'rust':
+                    prefixes += ('Rust ', 'ABI: ', 'runtime: ', 'deep shadow-stack ', 'Mio ',
+                                 'Rayon ', 'Tokio ', 'Native Cargo SDK: ', 'Hyper ', 'build metrics: ')
                 for line in observed.splitlines():
-                    if line.startswith(marker) or line.startswith(("Wave3 benchmark ", "SDK pipe ", "inotify timing ", "GVfs timing ", "userfs timing ")):
+                    if line.startswith(prefixes):
                         print(line)
                 results.append(observed)
                 break
@@ -489,7 +496,7 @@ def run(args):
     if measure_wayland:
         from wayland_latency import renderer_helpers
         args.helper_cpus = renderer_helpers(args.vcpu_pins, args.helper_cpus)
-    clean_shutdown = args.native_product in ('cmake', 'cmake-matrix', 'vm', 'vm-fragment', 'platform', 'cache-scale', 'lx-packages', 'gvfs', 'userfs', 'inotify', 'driver-sdk', 'mesa',
+    clean_shutdown = args.native_product in ('cmake', 'cmake-matrix', 'vm', 'vm-fragment', 'platform', 'cache-scale', 'lx-packages', 'gvfs', 'userfs', 'inotify', 'driver-sdk', 'rust', 'mesa',
                                                'wayland-wire', 'wayland-scene', 'wlroots', 'tvvt-desktop', 'tvvt-upgrade', *QT_PRODUCTS)
     args.output.mkdir(parents=True, exist_ok=True)
     label = ('uefi' if args.uefi else 'bios') + '-' + args.vendor + '-' + args.profile + ('-nvme' if args.transport == 'nvme' else '') + ('-nic' if args.nic else '') + ('-production' if args.production else '') + ('-shell' if args.shell else '') + ('-one-disk' if args.one_disk else '')
@@ -679,7 +686,7 @@ def run(args):
                 command[command.index('-cpu') + 1] += ',topoext=on'
             command[command.index('-machine') + 1] += ',smp-cache.0.cache=l3,smp-cache.0.topology=die'
         if (args.linux_benchmark or args.scheduler_probe or args.tvvt_native_latency or args.tvvt_suite == 'platform-benchmark'
-                or (args.sdk_benchmark and args.native_product in ('userfs', 'platform'))):
+                or (args.sdk_benchmark and args.native_product in ('userfs', 'platform', 'rust'))):
             import interactive_fixture
             interactive_fixture.configure_topology(command, args.vcpu_pins)
         if args.nic:
@@ -1112,7 +1119,7 @@ def run(args):
                                                                   coreutils_fs=args.root_fs if args.coreutils else None,
                                                                   utilities=args.utilities,
                                                                   utilities_benchmark=args.utilities_benchmark, toolchain=args.toolchain_probes, native_build=args.native_build, native_product=args.native_product, dg_run=args.dg_run, maintainer=args.maintainer_tools, compiler_install=args.compiler_install, rebuilt_ed=args.rebuilt_ed)
-                                if args.sdk_benchmark and args.native_product in ('inotify', 'gvfs', 'userfs', 'vm', 'vm-fragment', 'platform'):
+                                if args.sdk_benchmark and args.native_product in ('inotify', 'gvfs', 'userfs', 'vm', 'vm-fragment', 'platform', 'rust'):
                                     suite = args.native_product
                                     prefix = ('GVfs' if suite == 'gvfs' else suite) + ' timing '
                                     if suite == 'platform':
@@ -1730,7 +1737,7 @@ if __name__ == '__main__':
     parser.add_argument('--fsbench-crash', action='store_true', help='Abrupt stop after unsynced writes; verify synchronized baseline and fsck repair')
     parser.add_argument('--fsbench-large', type=int, default=0, metavar='MiB')
     parser.add_argument('--dg-run', action='store_true')
-    parser.add_argument('--native-product', choices=('perl', 'libtool', 'cmake', 'cmake-matrix', 'vm', 'vm-fragment', 'platform', 'cache-scale', 'lx-packages', 'gvfs', 'userfs', 'inotify', 'driver-sdk', 'mesa', 'wayland-wire', 'wayland-scene', 'wlroots', 'tvvt-desktop', 'tvvt-upgrade', *QT_PRODUCTS))
+    parser.add_argument('--native-product', choices=('perl', 'libtool', 'cmake', 'cmake-matrix', 'vm', 'vm-fragment', 'platform', 'cache-scale', 'lx-packages', 'gvfs', 'userfs', 'inotify', 'driver-sdk', 'rust', 'mesa', 'wayland-wire', 'wayland-scene', 'wlroots', 'tvvt-desktop', 'tvvt-upgrade', *QT_PRODUCTS))
     parser.add_argument('--wayland-output', action='store_true')
     parser.add_argument('--wayland-seat', action='store_true')
     parser.add_argument('--wayland-latency-trace', action='store_true')
@@ -1873,11 +1880,11 @@ if __name__ == '__main__':
         parser.error('--app-bench requires a root image and its shell')
     if args.app_bench and args.app_bench_samples < 1:
         parser.error('--app-bench-samples must be positive')
-    topology_benchmark = (args.sdk_benchmark and args.native_product in ('userfs', 'platform')
+    topology_benchmark = (args.sdk_benchmark and args.native_product in ('userfs', 'platform', 'rust')
                           or args.tvvt_suite == 'platform-benchmark')
     if topology_benchmark:
         args.build_cpus = len(args.vcpu_pins)
-    if args.build_cpus != 2 and not (topology_benchmark or args.native_build or args.app_bench or args.scheduler_probe or args.sdk_pressure or args.fsbench):
+    if args.build_cpus != 2 and not (topology_benchmark or args.native_build or args.native_product == 'rust' or args.app_bench or args.scheduler_probe or args.sdk_pressure or args.fsbench):
         parser.error('custom CPU counts require a native build, benchmark, scheduler probe or pressure fixture')
     if sum((args.sdk_pressure, args.sdk_benchmark, args.coreutils, args.utilities, args.utilities_benchmark, args.terminal_tools, args.bash_tools, args.vim)) > 1:
         parser.error('pressure, startup benchmarking, coreutils and utilities use separate fixtures')

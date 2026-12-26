@@ -60,6 +60,18 @@ struct sockaddr_in6 {
 #define IPPROTO_IPV6 41
 /* Conventional option numbers. A transport may reject individual options
  * with ENOPROTOOPT when it has no implementation for them. */
+enum {
+    IP_TOS = 1,
+    IP_HDRINCL = 3,
+    IP_RECVTOS = 13,
+    IP_MULTICAST_IF = 32,
+    IP_ADD_SOURCE_MEMBERSHIP = 39,
+    IP_DROP_SOURCE_MEMBERSHIP = 40,
+    IPV6_MULTICAST_IF = 17,
+    IPV6_RECVHOPLIMIT = 51,
+    IPV6_RECVTCLASS = 66,
+    IPV6_TCLASS = 67
+};
 #define IP_TTL 2
 #define IP_MULTICAST_TTL 33
 #define IP_MULTICAST_LOOP 34
@@ -70,12 +82,21 @@ struct sockaddr_in6 {
 #define IPV6_MULTICAST_LOOP 19
 #define IPV6_JOIN_GROUP 20
 #define IPV6_LEAVE_GROUP 21
+#define IPV6_ADD_MEMBERSHIP IPV6_JOIN_GROUP
+#define IPV6_DROP_MEMBERSHIP IPV6_LEAVE_GROUP
 #define IPV6_V6ONLY 26
 #define IPPROTO_ICMPV6 58
 #define IPPROTO_RAW 255
 
 struct ip_mreq {
     struct in_addr imr_multiaddr, imr_interface;
+};
+struct ip_mreqn {
+    struct in_addr imr_multiaddr, imr_address;
+    int imr_ifindex;
+};
+struct ip_mreq_source {
+    struct in_addr imr_multiaddr, imr_interface, imr_sourceaddr;
 };
 struct ipv6_mreq {
     struct in6_addr ipv6mr_multiaddr;

@@ -12,6 +12,7 @@
 #include <sys/time.h>
 #include <sys/select.h>
 #include <sys/epoll.h>
+#include <sys/socket.h>
 #include <sys/wait.h>
 #include <poll.h>
 #include <stdio.h>
@@ -525,6 +526,14 @@ void event_set_checks() {
           "event set deletion");
     for (auto& pair : pipes)
         check(!close(pair[0]) && !close(pair[1]), "retire watched pipes");
+    int stream[2];
+    event.events = EPOLLIN | EPOLLRDHUP | EPOLLET;
+    check(!socketpair(AF_UNIX, SOCK_STREAM, 0, stream) &&
+              !epoll_ctl(set, EPOLL_CTL_ADD, stream[1], &event) &&
+              epoll_wait(set, events, 1, 0) == 0 && !shutdown(stream[0], SHUT_WR) &&
+              epoll_wait(set, events, 1, 0) == 1 && events[0].events == (EPOLLIN | EPOLLRDHUP) &&
+              write(stream[1], "r", 1) == 1 && !close(stream[0]) && !close(stream[1]),
+          "edge-triggered read-half shutdown preserves replies");
     waiting = {set};
     check(!pthread_create(&worker, nullptr, wait_event, &waiting) && !nanosleep(&brief, nullptr) &&
               !close(set) && !pthread_join(worker, nullptr) && waiting.result == -1 &&

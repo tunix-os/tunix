@@ -1,0 +1,21 @@
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -240,6 +240,7 @@
+         #[path = "use_file.rs"] mod imp;
+     } else if #[cfg(any(
+         target_os = "macos",
++        target_os = "tunix",
+         target_os = "openbsd",
+         target_os = "vita",
+         target_os = "emscripten",
+--- a/src/util_libc.rs
++++ b/src/util_libc.rs
+@@ -11,7 +11,7 @@
+ cfg_if! {
+     if #[cfg(any(target_os = "netbsd", target_os = "openbsd", target_os = "android", target_os = "cygwin"))] {
+         use libc::__errno as errno_location;
+-    } else if #[cfg(any(target_os = "linux", target_os = "emscripten", target_os = "hurd", target_os = "redox", target_os = "dragonfly"))] {
++    } else if #[cfg(any(target_os = "tunix", target_os = "linux", target_os = "emscripten", target_os = "hurd", target_os = "redox", target_os = "dragonfly"))] {
+         use libc::__errno_location as errno_location;
+     } else if #[cfg(any(target_os = "solaris", target_os = "illumos"))] {
+         use libc::___errno as errno_location;

@@ -6701,7 +6701,13 @@ bool shadow_memory_self_test() {
         resolve_fault(*space, base + shadow_reservation_bytes - 1, 4))
         return false;
     const auto first = base + 4096 + shadow_stack_bytes - shadow_initial_bytes;
-    if (resolve_fault(*space, first - 8, 0x46) || populate_shadow_page(*space, base, base) ||
+    // A failed first growth must leave the admitted chain intact and the
+    // same next leaf available for retry after reclaim.
+    frame_budget = 0;
+    const bool grew = populate_shadow_page(*space, base, first - 4096);
+    frame_budget = SIZE_MAX;
+    if (grew || space->page_count != shadow_initial_bytes / 4096 ||
+        resolve_fault(*space, first - 8, 0x46) || populate_shadow_page(*space, base, base) ||
         !populate_shadow_page(*space, base, first - 4096) ||
         populate_shadow_page(*space, base, first - 4096))
         return false;

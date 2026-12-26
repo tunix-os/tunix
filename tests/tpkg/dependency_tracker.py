@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tools'))
@@ -248,6 +249,16 @@ install:
     assert 'usr/share/generator/other' in manifest('dynamic')['build_inputs']['generator']['paths']
     (fixture.headers / 'other.h').write_text('/* untouched by these programs */\n')
     assert not stage('dynamic', 'static', binary_only=True)
+    header = fixture.headers / 'active.h'
+    before = tpkg.file_hash(header)
+    header.write_text('#define ACTIVE 1\n#define ANOTHER_OPTION 2\n')
+    assert 'SDK headers' in plan('dynamic')
+    pair = dict(before=before, after=tpkg.file_hash(header), legacy=before)
+    with patch.dict(port_inputs.SDK_ADDITIONS, {'usr/include/active.h': pair}):
+        assert not stage('dynamic', 'static', binary_only=True)
+        # A further unreviewed edit cannot reuse the same compatibility edge.
+        header.write_text('#define ACTIVE 3\n#define ANOTHER_OPTION 2\n')
+        assert 'SDK headers' in plan('dynamic')
     (fixture.headers / 'active.h').write_text('#define ACTIVE 2\n')
     assert 'SDK headers' in plan('dynamic')
     assert stage('dynamic', 'static') == {'dynamic', 'static'}

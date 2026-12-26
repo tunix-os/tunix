@@ -1,5 +1,6 @@
 # Unified-diff context must preserve upstream tabs and blank-line prefixes.
 ports/**/patches/*.patch -whitespace
+ports/**/crates/*.patch -whitespace
 ports/qt6-base/host/*.patch -whitespace
 toolchain/patches/*.patch -whitespace
 tools/lx/glibc/*.patch -whitespace

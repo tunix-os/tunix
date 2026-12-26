@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "name": "elfx86exts",
+  "package_version": "0.6.2",
+  "package_revision": 1,
+  "source": {
+    "kind": "archive",
+    "url": "https://static.crates.io/crates/elfx86exts/elfx86exts-0.6.2.crate",
+    "sha256": "13b797299ddeee1083db1ee48e386886a10c2bc849dc5d9768e29b177acf1428"
+  },
+  "build_system": "cargo",
+  "runtime_dependencies": ["libgcc-s1"],
+  "build_dependencies": ["libm-dev"],
+  "host_tools": ["patch"],
+  "install_files": [
+    {
+      "from": "target/x86_64-unknown-tunix/release/elfx86exts",
+      "to": "usr/bin/elfx86exts",
+      "mode": "755"
+    }
+  ],
+  "install_commands": [
+    ["install", "-Dm644", "{recipe}/elfx86exts.1", "{destdir}/usr/share/man/man1/elfx86exts.1"]
+  ]
+}

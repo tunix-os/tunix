@@ -1,0 +1,10 @@
+--- a/src/unix/mod.rs
++++ b/src/unix/mod.rs
+@@ -19,6 +19,7 @@
+                         target_os = "solaris",
+                         target_os = "illumos",
+                         target_os = "emscripten",
++                        target_os = "tunix",
+                         target_os = "freebsd",
+                         target_os = "netbsd",
+                         target_os = "openbsd",

@@ -24,6 +24,7 @@ import port_inputs
 import port_notices
 import qt_host
 import recovery_manifest
+import rust_products
 import tpkg
 import tpkg_image
 import tpkg_workflow
@@ -55,9 +56,22 @@ def check_native_manuals():
 check_native_manuals()
 
 
+def check_rust_ports(base):
+    # A fresh checkout can list and plan the whole Rust catalog without
+    # LLVM, Cargo, saved products, or even a generated C SDK.
+    catalog = Ports(base / 'rust-catalog')
+    assert set(rust_products.SPLITS) <= set(catalog.names())
+    for name in ('ripgrep', 'elfx86exts'):
+        assert catalog.plan([name], runtime_only=True) == ['libgcc-s1', name]
+    # The Make target supplies the same roots it uses for both image types.
+    if sys.argv[1:]:
+        assert set(rust_products.SPLITS) <= set(sys.argv[1:])
+
+
 with tempfile.TemporaryDirectory(prefix='ports-test-', dir=ROOT / 'build') as temporary:
     os.umask(0o022)
     base = Path(temporary)
+    check_rust_ports(base)
     # Only the exact comment prefix can be ignored for compatible reuse.
     # A change to the interpreter, header body or build flags still matters.
     prologue = b'# SPDX-License-Identifier: GPL-2.0-or-later\n# Copyright (c) 2026 Tunix contributors\n\n'

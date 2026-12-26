@@ -279,7 +279,7 @@ incompatible properties. IBT is not required and there is no CET-disable API.
 `TU_ARCH_PRCTL/TU_ARCH_SHSTK_STATUS`; hardware CPUID exposes PKU availability.
 
 Each user thread reserves 8 MiB for its shadow stack, with inaccessible pages at
-both ends. The top 64 KiB is resident at admission. A hardware CALL or kernel
+both ends. The top 4 KiB is resident at admission. A hardware CALL or kernel
 signal push at the resident frontier admits one more 4-KiB sealed page. Both
 the process and the original real UID pay for growth under their task-byte
 limits, and the global task-backing budget applies. Exceeding a limit faults

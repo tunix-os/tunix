@@ -1,0 +1,13 @@
+[package]
+name = "rust-runtime"
+version = "0.1.0"
+publish = false
+edition = "2024"
+
+[dependencies]
+libc = "=0.2.178"
+libloading = "=0.8.9"
+tunix = { path = "../../userspace/rust/tunix" }
+
+[build-dependencies]
+cc = "=1.2.50"

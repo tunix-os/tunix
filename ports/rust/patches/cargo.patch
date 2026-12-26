@@ -1,0 +1,10 @@
+--- a/src/tools/cargo/crates/cargo-util/src/process_error.rs
++++ b/src/tools/cargo/crates/cargo-util/src/process_error.rs
+@@ -128,6 +128,7 @@
+                 libc::SIGTERM => ", SIGTERM: termination signal",
+                 libc::SIGBUS => ", SIGBUS: access to undefined memory",
+                 #[cfg(not(target_os = "haiku"))]
++                #[cfg(not(target_os = "tunix"))]
+                 libc::SIGSYS => ", SIGSYS: bad system call",
+                 libc::SIGTRAP => ", SIGTRAP: trace/breakpoint trap",
+                 _ => "",

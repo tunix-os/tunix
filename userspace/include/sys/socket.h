@@ -29,6 +29,10 @@ struct ucred {
     gid_t gid;
 };
 
+struct linger {
+    int l_onoff, l_linger;
+};
+
 struct msghdr {
     void* msg_name;
     socklen_t msg_namelen;
@@ -74,6 +78,11 @@ static inline struct cmsghdr* __tunix_cmsg_next(const struct msghdr* message,
 enum {
     SCM_RIGHTS = TU_SCM_RIGHTS,
     SCM_CREDENTIALS = TU_SCM_CREDENTIALS,
+    /* Public request values. Each transport validates flags, socket types
+     * and options independently. In particular, naming an option here does
+     * not imply that a provider can honor it. */
+    MSG_OOB = 1,
+    MSG_EOR = 128,
     MSG_CTRUNC = TU_MSG_CTRUNC,
     MSG_CMSG_CLOEXEC = TU_MSG_CMSG_CLOEXEC,
     MSG_PEEK = TU_MSG_PEEK,
@@ -88,6 +97,7 @@ enum {
     SOCK_STREAM = TU_SOCK_STREAM,
     SOCK_DGRAM = 2,
     SOCK_RAW = 3,
+    SOCK_RDM = 4,
     SOCK_SEQPACKET = 5,
     SOCK_NONBLOCK = TU_O_NONBLOCK,
     SOCK_CLOEXEC = TU_O_CLOEXEC,
@@ -95,6 +105,9 @@ enum {
     SO_REUSEADDR = 2,
     SO_BROADCAST = 6,
     SO_KEEPALIVE = 9,
+    SO_OOBINLINE = 10,
+    SO_LINGER = 13,
+    SO_REUSEPORT = 15,
     SO_RCVTIMEO = 20,
     SO_SNDTIMEO = 21,
     SO_SNDBUF = 7,

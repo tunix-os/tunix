@@ -19,6 +19,7 @@ provides a smaller command set.
 
 - @subpage userland_waves "Installed software and recovery tools"
 - @subpage native_toolchain_plan "Self-hosting GNU C and C++ toolchain"
+- @subpage rust_toolchain "Native Rust and Cargo"
 - @subpage tpkg "Tunix packages and binary artifacts"
 - @subpage native_ports "Ports framework and native C SDK"
 - @subpage app_benchmarks "Application benchmarks"

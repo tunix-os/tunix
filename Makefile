@@ -16,6 +16,7 @@ include mk/tests.mk
 include mk/lx.mk
 include mk/docs.mk
 include mk/ports.mk
+include mk/rust.mk
 include mk/fs-ports.mk
 
 .PHONY: all help clean check-tools
@@ -28,6 +29,16 @@ help:
 	  'make kernel           Build only the kernel ELF' \
 	  'make userspace        Build bundled static userspace ELF programs and libc' \
 	  'make sdk              Export the native static/shared C SDK under BUILD_DIR/sdk' \
+	  'make rust-deps        Resolve the existing C/C++ packages used for Rust' \
+	  'make rust-cross       Build the opt-in Linux-hosted Rust toolchain for Tunix' \
+	  'make rust-packages    Package native LLVM, Rust, Cargo, SDK crates, tools and rg' \
+	  'make test-rust-tools  Check host wrappers, source pins and package reuse' \
+	  'make test-rust        Test target ABI, runtime, networking and ripgrep in a VM' \
+	  'make test-rust-native Exercise the installed native compiler and Cargo offline' \
+	  'make test-rust-install Install the Rust packages with tpkg inside a fresh VM' \
+	  'make test-elfx86exts   Install and run the Rust instruction inspector in Tunix' \
+	  'make test-rust-selfhost  Rebuild and exercise rustc inside Tunix' \
+	  'make benchmark-rust   Measure matched Rust workloads on Linux and Tunix' \
 	  'make lxqualify        Build the offline Linux ELF and wheel checker' \
 	  'make test-lxqualify   Test ELF, CET and dependency checks without running inputs' \
 	  'make test-lx-linux    Run pinned Python wheels under locked SHSTK in Linux KVM' \

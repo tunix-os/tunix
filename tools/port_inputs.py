@@ -13,14 +13,18 @@ from collections import deque
 from contextlib import contextmanager
 import ctypes
 import hashlib
+import json
 import os
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 import select
 import stat
 import struct
 import threading
 
 import tpkg
+
+
+SDK_ADDITIONS = json.loads(Path(__file__).with_name('tpkg-sdk-additions.json').read_bytes())
 
 
 def before_notice(data):
@@ -258,7 +262,20 @@ def describe(paths):
 
 
 def previous_headers(sysroot, files):
-    """Reconstruct pre-notice inventories, keeping each header body byte-exact."""
+    """Replay reviewed SDK snapshots for binary compatibility checks only.
+
+    New socket option names, RDHUP and BSD aliases add declarations without
+    changing an existing type, constant or inline body. Only the reviewed
+    successors can stand in for their predecessors. An SDK redistribution
+    must still ship the new declarations, even if binaries don't need them.
+    """
+    additions = {name: pair for name, pair in SDK_ADDITIONS.items()
+                 if files.get(name, {}).get('sha256') == pair['after']}
+    if additions:
+        yield {**files, **{name: dict(files[name], sha256=pair['before'])
+                           for name, pair in additions.items()}}
+
+    # A prior tree can also predate the SPDX prologue.
     result = files.copy()
     for name, entry in files.items():
         if entry['kind'] == 'file':
@@ -267,6 +284,10 @@ def previous_headers(sysroot, files):
             if previous != data:
                 result[name] = dict(entry, sha256=hashlib.sha256(previous).hexdigest())
     yield result
+    if additions:
+        result = {**result, **{name: dict(result[name], sha256=pair['legacy'])
+                               for name, pair in additions.items()}}
+        yield result
 
     # Before the SPDX conversion a single Doxygen workaround changed the
     # comment following extern "C" in stdlib.h. Accept exactly that pair.

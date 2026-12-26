@@ -1,0 +1,18 @@
+--- a/build.rs
++++ b/build.rs
+@@ -106,7 +106,14 @@
+ 
+     let mut files = find_c_source_files(CAPSTONE_DIR);
+     for arch_dir in find_arch_dirs().into_iter() {
+-        files.append(&mut find_c_source_files(&arch_dir));
++        // Capstone's C source directory is AArch64, its Cargo feature is
++        // arch_arm64. Do not compile disabled backends (in particular SH,
++        // whose read/write enumerators clash with the Tunix libc declarations).
++        let name = arch_dir.rsplit('/').next().unwrap().to_ascii_uppercase();
++        let feature = if name == "AARCH64" { "ARM64" } else { &name };
++        if env::var_os(format!("CARGO_FEATURE_ARCH_{feature}")).is_some() {
++            files.append(&mut find_c_source_files(&arch_dir));
++        }
+     }
+     // keep build reproducible
+     files.sort();

@@ -17,6 +17,10 @@ DEMO_PORTS += libdconf-dev dconf-cli dconf-gsettings-backend gvfs gvfs-backends 
 DEMO_PORTS += gvfs-sftp fuse3 libfuse3-dev fuse-archive sshfs
 DEMO_PORTS += pcmanfm-qt pcmanfm-qt-l10n tvvt-menu geany tunix-xdg-utils tunix-qt-theme
 DEMO_PORTS += libfm-qt6-dev libexif-dev qt6-l10n-tools lxqt2-build-tools
+# Select the native tools as packages. Only the explicit rust-packages
+# target can bootstrap them, even when the image has a cold package cache.
+DEMO_PORTS += libllvm21 llvm-21-dev libstd-rust-1.94 libstd-rust-dev rustc cargo \
+	rustfmt rust-clippy tunix-rust-dev ripgrep
 # Repackage saved guest-built tools when the demo uses a different LTO profile.
 export GNU_NATIVE_BUILD ?= $(abspath build)
 DEMO_PREBUILTS ?= $(or $(XDG_DATA_HOME),$(HOME)/.local/share)/tunix/prebuilts/demo

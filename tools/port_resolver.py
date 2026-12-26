@@ -9,14 +9,16 @@ input metadata. Only an actual source build needs the former in its sysroot.
 """
 from dataclasses import dataclass
 from itertools import product
+from pathlib import Path
 import sys
 import tarfile
 
 from port_contracts import Contracts, MissingEvidence, source_pins
 import port_inputs
+import rust_products
 import tpkg
 import tpkg_abi as abi
-from tpkg_index import workspace_manifest
+from tpkg_index import archive_manifest, validate_record, workspace_manifest
 
 
 @dataclass
@@ -24,6 +26,7 @@ class Artifact:
     manifest: dict
     digest: str | None  # None denotes an already materialized workspace tree.
     interface: dict | None = None
+    archive: Path | None = None  # Saved product outside the content-addressed cache.
 
     def installed(self):
         """Do not change an old archive's exact identity when enriching images."""
@@ -117,6 +120,22 @@ class Resolver:
         local = self.local(request.name)
         if local:
             yield local
+        if request.recipe.get('build_system') == 'rust-product':
+            # The explicit Rust build also publishes a movable archive set.
+            # Never run bootstrap or update the cache during a dry run.
+            try:
+                digest, path = rust_products.saved(request.recipe)
+                if (request.name, path) not in self.rejected:
+                    record = archive_manifest(path)
+                    validate_record(record)
+                    if (tpkg.identity(record) != tpkg.identity(request.recipe)
+                            or record.get('runtime_dependencies') != request.recipe['runtime_dependencies']
+                            or 'build_inputs' not in record):
+                        raise ValueError('saved Rust package declaration mismatch')
+                    abi.validate(record['interfaces'])
+                    yield Artifact(record, digest, archive=path)
+            except (OSError, ValueError, KeyError, TypeError, tarfile.TarError) as error:
+                self.reasons.setdefault(request.name, 'unavailable Rust archive: ' + str(error))
         if not self.index:
             return
         # Prefer each stable publication to additional builds of that input.
@@ -191,6 +210,10 @@ class Resolver:
     def input_change(self, request, record, build):
         headers = record.get('sdk_headers')
         if headers and port_inputs.fingerprint(self.sdk['headers'], headers['paths']) != headers['digest']:
+            # A development kit that republishes the headers must deliver the
+            # current files. Compatibility applies only to their consumers.
+            if any(path in record['files'] for path in headers['paths']):
+                return 'packaged SDK headers changed'
             if self.previous_headers is None:
                 self.previous_headers = tuple(port_inputs.previous_headers(
                     self.ports.sdk / 'sysroot', self.sdk['headers']))
@@ -386,6 +409,12 @@ class Resolver:
             raise NeedInput(wanted)
 
         reason = incompatibility or self.reasons.get(owner, 'no cached build for this source')
+        if request.recipe.get('build_system') == 'rust-product':
+            reason += '; restore the Rust packages or run make rust-deps then make rust-packages'
+            if self.planning:
+                self.pending[owner] = ('MISSING', reason)
+                raise Planned(owner)
+            raise ValueError(f'no compatible Rust package for {owner}: {reason}')
         if self.planning:
             self.pending[owner] = ('REBUILD', reason)
             raise Planned(owner)
@@ -423,17 +452,24 @@ class Resolver:
                             self.ports.cache.publish(record, root, bool(self.sdk['target']))
                         print(f'Port unchanged: {name} ({reason})')
                 else:
-                    archive = self.ports.cache.blob(item.digest)
+                    archive = item.archive or self.ports.cache.blob(item.digest)
                     if self.planning:
                         if tpkg.file_hash(archive) != item.digest:
                             raise ValueError('artifact digest mismatch')
                     else:
                         self.ports.restore_package(name, (item.digest, archive), record.__eq__)
+                        # Adopt a portable archive only after verifying the
+                        # complete payload. Locks can then preserve its exact
+                        # bytes even after the source bundle is disconnected.
+                        if item.archive is not None and self.index:
+                            self.ports.cache.retain(record, archive, item.digest)
                         print(f'Reused tpkg: {name} ({reason}) {archive}')
                 self.done.add(name)
                 return
             except (OSError, tarfile.TarError, ValueError) as error:
-                self.reject(name, item.digest, error)
+                # A damaged saved product may also have an intact copy in
+                # the content-addressed cache, with the same expected hash.
+                self.reject(name, item.archive or item.digest, error)
                 del self.choices[name]
 
     def report(self, names):

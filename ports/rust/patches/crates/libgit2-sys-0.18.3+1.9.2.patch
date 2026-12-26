@@ -1,0 +1,13 @@
+--- a/build.rs
++++ b/build.rs
+@@ -74,6 +74,10 @@
+     let dst = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+     let include = dst.join("include");
+     let mut cfg = cc::Build::new();
++    if target.ends_with("-tunix") {
++        // Select libgit2's pthread implementation for thread-local errors.
++        cfg.define("_POSIX_THREADS", "200809L");
++    }
+     fs::create_dir_all(&include).unwrap();
+ 
+     // Copy over all header files

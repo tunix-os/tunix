@@ -35,6 +35,7 @@ inspect the development workspace or `PORTS_PLAN_SDK` to select a snapshot.
 | `KEEP` | Reuse a verified workspace payload. |
 | `RESTORE` | Extract a matching cache object. |
 | `REBUILD` | No eligible object is available. The line names the failed check. |
+| `MISSING` | A saved [Rust product](rust.md) is unavailable or incompatible. Restore a matching archive or explicitly prepare the compiler packages. |
 | `CHECK` | A supplier needs a build. Compare its actual result before deciding whether this consumer needs work. |
 | `OUTPUT` | Another output of the indicated source build. |
 | `LOCKED` | A lock pins the object by digest. Replay never selects a replacement. |
@@ -172,6 +173,13 @@ headers that include the common records, and have only clients of the new
 operations include those headers. For example, local account switching uses
 `<tunix/account_exec.h>`. OpenSSH consumes only `<tunix/user_service.h>`
 for account operations. Changing a shared packet layout still invalidates both.
+
+For reviewed, purely additive socket declarations,
+`tools/tpkg-sdk-additions.json` records the exact predecessor and successor
+header digests. This allows compatible binary reuse across that transition.
+Any further edit needs new evidence. A package redistributing the changed
+headers still needs to refresh its payload. Exact builds retain the current
+SDK fingerprint.
 
 The scanner uses the target ELF dynamic table and loader search order. A
 direct `DT_NEEDED` entry matters even with no symbol imports. Unresolved weak

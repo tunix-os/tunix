@@ -3,6 +3,7 @@
 
 #pragma once
 #include <tunix.h>
+#include <tunix/socket_options.h>
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -19,7 +20,8 @@ enum {
     POLLOUT = TU_POLLOUT,
     POLLERR = TU_POLLERR,
     POLLHUP = TU_POLLHUP,
-    POLLNVAL = TU_POLLNVAL
+    POLLNVAL = TU_POLLNVAL,
+    POLLRDHUP = TU_POLLRDHUP
 };
 
 int poll(struct pollfd*, nfds_t, int);

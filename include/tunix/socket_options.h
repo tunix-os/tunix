@@ -4,6 +4,10 @@
 #pragma once
 #include <stdint.h>
 
+/** Socket-specific poll/epoll interest. Stream read-half shutdown is
+ * reported only on request and can coexist with unread data. */
+#define TU_POLLRDHUP 0x2000
+
 /** SOL_SOCKET query for the listening state of a pathname Unix socket. */
 #define TU_SO_ACCEPTCONN 30
 

@@ -5,6 +5,10 @@ They do not provide Linux binary compatibility. Compilation and build tools run
 on the development host; target programs run in Tunix. Port tooling requires
 Python 3.12 or later for safe archive extraction and host `zstd` for packages. No container is required.
 
+For Rust, see the [native compiler, Cargo and offline project workflow](rust.md).
+Demo and live USB select the native Rust packages. Bootstrapping them is
+an explicit build step on hosts without prebuilt archives.
+
 The demo's `tzdata` package compiles a checksum-pinned IANA release with host
 `zic`. It installs leap-free TZif data and aliases under `/usr/share/zoneinfo`.
 The package contains no host executables. [IANA Time Zone Database](https://www.iana.org/time-zones)
@@ -28,9 +32,9 @@ root image. Refresh an existing persistent root explicitly to install a new layo
 | Demo disk contents | Packages and behavior |
 | --- | --- |
 | Shell and utilities | GNU coreutils, [archive and text tools](archive-tools.md), [terminal libraries, bc and zsh](terminal-userland.md), [Vim](vim-port.md), [OpenSSL and HTTPS clients](https-ports.md), [pager, editor and disk tools](wave7-tools.md), and [tpkg](tpkg.md). Disk startup prefers zsh. BusyBox provides `/bin/sh` and the embedded recovery shell. |
-| Build tools | Native GCC/G++, CMake, Autoconf, Automake, Bison, Flex, Libtool, M4, Patch, Perl, pkgconf and Texinfo. |
+| Build tools | Native GCC/G++, LLVM, Rust, Cargo, Clippy, rustfmt, CMake, Autoconf, Automake, Bison, Flex, Libtool, M4, Patch, Perl, pkgconf and Texinfo. |
 | Build libraries | GMP, MPFR, MPC, Libarchive, Libsolv and SQLite. |
-| System tools | htop, dosfstools, e2fsprogs and GRUB. See [build and installation tests](userland-waves.md). |
+| System tools | ripgrep (`rg`), htop, dosfstools, e2fsprogs and GRUB. See [build and installation tests](userland-waves.md). |
 
 `PORTS` puts packages under `/usr` on disk. Explicit `PORTS=` selects a
 bootstrap-only demo. The normal shell searches `/usr/bin` before `/bin`.
@@ -145,6 +149,10 @@ Recipes live at `ports/<name>/package.json`, with schema version 1 and a matchin
 * `gcc-product`: a split output of the GNU cross and native compiler builds.
   GCC, libgcc and libstdc++ have independent package ownership and use the same
   pinned target port. The [native toolchain](native-toolchain.md) describes the seed.
+* `rust-product` identifies a saved binary from the [Rust build](rust.md).
+  The compiler, SDK and ripgrep share release pins in `ports/rust/sources.json`
+  and one output catalog in `tools/rust_products.py`. Each output has a
+  separate manifest, dependency list and ABI check.
 * `local`: repository-relative source for native ports. Content edits are
   fingerprinted, and builds operate on prepared copies. Use `source.files`
   with `repo_path` and a destination `path` to pin additional repository files.
@@ -176,7 +184,7 @@ Other recipe fields:
 | `host_cflags` | Flags for host generators, separate from target flags |
 | `qt_host_tools` | Select [Qt host generators](qt6.md#cross-build) through `qt6-base`, `qt6-shadertools` or `qt6-declarative`. Data recipes can use `{qt_host}/libexec/rcc` in install commands. |
 | `qt_linguist` | With CMake and `qt_host_tools`, set to true to build the matched host `lrelease` and pass it as `TUNIX_LRELEASE`. Only opted-in ports depend on the translation tool. |
-| `build_system` | `configure` (default), `configure-in-tree` for a private writable source layout, `configure-simple` for scripts taking compiler assignments as arguments (ed), `openssl` for its native Perl Configure, `cmake` (SDK-rooted, Unix Makefiles), `cmake-ninja` (SDK-rooted, Ninja), `meson` (Tunix cross file and Ninja), copied `make` tree, or split `gcc-product` and guest-built `native-product` payloads (see [GNU toolchain](native-toolchain.md)) |
+| `build_system` | `configure` (default), `configure-in-tree`, `configure-simple`, `openssl`, `cmake`, `cmake-ninja`, `meson`, `make`, `data`, [`cargo` and `rust-product`](rust.md), or [`gcc-product` and `native-product`](native-toolchain.md) |
 | `configure_args`, `make_args`, `install_args` | Argument arrays; no implicit shell evaluation |
 | `cflags`, `ldflags` | Additional target flags |
 | `install_target` | Upstream install target; defaults to `install` (OpenSSL uses `install_sw`) |

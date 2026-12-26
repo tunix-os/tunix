@@ -95,7 +95,8 @@ and follow ordinary binding retirement and inert fork inheritance.
 | --- | --- |
 | Provider dispatcher | Capture the broker event generation, then collect pending owner kicks and check copied work. A racing kick advances the generation and forces a rescan. An idle direct kick needs no message allocation. |
 | Client awaiting direct completion | Arm the kernel waiter count, then recheck the response sequence before parking. The owner publishes the response sequence before checking the count. Only a batch with a waiting client needs the completion-wake syscall. |
-| Copied caller or poll subscriber | Copied completion wakes the request slot. For readiness, the kernel snapshots the four v1 state fields, publishes the newer sequence under the broker lock and wakes the endpoint’s waiters. Owner publications coalesce per batch. A new sequence can wake a lease waiter even if the readiness bits stayed the same. |
+| Copied caller or lease waiter | Copied completion wakes the request slot. Each newer endpoint sequence wakes lease waiters, including a release with unchanged readiness. |
+| Poll or event-set subscriber | Notify on newly ready bits. A sequence gap can hide a transition, so recheck any ready level after coalescing. An unsuccessful read does not continually renew an unrelated writable edge. |
 
 Provider loss wakes all affected classes. `F_SETFL` mirrors status into every
 live membership for the open description under the binding gate. Changing

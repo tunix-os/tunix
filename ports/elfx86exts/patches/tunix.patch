@@ -1,0 +1,177 @@
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -32,21 +32,22 @@
+ license = "MIT"
+ repository = "https://github.com/pkgw/elfx86exts"
+ 
++# Use the copies pinned with the Tunix Rust distribution. Only the
++# disassemblers used below need to be built by the target C compiler.
+ [dependencies.capstone]
+-version = "^0.11"
++version = "0.14"
++default-features = false
++features = ["std", "full", "arch_x86", "arch_arm64"]
+ 
+ [dependencies.clap]
+-version = "^4"
++version = "4"
+ features = ["derive"]
+ 
+ [dependencies.memmap]
+-version = "^0.7.0"
++package = "memmap2"
++version = "0.9"
+ 
+ [dependencies.object]
+-version = "^0.32"
+-
+-[dev-dependencies.assert_cmd]
+-version = "2.0"
+-
+-[dev-dependencies.escargot]
+-version = "0.5"
++version = "0.32"
++default-features = false
++features = ["read", "std"]
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -111,7 +111,16 @@
+     path: PathBuf,
+ }
+ 
+-fn main() {
++fn main() -> std::process::ExitCode {
++    let args = Args::parse();
++    if let Err(error) = inspect(&args) {
++        eprintln!("elfx86exts: {}: {}", args.path.display(), error);
++        return std::process::ExitCode::FAILURE;
++    }
++    std::process::ExitCode::SUCCESS
++}
++
++fn inspect(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
+     // This list is taken from https://en.wikipedia.org/wiki/List_of_Intel_CPU_microarchitectures
+     // The ID numbers here are internal elfx86exts identifiers; they have no meaning except
+     // for their relative ordering.
+@@ -214,12 +223,9 @@
+     .cloned()
+     .collect();
+ 
+-    let args = Args::parse();
+-
+-    // Read the file
+-    let f = File::open(&args.path).expect("can't open object file");
+-    let buf = unsafe { memmap::Mmap::map(&f).expect("can't memmap object file") };
+-    let obj = object::File::parse(&*buf).expect("can't parse object file");
++    let f = File::open(&args.path)?;
++    let buf = unsafe { memmap::Mmap::map(&f)? };
++    let obj = object::File::parse(&*buf)?;
+     let obj_arch = obj.architecture();
+ 
+     println!(
+@@ -238,12 +244,10 @@
+     // architecture.
+     let (cap_arch, mode, describe_group): (CapArch, Mode, fn(&u8) -> Option<&str>) = match obj_arch
+     {
++        ObjArch::I386 => (CapArch::X86, Mode::Mode32, describe_group_x86),
++        // x32 changes pointer width but still executes in long mode.
+         ObjArch::X86_64 | ObjArch::X86_64_X32 => {
+-            if obj.is_64() {
+-                (CapArch::X86, Mode::Mode64, describe_group_x86)
+-            } else {
+-                (CapArch::X86, Mode::Mode32, describe_group_x86)
+-            }
++            (CapArch::X86, Mode::Mode64, describe_group_x86)
+         }
+ 
+         ObjArch::Aarch64 | ObjArch::Aarch64_Ilp32 => {
+@@ -257,17 +261,14 @@
+                 "CPU architecture `{obj_arch:?}` of input file `{}` is not currently supported for analysis",
+                 args.path.display()
+             );
+-            return;
++            return Ok(());
+         }
+     };
+ 
+     // Disassemble the file
+-    let mut cs =
+-        Capstone::new_raw(cap_arch, mode, NO_EXTRA_MODE, None).expect("can't initialize capstone");
+-    cs.set_detail(true)
+-        .expect("can't enable Capstone detail mode");
+-    cs.set_skipdata(true)
+-        .expect("can't enable Capstone skip data mode");
++    let mut cs = Capstone::new_raw(cap_arch, mode, NO_EXTRA_MODE, None)?;
++    cs.set_detail(true)?;
++    cs.set_skipdata(true)?;
+ 
+     let mut seen_groups = HashSet::new();
+ 
+@@ -276,34 +277,20 @@
+             continue;
+         }
+ 
+-        let data = sect.data().expect("couldn't get section data");
+-        let mut offset = 0;
+-
+-        loop {
+-            let rest = &data[offset..];
+-
+-            if rest.is_empty() {
+-                break;
+-            }
+-
+-            let insns = cs
+-                .disasm_count(rest, 0, 1)
+-                .expect("couldn't disassemble section");
+-
+-            for insn in insns.iter() {
+-                offset += insn.bytes().len();
+-
+-                let Ok(detail) = cs.insn_detail(insn) else {
+-                    continue;
+-                };
+-
+-                for group_code in detail.groups() {
+-                    if seen_groups.insert(group_code.0) {
+-                        if let Some(mnemonic) = insn.mnemonic() {
+-                            if let Some(desc) = describe_group(&group_code.0) {
+-                                println!("{} ({})", desc, mnemonic);
+-                            }
+-                        }
++        // Reuse Capstone's instruction storage across the section. This
++        // also terminates cleanly on a truncated final instruction.
++        let mut iter = cs.disasm_iter(sect.data()?, sect.address())?;
++        while let Some(insn) = iter.next() {
++            let Ok(detail) = cs.insn_detail(&insn) else {
++                continue;
++            };
++
++            for group_code in detail.groups() {
++                if seen_groups.insert(group_code.0) {
++                    if let (Some(mnemonic), Some(desc)) =
++                        (insn.mnemonic(), describe_group(&group_code.0))
++                    {
++                        println!("{} ({})", desc, mnemonic);
+                     }
+                 }
+             }
+@@ -345,4 +332,5 @@
+             None => unimplemented!(),
+         }
+     }
+-}
++    Ok(())
++}
+--- /dev/null
++++ b/COPYRIGHT
+@@ -0,0 +1,9 @@
++Files: src/main.rs
++Copyright 2017-2023 elfx86exts contributors
++License: MIT
++
++Files: Cargo.toml.orig
++Copyright 2017-2022 Peter Williams
++License: MIT
++
++The full MIT terms are in the upstream LICENSE.

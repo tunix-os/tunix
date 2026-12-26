@@ -5,6 +5,11 @@
 #include <tunix.h>
 /** Historical BSD byte-address type used by portable mmap clients. */
 typedef char* caddr_t;
+/** BSD integer spellings used by portable networking libraries. */
+typedef unsigned char u_char;
+typedef unsigned short u_short;
+typedef unsigned int u_int;
+typedef unsigned long u_long;
 typedef int64_t blkcnt_t;
 typedef int64_t blksize_t;
 typedef unsigned useconds_t;

@@ -1,0 +1,34 @@
+--- a/src/os/unix/consts.rs
++++ b/src/os/unix/consts.rs
+@@ -72,6 +72,7 @@
+             target_os = "visionos",
+             target_os = "watchos",
+ 
++            target_os = "tunix",
+             target_os = "freebsd",
+             target_os = "dragonfly",
+             target_os = "openbsd",
+@@ -111,6 +112,7 @@
+             target_os = "visionos",
+             target_os = "watchos",
+ 
++            target_os = "tunix",
+             target_os = "freebsd",
+             target_os = "dragonfly",
+             target_os = "openbsd",
+@@ -167,6 +169,7 @@
+             all(target_os = "android", target_pointer_width = "64"),
+             target_os = "emscripten",
+ 
++            target_os = "tunix",
+             target_os = "freebsd",
+             target_os = "dragonfly",
+             target_os = "openbsd",
+@@ -211,6 +214,7 @@
+             target_os = "android",
+             target_os = "emscripten",
+ 
++            target_os = "tunix",
+             target_os = "freebsd",
+             target_os = "dragonfly",
+             target_os = "openbsd",

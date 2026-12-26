@@ -257,7 +257,7 @@ test-kvm-monitor:
 test-baseline: disk
 	$(PYTHON) tools/smoke.py --qemu "$(QEMU)" --disk "$(DISK_IMAGE)" --accel tcg --cpu qemu64 \
 	  --expect 'tunix: CPU requires Zen 3/Tiger Lake feature baseline (INVPCID/PKU/SHSTK)'
-	@for feature in ssse3 sha-ni movbe bmi2 smep smap invpcid pku cet-ss; do \
+	@for feature in ssse3 sha-ni movbe bmi2 smep smap invpcid pku cet-ss clflushopt clwb xsaveopt xsavec; do \
 	  $(PYTHON) tools/smoke.py --qemu "$(QEMU)" --disk "$(DISK_IMAGE)" \
 	    --accel kvm --cpu "$(KVM_TEST_CPU),$$feature=off" \
 	    --expect 'tunix: CPU requires Zen 3/Tiger Lake feature baseline (INVPCID/PKU/SHSTK)' || exit 1; \
@@ -370,7 +370,7 @@ test-xstate: disk
 	  --require 'userspace: PKRU thread/fork/signal preservation passed'
 	$(MAKE) disk BUILD_DIR="$(BUILD_DIR)/compacted" FORCE_FXSAVE=0 FORCE_XSAVE=0 FORCE_XSAVEC=1
 	$(PYTHON) tools/smoke.py --qemu "$(QEMU)" --disk "$(BUILD_DIR)/compacted/images/tunix.img" $(XSTATE_VM) --timeout 60 \
-	  --expect 'tunix: userspace process and IRQ tests passed' --expect-any '[panic] xstate: forced XSAVEC unavailable'
+	  --expect 'tunix: userspace process and IRQ tests passed'
 
 $(BUILD_DIR)/tests/user_regions_test: tests/user_regions_test.cpp kernel/mm/user_regions.cpp \
     kernel/include/kernel/user_regions.hpp kernel/include/kernel/user_pmd.hpp

@@ -28,12 +28,17 @@ make qemu-build
 make check-tools
 # On a fresh checkout without prebuilt compiler packages, seed them once:
 # make -j"$(nproc)" gnu-packages
+# make -j"$(nproc)" rust-deps
+# make -j"$(nproc)" rust-packages
 make -j"$(nproc)" demo
 ```
 
 After exporting the demo SDK, use `make ports-plan` to see which packages
 would rebuild. `make demo TPKG_BINARY_ONLY=1` refuses missing prebuilt ports.
-See [package reuse and offline snapshots](docs/tpkg.md).
+Demo and live USB include native GCC, LLVM, Rust, Cargo and ripgrep.
+The image builder never bootstraps a missing compiler. See
+[Rust bootstrap prerequisites](docs/rust.md) and
+[package reuse and offline snapshots](docs/tpkg.md).
 Use the [host Wayland scanner and Python setup](docs/ports.md#wayland-packages)
 when refreshing those packages.
 

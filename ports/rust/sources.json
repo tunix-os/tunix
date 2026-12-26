@@ -1,0 +1,13 @@
+{
+  "rust": {
+    "version": "1.94.1",
+    "url": "https://static.rust-lang.org/dist/rustc-1.94.1-src.tar.xz",
+    "sha256": "174fce10ce012317ca995810296d8af199318838180b03d68a853e0f02d4b571",
+    "llvm": "21.1.8"
+  },
+  "ripgrep": {
+    "version": "15.1.0",
+    "url": "https://static.crates.io/crates/ripgrep/ripgrep-15.1.0.crate",
+    "sha256": "f388c4955f85477c28a8667355819844a06614b083c23517f0e86bd1d6d82b73"
+  }
+}

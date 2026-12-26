@@ -1,0 +1,14 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+# Expose the Tunix LLVM build to rustc_llvm without executing any guest tool.
+set -eu
+: "${TUNIX_LLVM_BUILD:?missing LLVM build tree}"
+llvm=$TUNIX_LLVM_BUILD
+case "$*" in
+    --components) exec "$llvm/NATIVE/bin/llvm-config" --components ;;
+    --cxxflags) "$llvm/NATIVE/bin/llvm-config" --cxxflags | sed "s|$llvm/NATIVE/|$llvm/|g" ;;
+    '--link-shared --ldflags') echo "-L$llvm/lib" ;;
+    '--link-shared --libs'*) test -e "$llvm/lib/libLLVM.so" && echo -lLLVM ;;
+    *) echo "unhandled LLVM cross query: $*" >&2; exit 1 ;;
+esac

@@ -1,0 +1,55 @@
+--- a/src/net/unix/ucred.rs
++++ b/src/net/unix/ucred.rs
+@@ -32,7 +32,7 @@
+ }
+ 
+ #[cfg(any(
+-    target_os = "linux",
++    target_os = "tunix", target_os = "linux",
+     target_os = "redox",
+     target_os = "android",
+     target_os = "openbsd",
+@@ -66,7 +66,7 @@
+ pub(crate) use self::impl_noproc::get_peer_cred;
+ 
+ #[cfg(any(
+-    target_os = "linux",
++    target_os = "tunix", target_os = "linux",
+     target_os = "redox",
+     target_os = "android",
+     target_os = "openbsd",
+@@ -82,7 +82,7 @@
+     #[cfg(target_os = "openbsd")]
+     use libc::sockpeercred as ucred;
+     #[cfg(any(
+-        target_os = "linux",
++        target_os = "tunix", target_os = "linux",
+         target_os = "redox",
+         target_os = "android",
+         target_os = "haiku",
+--- a/src/signal/unix.rs
++++ b/src/signal/unix.rs
+@@ -155,7 +155,7 @@
+     pub const fn io() -> Self {
+         Self(libc::SIGPOLL)
+     }
+-    #[cfg(not(target_os = "haiku"))]
++    #[cfg(not(any(target_os = "haiku", target_os = "tunix")))]
+     /// Represents the `SIGIO` signal.
+     ///
+     /// On Unix systems this signal is sent when I/O operations are possible
+--- a/src/io/poll_evented.rs
++++ b/src/io/poll_evented.rs
+@@ -240,7 +240,11 @@
+                         // that the socket buffer is full.  Unfortunately this assumption
+                         // fails for level-triggered selectors (like on Windows or poll even for
+                         // UNIX): https://github.com/tokio-rs/tokio/issues/5866
+-                        if n > 0 && (!cfg!(windows) && !cfg!(mio_unsupported_force_poll_poll) && n < buf.len()) {
++                        // Tunix also returns short writes at a shared-memory batch
++                        // boundary. Drain to EAGAIN before waiting for another edge.
++                        if n > 0 && n < buf.len()
++                            && !cfg!(any(windows, target_os = "tunix", mio_unsupported_force_poll_poll))
++                        {
+                             self.registration.clear_readiness(evt);
+                         }
+ 

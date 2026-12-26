@@ -15,6 +15,7 @@
 #include <kernel/usb/seat.hpp>
 #include "../proc/user_internal.hpp"
 #include <tunix/socket_pair.h>
+#include <tunix/socket_options.h>
 #include <new>
 
 namespace kernel::ipc {
@@ -1154,9 +1155,16 @@ unsigned ready(vfs::File& file) {
         LockedIrq guard(endpoint.input->lock);
         if (endpoint.input->has_bytes() || endpoint.input->reader_closed)
             result |= TU_POLLIN;
-        if (endpoint.input->writer_closed && endpoint.transport->kind != TransportKind::datagram &&
-            (file.operations != &fifo_operations ||
-             file.fifo_writer_epoch != static_cast<NamedPipe*>(endpoint.transport)->write_opens))
+        // EOF is readable even when the opposite direction is still open.
+        // Keep reporting buffered data together with the half-close indication.
+        if (endpoint.transport->kind == TransportKind::stream &&
+            (endpoint.input->reader_closed || endpoint.input->writer_closed))
+            result |= TU_POLLIN | TU_POLLRDHUP;
+        else if (endpoint.input->writer_closed &&
+                 endpoint.transport->kind != TransportKind::datagram &&
+                 (file.operations != &fifo_operations ||
+                  file.fifo_writer_epoch !=
+                      static_cast<NamedPipe*>(endpoint.transport)->write_opens))
             result |= TU_POLLHUP;
     }
     if (endpoint.output) {
@@ -1165,9 +1173,11 @@ unsigned ready(vfs::File& file) {
                             : byte_stream(*endpoint.transport)
                                 ? 1u
                                 : record_header_bytes + endpoint.reply_bytes;
-        if (endpoint.output->reader_closed || endpoint.output->writer_closed)
+        if (endpoint.output->reader_closed || endpoint.output->writer_closed) {
             result |= TU_POLLERR;
-        else if (endpoint.output->room() >= needed)
+            if (result & TU_POLLRDHUP)
+                result |= TU_POLLHUP;
+        } else if (endpoint.output->room() >= needed)
             result |= TU_POLLOUT;
     }
     return result;

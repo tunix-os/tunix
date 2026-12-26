@@ -221,9 +221,12 @@ class Server {
         if (!s.connection)
             return 0;
         auto& c = s.tcp();
-        return ((c.readable() || c.eof()) && !s.offer ? POLLIN : 0) |
+        // A competing reader waiting for shared-window withdrawal must see
+        // a fresh edge when the lease is released, even if bytes remain.
+        const bool can_read = !s.offer && s.window.deadline() == UINT64_MAX;
+        return ((c.readable() || c.eof()) && can_read ? POLLIN : 0) |
                (c.writable() || c.error() ? POLLOUT : 0) | (c.error() ? POLLERR : 0) |
-               (c.state() == State::closed ? POLLHUP : 0);
+               (c.eof() ? POLLRDHUP : 0) | (c.state() == State::closed ? POLLHUP : 0);
     }
 
     void state(Socket& s, socket::Message& m) {

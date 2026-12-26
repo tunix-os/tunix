@@ -1,0 +1,153 @@
+--- a/compiler/rustc_codegen_llvm/src/context.rs
++++ b/compiler/rustc_codegen_llvm/src/context.rs
+@@ -441,7 +441,9 @@
+             1,
+         );
+     }
+-    if let CFProtection::Return | CFProtection::Full = sess.opts.unstable_opts.cf_protection {
++    if sess.target.os == Os::Tunix
++        || matches!(sess.opts.unstable_opts.cf_protection, CFProtection::Return | CFProtection::Full)
++    {
+         llvm::add_module_flag_u32(
+             llmod,
+             llvm::ModuleFlagMergeBehavior::Override,
+--- a/compiler/rustc_driver_impl/Cargo.toml
++++ b/compiler/rustc_driver_impl/Cargo.toml
+@@ -54,7 +54,7 @@
+ tracing = { version = "0.1.35" }
+ # tidy-alphabetical-end
+ 
+-[target.'cfg(all(unix, any(target_env = "gnu", target_os = "macos")))'.dependencies]
++[target.'cfg(all(unix, any(target_env = "gnu", target_os = "tunix", target_os = "macos")))'.dependencies]
+ # tidy-alphabetical-start
+ libc = "0.2"
+ # tidy-alphabetical-end
+@@ -65,7 +65,7 @@
+     "Win32_System_Diagnostics_Debug",
+ ]
+ 
+-[target.'cfg(not(target_family = "wasm"))'.dependencies]
++[target.'cfg(not(any(target_family = "wasm", target_os = "tunix")))'.dependencies]
+ # tidy-alphabetical-start
+ ctrlc = "3.4.4"
+ # tidy-alphabetical-end
+--- a/compiler/rustc_driver_impl/src/lib.rs
++++ b/compiler/rustc_driver_impl/src/lib.rs
+@@ -1607,7 +1607,7 @@
+ /// Making this handler optional lets tools can install a different handler, if they wish.
+ pub fn install_ctrlc_handler() {
+     #[cfg(all(not(miri), not(target_family = "wasm")))]
+-    ctrlc::set_handler(move || {
++    let handler = move || {
+         // Indicate that we have been signaled to stop, then give the rest of the compiler a bit of
+         // time to check CTRL_C_RECEIVED and run its own shutdown logic, but after a short amount
+         // of time exit the process. This sleep+exit ensures that even if nobody is checking
+@@ -1615,8 +1615,47 @@
+         rustc_const_eval::CTRL_C_RECEIVED.store(true, Ordering::Relaxed);
+         std::thread::sleep(std::time::Duration::from_millis(100));
+         std::process::exit(1);
+-    })
+-    .expect("Unable to install ctrlc handler");
++    };
++    #[cfg(not(any(miri, target_family = "wasm", target_os = "tunix")))]
++    ctrlc::set_handler(handler).expect("Unable to install ctrlc handler");
++    #[cfg(all(not(miri), target_os = "tunix"))]
++    {
++        // The upstream ctrlc crate uses nix's platform-specific signal list.
++        // Use the same signal-safe semaphore handoff with Tunix's libc ABI.
++        use std::sync::atomic::AtomicPtr;
++
++        static SEM: AtomicPtr<libc::sem_t> = AtomicPtr::new(std::ptr::null_mut());
++        static INSTALL: std::sync::Once = std::sync::Once::new();
++
++        extern "C" fn notify(_: libc::c_int) {
++            // SAFETY: INSTALL publishes the initialized semaphore before
++            // installing this handler. sem_post is async-signal-safe.
++            unsafe {
++                let errno = libc::__errno_location();
++                let saved = *errno;
++                libc::sem_post(SEM.load(Ordering::Acquire));
++                *errno = saved;
++            }
++        }
++
++        INSTALL.call_once(|| {
++            // A signal can arrive at any time until process exit. Keep the
++            // semaphore at its original address, including during shutdown.
++            unsafe {
++                let sem = Box::into_raw(Box::<libc::sem_t>::new_uninit()).cast();
++                assert_eq!(libc::sem_init(sem, 0, 0), 0);
++                SEM.store(sem, Ordering::Release);
++                let callback = notify as *const () as libc::sighandler_t;
++                assert_ne!(libc::signal(libc::SIGINT, callback), libc::SIG_ERR);
++            }
++            std::thread::spawn(move || {
++                while unsafe { libc::sem_wait(SEM.load(Ordering::Acquire)) } != 0 {
++                    assert_eq!(std::io::Error::last_os_error().raw_os_error(), Some(libc::EINTR));
++                }
++                handler();
++            });
++        });
++    }
+ }
+ 
+ pub fn main() -> ! {
+--- a/compiler/rustc_target/src/spec/mod.rs
++++ b/compiler/rustc_target/src/spec/mod.rs
+@@ -1512,6 +1512,7 @@
+     ("powerpc64le-unknown-freebsd", powerpc64le_unknown_freebsd),
+     ("riscv64gc-unknown-freebsd", riscv64gc_unknown_freebsd),
+     ("x86_64-unknown-freebsd", x86_64_unknown_freebsd),
++    ("x86_64-unknown-tunix", x86_64_unknown_tunix),
+ 
+     ("x86_64-unknown-dragonfly", x86_64_unknown_dragonfly),
+ 
+@@ -1983,6 +1984,7 @@
+         SolidAsp3 = "solid_asp3",
+         TeeOs = "teeos",
+         Trusty = "trusty",
++        Tunix = "tunix",
+         TvOs = "tvos",
+         Uefi = "uefi",
+         VexOs = "vexos",
+--- /dev/null
++++ b/compiler/rustc_target/src/spec/targets/x86_64_unknown_tunix.rs
+@@ -0,0 +1,38 @@
++// Based on rustc's x86_64-unknown-freebsd and x86_64-unknown-linux-gnu targets.
++use crate::spec::{Arch, Os, RelroLevel, StackProbeType, Target, TargetMetadata, TargetOptions, cvs};
++
++pub(crate) fn target() -> Target {
++    Target {
++        llvm_target: "x86_64-unknown-tunix".into(),
++        metadata: TargetMetadata {
++            description: Some("64-bit Tunix".into()),
++            tier: Some(3),
++            host_tools: Some(true),
++            std: Some(true),
++        },
++        pointer_width: 64,
++        data_layout:
++            "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128".into(),
++        arch: Arch::X86_64,
++        options: TargetOptions {
++            os: Os::Tunix,
++            families: cvs!["unix"],
++            cpu: "x86-64-v3".into(),
++            features: "+aes,+adx,+sha,+pclmul,+clflushopt,+clwb,+xsavec,+xsaveopt,+shstk".into(),
++            plt_by_default: false,
++            max_atomic_width: Some(64),
++            stack_probes: StackProbeType::Inline,
++            default_uwtable: true,
++            dynamic_linking: true,
++            has_rpath: true,
++            has_thread_local: true,
++            position_independent_executables: true,
++            static_position_independent_executables: true,
++            crt_static_respected: true,
++            relro_level: RelroLevel::Full,
++            // The Tunix GCC driver selects crt1, libc and the process-wide unwinder.
++            no_default_libraries: false,
++            ..Default::default()
++        },
++    }
++}

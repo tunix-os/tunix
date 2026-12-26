@@ -1,0 +1,41 @@
+.\" SPDX-License-Identifier: GPL-2.0-or-later
+.\" Copyright (c) 2026 Tunix contributors
+.Dd December 26, 2026
+.Dt ELFX86EXTS 1
+.Os Tunix
+.Sh NAME
+.Nm elfx86exts
+.Nd list instruction set extensions found in an executable or object file
+.Sh SYNOPSIS
+.Nm
+.Ar file
+.Nm
+.Fl Fl help | Fl Fl version
+.Sh DESCRIPTION
+.Nm
+decodes the text sections of
+.Ar file
+without executing it.
+It recognizes x86 and AArch64 code in ELF and Mach-O objects.
+For each recognized extension it prints the first matching instruction
+mnemonic, followed by a sorted summary.
+For x86 it also estimates a CPU generation.
+.Sh EXIT STATUS
+.Ex -std
+An unsupported architecture produces an informational message and exits
+successfully.
+.Sh EXAMPLES
+Inspect a Tunix executable and a shared library:
+.Bd -literal -offset indent
+elfx86exts /usr/bin/rg
+elfx86exts /lib/libc.so.1
+.Ed
+.Sh SEE ALSO
+.Xr objdump 1 ,
+.Xr readelf 1
+.Sh CAVEATS
+A binary can include multiple implementations selected at runtime.
+An AVX-512 instruction in one of these implementations does not imply that
+every CPU running the program needs AVX-512.
+The decoder may miss instructions or interpret embedded data as code.
+Check the runtime dispatch paths before deciding which CPUs can run a program.

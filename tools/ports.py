@@ -30,6 +30,7 @@ from port_sources import fetch_file
 import port_contracts
 import port_inputs
 import port_notices
+import rust_products
 import tpkg
 import tpkg_abi as abi
 from port_resolver import Resolver
@@ -432,6 +433,9 @@ class Ports:
     def recipe_index(self):
         """Index binary aliases and split outputs once per workflow."""
         index = {}
+        if self.recipes == rust_products.RECIPE.parent:
+            for recipe in rust_products.recipes():
+                index[recipe['name']] = (recipe, rust_products.RECIPE)
         for path in sorted(self.recipes.glob('*/package.json')):
             parent = self.source_recipe(path)
             abi.revision(parent)
@@ -471,14 +475,7 @@ class Ports:
         return recipe.get('package_name', recipe['name'])
 
     def names(self):
-        for path in sorted(self.recipes.glob('*/package.json')):
-            name = path.parent.name
-            recipe, _ = self.recipe(name)
-            yield name
-            if 'package_name' in recipe:
-                yield recipe['package_name']
-            for output, _ in self.output_specs(recipe):
-                yield output
+        yield from sorted(self.recipe_index())
 
     def plan(self, names, runtime_only=False):
         result, visiting, complete = [], set(), set()
@@ -604,6 +601,8 @@ class Ports:
                 previous.update(pin.encode())
                 legacy.append(previous.hexdigest())
             fingerprint.update(pins[0].encode())
+        elif kind == 'rust-product':
+            fingerprint.update(tpkg.json_bytes(rust_products.producer_inputs(recipe['name'])))
         elif kind == 'gcc-product':
             previous = fingerprint.copy()
             # All split packages come from the same compiler configuration.
@@ -626,6 +625,11 @@ class Ports:
             inputs = self.source_inputs(*self.recipe(name))
         source, key, patches = inputs.spec, inputs.key, inputs.patches
         kind = source['kind']
+        if kind == 'rust-product':
+            checksum, path = rust_products.saved(self.recipe(name)[0])
+            if not path.is_file() or tpkg.file_hash(path) != checksum:
+                raise ValueError('missing or corrupt Rust product; run make rust-packages')
+            return path, key
         if kind == 'gcc-product':
             products = Path(os.environ.get('GNU_PRODUCTS', self.build / 'gnu-cross/products'))
             product = products.resolve() / name
@@ -913,6 +917,15 @@ class Ports:
         selection = dict(format=tpkg.FORMAT, source=inputs.key,
                          recipe=build_recipe, supplemental=supplements[0],
                          target=sdk['target'], profile=sdk['profile'])
+        if recipe.get('build_system') == 'rust-product':
+            selection['profile'] = rust_products.profile()
+        if recipe.get('build_system') == 'cargo':
+            # A binary hit needs the pinned target and patches, never the
+            # host compiler itself. The exact build also records its slot.
+            selection['rust'] = dict(release=rust_products.PINS['rust'],
+                                     inputs=tpkg.key(rust_products.compiler_inputs()),
+                                     builder=tpkg.file_hash(ROOT / 'tools/rust/cargo_port.py'),
+                                     notices=tpkg.file_hash(ROOT / 'tools/rust/notices.py'))
         if recipe.get('subpackages'):
             selection['output_format'] = 2
         if recipe.get('qt_linguist') and (
@@ -964,6 +977,13 @@ class Ports:
     def exact_build(self, request, sdk, dependency_records):
         recipe = request.recipe
         dependencies = {record['name']: tpkg.key(record['files']) for record in dependency_records}
+        if recipe.get('build_system') == 'rust-product':
+            # The Rust producer consumes the declared target products. Host
+            # tools used to manufacture those providers are not its inputs.
+            dependencies = {name: dependencies[name] for name in request.roots}
+            selection_key = tpkg.key(dict(request.selection, dependencies=dependencies))
+            return Build(tpkg.key(dict(selection=selection_key, sdk=sdk['exact'])),
+                         selection_key, dependencies, {}, {})
         selection_key = tpkg.key(dict(request.selection, dependencies=dependencies))
         host_tools = {name: dict(path=path, sha256=tpkg.file_hash(Path(path)))
                       for name in recipe.get('host_tools', ['make']) if (path := shutil.which(name))}
@@ -972,7 +992,7 @@ class Ports:
         if 'TUNIX_CC' in os.environ:
             sdk_tools['cc'] = os.environ['TUNIX_CC']
         tool_inputs = {'HOST_CC': host_cc, **sdk_tools}
-        if recipe.get('cxx') or recipe.get('build_system') == 'meson':
+        if recipe.get('cxx') or recipe.get('build_system') in ('meson', 'cargo'):
             # Use a matched pair: mixing the C SDK wrapper and target G++
             # makes CMake propagate host GCC's implicit search paths to C++.
             target = sdk['profile']['target']
@@ -988,6 +1008,8 @@ class Ports:
             path = shutil.which(words[0]) if words else None
             tool_inputs[role] = dict(command=command, path=path,
                                      sha256=tpkg.file_hash(Path(path)) if path else None)
+        if recipe.get('build_system') == 'cargo':
+            tool_inputs['RUST'] = rust_products.cross_tools()
         # A semantic break can require a new link even with byte-identical
         # supplier files. Include it in exact provenance as well as admission.
         revisions = {name: self.resolver.choices[name].interface['revision'] for name in dependencies}
@@ -1029,6 +1051,9 @@ class Ports:
                 if headers['paths']:
                     manifest['sdk_headers'] = headers
             notice = port_notices.collect(recipe, inputs.spec, source, stage / 'root')
+            if recipe.get('build_system') == 'cargo':
+                notice += '\n\n' + (stage / 'cargo-notices').read_text()
+                (stage / 'cargo-notices').unlink()
             self.publish_outputs(stage, manifest, recipe, dependency_records, interfaces, opened, notice)
 
     def compile_port(self, request, build, sdk, view, source, provenance, stage):
@@ -1165,6 +1190,14 @@ class Ports:
                  '--prefix=/usr', '--libdir=lib', '--wrap-mode=nofallback',
                  *recipe.get('configure_args', [])])
             run(['ninja', '-C', 'meson', *ninja_jobs, *recipe.get('make_args', [])])
+        elif system == 'cargo':
+            cross = tool_inputs['RUST']
+            cc = tool_inputs['CROSS_CC']['path']
+            if not cc or 'install_files' not in recipe:
+                raise ValueError('Cargo ports need the Tunix GCC cross compiler and install_files')
+            run([sys.executable, '-B', str(ROOT / 'tools/rust/cargo_port.py'),
+                 str(source), str(directory), str(view), cc, cross['path'], cross['cargo'],
+                 str(stage / 'cargo-notices')])
         elif system == 'openssl':
             run(['perl', 'Configure', '--prefix=/usr', '--libdir=lib',
                  '--openssldir=/etc/ssl', *recipe.get('configure_args', [])])
@@ -1179,7 +1212,7 @@ class Ports:
                 if not compiler or subprocess.check_output([compiler, '-dumpmachine'], text=True).strip() != sdk['profile']['target']:
                     raise ValueError('a Tunix-targeting compiler is required; set TUNIX_' + role)
                 make_tools.append(f"{variable}={shlex.quote(compiler)} --sysroot={shlex.quote(str(view / 'sysroot'))}")
-        if system not in ('meson', 'cmake-ninja', 'data', 'gcc-product', 'native-product'):
+        if system not in ('meson', 'cmake-ninja', 'data', 'cargo', 'gcc-product', 'native-product'):
             run(['make', *make_tools, *recipe.get('make_args', [])])
         payload = stage / 'root'
         payload.mkdir()

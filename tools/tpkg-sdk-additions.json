@@ -1,0 +1,32 @@
+{
+  "usr/include/tunix/socket_options.h": {
+    "after": "381b0a1603ea989de89a3ea2e5f53fc5850ecec149ced04676e752aba8797e16",
+    "before": "7c76b5ebe4e86a59a7cdd453ec846a81fdcf6a1b392bb3063fef3aaf9d9c9a7c",
+    "legacy": "6d2b4ae527d4dde533f54ebdf1705bfe672d85cb59ec9671328fc3a84672f854"
+  },
+  "usr/include/netinet/in.h": {
+    "after": "2cdc06da4278bbef8162ed817e9fcb0082915e968e6d4ae4da68d7909ded0f38",
+    "before": "ed58c174791407508003375742b4dc6126e43bd7182b026da65fa0b87df2c4ed",
+    "legacy": "739d07f61b427a9776e43415d899739874d373a2612afcfeba5bbc1606fb62e8"
+  },
+  "usr/include/netinet/tcp.h": {
+    "after": "bf08e028b7d11ebf18360f73dec78ee305d475838a7c6982049472988a57ae7e",
+    "before": "75a53885164506e879d7530dd5916f56866056ae0d5852e8ef661cdd36b45f90",
+    "legacy": "53b3138aa589f27b28466a8f52312afdae7d88aeaf8da4e94939df2dbb2efb26"
+  },
+  "usr/include/poll.h": {
+    "after": "ed590d6bc34d5afbded7c76eafbe8a0af79a7f06242113555733f452961fd0dd",
+    "before": "fed537af557ac6e4ff3992ac6f9fcbfbbf91beed6c5cccb39a2fbf8623bb34ff",
+    "legacy": "97a9d2d35518ee22ca223fa8a04df84bcb5699b60648a033e563e37baf675f0a"
+  },
+  "usr/include/sys/socket.h": {
+    "after": "5d4230ce8cb925506df715be57e73ae2062a6641b528639aac81328bc273e24b",
+    "before": "a33c5617e09e856be99034be8a1a3f1821a237348f89a6ad73e548e9f137d44a",
+    "legacy": "7dcceb138284c9e52b3f1157f84a1cdf489acaa29de3ccf7f008f8c59e6d8647"
+  },
+  "usr/include/sys/types.h": {
+    "after": "2072c4390797f89e4d8741f49563af850c5690c7a6cac5a698faee8b2cce3975",
+    "before": "9064c0740d2fa79265d371cec7c17fcbccf6cffff85e64267cebb69cda521a09",
+    "legacy": "3bd7a7cf2818ea38c53561acba1e9c8319a70fe575bc9594ab94dc5d362dfd1c"
+  }
+}

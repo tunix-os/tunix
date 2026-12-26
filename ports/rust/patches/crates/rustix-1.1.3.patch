@@ -1,0 +1,943 @@
+--- a/src/backend/libc/fs/dir.rs
++++ b/src/backend/libc/fs/dir.rs
+@@ -24,4 +24,5 @@
+     target_os = "wasi",
+ )))]
++#[cfg(not(target_os = "tunix"))]
+ use crate::fs::{fstatfs, StatFs};
+ #[cfg(not(any(solarish, target_os = "vita", target_os = "wasi")))]
+@@ -163,4 +164,5 @@
+     #[doc(alias = "seekdir")]
+     #[inline]
++    #[cfg(not(target_os = "tunix"))]
+     pub fn seek(&mut self, offset: i64) -> io::Result<()> {
+         self.any_errors = false;
+@@ -252,4 +254,5 @@
+     )))]
+     #[inline]
++    #[cfg(not(target_os = "tunix"))]
+     pub fn statfs(&self) -> io::Result<StatFs> {
+         fstatfs(unsafe { BorrowedFd::borrow_raw(c::dirfd(self.libc_dir.as_ptr())) })
+--- a/src/backend/libc/fs/syscalls.rs
++++ b/src/backend/libc/fs/syscalls.rs
+@@ -49,4 +49,5 @@
+     target_os = "wasi",
+ )))]
++#[cfg(not(target_os = "tunix"))]
+ use crate::fs::StatFs;
+ #[cfg(not(any(target_os = "espidf", target_os = "vita")))]
+@@ -264,4 +265,5 @@
+ )))]
+ #[inline]
++#[cfg(not(target_os = "tunix"))]
+ pub(crate) fn statfs(filename: &CStr) -> io::Result<StatFs> {
+     unsafe {
+@@ -1186,4 +1188,5 @@
+     target_os = "wasi"
+ )))]
++#[cfg(not(target_os = "tunix"))]
+ pub(crate) fn mknodat(
+     dirfd: BorrowedFd<'_>,
+@@ -1584,4 +1587,5 @@
+     target_os = "wasi",
+ )))]
++#[cfg(not(target_os = "tunix"))]
+ pub(crate) fn fstatfs(fd: BorrowedFd<'_>) -> io::Result<StatFs> {
+     let mut statfs = MaybeUninit::<StatFs>::uninit();
+@@ -2720,2 +2724,7 @@
+     }
+ }
++
++#[cfg(target_os = "tunix")]
++pub(crate) fn mkfifoat(dirfd: BorrowedFd<'_>, path: &CStr, mode: Mode) -> io::Result<()> {
++    unsafe { ret(c::mkfifoat(borrowed_fd(dirfd), c_str(path), mode.bits())) }
++}
+--- a/src/backend/libc/fs/types.rs
++++ b/src/backend/libc/fs/types.rs
+@@ -385,4 +385,5 @@
+             solarish
+         )))]
++        #[cfg(not(target_os = "tunix"))]
+         const ASYNC = bitcast!(c::O_ASYNC);
+ 
+@@ -795,4 +796,5 @@
+             target_os = "wasi",
+         )))]
++        #[cfg(not(target_os = "tunix"))]
+         const NO_HIDE_STALE = bitcast!(c::FALLOC_FL_NO_HIDE_STALE);
+         /// `FALLOC_FL_COLLAPSE_RANGE`
+@@ -806,4 +808,5 @@
+             target_os = "wasi",
+         )))]
++        #[cfg(not(target_os = "tunix"))]
+         const COLLAPSE_RANGE = bitcast!(c::FALLOC_FL_COLLAPSE_RANGE);
+         /// `FALLOC_FL_ZERO_RANGE`
+@@ -828,4 +831,5 @@
+             target_os = "wasi",
+         )))]
++        #[cfg(not(target_os = "tunix"))]
+         const INSERT_RANGE = bitcast!(c::FALLOC_FL_INSERT_RANGE);
+         /// `FALLOC_FL_UNSHARE_RANGE`
+@@ -839,4 +843,5 @@
+             target_os = "wasi",
+         )))]
++        #[cfg(not(target_os = "tunix"))]
+         const UNSHARE_RANGE = bitcast!(c::FALLOC_FL_UNSHARE_RANGE);
+ 
+@@ -1051,4 +1056,5 @@
+ )))]
+ #[allow(clippy::module_name_repetitions)]
++#[cfg(not(target_os = "tunix"))]
+ pub type StatFs = c::statfs;
+ 
+@@ -1072,4 +1078,5 @@
+     target_os = "wasi",
+ )))]
++#[cfg(not(target_os = "tunix"))]
+ pub type Fsid = c::fsid_t;
+ 
+--- a/src/backend/libc/io/errno.rs
++++ b/src/backend/libc/io/errno.rs
+@@ -58,4 +58,5 @@
+         target_os = "wasi",
+     )))]
++    #[cfg(not(target_os = "tunix"))]
+     pub const ADV: Self = Self(c::EADV);
+     /// `EAFNOSUPPORT`
+@@ -83,4 +84,5 @@
+         target_os = "wasi",
+     )))]
++    #[cfg(not(target_os = "tunix"))]
+     pub const BADE: Self = Self(c::EBADE);
+     /// `EBADF`
+@@ -99,7 +101,9 @@
+         target_os = "wasi",
+     )))]
++    #[cfg(not(target_os = "tunix"))]
+     pub const BADFD: Self = Self(c::EBADFD);
+     /// `EBADMSG`
+     #[cfg(not(any(windows, target_os = "l4re")))]
++    #[cfg(not(target_os = "tunix"))]
+     pub const BADMSG: Self = Self(c::EBADMSG);
+     /// `EBADR`
+@@ -133,4 +137,5 @@
+         target_os = "wasi",
+     )))]
++    #[cfg(not(target_os = "tunix"))]
+     pub const BADRQC: Self = Self(c::EBADRQC);
+     /// `EBADSLT`
+@@ -147,4 +152,5 @@
+         target_os = "wasi",
+     )))]
++    #[cfg(not(target_os = "tunix"))]
+     pub const BADSLT: Self = Self(c::EBADSLT);
+     /// `EBFONT`
+@@ -161,4 +167,5 @@
+         target_os = "wasi",
+     )))]
++    #[cfg(not(target_os = "tunix"))]
+     pub const BFONT: Self = Self(c::EBFONT);
+     /// `EBUSY`
+@@ -186,4 +193,5 @@
+         target_os = "wasi"
+     )))]
++    #[cfg(not(target_os = "tunix"))]
+     pub const CHRNG: Self = Self(c::ECHRNG);
+     /// `ECOMM`
+@@ -200,4 +208,5 @@
+         target_os = "wasi",
+     )))]
++    #[cfg(not(target_os = "tunix"))]
+     pub const COMM: Self = Self(c::ECOMM);
+     /// `ECONNABORTED`
+@@ -223,4 +232,5 @@
+         target_os = "wasi",
+     )))]
++    #[cfg(not(target_os = "tunix"))]
+     pub const DEADLOCK: Self = Self(c::EDEADLOCK);
+     /// `EDESTADDRREQ`
+@@ -251,6 +261,8 @@
+         target_os = "wasi",
+     )))]
++    #[cfg(not(target_os = "tunix"))]
+     pub const DOTDOT: Self = Self(c::EDOTDOT);
+     /// `EDQUOT`
++    #[cfg(not(target_os = "tunix"))]
+     pub const DQUOT: Self = Self(c::EDQUOT);
+     /// `EEXIST`
+@@ -267,4 +279,5 @@
+     /// `EHOSTDOWN`
+     #[cfg(not(any(target_os = "l4re", target_os = "wasi")))]
++    #[cfg(not(target_os = "tunix"))]
+     pub const HOSTDOWN: Self = Self(c::EHOSTDOWN);
+     /// `EHOSTUNREACH`
+@@ -288,4 +301,5 @@
+         target_os = "wasi",
+     )))]
++    #[cfg(not(target_os = "tunix"))]
+     pub const HWPOISON: Self = Self(c::EHWPOISON);
+     /// `EIDRM`
+@@ -338,4 +352,5 @@
+         target_os = "wasi",
+     )))]
++    #[cfg(not(target_os = "tunix"))]
+     pub const ISNAM: Self = Self(c::EISNAM);
+     /// `EKEYEXPIRED`
+@@ -355,4 +370,5 @@
+         target_os = "wasi",
+     )))]
++    #[cfg(not(target_os = "tunix"))]
+     pub const KEYEXPIRED: Self = Self(c::EKEYEXPIRED);
+     /// `EKEYREJECTED`
+@@ -372,4 +388,5 @@
+         target_os = "wasi",
+     )))]
++    #[cfg(not(target_os = "tunix"))]
+     pub const KEYREJECTED: Self = Self(c::EKEYREJECTED);
+     /// `EKEYREVOKED`
+@@ -389,4 +406,5 @@
+         target_os = "wasi",
+     )))]
++    #[cfg(not(target_os = "tunix"))]
+     pub const KEYREVOKED: Self = Self(c::EKEYREVOKED);
+     /// `EL2HLT`
+@@ -402,4 +420,5 @@
+         target_os = "wasi"
+     )))]
++    #[cfg(not(target_os = "tunix"))]
+     pub const L2HLT: Self = Self(c::EL2HLT);
+     /// `EL2NSYNC`
+@@ -415,4 +434,5 @@
+         target_os = "wasi"
+     )))]
++    #[cfg(not(target_os = "tunix"))]
+     pub const L2NSYNC: Self = Self(c::EL2NSYNC);
+     /// `EL3HLT`
+@@ -428,4 +448,5 @@
+         target_os = "wasi"
+     )))]
++    #[cfg(not(target_os = "tunix"))]
+     pub const L3HLT: Self = Self(c::EL3HLT);
+     /// `EL3RST`
+@@ -441,4 +462,5 @@
+         target_os = "wasi"
+     )))]
++    #[cfg(not(target_os = "tunix"))]
+     pub const L3RST: Self = Self(c::EL3RST);
+     /// `ELIBACC`
+@@ -455,4 +477,5 @@
+         target_os = "wasi",
+     )))]
++    #[cfg(not(target_os = "tunix"))]
+     pub const LIBACC: Self = Self(c::ELIBACC);
+     /// `ELIBBAD`
+@@ -469,4 +492,5 @@
+         target_os = "wasi",
+     )))]
++    #[cfg(not(target_os = "tunix"))]
+     pub const LIBBAD: Self = Self(c::ELIBBAD);
+     /// `ELIBEXEC`
+@@ -482,4 +506,5 @@
+         target_os = "wasi",
+     )))]
++    #[cfg(not(target_os = "tunix"))]
+     pub const LIBEXEC: Self = Self(c::ELIBEXEC);
+     /// `ELIBMAX`
+@@ -496,4 +521,5 @@
+         target_os = "wasi",
+     )))]
++    #[cfg(not(target_os = "tunix"))]
+     pub const LIBMAX: Self = Self(c::ELIBMAX);
+     /// `ELIBSCN`
+@@ -510,4 +536,5 @@
+         target_os = "wasi",
+     )))]
++    #[cfg(not(target_os = "tunix"))]
+     pub const LIBSCN: Self = Self(c::ELIBSCN);
+     /// `ELNRNG`
+@@ -523,4 +550,5 @@
+         target_os = "wasi"
+     )))]
++    #[cfg(not(target_os = "tunix"))]
+     pub const LNRNG: Self = Self(c::ELNRNG);
+     /// `ELOOP`
+@@ -542,4 +570,5 @@
+         target_os = "wasi",
+     )))]
++    #[cfg(not(target_os = "tunix"))]
+     pub const MEDIUMTYPE: Self = Self(c::EMEDIUMTYPE);
+     /// `EMFILE`
+@@ -553,4 +582,5 @@
+     /// `EMULTIHOP`
+     #[cfg(not(any(windows, target_os = "l4re", target_os = "openbsd")))]
++    #[cfg(not(target_os = "tunix"))]
+     pub const MULTIHOP: Self = Self(c::EMULTIHOP);
+     /// `ENAMETOOLONG`
+@@ -572,4 +602,5 @@
+         target_os = "wasi",
+     )))]
++    #[cfg(not(target_os = "tunix"))]
+     pub const NAVAIL: Self = Self(c::ENAVAIL);
+     /// `ENEEDAUTH`
+@@ -599,4 +630,5 @@
+         target_os = "wasi",
+     )))]
++    #[cfg(not(target_os = "tunix"))]
+     pub const NOANO: Self = Self(c::ENOANO);
+     /// `ENOATTR`
+@@ -618,4 +650,5 @@
+         target_os = "wasi"
+     )))]
++    #[cfg(not(target_os = "tunix"))]
+     pub const NOCSI: Self = Self(c::ENOCSI);
+     /// `ENODATA`
+@@ -653,4 +686,5 @@
+         target_os = "wasi",
+     )))]
++    #[cfg(not(target_os = "tunix"))]
+     pub const NOKEY: Self = Self(c::ENOKEY);
+     /// `ENOLCK`
+@@ -659,4 +693,5 @@
+     /// `ENOLINK`
+     #[cfg(not(any(windows, target_os = "l4re", target_os = "openbsd")))]
++    #[cfg(not(target_os = "tunix"))]
+     pub const NOLINK: Self = Self(c::ENOLINK);
+     /// `ENOMEDIUM`
+@@ -675,4 +710,5 @@
+         target_os = "wasi",
+     )))]
++    #[cfg(not(target_os = "tunix"))]
+     pub const NOMEDIUM: Self = Self(c::ENOMEDIUM);
+     /// `ENOMEM`
+@@ -698,4 +734,5 @@
+         target_os = "wasi",
+     )))]
++    #[cfg(not(target_os = "tunix"))]
+     pub const NONET: Self = Self(c::ENONET);
+     /// `ENOPKG`
+@@ -712,4 +749,5 @@
+         target_os = "wasi",
+     )))]
++    #[cfg(not(target_os = "tunix"))]
+     pub const NOPKG: Self = Self(c::ENOPKG);
+     /// `ENOPROTOOPT`
+@@ -728,4 +766,5 @@
+         target_os = "wasi",
+     )))]
++    #[cfg(not(target_os = "tunix"))]
+     pub const NOSR: Self = Self(c::ENOSR);
+     /// `ENOSTR`
+@@ -738,4 +777,5 @@
+         target_os = "wasi",
+     )))]
++    #[cfg(not(target_os = "tunix"))]
+     pub const NOSTR: Self = Self(c::ENOSTR);
+     /// `ENOSYS`
+@@ -778,4 +818,5 @@
+         target_os = "wasi",
+     )))]
++    #[cfg(not(target_os = "tunix"))]
+     pub const NOTNAM: Self = Self(c::ENOTNAM);
+     /// `ENOTRECOVERABLE`
+@@ -810,4 +851,5 @@
+         target_os = "wasi",
+     )))]
++    #[cfg(not(target_os = "tunix"))]
+     pub const NOTUNIQ: Self = Self(c::ENOTUNIQ);
+     /// `ENXIO`
+@@ -833,4 +875,5 @@
+     /// `EPFNOSUPPORT`
+     #[cfg(not(any(target_os = "l4re", target_os = "wasi")))]
++    #[cfg(not(target_os = "tunix"))]
+     pub const PFNOSUPPORT: Self = Self(c::EPFNOSUPPORT);
+     /// `EPIPE`
+@@ -880,4 +923,5 @@
+         target_os = "wasi",
+     )))]
++    #[cfg(not(target_os = "tunix"))]
+     pub const REMCHG: Self = Self(c::EREMCHG);
+     /// `EREMOTE`
+@@ -890,4 +934,5 @@
+         target_os = "wasi"
+     )))]
++    #[cfg(not(target_os = "tunix"))]
+     pub const REMOTE: Self = Self(c::EREMOTE);
+     /// `EREMOTEIO`
+@@ -907,4 +952,5 @@
+         target_os = "wasi",
+     )))]
++    #[cfg(not(target_os = "tunix"))]
+     pub const REMOTEIO: Self = Self(c::EREMOTEIO);
+     /// `ERESTART`
+@@ -921,4 +967,5 @@
+         target_os = "wasi",
+     )))]
++    #[cfg(not(target_os = "tunix"))]
+     pub const RESTART: Self = Self(c::ERESTART);
+     /// `ERFKILL`
+@@ -940,4 +987,5 @@
+         target_os = "wasi",
+     )))]
++    #[cfg(not(target_os = "tunix"))]
+     pub const RFKILL: Self = Self(c::ERFKILL);
+     /// `EROFS`
+@@ -955,4 +1003,5 @@
+         target_os = "wasi"
+     )))]
++    #[cfg(not(target_os = "tunix"))]
+     pub const SHUTDOWN: Self = Self(c::ESHUTDOWN);
+     /// `ESOCKTNOSUPPORT`
+@@ -965,4 +1014,5 @@
+         target_os = "wasi"
+     )))]
++    #[cfg(not(target_os = "tunix"))]
+     pub const SOCKTNOSUPPORT: Self = Self(c::ESOCKTNOSUPPORT);
+     /// `ESPIPE`
+@@ -985,4 +1035,5 @@
+         target_os = "wasi",
+     )))]
++    #[cfg(not(target_os = "tunix"))]
+     pub const SRMNT: Self = Self(c::ESRMNT);
+     /// `ESTALE`
+@@ -1001,4 +1052,5 @@
+         target_os = "wasi",
+     )))]
++    #[cfg(not(target_os = "tunix"))]
+     pub const STRPIPE: Self = Self(c::ESTRPIPE);
+     /// `ETIME`
+@@ -1010,4 +1062,5 @@
+         target_os = "wasi"
+     )))]
++    #[cfg(not(target_os = "tunix"))]
+     pub const TIME: Self = Self(c::ETIME);
+     /// `ETIMEDOUT`
+@@ -1019,4 +1072,5 @@
+     /// `ETOOMANYREFS`
+     #[cfg(not(any(target_os = "haiku", target_os = "l4re", target_os = "wasi")))]
++    #[cfg(not(target_os = "tunix"))]
+     pub const TOOMANYREFS: Self = Self(c::ETOOMANYREFS);
+     /// `ETXTBSY`
+@@ -1039,4 +1093,5 @@
+         target_os = "wasi",
+     )))]
++    #[cfg(not(target_os = "tunix"))]
+     pub const UCLEAN: Self = Self(c::EUCLEAN);
+     /// `EUNATCH`
+@@ -1052,4 +1107,5 @@
+         target_os = "wasi"
+     )))]
++    #[cfg(not(target_os = "tunix"))]
+     pub const UNATCH: Self = Self(c::EUNATCH);
+     /// `EUSERS`
+@@ -1062,4 +1118,5 @@
+         target_os = "wasi"
+     )))]
++    #[cfg(not(target_os = "tunix"))]
+     pub const USERS: Self = Self(c::EUSERS);
+     /// `EWOULDBLOCK`
+@@ -1081,4 +1138,5 @@
+         target_os = "wasi",
+     )))]
++    #[cfg(not(target_os = "tunix"))]
+     pub const XFULL: Self = Self(c::EXFULL);
+ }
+--- a/src/backend/libc/io/syscalls.rs
++++ b/src/backend/libc/io/syscalls.rs
+@@ -278,4 +278,5 @@
+     target_os = "wasi",
+ )))]
++#[cfg(not(target_os = "tunix"))]
+ pub(crate) fn dup3(fd: BorrowedFd<'_>, new: &mut OwnedFd, flags: DupFlags) -> io::Result<()> {
+     unsafe {
+@@ -295,4 +296,5 @@
+     target_os = "redox",
+ ))]
++#[cfg(not(target_os = "tunix"))]
+ pub(crate) fn dup3(fd: BorrowedFd<'_>, new: &mut OwnedFd, _flags: DupFlags) -> io::Result<()> {
+     // Android 5.0 has `dup3`, but libc doesn't have bindings. Emulate it
+--- a/src/fs/abs.rs
++++ b/src/fs/abs.rs
+@@ -16,2 +16,3 @@
+ )))]
++#[cfg(not(target_os = "tunix"))]
+ use crate::fs::StatFs;
+@@ -268,2 +269,3 @@
+ #[inline]
++#[cfg(not(target_os = "tunix"))]
+ pub fn statfs<P: path::Arg>(path: P) -> io::Result<StatFs> {
+--- a/src/fs/at.rs
++++ b/src/fs/at.rs
+@@ -458,4 +458,5 @@
+ )))]
+ #[inline]
++#[cfg(not(target_os = "tunix"))]
+ pub fn mknodat<P: path::Arg, Fd: AsFd>(
+     dirfd: Fd,
+@@ -485,5 +486,8 @@
+ #[inline]
+ pub fn mkfifoat<P: path::Arg, Fd: AsFd>(dirfd: Fd, path: P, mode: Mode) -> io::Result<()> {
+-    mknodat(dirfd, path, FileType::Fifo, mode, 0)
++    #[cfg(not(target_os = "tunix"))]
++    { mknodat(dirfd, path, FileType::Fifo, mode, 0) }
++    #[cfg(target_os = "tunix")]
++    { path.into_with_c_str(|path| backend::fs::syscalls::mkfifoat(dirfd.as_fd(), path, mode)) }
+ }
+ 
+--- a/src/fs/fd.rs
++++ b/src/fs/fd.rs
+@@ -40,4 +40,5 @@
+     target_os = "wasi",
+ )))]
++#[cfg(not(target_os = "tunix"))]
+ use backend::fs::types::StatFs;
+ #[cfg(not(target_os = "wasi"))]
+@@ -179,4 +180,5 @@
+ )))]
+ #[inline]
++#[cfg(not(target_os = "tunix"))]
+ pub fn fstatfs<Fd: AsFd>(fd: Fd) -> io::Result<StatFs> {
+     backend::fs::syscalls::fstatfs(fd.as_fd())
+--- a/src/io/dup.rs
++++ b/src/io/dup.rs
+@@ -121,4 +121,5 @@
+ )))]
+ #[inline]
++#[cfg(not(target_os = "tunix"))]
+ pub fn dup3<Fd: AsFd>(fd: Fd, new: &mut OwnedFd, flags: DupFlags) -> io::Result<()> {
+     backend::io::syscalls::dup3(fd.as_fd(), new, flags)
+--- a/src/io/ioctl.rs
++++ b/src/io/ioctl.rs
+@@ -62,4 +62,5 @@
+ #[inline]
+ #[doc(alias = "FIONBIO")]
++#[cfg(not(target_os = "tunix"))]
+ pub fn ioctl_fionbio<Fd: AsFd>(fd: Fd, value: bool) -> io::Result<()> {
+     // SAFETY: `FIONBIO` is a pointer setter opcode.
+--- a/src/ioctl/mod.rs
++++ b/src/ioctl/mod.rs
+@@ -288,4 +288,7 @@
+ /// The type used by the `ioctl` to signify the command.
+ pub type Opcode = _Opcode;
++
++#[cfg(target_os = "tunix")]
++type _Opcode = c::c_ulong;
+ 
+ // Under raw Linux, this is an `unsigned int`.
+--- a/src/termios/ioctl.rs
++++ b/src/termios/ioctl.rs
+@@ -30,4 +30,5 @@
+ #[inline]
+ #[doc(alias = "TIOCEXCL")]
++#[cfg(not(target_os = "tunix"))]
+ pub fn ioctl_tiocexcl<Fd: AsFd>(fd: Fd) -> io::Result<()> {
+     // SAFETY: `TIOCEXCL` is a no-argument setter opcode.
+@@ -58,4 +59,5 @@
+ #[inline]
+ #[doc(alias = "TIOCNXCL")]
++#[cfg(not(target_os = "tunix"))]
+ pub fn ioctl_tiocnxcl<Fd: AsFd>(fd: Fd) -> io::Result<()> {
+     // SAFETY: `TIOCNXCL` is a no-argument setter opcode.
+--- a/src/termios/types.rs
++++ b/src/termios/types.rs
+@@ -291,4 +291,5 @@
+         /// `IMAXBEL`
+         #[cfg(not(any(target_os = "haiku", target_os = "redox")))]
++        #[cfg(not(target_os = "tunix"))]
+         const IMAXBEL = c::IMAXBEL;
+ 
+@@ -304,4 +305,5 @@
+             target_os = "redox",
+         )))]
++        #[cfg(not(target_os = "tunix"))]
+         const IUTF8 = c::IUTF8;
+ 
+@@ -327,4 +329,5 @@
+             target_os = "redox",
+         )))]
++        #[cfg(not(target_os = "tunix"))]
+         const OLCUC = c::OLCUC;
+ 
+@@ -333,38 +336,48 @@
+ 
+         /// `OCRNL`
++        #[cfg(not(target_os = "tunix"))]
+         const OCRNL = c::OCRNL;
+ 
+         /// `ONOCR`
++        #[cfg(not(target_os = "tunix"))]
+         const ONOCR = c::ONOCR;
+ 
+         /// `ONLRET`
++        #[cfg(not(target_os = "tunix"))]
+         const ONLRET = c::ONLRET;
+ 
+         /// `OFILL`
+         #[cfg(not(bsd))]
++        #[cfg(not(target_os = "tunix"))]
+         const OFILL = c::OFILL;
+ 
+         /// `OFDEL`
+         #[cfg(not(bsd))]
++        #[cfg(not(target_os = "tunix"))]
+         const OFDEL = c::OFDEL;
+ 
+         /// `NLDLY`
+         #[cfg(not(any(bsd, solarish, target_os = "redox")))]
++        #[cfg(not(target_os = "tunix"))]
+         const NLDLY = c::NLDLY;
+ 
+         /// `NL0`
+         #[cfg(not(any(bsd, solarish, target_os = "fuchsia", target_os = "redox")))]
++        #[cfg(not(target_os = "tunix"))]
+         const NL0 = c::NL0;
+ 
+         /// `NL1`
+         #[cfg(not(any(bsd, solarish, target_os = "fuchsia", target_os = "redox")))]
++        #[cfg(not(target_os = "tunix"))]
+         const NL1 = c::NL1;
+ 
+         /// `CRDLY`
+         #[cfg(not(any(bsd, solarish, target_os = "redox")))]
++        #[cfg(not(target_os = "tunix"))]
+         const CRDLY = c::CRDLY;
+ 
+         /// `CR0`
+         #[cfg(not(any(bsd, solarish, target_os = "fuchsia", target_os = "redox")))]
++        #[cfg(not(target_os = "tunix"))]
+         const CR0 = c::CR0;
+ 
+@@ -378,4 +391,5 @@
+             target_os = "redox",
+         )))]
++        #[cfg(not(target_os = "tunix"))]
+         const CR1 = c::CR1;
+ 
+@@ -389,4 +403,5 @@
+             target_os = "redox",
+         )))]
++        #[cfg(not(target_os = "tunix"))]
+         const CR2 = c::CR2;
+ 
+@@ -400,4 +415,5 @@
+             target_os = "redox",
+         )))]
++        #[cfg(not(target_os = "tunix"))]
+         const CR3 = c::CR3;
+ 
+@@ -409,4 +425,5 @@
+             target_os = "redox",
+         )))]
++        #[cfg(not(target_os = "tunix"))]
+         const TABDLY = c::TABDLY;
+ 
+@@ -419,4 +436,5 @@
+             target_os = "redox",
+         )))]
++        #[cfg(not(target_os = "tunix"))]
+         const TAB0 = c::TAB0;
+ 
+@@ -430,4 +448,5 @@
+             target_os = "redox",
+         )))]
++        #[cfg(not(target_os = "tunix"))]
+         const TAB1 = c::TAB1;
+ 
+@@ -441,4 +460,5 @@
+             target_os = "redox",
+         )))]
++        #[cfg(not(target_os = "tunix"))]
+         const TAB2 = c::TAB2;
+ 
+@@ -452,4 +472,5 @@
+             target_os = "redox",
+         )))]
++        #[cfg(not(target_os = "tunix"))]
+         const TAB3 = c::TAB3;
+ 
+@@ -462,12 +483,15 @@
+             target_os = "redox",
+         )))]
++        #[cfg(not(target_os = "tunix"))]
+         const XTABS = c::XTABS;
+ 
+         /// `BSDLY`
+         #[cfg(not(any(bsd, solarish, target_os = "redox")))]
++        #[cfg(not(target_os = "tunix"))]
+         const BSDLY = c::BSDLY;
+ 
+         /// `BS0`
+         #[cfg(not(any(bsd, solarish, target_os = "fuchsia", target_os = "redox")))]
++        #[cfg(not(target_os = "tunix"))]
+         const BS0 = c::BS0;
+ 
+@@ -481,12 +505,15 @@
+             target_os = "redox",
+         )))]
++        #[cfg(not(target_os = "tunix"))]
+         const BS1 = c::BS1;
+ 
+         /// `FFDLY`
+         #[cfg(not(any(bsd, solarish, target_os = "redox")))]
++        #[cfg(not(target_os = "tunix"))]
+         const FFDLY = c::FFDLY;
+ 
+         /// `FF0`
+         #[cfg(not(any(bsd, solarish, target_os = "fuchsia", target_os = "redox")))]
++        #[cfg(not(target_os = "tunix"))]
+         const FF0 = c::FF0;
+ 
+@@ -500,12 +527,15 @@
+             target_os = "redox",
+         )))]
++        #[cfg(not(target_os = "tunix"))]
+         const FF1 = c::FF1;
+ 
+         /// `VTDLY`
+         #[cfg(not(any(bsd, solarish, target_os = "redox")))]
++        #[cfg(not(target_os = "tunix"))]
+         const VTDLY = c::VTDLY;
+ 
+         /// `VT0`
+         #[cfg(not(any(bsd, solarish, target_os = "fuchsia", target_os = "redox")))]
++        #[cfg(not(target_os = "tunix"))]
+         const VT0 = c::VT0;
+ 
+@@ -519,4 +549,5 @@
+             target_os = "redox",
+         )))]
++        #[cfg(not(target_os = "tunix"))]
+         const VT1 = c::VT1;
+ 
+@@ -572,4 +603,5 @@
+         /// `CRTSCTS`
+         #[cfg(not(any(target_os = "aix", target_os = "nto", target_os = "redox")))]
++        #[cfg(not(target_os = "tunix"))]
+         const CRTSCTS = c::CRTSCTS;
+ 
+@@ -585,4 +617,5 @@
+             target_os = "redox",
+         )))]
++        #[cfg(not(target_os = "tunix"))]
+         const CMSPAR = c::CMSPAR;
+ 
+@@ -607,16 +640,20 @@
+         /// `ECHOPRT`
+         #[cfg(not(any(target_os = "cygwin", target_os = "nto", target_os = "redox")))]
++        #[cfg(not(target_os = "tunix"))]
+         const ECHOPRT = c::ECHOPRT;
+ 
+         /// `ECHOKE`
+         #[cfg(not(target_os = "redox"))]
++        #[cfg(not(target_os = "tunix"))]
+         const ECHOKE = c::ECHOKE;
+ 
+         /// `FLUSHO`
+         #[cfg(not(any(target_os = "nto", target_os = "redox")))]
++        #[cfg(not(target_os = "tunix"))]
+         const FLUSHO = c::FLUSHO;
+ 
+         /// `PENDIN`
+         #[cfg(not(any(target_os = "cygwin", target_os = "nto", target_os = "redox")))]
++        #[cfg(not(target_os = "tunix"))]
+         const PENDIN = c::PENDIN;
+ 
+@@ -629,4 +666,5 @@
+             target_os = "redox",
+         )))]
++        #[cfg(not(target_os = "tunix"))]
+         const EXTPROC = c::EXTPROC;
+ 
+@@ -874,4 +912,5 @@
+                 target_os = "openbsd"
+             )))]
++            #[cfg(not(target_os = "tunix"))]
+             c::B460800 => Some(460_800),
+             #[cfg(not(any(
+@@ -882,4 +921,5 @@
+                 target_os = "nto"
+             )))]
++            #[cfg(not(target_os = "tunix"))]
+             c::B500000 => Some(500_000),
+             #[cfg(not(any(
+@@ -890,4 +930,5 @@
+                 target_os = "nto"
+             )))]
++            #[cfg(not(target_os = "tunix"))]
+             c::B576000 => Some(576_000),
+             #[cfg(not(any(
+@@ -899,4 +940,5 @@
+                 target_os = "openbsd"
+             )))]
++            #[cfg(not(target_os = "tunix"))]
+             c::B921600 => Some(921_600),
+             #[cfg(not(any(
+@@ -907,4 +949,5 @@
+                 target_os = "solaris"
+             )))]
++            #[cfg(not(target_os = "tunix"))]
+             c::B1000000 => Some(1_000_000),
+             #[cfg(not(any(
+@@ -915,4 +958,5 @@
+                 target_os = "solaris"
+             )))]
++            #[cfg(not(target_os = "tunix"))]
+             c::B1152000 => Some(1_152_000),
+             #[cfg(not(any(
+@@ -923,4 +967,5 @@
+                 target_os = "solaris"
+             )))]
++            #[cfg(not(target_os = "tunix"))]
+             c::B1500000 => Some(1_500_000),
+             #[cfg(not(any(
+@@ -931,4 +976,5 @@
+                 target_os = "solaris"
+             )))]
++            #[cfg(not(target_os = "tunix"))]
+             c::B2000000 => Some(2_000_000),
+             #[cfg(not(any(
+@@ -941,4 +987,5 @@
+                 target_os = "solaris",
+             )))]
++            #[cfg(not(target_os = "tunix"))]
+             c::B2500000 => Some(2_500_000),
+             #[cfg(not(any(
+@@ -951,4 +998,5 @@
+                 target_os = "solaris",
+             )))]
++            #[cfg(not(target_os = "tunix"))]
+             c::B3000000 => Some(3_000_000),
+             #[cfg(not(any(
+@@ -962,4 +1010,5 @@
+                 target_os = "solaris",
+             )))]
++            #[cfg(not(target_os = "tunix"))]
+             c::B3500000 => Some(3_500_000),
+             #[cfg(not(any(
+@@ -973,4 +1022,5 @@
+                 target_os = "solaris",
+             )))]
++            #[cfg(not(target_os = "tunix"))]
+             c::B4000000 => Some(4_000_000),
+             _ => None,
+@@ -1013,4 +1063,5 @@
+                 target_os = "openbsd",
+             )))]
++            #[cfg(not(target_os = "tunix"))]
+             460_800 => Some(c::B460800),
+             #[cfg(not(any(
+@@ -1021,4 +1072,5 @@
+                 target_os = "nto"
+             )))]
++            #[cfg(not(target_os = "tunix"))]
+             500_000 => Some(c::B500000),
+             #[cfg(not(any(
+@@ -1029,4 +1081,5 @@
+                 target_os = "nto"
+             )))]
++            #[cfg(not(target_os = "tunix"))]
+             576_000 => Some(c::B576000),
+             #[cfg(not(any(
+@@ -1038,4 +1091,5 @@
+                 target_os = "openbsd"
+             )))]
++            #[cfg(not(target_os = "tunix"))]
+             921_600 => Some(c::B921600),
+             #[cfg(not(any(
+@@ -1046,4 +1100,5 @@
+                 target_os = "solaris"
+             )))]
++            #[cfg(not(target_os = "tunix"))]
+             1_000_000 => Some(c::B1000000),
+             #[cfg(not(any(
+@@ -1054,4 +1109,5 @@
+                 target_os = "solaris"
+             )))]
++            #[cfg(not(target_os = "tunix"))]
+             1_152_000 => Some(c::B1152000),
+             #[cfg(not(any(
+@@ -1062,4 +1118,5 @@
+                 target_os = "solaris"
+             )))]
++            #[cfg(not(target_os = "tunix"))]
+             1_500_000 => Some(c::B1500000),
+             #[cfg(not(any(
+@@ -1070,4 +1127,5 @@
+                 target_os = "solaris"
+             )))]
++            #[cfg(not(target_os = "tunix"))]
+             2_000_000 => Some(c::B2000000),
+             #[cfg(not(any(
+@@ -1080,4 +1138,5 @@
+                 target_os = "solaris",
+             )))]
++            #[cfg(not(target_os = "tunix"))]
+             2_500_000 => Some(c::B2500000),
+             #[cfg(not(any(
+@@ -1090,4 +1149,5 @@
+                 target_os = "solaris",
+             )))]
++            #[cfg(not(target_os = "tunix"))]
+             3_000_000 => Some(c::B3000000),
+             #[cfg(not(any(
+@@ -1101,4 +1161,5 @@
+                 target_os = "solaris",
+             )))]
++            #[cfg(not(target_os = "tunix"))]
+             3_500_000 => Some(c::B3500000),
+             #[cfg(not(any(
+@@ -1112,4 +1173,5 @@
+                 target_os = "solaris",
+             )))]
++            #[cfg(not(target_os = "tunix"))]
+             4_000_000 => Some(c::B4000000),
+             _ => None,
+@@ -1215,4 +1277,5 @@
+         target_os = "nto",
+     )))]
++    #[cfg(not(target_os = "tunix"))]
+     pub const VSWTC: Self = Self(c::VSWTC as usize);
+ 
+@@ -1231,12 +1294,15 @@
+     /// `VREPRINT`
+     #[cfg(not(target_os = "haiku"))]
++    #[cfg(not(target_os = "tunix"))]
+     pub const VREPRINT: Self = Self(c::VREPRINT as usize);
+ 
+     /// `VDISCARD`
+     #[cfg(not(any(target_os = "aix", target_os = "haiku")))]
++    #[cfg(not(target_os = "tunix"))]
+     pub const VDISCARD: Self = Self(c::VDISCARD as usize);
+ 
+     /// `VWERASE`
+     #[cfg(not(any(target_os = "aix", target_os = "haiku")))]
++    #[cfg(not(target_os = "tunix"))]
+     pub const VWERASE: Self = Self(c::VWERASE as usize);
+ 
+@@ -1246,4 +1312,5 @@
+ 
+     /// `VEOL2`
++    #[cfg(not(target_os = "tunix"))]
+     pub const VEOL2: Self = Self(c::VEOL2 as usize);
+ 
+@@ -1325,4 +1392,5 @@
+                 target_os = "nto",
+             )))]
++            #[cfg(not(target_os = "tunix"))]
+             Self::VSWTC => write!(f, "VSWTC"),
+             Self::VSTART => write!(f, "VSTART"),
+@@ -1337,11 +1405,15 @@
+             Self::VEOL => write!(f, "VEOL"),
+             #[cfg(not(target_os = "haiku"))]
++            #[cfg(not(target_os = "tunix"))]
+             Self::VREPRINT => write!(f, "VREPRINT"),
+             #[cfg(not(any(target_os = "aix", target_os = "haiku")))]
++            #[cfg(not(target_os = "tunix"))]
+             Self::VDISCARD => write!(f, "VDISCARD"),
+             #[cfg(not(any(target_os = "aix", target_os = "haiku")))]
++            #[cfg(not(target_os = "tunix"))]
+             Self::VWERASE => write!(f, "VWERASE"),
+             #[cfg(not(target_os = "haiku"))]
+             Self::VLNEXT => write!(f, "VLNEXT"),
++            #[cfg(not(target_os = "tunix"))]
+             Self::VEOL2 => write!(f, "VEOL2"),
+             #[cfg(any(solarish, target_os = "haiku", target_os = "nto"))]

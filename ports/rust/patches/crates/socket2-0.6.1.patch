@@ -1,0 +1,10 @@
+--- a/src/sys/unix.rs
++++ b/src/sys/unix.rs
+@@ -351,6 +351,7 @@
+         )
+     ),
+     target_os = "android",
++    target_os = "tunix",
+ ))]
+ type IovLen = usize;
+ 

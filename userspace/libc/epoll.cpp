@@ -3,7 +3,9 @@
 
 #include <sys/epoll.h>
 #include <tunix/event.h>
+#include <tunix/socket_options.h>
 
+static_assert(EPOLLRDHUP == TU_POLLRDHUP);
 static_assert(sizeof(epoll_event) == sizeof(tunix_ready_event));
 static_assert(offsetof(epoll_event, data) == offsetof(tunix_ready_event, token));
 

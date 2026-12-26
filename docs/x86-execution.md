@@ -5,10 +5,15 @@
 Every BSP/AP passes a generic, general-register-only CPUID gate before entering
 modern compiler-generated C++. Admission is feature-based, using the common
 Zen 3/Tiger Lake-class feature set: the hardware part of x86-64-v3 plus APIC, NX, PAT,
-RDTSCP, FSGSBASE, CLFLUSH, ADX, AES-NI, PCLMUL, SHA-NI, SMEP, SMAP, INVPCID, PKU, and CET shadow stacks.
+RDTSCP, FSGSBASE, CLFLUSH, CLFLUSHOPT, CLWB, XSAVEOPT, XSAVEC,
+ADX, AES-NI, PCLMUL, SHA-NI, SMEP, SMAP, INVPCID, PKU, and CET shadow stacks.
 RDPID is also part of the intended Tiger Lake/Zen 3 minimum, but the current
 `cpu_policy.hpp` admission mask does not yet enforce it. This is an implementation
 gap, not a checked capability on which code can currently rely unconditionally.
+
+Admission covers the native userspace compiler flags even when the kernel
+chooses another instruction for its own work. A VM must expose these features
+on every vCPU. Privileged XSAVES is optional.
 
 PKRU storage (XCR0 component 9) is required. Kaby Lake lacks CET. OSXSAVE is configured by the kernel and is
 not a hardware admission bit. CPU family names do not substitute for checks.
@@ -29,7 +34,7 @@ exceptions/RTTI, and no global constructors. Heap allocation is explicit through
 | Facility | Policy |
 | --- | --- |
 | AVX/AVX2, optional AVX-512 | Explicit code only; CPUID and enabled XCR0 state gate use |
-| Extended-state saves | Prefer XSAVEOPT; XSAVEC if XSAVEOPT is absent; otherwise XSAVE |
+| Extended-state saves | Use XSAVEOPT by default. Diagnostic builds can force XSAVEC or plain XSAVE. |
 | FSGSBASE | Used for FS switching; diagnostic MSR fallback remains available |
 | PCID/INVPCID | PCID optional, INVPCID mandatory; per-CPU kernel/user tags 0/1, invalidated before reuse |
 | CLFLUSHOPT | Explicit gated helper, CLFLUSH fallback, completion fence |
@@ -218,7 +223,7 @@ choose and implement their copy authorization policy. PKU is not a security
 boundary against arbitrary WRPKRU instructions in mutually hostile code.
 
 Kernel shadow backing is eager. User threads reserve a guarded 8 MiB extent and
-start with 64 KiB resident. CPU shadow pushes and signal delivery can grow the
+start with one 4 KiB page resident. CPU shadow pushes and signal delivery can grow the
 chain one sealed, charged page at a time. Private fork copies the surviving
 thread's resident pages. Shadow-stack COW and public coroutine APIs remain
 future work.
