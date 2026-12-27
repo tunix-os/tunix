@@ -1,0 +1,161 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+"""Run Firefox in disposable Tunix guests. Keep the KVM launches serial."""
+
+import argparse
+import json
+from pathlib import Path
+import re
+import statistics
+import subprocess
+import sys
+import tempfile
+
+import fixtures
+import verify
+from guest import ROOT, root_image
+
+TESTS = ROOT / 'tests/firefox'
+
+
+def check_workers(log, *, jit_allowed=True):
+    """Require an active, distinct domain and the expected JIT decision.
+
+    Parent and child can log in either order. Scope PID matches to one
+    browser lifetime, and compare the actual rights to the launch request.
+    A socket or content worker may exit before its siblings even start.
+    """
+    launched = re.findall(r'Firefox worker role=(\S+) pid=(\d+) rights=([0-9a-f]+)', log)
+    active = re.findall(r'Firefox child pid=(\d+) domain=(\d+) rights=([0-9a-f]+) jit=(\d+)', log)
+    ready = set(re.findall(r'Firefox child ready pid=(\d+)', log))
+    observed = set()
+    domains = set()
+    for pid, domain, rights, jit in active:
+        if int(domain) == 0 or domain in domains:
+            raise RuntimeError('missing or shared Firefox worker domain')
+        domains.add(domain)
+        roles = {role for role, parent_pid, mask in launched
+                 if pid == parent_pid and rights == mask}
+        if not roles or bool(int(jit)) != (jit_allowed and roles == {'tab'}):
+            raise RuntimeError(f'unexpected Firefox worker pid={pid} roles={roles} jit={jit}')
+        if pid in ready:
+            observed.update(roles)
+    if not {'socket', 'tab'}.issubset(observed):
+        raise RuntimeError('missing confined content or socket process')
+    return observed
+
+
+def desktop(base, overlay, renderer, vendor):
+    vm = base / renderer
+    with tempfile.TemporaryDirectory(dir=vm) as temp:
+        image = Path(temp) / 'root.img'
+        root_image.create(image, vm / 'userspace', 'busybox', login='firstboot',
+                          packages=overlay, workload_mb=640)
+        subprocess.run([
+            sys.executable, '-B', ROOT / 'tools/ahci_test.py', '--profile', 'root',
+            '--shell', '--shell-kind', 'busybox', '--one-disk', '--login-fixture',
+            '--wayland-login', '--tvvt-native', renderer, '--tvvt-native-panel', 'quickshell',
+            '--tvvt-suite', 'firefox', '--uefi', '--memory-mib', '8192', '--vendor', vendor,
+            '--root-source', image, '--disk', vm / 'images/tvvt-native.img',
+            '--executables', vm / 'userspace', '--output', vm / (vendor + '-results')
+        ], check=True)
+        check_workers((vm / (vendor + '-results') / 'firefox.log').read_text(errors='replace'))
+
+
+def endpoints(log):
+    # One socket pair can be reported at both ends. Don't sum these values
+    # into totals or infer latency or network throughput from them.
+    direct = re.findall(r'Firefox IPC pid=(\d+) active=\d+ direct=(\d+)/(\d+) '
+                        r'bytes=(\d+)/(\d+) kicks=(\d+)', log)
+    if not any(int(x[1]) and int(x[2]) for x in direct):
+        raise RuntimeError('no bidirectional direct Firefox IPC observed')
+    fields = ('pid', 'sends', 'receives', 'sent', 'received', 'kicks')
+    return [dict(zip(fields, map(int, row))) for row in direct]
+
+
+def report(results, benchmark, package, args):
+    serial, = results.glob('*.serial')
+    log = serial.read_text(errors='replace')
+    runs = []
+    *measured, disabled = log.split('Firefox lifecycle_us=')
+    for lifetime in measured:
+        runs.append(dict(worker_roles=sorted(check_workers(lifetime)),
+                         endpoints=endpoints(lifetime)))
+    # The opt-out case deliberately execs, so no parent stopwatch survives.
+    portable = check_workers(disabled, jit_allowed=False)
+    times = [int(x) for x in re.findall(r'Firefox lifecycle_us=(\d+)', log)]
+    if len(times) < 3 or len(times) != len(runs):
+        raise RuntimeError('missing browser lifetime samples')
+    for run, elapsed in zip(runs, times):
+        run['lifetime_us'] = elapsed
+    wait = re.search(r'init: native wait backend=(mwaitx|waitpkg)\b', log, re.IGNORECASE)
+    rss = re.search(r'build metrics: .*sampled_group_rss_bytes=(\d+) .*valid=1', log)
+    if not wait or not rss or not int(rss[1]):
+        raise RuntimeError('missing native wait backend or process group measurements')
+    stats = dict(package=package, vcpus=args.cpus, iommu=args.vendor, uefi=args.uefi,
+                 fresh_us=times[0], warm_us=times[1:],
+                 warm_median_us=statistics.median(times[1:]),
+                 runs=runs, no_jit_worker_roles=sorted(portable),
+                 wait_backend=wait[1], sampled_group_rss_bytes=int(rss[1]))
+    if benchmark:
+        if len(times) != 6:
+            raise RuntimeError('expected one fresh start and five warm starts')
+        mode = None
+        bench = {}
+        for line in log.splitlines():
+            if line in ('JS: interpreter', 'JS: portable baseline'):
+                mode = line[4:]
+                bench[mode] = {}
+            sample = re.fullmatch(r'JS: (\S+) check=\d+ ms=([\d.,]+)', line)
+            if sample and mode:
+                bench[mode][sample[1]] = list(map(float, sample[2].split(',')))
+        if (len(bench) != 2 or
+                any(set(v) != {'properties', 'regexp', 'wasm-calls'} or
+                    any(len(samples) != 5 for samples in v.values()) for v in bench.values())):
+            raise RuntimeError('incomplete JavaScript comparison')
+        stats['spidermonkey_ms'] = bench
+    (results / 'firefox.json').write_text(json.dumps(stats, indent=2) + '\n')
+    print(f'Firefox lifetime including PNG and exit, fresh {times[0]} us, '
+          f'warm median {stats["warm_median_us"]} us, wait backend {wait[1]}, '
+          f'sampled group RSS {int(rss[1]) / 2**20:.1f} MiB. Results in {results}.')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('base', type=Path)
+    parser.add_argument('suite', choices=['all', 'benchmark', 'desktop', 'runtime',
+                                           'loopback', 'headless', 'https', 'network'])
+    parser.add_argument('--cpus', type=int, default=4)
+    parser.add_argument('--vendor', choices=['amd', 'intel'], required=True)
+    parser.add_argument('--uefi', action='store_true')
+    parser.add_argument('--renderer', choices=['pixman', 'egl'], default='egl')
+    args = parser.parse_args()
+    base = args.base.resolve()
+    graphical = args.suite == 'desktop'
+    vm = base / (args.renderer if graphical else 'vm')
+    package = verify.check(vm / 'ports-root', tests=True)
+    cc = vm / 'sdk/bin/x86_64-unknown-tunix-cc'
+    with tempfile.TemporaryDirectory(dir=vm) as tmp:
+        overlay = Path(tmp) / 'overlay'
+        fixtures.prepare(cc, vm / 'ports-root', overlay, graphical)
+        if graphical:
+            desktop(base, overlay, args.renderer, args.vendor)
+            return
+        suites = (('runtime', 'headless', 'loopback', 'https', 'network')
+                  if args.suite == 'all' else [args.suite])
+        for suite in suites:
+            out = vm / f'{"uefi" if args.uefi else "bios"}-{args.vendor}-{suite}'
+            if suite == 'benchmark':
+                out = out / f'{args.cpus}-vcpu'
+                out.parent.mkdir(exist_ok=True)
+            subprocess.run([sys.executable, '-B', Path(__file__).with_name('guest.py'),
+                            base, overlay, TESTS / (suite + '.sh'), '--cpus', str(args.cpus),
+                            '--vendor', args.vendor, '--output', out,
+                            *(['--uefi'] if args.uefi else [])], check=True)
+            if suite in ('headless', 'benchmark'):
+                report(out, suite == 'benchmark', package, args)
+
+
+if __name__ == '__main__':
+    main()

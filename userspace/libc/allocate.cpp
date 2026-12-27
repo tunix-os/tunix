@@ -3,6 +3,7 @@
 
 #include <sys/random.h>
 #include <stdlib.h>
+#include <malloc.h>
 #include <string.h>
 #include "wait_internal.hpp"
 
@@ -93,7 +94,15 @@ extern "C" void* reallocarray(void* pointer, size_t count, size_t size) {
 }
 
 extern "C" void* aligned_alloc(size_t alignment, size_t size) {
-    if (!alignment || (alignment & (alignment - 1)) || size % alignment) {
+    if (size & (alignment - 1)) {
+        errno = EINVAL;
+        return nullptr;
+    }
+    return memalign(alignment, size);
+}
+
+extern "C" void* memalign(size_t alignment, size_t size) {
+    if (!alignment || (alignment & (alignment - 1))) {
         errno = EINVAL;
         return nullptr;
     }

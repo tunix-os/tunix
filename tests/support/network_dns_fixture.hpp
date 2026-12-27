@@ -76,8 +76,9 @@ struct Fixture {
         return ip == 0x7f000001;
     }
 
-    bool writable() {
-        return room;
+    bool writable(bool needs_id) {
+        // DNS must still be writable when the physical IPv4 ID lane is full.
+        return room && !needs_id;
     }
 
     bool select(uint32_t peer, uint32_t bound, uint32_t& source, unsigned& route) {

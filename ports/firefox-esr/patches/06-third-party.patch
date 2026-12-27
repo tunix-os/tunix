@@ -1,0 +1,205 @@
+--- a/media/libvpx/libvpx/vpx_util/vpx_thread.c
++++ b/media/libvpx/libvpx/vpx_util/vpx_thread.c
+@@ -80,7 +80,7 @@
+       pthread_mutex_lock(&worker->impl_->mutex_);
+       assert(worker->status_ == VPX_WORKER_STATUS_WORKING);
+       worker->status_ = VPX_WORKER_STATUS_OK;
+-      // signal to the main thread that we're done (for sync())
++      // signal to the main thread that we're done (for worker_sync())
+       pthread_cond_signal(&worker->impl_->condition_);
+     } else {
+       assert(worker->status_ == VPX_WORKER_STATUS_NOT_OK);  // finish the worker
+@@ -122,7 +122,7 @@
+   worker->status_ = VPX_WORKER_STATUS_NOT_OK;
+ }
+ 
+-static int sync(VPxWorker *const worker) {
++static int worker_sync(VPxWorker *const worker) {
+ #if CONFIG_MULTITHREAD
+   change_state(worker, VPX_WORKER_STATUS_OK);
+ #endif
+@@ -162,7 +162,7 @@
+     worker->status_ = VPX_WORKER_STATUS_OK;
+ #endif
+   } else if (worker->status_ > VPX_WORKER_STATUS_OK) {
+-    ok = sync(worker);
++    ok = worker_sync(worker);
+   }
+   assert(!ok || (worker->status_ == VPX_WORKER_STATUS_OK));
+   return ok;
+@@ -201,7 +201,7 @@
+ 
+ //------------------------------------------------------------------------------
+ 
+-static VPxWorkerInterface g_worker_interface = { init,   reset,   sync,
++static VPxWorkerInterface g_worker_interface = { init,   reset,   worker_sync,
+                                                  launch, execute, end };
+ 
+ int vpx_set_worker_interface(const VPxWorkerInterface *const winterface) {
+--- a/third_party/abseil-cpp/absl/base/config.h
++++ b/third_party/abseil-cpp/absl/base/config.h
+@@ -377,7 +377,7 @@
+     defined(__asmjs__) || defined(__EMSCRIPTEN__) || defined(__Fuchsia__) || \
+     defined(__sun) || defined(__myriad2__) || defined(__HAIKU__) ||          \
+     defined(__OpenBSD__) || defined(__NetBSD__) || defined(__QNX__) ||       \
+-    defined(__VXWORKS__) || defined(__hexagon__) || defined(__XTENSA__)
++    defined(__VXWORKS__) || defined(__hexagon__) || defined(__XTENSA__) || defined(__tunix__)
+ #define ABSL_HAVE_MMAP 1
+ #endif
+ 
+--- a/third_party/abseil-cpp/absl/debugging/internal/vdso_support.h
++++ b/third_party/abseil-cpp/absl/debugging/internal/vdso_support.h
+@@ -48,7 +48,7 @@
+ 
+ #ifdef ABSL_HAVE_VDSO_SUPPORT
+ #error ABSL_HAVE_VDSO_SUPPORT cannot be directly set
+-#else
++#elif !defined(__tunix__)
+ #define ABSL_HAVE_VDSO_SUPPORT 1
+ #endif
+ 
+--- a/third_party/abseil-cpp/absl/status/status.cc
++++ b/third_party/abseil-cpp/absl/status/status.cc
+@@ -376,7 +376,9 @@
+     case ENETRESET:     // Connection aborted by network
+     case ENETUNREACH:   // Network unreachable
+     case ENOLCK:        // No locks available
++#ifdef ENOLINK
+     case ENOLINK:       // Link has been severed
++#endif
+ #ifdef ENONET
+     case ENONET:  // Machine is not on the network
+ #endif
+--- a/third_party/abseil-cpp/absl/strings/internal/str_format/arg.cc
++++ b/third_party/abseil-cpp/absl/strings/internal/str_format/arg.cc
+@@ -545,7 +545,7 @@
+   if (v == nullptr) {
+     len = 0;
+   } else if (conv.precision() < 0) {
+-    len = std::wcslen(v);
++    len = ::wcslen(v);
+   } else {
+     // If precision is set, we look for the NUL-terminator on the valid range.
+     len = static_cast<size_t>(std::find(v, v + conv.precision(), L'\0') - v);
+--- a/third_party/aom/aom_util/aom_thread.c
++++ b/third_party/aom/aom_util/aom_thread.c
+@@ -85,7 +85,7 @@
+       pthread_mutex_lock(&worker->impl_->mutex_);
+       assert(worker->status_ == AVX_WORKER_STATUS_WORKING);
+       worker->status_ = AVX_WORKER_STATUS_OK;
+-      // signal to the main thread that we're done (for sync())
++      // signal to the main thread that we're done (for worker_sync())
+       pthread_cond_signal(&worker->impl_->condition_);
+     } else {
+       assert(worker->status_ == AVX_WORKER_STATUS_NOT_OK);  // finish the worker
+@@ -127,7 +127,7 @@
+   worker->status_ = AVX_WORKER_STATUS_NOT_OK;
+ }
+ 
+-static int sync(AVxWorker *const worker) {
++static int worker_sync(AVxWorker *const worker) {
+ #if CONFIG_MULTITHREAD
+   change_state(worker, AVX_WORKER_STATUS_OK);
+ #endif
+@@ -188,7 +188,7 @@
+     worker->status_ = AVX_WORKER_STATUS_OK;
+ #endif
+   } else if (worker->status_ > AVX_WORKER_STATUS_OK) {
+-    ok = sync(worker);
++    ok = worker_sync(worker);
+   }
+   assert(!ok || (worker->status_ == AVX_WORKER_STATUS_OK));
+   return ok;
+@@ -227,7 +227,7 @@
+ 
+ //------------------------------------------------------------------------------
+ 
+-static AVxWorkerInterface g_worker_interface = { init,   reset,   sync,
++static AVxWorkerInterface g_worker_interface = { init,   reset,   worker_sync,
+                                                  launch, execute, end };
+ 
+ int aom_set_worker_interface(const AVxWorkerInterface *const winterface) {
+--- a/third_party/cups/include/cups/http.h
++++ b/third_party/cups/include/cups/http.h
+@@ -35,8 +35,10 @@
+ #    include <netdb.h>
+ #    include <netinet/in.h>
+ #    include <arpa/inet.h>
+-#    include <netinet/in_systm.h>
+-#    include <netinet/ip.h>
++#    ifndef __tunix__
++#      include <netinet/in_systm.h>
++#      include <netinet/ip.h>
++#    endif
+ #    if !defined(__APPLE__) || !defined(TCP_NODELAY)
+ #      include <netinet/tcp.h>
+ #    endif /* !__APPLE__ || !TCP_NODELAY */
+--- a/third_party/drm/drm/include/libdrm/drm.h
++++ b/third_party/drm/drm/include/libdrm/drm.h
+@@ -44,7 +44,11 @@
+ #else /* One of the BSDs */
+ 
+ #include <stdint.h>
++#ifdef __tunix__
++#include <sys/ioctl.h>
++#else
+ #include <sys/ioccom.h>
++#endif
+ #include <sys/types.h>
+ typedef int8_t   __s8;
+ typedef uint8_t  __u8;
+--- a/third_party/drm/drm/xf86drm.h
++++ b/third_party/drm/drm/xf86drm.h
+@@ -58,7 +58,11 @@
+ 
+ #else /* One of the *BSDs */
+ 
++#ifdef __tunix__
++#include <sys/ioctl.h>
++#else
+ #include <sys/ioccom.h>
++#endif
+ #define DRM_IOCTL_NR(n)         ((n) & 0xff)
+ #define DRM_IOC_VOID            IOC_VOID
+ #define DRM_IOC_READ            IOC_OUT
+--- a/third_party/fmt/include/fmt/xchar.h
++++ b/third_party/fmt/include/fmt/xchar.h
+@@ -291,8 +291,8 @@
+   auto buf = wmemory_buffer();
+   detail::vformat_to(buf, fmt, args);
+   buf.push_back(L'\0');
+-  std::fputws(buf.data(), f);
+-  // if (std::fputws(buf.data(), f) == -1)
++  ::fputws(buf.data(), f);
++  // if (::fputws(buf.data(), f) == -1)
+   //   FMT_THROW(system_error(errno, FMT_STRING("cannot write to file")));
+ }
+ 
+@@ -343,6 +343,7 @@
+   return print(stdout, ts, fmt, args...);
+ }
+ 
++#if !defined(__tunix__) || defined(_GLIBCXX_USE_WCHAR_T)
+ inline void vprint(std::wostream& os, wstring_view fmt, wformat_args args) {
+   auto buffer = basic_memory_buffer<wchar_t>();
+   detail::vformat_to(buffer, fmt, args);
+@@ -359,6 +360,8 @@
+   print(os, L"{}\n", fmt::format(fmt, std::forward<T>(args)...));
+ }
+ 
++#endif
++
+ /// Converts `value` to `std::wstring` using the default format for type `T`.
+ template <typename T> inline auto to_wstring(const T& value) -> std::wstring {
+   return format(FMT_STRING(L"{}"), value);
+--- a/third_party/wasm2c/wasm2c/wasm-rt.h
++++ b/third_party/wasm2c/wasm2c/wasm-rt.h
+@@ -67,7 +67,7 @@
+ #include <windows.h>
+ #define WASM_RT_MUTEX CRITICAL_SECTION
+ #define WASM_RT_USE_CRITICALSECTION 1
+-#elif defined(__APPLE__) || defined(__STDC_NO_THREADS__)
++#elif defined(__APPLE__) || defined(__STDC_NO_THREADS__) || defined(__tunix__)
+ #include <pthread.h>
+ #define WASM_RT_MUTEX pthread_mutex_t
+ #define WASM_RT_USE_PTHREADS 1

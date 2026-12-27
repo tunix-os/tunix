@@ -39,7 +39,7 @@ template <class T> bool worker_vector(const T* entries, size_t count) {
 }
 
 long spawn_worker(Process& parent, uintptr_t address, uintptr_t policy) {
-    tunix_linux_worker extended{};
+    tunix_worker_view extended{};
     auto& request = extended.base;
     // Snapshot the original v1 prefix exactly once. An older caller's
     // buffer may end at a page boundary, before the hostname extension.
@@ -47,7 +47,8 @@ long spawn_worker(Process& parent, uintptr_t address, uintptr_t policy) {
     if (!copy_from(*parent.space, &request, address, prefix))
         return -TU_EFAULT;
     if (request.size == sizeof(request) ||
-        (request.size == sizeof(extended) && (request.flags & TU_WORKER_LINUX_X86_64))) {
+        (request.size == sizeof(extended) &&
+         (request.flags & (TU_WORKER_LINUX_X86_64 | TU_WORKER_PRIVATE_VIEW)))) {
         if (!copy_from(*parent.space, reinterpret_cast<char*>(&extended) + prefix, address + prefix,
                        request.size - prefix))
             return -TU_EFAULT;
@@ -63,9 +64,17 @@ long spawn_worker(Process& parent, uintptr_t address, uintptr_t policy) {
                                       TU_ALLOW_RECEIVE_FDS | TU_ALLOW_DOMAIN_INFO | TU_ALLOW_RENDER;
     const bool subtree = request.flags & TU_WORKER_ROOT_FD;
     const bool qualified = request.flags & TU_WORKER_LINUX_QUALIFIED;
-    const bool scratch = request.flags & TU_WORKER_LINUX_SCRATCH;
+    const bool scratch = request.flags & TU_WORKER_SCRATCH;
+    const bool private_view = request.flags & TU_WORKER_PRIVATE_VIEW;
+    // A native runtime view uses the existing projection machinery without
+    // selecting the Linux ABI or its exec catalog. Even an untrusted path in
+    // scratch can never augment the image sources selected by the launcher.
+    if (private_view &&
+        (linux_worker || !subtree || !extended.program || extended.socket_count ||
+         (request.allowed & (TU_ALLOW_EXEC | TU_ALLOW_LOCAL_NAMES))))
+        return -TU_EINVAL;
     if (scratch &&
-        (!(request.flags & TU_WORKER_LINUX_DEVICES) || !(request.allowed & TU_ALLOW_MUTATE_PATHS)))
+        (!(request.flags & TU_WORKER_DEVICES) || !(request.allowed & TU_ALLOW_MUTATE_PATHS)))
         return -TU_EINVAL;
     if (qualified && (!linux_worker || !subtree || !extended.program ||
                       request.allowed != (TU_ALLOW_PATHS | (scratch ? TU_ALLOW_MUTATE_PATHS : 0)) ||
@@ -75,8 +84,9 @@ long spawn_worker(Process& parent, uintptr_t address, uintptr_t policy) {
     if (request.version != TU_CONFINEMENT_VERSION ||
         (request.flags &
          ~(TU_WORKER_ROOT_FD | TU_WORKER_LINUX_X86_64 | TU_WORKER_LINUX_TERMINAL |
-           TU_WORKER_LINUX_DEVICES | TU_WORKER_LINUX_QUALIFIED | TU_WORKER_LINUX_SCRATCH)) ||
-        ((request.flags & TU_WORKER_LINUX_DEVICES) && (!linux_worker || !subtree)) ||
+           TU_WORKER_DEVICES | TU_WORKER_LINUX_QUALIFIED | TU_WORKER_SCRATCH |
+           TU_WORKER_PRIVATE_VIEW)) ||
+        ((request.flags & TU_WORKER_DEVICES) && (!(linux_worker || private_view) || !subtree)) ||
         ((request.flags & TU_WORKER_LINUX_TERMINAL) && !linux_worker) ||
         (linux_worker &&
          ((request.allowed & ~linux_rights) ||

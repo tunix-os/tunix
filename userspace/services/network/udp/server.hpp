@@ -127,6 +127,14 @@ template <class Pool, class Transport, class Family = IPv4Family> class Server {
         return Family::encode(ip, port);
     }
 
+    // A connected local peer never needs a physical IPv4 fragment ID.
+    // The resolver's private IPv4 endpoints always send atomic datagrams.
+    // For ordinary unconnected sockets the peer is unknown until sendto.
+    bool needs_id(const Socket& s) {
+        return Family::udp_kind == IPv4Family::udp_kind && !s.internal &&
+               (!s.binding.peer_port || !transport_.local(s.binding.peer_address));
+    }
+
     void state(Socket& s, socket::Message& m) {
         // Every publication is ordered, including replies racing an independent
         // readiness update. Kernel ignores older sequence values.
@@ -137,7 +145,7 @@ template <class Pool, class Transport, class Family = IPv4Family> class Server {
         m.state_sequence = ++s.sequence;
         m.state_endpoint = s.binding.endpoint;
         const bool writable =
-            s.queue.writable() && s.send_buffer.writable() && transport_.writable();
+            s.queue.writable() && s.send_buffer.writable() && transport_.writable(needs_id(s));
         m.readiness = (!s.offer && s.queue.readable() ? POLLIN : 0) | (writable ? POLLOUT : 0) |
                       (s.error ? POLLERR : 0);
         if (s.withdrawn)
@@ -489,10 +497,15 @@ public:
 
     /** Producer-capacity changes may restore POLLOUT without a socket command. */
     template <class Publish> void refresh(Publish publish) {
-        const bool writable = transport_.writable();
+        const bool atomic_room = transport_.writable(false);
+        const bool fragment_room =
+            Family::udp_kind == IPv4Family::udp_kind ? transport_.writable(true) : atomic_room;
         for (auto& s : sockets_) {
             if (!s.published || s.withdrawn)
                 continue;
+            // Only classify peers during a scan when the lanes disagree.
+            const bool writable =
+                atomic_room != fragment_room && needs_id(s) ? fragment_room : atomic_room;
             const bool was_writable = s.last_ready & POLLOUT;
             // Only this owner can charge a send, and it publishes that state
             // with its reply. Remote retirement can only return credit.

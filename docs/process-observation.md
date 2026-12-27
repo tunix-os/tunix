@@ -15,6 +15,9 @@ returns zero and up to 16 records in `records`, with `count`, `after`, and `limi
 updated. Pass the returned query again to continue; `count=0` ends enumeration.
 A PID-selected query returns at most one record. Reset both cursors to start a
 new sample. A missing PID is an empty successful result.
+PID selection looks up the current process incarnation in the identity index,
+then checks the caller's visible process tree and the snapshot cursors. Sampling
+a set of child processes avoids repeated whole-system enumeration.
 
 The upper creation-incarnation watermark excludes later creations. Processes
 that disappear before observation may be omitted. Each record owns a temporary

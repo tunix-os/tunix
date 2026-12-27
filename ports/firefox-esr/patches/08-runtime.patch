@@ -1,0 +1,572 @@
+--- a/browser/branding/unofficial/configure.sh
++++ b/browser/branding/unofficial/configure.sh
+@@ -2,5 +2,5 @@
+ # License, v. 2.0. If a copy of the MPL was not distributed with this
+ # file, You can obtain one at http://mozilla.org/MPL/2.0/.
+ 
+-MOZ_APP_DISPLAYNAME=Nightly
++MOZ_APP_DISPLAYNAME="Tunix Browser"
+ MOZ_MACBUNDLE_ID=nightlyunofficial
+--- a/browser/branding/unofficial/locales/en-US/brand.ftl
++++ b/browser/branding/unofficial/locales/en-US/brand.ftl
+@@ -16,10 +16,10 @@
+ ## For further details, consult:
+ ## https://mozilla-l10n.github.io/styleguides/mozilla_general/#brands-copyright-and-trademark
+ 
+--brand-shorter-name = Nightly
+--brand-short-name = Nightly
+--brand-shortcut-name = Nightly
+--brand-full-name = Nightly
++-brand-shorter-name = Tunix Browser
++-brand-short-name = Tunix Browser
++-brand-shortcut-name = Tunix Browser
++-brand-full-name = Tunix Browser
+ # This brand name can be used in messages where the product name needs to
+ # remain unchanged across different versions (Nightly, Beta, etc.).
+ -brand-product-name = Firefox
+--- a/browser/branding/unofficial/locales/en-US/brand.properties
++++ b/browser/branding/unofficial/locales/en-US/brand.properties
+@@ -2,6 +2,6 @@
+ # License, v. 2.0. If a copy of the MPL was not distributed with this
+ # file, You can obtain one at http://mozilla.org/MPL/2.0/.
+ 
+-brandShorterName=Nightly
+-brandShortName=Nightly
+-brandFullName=Nightly
++brandShorterName=Tunix Browser
++brandShortName=Tunix Browser
++brandFullName=Tunix Browser
+--- a/browser/components/shell/HeadlessShell.sys.mjs
++++ b/browser/components/shell/HeadlessShell.sys.mjs
+@@ -100,6 +100,10 @@
+     browser.setAttribute("nodefaultsrc", "true");
+     doc.documentElement.appendChild(browser);
+ 
++    // No browser window is restored in screenshot mode. Wake persistent
++    // extensions before the first request: a primed blocking listener would
++    // otherwise wait for a startup milestone this session never produces.
++    Services.obs.notifyObservers(null, "extensions-late-startup");
+     await loadContentWindow(browser, url);
+ 
+     let actor =
+--- a/config/external/sqlite/moz.build
++++ b/config/external/sqlite/moz.build
+@@ -12,5 +12,7 @@
+ else:
+     SharedLibrary("sqlite")
+     SHARED_LIBRARY_NAME = "mozsqlite3"
++    if CONFIG["OS_TARGET"] == "Tunix":
++        OS_LIBS += ["m"]
+ 
+     SYMBOLS_FILE = "/third_party/sqlite3/src/sqlite.symbols"
+--- a/config/system-headers.mozbuild
++++ b/config/system-headers.mozbuild
+@@ -1376,7 +1376,7 @@
+         "wayland-util.h",
+     ]
+ 
+-if CONFIG["OS_TARGET"] in ("Android", "Linux", "FreeBSD"):
++if CONFIG["OS_TARGET"] in ("Android", "Linux", "FreeBSD", "Tunix"):
+     system_headers += [
+         "sys/auxv.h",
+     ]
+--- a/mozglue/misc/Now.cpp
++++ b/mozglue/misc/Now.cpp
+@@ -89,7 +89,10 @@
+ }
+ 
+ Maybe<uint64_t> NowIncludingSuspendMs() {
+-#  ifndef CLOCK_BOOTTIME
++#  if defined(XP_TUNIX)
++  // Tunix cannot suspend yet. Its monotonic clock covers the whole boot.
++  return NowExcludingSuspendMs();
++#  elif !defined(CLOCK_BOOTTIME)
+   return Nothing();
+ #  else
+   struct timespec ts = {0};
+--- a/mozglue/misc/TimeStamp_posix.cpp
++++ b/mozglue/misc/TimeStamp_posix.cpp
+@@ -11,7 +11,9 @@
+ // obtained with this API; see TimeDuration::Resolution;
+ //
+ 
+-#include <sys/syscall.h>
++#if defined(XP_LINUX) || defined(ANDROID)
++#  include <sys/syscall.h>
++#endif
+ #include <time.h>
+ #include <unistd.h>
+ #include <string.h>
+--- a/netwerk/build/components.conf
++++ b/netwerk/build/components.conf
+@@ -884,6 +884,12 @@
+         'headers': ['/netwerk/system/android/nsAndroidNetworkLinkService.h'],
+         'init_method': 'Init',
+     }
++elif buildconfig.substs['OS_ARCH'] == 'Tunix':
++    link_service = {
++        'type': 'mozilla::net::TunixNetworkLink',
++        'headers': ['/netwerk/system/TunixNetworkLink.h'],
++        'init_method': 'Init',
++    }
+ elif buildconfig.substs['OS_ARCH'] == 'Linux':
+     link_service = {
+         'type': 'nsNetworkLinkService',
+--- a/netwerk/protocol/file/nsFileChannel.cpp
++++ b/netwerk/protocol/file/nsFileChannel.cpp
+@@ -4,6 +4,16 @@
+ 
+ #include "nsIOService.h"
+ #include "nsFileChannel.h"
++#ifdef XP_TUNIX
++#  include "mozilla/dom/ParentProcessChannelHandle.h"
++#  include "private/pprio.h"
++#  include <sys/stat.h>
++#  include <fcntl.h>
++#  include <unistd.h>
++#  pragma GCC visibility push(default)
++#  include <tunix/capability.h>
++#  pragma GCC visibility pop
++#endif
+ #include "nsBaseContentStream.h"
+ #include "nsDirectoryIndexStream.h"
+ #include "nsThreadUtils.h"
+@@ -286,6 +296,30 @@
+   return NS_OK;
+ }
+ 
++#ifdef XP_TUNIX
++static int PinDocument(nsIInputStream* aStream) {
++  nsCOMPtr<nsIFileMetadata> file = do_QueryInterface(aStream);
++  PRFileDesc* source = nullptr;
++  if (!file ||
++      NS_FAILED(file->GetFileDescriptor(&source)) || !source) {
++    return -1;
++  }
++  struct stat st;
++  int original = PR_FileDesc2NativeHandle(source);
++  if (fstat(original, &st) || !S_ISREG(st.st_mode)) {
++    return -1;
++  }
++  int fd = fcntl(original, F_DUPFD_CLOEXEC, 0);
++  if (fd >= 0 && tunix_fd_rights_limit(fd, TU_RIGHT_READ | TU_RIGHT_STAT |
++                                             TU_RIGHT_SEEK | TU_RIGHT_TRANSFER)) {
++    close(fd);
++    return -1;
++  }
++  return fd;
++}
++
++#endif
++
+ nsresult nsFileChannel::MakeFileInputStream(nsIFile* file,
+                                             nsCOMPtr<nsIInputStream>& stream,
+                                             nsCString& contentType,
+@@ -315,6 +349,17 @@
+   } else {
+     rv = NS_NewLocalFileInputStream(getter_AddRefs(stream), file, -1, -1,
+                                     async ? nsIFileInputStream::DEFER_OPEN : 0);
++#ifdef XP_TUNIX
++    if (NS_SUCCEEDED(rv) && XRE_IsParentProcess() &&
++        mLoadInfo->GetExternalContentPolicyType() == ExtContentPolicyType::TYPE_DOCUMENT) {
++      // The async pump may already have closed a short input before
++      // redirection. Pin the same description before the pump sees it.
++      mDocument.reset(PinDocument(stream));
++      if (getenv("TUNIX_FIREFOX_TRACE")) {
++        fprintf(stderr, "Firefox pinned document fd=%d\n", int(mDocument.get()));
++      }
++    }
++#endif
+     if (NS_SUCCEEDED(rv) && !HasContentTypeHint()) {
+       // Use file extension to infer content type
+       nsCOMPtr<nsIMIMEService> mime = do_GetService("@mozilla.org/mime;1", &rv);
+@@ -361,8 +406,82 @@
+ }
+ #endif
+ 
++#ifdef XP_TUNIX
++// The parent's channel pump may still be unwinding. A private cursor keeps
++// our reads independent of its file position, including prefetched data.
++class TunixDocumentStream final : public nsIInputStream {
++ public:
++  NS_DECL_THREADSAFE_ISUPPORTS
++  TunixDocumentStream(UniqueFileHandle&& aFile, int64_t aLength)
++      : mFile(std::move(aFile)), mLength(aLength) {}
++  NS_IMETHOD Close() override {
++    mFile.reset();
++    return NS_OK;
++  }
++  NS_IMETHOD Available(uint64_t* aResult) override {
++    *aResult = mLength - mCursor;
++    return StreamStatus();
++  }
++  NS_IMETHOD StreamStatus() override {
++    return mFile ? NS_OK : NS_BASE_STREAM_CLOSED;
++  }
++  NS_IMETHOD Read(char* aBuf, uint32_t aCount, uint32_t* aResult) override {
++    if (!mFile) {
++      return NS_BASE_STREAM_CLOSED;
++    }
++    ssize_t n;
++    do {
++      n = pread(mFile.get(), aBuf, std::min<int64_t>(mLength - mCursor, aCount), mCursor);
++    } while (n < 0 && errno == EINTR);
++    if (n < 0) {
++      return NS_BASE_STREAM_OSERROR;
++    }
++    mCursor += n;
++    *aResult = n;
++    return NS_OK;
++  }
++  NS_IMETHOD ReadSegments(nsWriteSegmentFun, void*, uint32_t, uint32_t*) override {
++    return NS_ERROR_NOT_IMPLEMENTED;
++  }
++  NS_IMETHOD IsNonBlocking(bool* aResult) override {
++    *aResult = false;
++    return NS_OK;
++  }
++ private:
++  ~TunixDocumentStream() = default;
++  UniqueFileHandle mFile;
++  const int64_t mLength;
++  int64_t mCursor = 0;
++};
++NS_IMPL_ISUPPORTS(TunixDocumentStream, nsIInputStream)
++#endif
++
+ nsresult nsFileChannel::OpenContentStream(bool async, nsIInputStream** result,
+                                           nsIChannel** channel) {
++#ifdef XP_TUNIX
++  if (XRE_IsContentProcess() && !mUploadStream) {
++    RefPtr<dom::ParentProcessChannelHandle> handle;
++    GetParentProcessChannelHandle(getter_AddRefs(handle));
++    if (handle) {
++      nsAutoCString type;
++      UniqueFileHandle fd = handle->TakeDocument(type);
++      if (fd) {
++        struct stat st;
++        if (fstat(fd.get(), &st) || !S_ISREG(st.st_mode) || st.st_size < 0) {
++          return NS_ERROR_FILE_ACCESS_DENIED;
++        }
++        mContentLength = st.st_size;
++        if (!type.IsEmpty()) {
++          SetContentType(type);
++        }
++        RefPtr<TunixDocumentStream> input =
++            new TunixDocumentStream(std::move(fd), st.st_size);
++        input.forget(result);
++        return NS_OK;
++      }
++    }
++  }
++#endif
+ #ifdef XP_WIN
+   {
+     nsCOMPtr<nsIURI> uri = URI();
+@@ -527,8 +646,20 @@
+ //-----------------------------------------------------------------------------
+ // nsFileChannel::nsISupports
+ 
++#ifdef XP_TUNIX
++NS_IMPL_ADDREF_INHERITED(nsFileChannel, nsBaseChannel)
++NS_IMPL_RELEASE_INHERITED(nsFileChannel, nsBaseChannel)
++NS_INTERFACE_MAP_BEGIN(nsFileChannel)
++  NS_INTERFACE_MAP_ENTRY(nsIUploadChannel)
++  NS_INTERFACE_MAP_ENTRY(nsIFileChannel)
++  NS_INTERFACE_MAP_ENTRY(nsIIdentChannel)
++  NS_INTERFACE_MAP_ENTRY(nsIChildChannel)
++  NS_INTERFACE_MAP_ENTRY_CONCRETE(nsFileChannel)
++NS_INTERFACE_MAP_END_INHERITING(nsBaseChannel)
++#else
+ NS_IMPL_ISUPPORTS_INHERITED(nsFileChannel, nsBaseChannel, nsIUploadChannel,
+                             nsIFileChannel, nsIIdentChannel, nsIChildChannel)
++#endif
+ 
+ //-----------------------------------------------------------------------------
+ // nsFileChannel::nsIFileChannel
+--- a/netwerk/protocol/file/nsFileChannel.h
++++ b/netwerk/protocol/file/nsFileChannel.h
+@@ -6,6 +6,9 @@
+ #define nsFileChannel_h_
+ 
+ #include "nsBaseChannel.h"
++#ifdef XP_TUNIX
++#  include "mozilla/UniquePtrExtensions.h"
++#endif
+ #include "nsIChildChannel.h"
+ #include "nsIFileChannel.h"
+ #include "nsIUploadChannel.h"
+@@ -31,6 +34,14 @@
+   explicit nsFileChannel(nsIURI* uri);
+ 
+   nsresult Init();
++#ifdef XP_TUNIX
++  // Query the real file channel, never an nsIFileChannel wrapper's URI.
++#  define NS_TUNIX_FILE_CHANNEL_IID \
++    {0x60a275e7,0x3116,0x4d59,{0x95,0x7c,0x51,0xa1,0x54,0xa0,0x92,0xe1}}
++  NS_INLINE_DECL_STATIC_IID(NS_TUNIX_FILE_CHANNEL_IID)
++#  undef NS_TUNIX_FILE_CHANNEL_IID
++  int TakeDocument() { return mDocument.release(); }
++#endif
+ 
+   static nsresult DoNotifyFileChannelOpened(
+       const nsACString& aRemoteType,
+@@ -60,6 +71,9 @@
+   nsresult FixupContentLength(bool async);
+   nsresult MaybeSendFileOpenNotification();
+ 
++#ifdef XP_TUNIX
++  mozilla::UniqueFileHandle mDocument;
++#endif
+   nsCOMPtr<nsIInputStream> mUploadStream;
+   int64_t mUploadLength;
+   nsCOMPtr<nsIURI> mFileURI;
+--- a/netwerk/system/moz.build
++++ b/netwerk/system/moz.build
+@@ -14,6 +14,9 @@
+ if CONFIG["MOZ_WIDGET_TOOLKIT"] == "android":
+     DIRS += ["android", "netlink"]
+ 
++elif CONFIG["OS_ARCH"] == "Tunix":
++    SOURCES += ["TunixNetworkLink.cpp"]
++
+ elif CONFIG["OS_ARCH"] == "Linux":
+     DIRS += ["linux", "netlink"]
+ 
+--- a/toolkit/crashreporter/google-breakpad/src/third_party/curl/multi.h
++++ b/toolkit/crashreporter/google-breakpad/src/third_party/curl/multi.h
+@@ -46,6 +46,9 @@
+  * break existing (wrongly written) libcurl applications, we leave it as-is
+  * but with this warning attached.
+  */
++#ifdef __tunix__
++#include <sys/select.h>
++#endif
+ #include "curl.h"
+ 
+ #ifdef  __cplusplus
+--- a/toolkit/xre/glxtest/glxtest.cpp
++++ b/toolkit/xre/glxtest/glxtest.cpp
+@@ -525,7 +525,7 @@
+   PFNGLGETSTRING glGetString =
+       cast<PFNGLGETSTRING>(eglGetProcAddress("glGetString"));
+ 
+-#if defined(__arm__) || defined(__aarch64__)
++#if defined(__arm__) || defined(__aarch64__) || defined(XP_TUNIX)
+   bool useGles = true;
+ #else
+   bool useGles = false;
+@@ -1072,8 +1072,10 @@
+ int childgltest(bool aWayland) {
+   log("GLX_TEST: childgltest start\n");
+ 
++#ifndef XP_TUNIX
+   // Get a list of all GPUs from the PCI bus.
+   get_pci_status();
++#endif
+ 
+ #ifdef MOZ_WAYLAND
+   if (aWayland) {
+--- a/toolkit/xre/nsAppRunner.cpp
++++ b/toolkit/xre/nsAppRunner.cpp
+@@ -5162,8 +5162,14 @@
+     bool waylandEnabled = IsWaylandEnabled();
+ #  ifdef MOZ_WAYLAND
+     if (!display_name) {
++#    ifdef XP_TUNIX
++      // TVVT already has a direct AF_UNIX transport. The Linux proxy adds
++      // another copy and relies on FIONREAD on each readable socket.
++      constexpr bool disableWaylandProxy = true;
++#    else
+       auto* proxyEnv = getenv("MOZ_DISABLE_WAYLAND_PROXY");
+       bool disableWaylandProxy = proxyEnv && *proxyEnv;
++#    endif
+       if (!disableWaylandProxy && XRE_IsParentProcess() && waylandEnabled) {
+         auto* proxyLog = getenv("WAYLAND_PROXY_LOG");
+         WaylandProxy::SetVerbose(proxyLog && *proxyLog);
+--- a/toolkit/xre/nsEmbedFunctions.cpp
++++ b/toolkit/xre/nsEmbedFunctions.cpp
+@@ -5,6 +5,12 @@
+ #include "mozilla/DebugOnly.h"
+ 
+ #include "nsXULAppAPI.h"
++#ifdef XP_TUNIX
++#  pragma GCC visibility push(default)
++#  include <tunix/confinement.h>
++#  include <tunix/jit.h>
++#  pragma GCC visibility pop
++#endif
+ 
+ #include <stdlib.h>
+ #if defined(MOZ_WIDGET_GTK)
+@@ -241,6 +247,28 @@
+   NS_ENSURE_ARG_POINTER(aArgv);
+   NS_ENSURE_ARG_POINTER(aArgv[0]);
+   MOZ_ASSERT(aChildData);
++
++#ifdef XP_TUNIX
++  // Fail before processing any content if an alternate launcher supplied
++  // ordinary process authority or an undeclared network/render capability.
++  tunix_confinement policy{};
++  if (tunix_confinement_get(&policy) || !policy.active || !policy.domain ||
++      (policy.allowed & (TU_ALLOW_EXEC | TU_ALLOW_CHILDREN | TU_ALLOW_SERVICES |
++                         TU_ALLOW_LOCAL_NAMES | TU_ALLOW_NAMED_IPC)) ||
++      ((policy.allowed & (TU_ALLOW_NETWORK | TU_ALLOW_RESOLVE)) &&
++       XRE_GetProcessType() != GeckoProcessType_Socket) ||
++      ((policy.allowed & TU_ALLOW_RENDER) &&
++       XRE_GetProcessType() != GeckoProcessType_GPU) ||
++      ((policy.allowed & TU_ALLOW_JIT) &&
++       XRE_GetProcessType() != GeckoProcessType_Content)) {
++    return NS_ERROR_FAILURE;
++  }
++  if (getenv("TUNIX_FIREFOX_TRACE")) {
++    fprintf(stderr, "Firefox child pid=%d domain=%llu rights=%llx jit=%d\n",
++            getpid(), (unsigned long long)policy.domain,
++            (unsigned long long)policy.allowed, tunix_jit_available());
++  }
++#endif
+ 
+   NS_SetCurrentThreadName("MainThread");
+ 
+@@ -565,6 +593,11 @@
+       if (!process->Init(aArgc, aArgv)) {
+         return NS_ERROR_FAILURE;
+       }
++#ifdef XP_TUNIX
++      if (getenv("TUNIX_FIREFOX_TRACE")) {
++        fprintf(stderr, "Firefox child ready pid=%d\n", getpid());
++      }
++#endif
+ 
+ #if defined(XP_WIN)
+       // Set child processes up such that they will get killed after the
+--- a/toolkit/xre/nsSigHandlers.cpp
++++ b/toolkit/xre/nsSigHandlers.cpp
+@@ -225,7 +225,7 @@
+ 
+ #  endif
+ 
+-#  ifdef SA_SIGINFO
++#  if defined(SA_SIGINFO) && !defined(XP_TUNIX)
+ static void fpehandler(int signum, siginfo_t* si, void* context) {
+   /* Integer divide by zero or integer overflow. */
+   /* Note: FPE_INTOVF is ignored on Intel, PowerPC and SPARC systems. */
+@@ -338,7 +338,7 @@
+   }
+ #  endif  // CRAWL_STACK_ON_SIGSEGV
+ 
+-#  ifdef SA_SIGINFO
++#  if defined(SA_SIGINFO) && !defined(XP_TUNIX)
+   /* Install a handler for floating point exceptions and disable them if they
+    * occur. */
+   struct sigaction sa, osa;
+--- a/xpcom/base/nsMemoryReporterManager.cpp
++++ b/xpcom/base/nsMemoryReporterManager.cpp
+@@ -61,7 +61,46 @@
+ using namespace mozilla::ipc;
+ using namespace dom;
+ 
+-#if defined(XP_LINUX)
++#if defined(XP_TUNIX)
++
++#  pragma GCC visibility push(default)
++#  include <tunix/process_info.h>
++#  pragma GCC visibility pop
++
++// Use the same observation as ps, scoped to the current process so that
++// content workers need neither /proc nor access to the rest of the domain.
++// Resident mappings include shared aliases. Never report them as unique.
++#  define HAVE_VSIZE_AND_RESIDENT_REPORTERS 1
++[[nodiscard]] static nsresult TunixMemoryAmount(bool aResident, int64_t* aN) {
++  struct tunix_process_query_v2 query{};
++  query.version = 2;
++  query.bytes = sizeof(query);
++  query.pid = getpid();
++  if (tunix_process_query_v2(&query) || query.count != 1) {
++    return NS_ERROR_NOT_AVAILABLE;
++  }
++  const auto& row = query.records[0];
++  uint32_t valid = aResident ? TU_PROCESS_RSS_VALID : TU_PROCESS_MEMORY_VALID;
++  if (!(row.base.valid & valid)) {
++    return NS_ERROR_NOT_AVAILABLE;
++  }
++  *aN = aResident ? row.resident_bytes : row.base.virtual_bytes;
++  return NS_OK;
++}
++
++[[nodiscard]] static nsresult VsizeDistinguishedAmount(int64_t* aN) {
++  return TunixMemoryAmount(false, aN);
++}
++
++[[nodiscard]] static nsresult ResidentDistinguishedAmount(int64_t* aN) {
++  return TunixMemoryAmount(true, aN);
++}
++
++[[nodiscard]] static nsresult ResidentFastDistinguishedAmount(int64_t* aN) {
++  return ResidentDistinguishedAmount(aN);
++}
++
++#elif defined(XP_LINUX)
+ 
+ #  include "mozilla/MemoryMapping.h"
+ 
+@@ -1086,7 +1125,7 @@
+ NS_IMPL_ISUPPORTS(SystemHeapReporter, nsIMemoryReporter)
+ #endif  // HAVE_SYSTEM_HEAP_REPORTER
+ 
+-#ifdef XP_UNIX
++#if defined(XP_UNIX) && !defined(XP_TUNIX)
+ 
+ #  include <sys/resource.h>
+ 
+--- a/xpcom/build/BinaryPath.h
++++ b/xpcom/build/BinaryPath.h
+@@ -11,6 +11,9 @@
+ #elif defined(XP_DARWIN)
+ #  include <CoreFoundation/CoreFoundation.h>
+ #elif defined(XP_UNIX)
++#  if defined(XP_TUNIX)
++#    include <sys/auxv.h>
++#  endif
+ #  include <unistd.h>
+ #  include <stdlib.h>
+ #  include <string.h>
+@@ -145,6 +148,17 @@
+     return NS_OK;
+   }
+ 
++#elif defined(XP_TUNIX)
++  static nsresult Get(char aResult[MAXPATHLEN]) {
++    // Supplied by exec from the pinned image. argv[0] can be arbitrary.
++    const char* path = reinterpret_cast<const char*>(getauxval(AT_EXECFN));
++    if (!path || !*path || strlen(path) >= MAXPATHLEN) {
++      return NS_ERROR_FAILURE;
++    }
++    strcpy(aResult, path);
++    return NS_OK;
++  }
++
+ #elif defined(XP_LINUX) || defined(XP_SOLARIS)
+   static nsresult Get(char aResult[MAXPATHLEN]) {
+ #  if defined(XP_SOLARIS)
+--- a/xpcom/reflect/xptcall/md/unix/moz.build
++++ b/xpcom/reflect/xptcall/md/unix/moz.build
+@@ -29,6 +29,7 @@
+     "NetBSD",
+     "OpenBSD",
+     "SunOS",
++    "Tunix",
+ ) or CONFIG["OS_ARCH"].startswith("GNU_"):
+     if CONFIG["TARGET_CPU"] == "x86_64":
+         SOURCES += [
+--- a/xpcom/threads/nsProcessCommon.cpp
++++ b/xpcom/threads/nsProcessCommon.cpp
+@@ -39,7 +39,7 @@
+ #      include "base/process_util.h"
+ #    endif
+ #    include <sys/wait.h>
+-#    include <sys/errno.h>
++#    include <errno.h>
+ #  endif
+ #  include <sys/types.h>
+ #  include <signal.h>

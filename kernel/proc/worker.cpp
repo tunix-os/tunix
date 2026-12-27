@@ -343,7 +343,7 @@ long executable(Process& p, const char* path, vfs::Image& image, const vfs::Imag
     return 0;
 }
 
-long create(Process& parent, const tunix_linux_worker& extended, Domain*& domain,
+long create(Process& parent, const tunix_worker_view& extended, Domain*& domain,
             const vfs::Image& program, const vfs::Image& interpreter, const char*& name) {
     const auto& request = extended.base;
     domain = allocate<Domain>();

@@ -220,6 +220,15 @@ class Runtime {
     using Pool = runtime::PacketStorage;
     static constexpr unsigned tcp_batch_bytes = 8192;
 
+    // Independent backpressure domains. A fragmentable IPv4 datagram can
+    // retain its head for two minutes during ID recovery. Neither TCP nor
+    // ID-independent datagrams (DF, IPv6 and local delivery) wait for it.
+    enum OutputLane : unsigned { datagram, stream, fragmentable, output_lanes };
+
+    enum InputLane : unsigned { udp_input, tcp_input, input_error, input_frame, input_lanes };
+
+    static constexpr unsigned cross_lanes = input_lanes + unsigned(output_lanes);
+
     struct Output {
         uint32_t source{}, destination{};
         typename Pool::Pin packet;
@@ -231,11 +240,8 @@ class Runtime {
         unsigned train_mss{}, train_offset{}; // Only IPv4 TCP data crosses as a train.
     };
 
-    // A fragmentable UDP datagram can wait for an IPv4 ID for two minutes
-    // after startup. Its retained packet must never head-of-line block a TCP
-    // handshake, data or acknowledgments on the same owner pair.
     struct PendingOutput {
-        Output datagram, stream;
+        Output head[output_lanes];
     };
 
     struct FrameInput {
@@ -589,8 +595,11 @@ class Runtime {
         }
 
         bool queue_output(Output& packet, unsigned owner) {
-            auto& lanes = packet.protocol == 6 ? runtime.stream_output_ : runtime.output_;
-            if (!lanes[index][owner].push(packet))
+            auto lane = packet.protocol == 6 ? OutputLane::stream : OutputLane::datagram;
+            if (lane == OutputLane::datagram && !packet.ipv6 && !packet.atomic &&
+                !local(packet.destination))
+                lane = OutputLane::fragmentable;
+            if (!runtime.output_[lane][index][owner].push(packet))
                 return false;
             if (packet.protocol == 6 && owner != index && profile::active)
                 ++profile::active->values[profile::tcp_peer_outputs];
@@ -756,8 +765,8 @@ class Runtime {
             // drained. Preserve queued loopback and deferred path-error delivery.
             const bool loop = local(destination);
             const auto owner = loop ? index : index % runtime.groups_[route];
-            if (!loop && owner == index && !pending[index].stream.packet &&
-                runtime.stream_output_[index][index].empty() && links[route].ipv6 &&
+            if (!loop && owner == index && !pending[index].head[OutputLane::stream].packet &&
+                runtime.output_[OutputLane::stream][index][index].empty() && links[route].ipv6 &&
                 !links[route].ipv6->send(source.address, destination.address, 6, {packet, size},
                                          nic::Client::now()))
                 return true;
@@ -929,11 +938,15 @@ class Runtime {
                 streams.request(m, now, true);
         }
 
-        bool writable() {
+        bool writable(bool needs_id) {
             if (!pool.available())
                 return false;
+            auto row =
+                runtime.output_[needs_id ? OutputLane::fragmentable : OutputLane::datagram][index];
+            if (!needs_id && !row[index].available())
+                return false;
             for (unsigned i = 0; i < runtime.count_; ++i)
-                if (!runtime.output_[index][index % runtime.groups_[i]].available())
+                if (!row[index % runtime.groups_[i]].available())
                     return false;
             return true;
         }
@@ -988,9 +1001,11 @@ class Runtime {
             if (owner != index) {
                 // Leave room in one immutable handoff pin for all TCP options.
                 capacity = tcp_batch_bytes - 60;
-                return runtime.stream_output_[index][owner].available() ? train_scratch : nullptr;
+                return runtime.output_[OutputLane::stream][index][owner].available() ? train_scratch
+                                                                                     : nullptr;
             }
-            if (pending[index].stream.packet || !runtime.stream_output_[index][index].empty())
+            if (pending[index].head[OutputLane::stream].packet ||
+                !runtime.output_[OutputLane::stream][index][index].empty())
                 return nullptr;
             auto& link = links[route];
             return link.internet && !link.internet->pending_count() && !link.internet->output() &&
@@ -1061,8 +1076,10 @@ class Runtime {
             // handoff pin or self-notification. Keep older queued packets ahead
             // of it; loopback delivery remains deferred to avoid reentrancy.
             const auto owner = ipv4_output_owner(route, destination);
-            if (owner == index && !local(destination) && !pending[index].stream.packet &&
-                runtime.stream_output_[index][index].empty() && links[route].internet &&
+            if (owner == index && !local(destination) &&
+                !pending[index].head[OutputLane::stream].packet &&
+                runtime.output_[OutputLane::stream][index][index].empty() &&
+                links[route].internet &&
                 links[route].internet->send(destination, 6, {packet, size}, true, {}, source,
                                             nic::Client::now()) == internet::Owner::Send::accepted)
                 return true;
@@ -1506,14 +1523,13 @@ class Runtime {
         void discard_handoffs() {
             discard_backlog();
             for (unsigned from = 0; from < runtime.worker_count_; ++from) {
-                pending[from].datagram.packet.reset();
-                pending[from].stream.packet.reset();
+                for (unsigned lane = 0; lane < output_lanes; ++lane) {
+                    pending[from].head[lane].packet.reset();
+                    Output out;
+                    while (runtime.output_[lane][from][index].pop(out))
+                        out.packet.reset();
+                }
                 incoming_tcp[from].packet.reset();
-                Output out;
-                while (runtime.output_[from][index].pop(out))
-                    out.packet.reset();
-                while (runtime.stream_output_[from][index].pop(out))
-                    out.packet.reset();
                 Delivery<Pool> input;
                 while (runtime.input_[from][index].pop(input))
                     input.payload.reset();
@@ -1648,7 +1664,7 @@ class Runtime {
         /// One owner-confined callback; no queue pop loses a retained packet.
         bool cross_step(unsigned kind, unsigned from, PendingOutput* pending, uint64_t batch_now) {
             switch (kind) {
-            case 0: {
+            case InputLane::udp_input: {
                 const bool first6 = input6_turn[from];
                 input6_turn[from] = !first6;
                 udp::Delivery<Pool, IPv6Family> six;
@@ -1675,7 +1691,7 @@ class Runtime {
 
                 return true;
             }
-            case 1: {
+            case InputLane::tcp_input: {
                 auto& stream = incoming_tcp[from];
                 if (!stream.packet) {
                     if (!runtime.tcp_input_[from][index].pop(stream))
@@ -1713,7 +1729,7 @@ class Runtime {
 
                 return true;
             }
-            case 2: {
+            case InputLane::input_error: {
                 Error error;
                 if (!runtime.errors_[from][index].pop(error))
                     return false;
@@ -1740,7 +1756,7 @@ class Runtime {
 
                 return true;
             }
-            case 3: {
+            case InputLane::input_frame: {
                 FrameInput frame;
                 if (!runtime.frames_[from][index].pop(frame))
                     return false;
@@ -1771,13 +1787,13 @@ class Runtime {
 
                 return true;
             }
-            case 4:
-            case 5: {
-                auto& lanes = kind == 5 ? runtime.stream_output_ : runtime.output_;
-                auto& out = kind == 5 ? pending[from].stream : pending[from].datagram;
+            default: {
+                // cross_schedule visits each input and output lane once per round.
+                const unsigned lane = kind - input_lanes;
+                auto& out = pending[from].head[lane];
                 bool work = false;
-                if (!out.packet && lanes[from][index].pop(out)) {
-                    if (kind == 5 && from != index && profile::active)
+                if (!out.packet && runtime.output_[lane][from][index].pop(out)) {
+                    if (lane == OutputLane::stream && from != index && profile::active)
                         ++profile::active->values[profile::tcp_peer_credit_hints];
                     hint(from);
                     work = true;
@@ -1935,8 +1951,6 @@ class Runtime {
 
                 return work;
             }
-            default:
-                return false;
             }
         }
 
@@ -2160,17 +2174,17 @@ class Runtime {
                 const bool consume_batch =
                     runtime.work_settings_.load(runtime::WorkSettings::tcp_consume_batch);
                 const auto cross = cross_schedule.run(
-                    runtime.worker_count_ * 6,
+                    runtime.worker_count_ * cross_lanes,
                     runtime.work_settings_.load(runtime::WorkSettings::cross_items),
                     runtime.work_settings_.load(runtime::WorkSettings::timer_items),
                     [&](unsigned lane, unsigned budget) {
-                        const unsigned kind = lane % 6, from = lane / 6;
+                        const unsigned kind = lane % cross_lanes, from = lane / cross_lanes;
                         unsigned used = 0;
                         do {
                             if (!cross_step(kind, from, pending.begin(), batch_now))
                                 break;
                             ++used;
-                        } while (consume_batch && used < budget && kind == 1 &&
+                        } while (consume_batch && used < budget && kind == InputLane::tcp_input &&
                                  incoming_tcp[from].packet);
                         return used;
                     },
@@ -2365,8 +2379,8 @@ class Runtime {
                     if (!index && runtime.dns6_retry_ < deadline)
                         deadline = runtime.dns6_retry_;
                     for (const auto& slot : pending) {
-                        const auto& out = slot.datagram;
-                        if (out.packet && !out.ipv6 && out.protocol != 6 && !out.atomic) {
+                        const auto& out = slot.head[OutputLane::fragmentable];
+                        if (out.packet) {
                             const auto retry =
                                 ids.retry_deadline(1, out.source, nic::Client::now());
                             if (retry < deadline)
@@ -2513,7 +2527,7 @@ class Runtime {
     runtime::OwnerMatrix<Delivery<Pool>, 32> input_;
     runtime::OwnerMatrix<Delivery<Pool, IPv6Family>, 32> input6_;
     runtime::OwnerMatrix<TcpInput, 32> tcp_input_;
-    runtime::OwnerMatrix<Output, 32> output_, stream_output_;
+    runtime::OwnerMatrix<Output, 32> output_[output_lanes];
     runtime::OwnerMatrix<FrameInput, 32> frames_;
     runtime::OwnerMatrix<Error, 32> errors_;
     uint64_t receive_budget_default_{};
@@ -3732,13 +3746,14 @@ public:
             sizeof(TcpInput) > sizeof(Output) ? sizeof(TcpInput) : sizeof(Output);
         default_handoff_bytes_ = uint64_t(worker_count_) * normal_backlog * record_bytes;
         handoff_budget_.limit(default_handoff_bytes_);
+        for (auto& matrix : output_)
+            if (!matrix.initialize(worker_count_, handoff_budget_))
+                _exit(1);
         if (!workers_.initialize(worker_count_) || !commands_.initialize(worker_count_) ||
             !configuration_ack_.initialize(worker_count_) ||
             !input_.initialize(worker_count_, handoff_budget_) ||
             !input6_.initialize(worker_count_, handoff_budget_) ||
             !tcp_input_.initialize(worker_count_, handoff_budget_) ||
-            !output_.initialize(worker_count_, handoff_budget_) ||
-            !stream_output_.initialize(worker_count_, handoff_budget_) ||
             !errors_.initialize(worker_count_, handoff_budget_) ||
             !frames_.initialize(worker_count_, handoff_budget_) ||
             dispatcher_event_.initialize(true) || refiller_event_.initialize(true))
@@ -3886,8 +3901,9 @@ public:
         };
         report("udp", input_);
         report("tcp", tcp_input_);
-        report("output", output_);
-        report("stream_output", stream_output_);
+        report("output", output_[OutputLane::datagram]);
+        report("fragment_output", output_[OutputLane::fragmentable]);
+        report("stream_output", output_[OutputLane::stream]);
         report("errors", errors_);
         report("frames", frames_);
 #endif

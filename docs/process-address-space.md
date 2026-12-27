@@ -69,12 +69,25 @@ synchronization that publishes entry pointers and tracks active readers.
 | Replace | Publish a new batch. Stop new callers from reaching old entries. | A sealed page cannot be reopened or repatched with mprotect. |
 | Retire | After the last call returns, use `munmap`. Also discard failed drafts this way. | No special code cache, permanent wiring or separate pool. |
 
+Engines with relative branches can keep batches in range of one another.
+[SpiderMonkey](firefox.md) uses this variant.
+
+1. Reserve an inaccessible range with `tunix_jit_reserve`. The VM allocates
+   address space without funding code pages.
+2. Call `tunix_jit_commit` on a page-aligned, unused part. Failure preserves
+   the reservation. Success creates a zero-filled draft. Seal it as above.
+3. After quiescence, `tunix_jit_discard` retires a whole draft or sealed
+   batch. The address range remains reserved through TLB retirement.
+   No writable alias survives and partial batches are rejected.
+4. Reuse adjacent free ranges together, or `munmap` the retired arena.
+
 Ordinary applications may use this API. Signed services and drivers, set-ID
 transitions and [profiled programs](capability-profiles.md#generating-executable-code)
 start with restricted executable mappings. Only an explicitly granted profile
 can publish generated code in a profiled image. The greeter launcher calls
 `tunix_jit_disable()` before exec. This irreversible opt-out disables new
-JIT operations and restricts subsequent images across exec and fork.
+allocations, commitments and publication across exec and fork. Existing
+code can still run and be retired.
 
 Fork retains callable sealed pages. An unfinished draft becomes private,
 non-publishable data in the child. Multiple processes sharing one VM cannot

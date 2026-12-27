@@ -17,6 +17,7 @@ include mk/lx.mk
 include mk/docs.mk
 include mk/ports.mk
 include mk/rust.mk
+include mk/firefox.mk
 include mk/fs-ports.mk
 
 .PHONY: all help clean check-tools
@@ -39,6 +40,11 @@ help:
 	  'make test-elfx86exts   Install and run the Rust instruction inspector in Tunix' \
 	  'make test-rust-selfhost  Rebuild and exercise rustc inside Tunix' \
 	  'make benchmark-rust   Measure matched Rust workloads on Linux and Tunix' \
+	  'make firefox          Build native Firefox ESR for demo FIREFOX=1' \
+	  'make test-firefox     Check ESR, SpiderMonkey, NSS and confined workers in KVM' \
+	  'make test-firefox-uefi  Repeat the headless suite with UEFI' \
+	  'make test-firefox-desktop  Exercise TVVT, GTK Wayland and uBlock Origin' \
+	  'make benchmark-firefox  Measure JS, Wasm calls and browser process lifetimes' \
 	  'make lxqualify        Build the offline Linux ELF and wheel checker' \
 	  'make test-lxqualify   Test ELF, CET and dependency checks without running inputs' \
 	  'make test-lx-linux    Run pinned Python wheels under locked SHSTK in Linux KVM' \

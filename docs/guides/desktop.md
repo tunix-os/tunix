@@ -10,6 +10,7 @@
 - @subpage tvvt_session "Shell, display and session interfaces"
 - @subpage desktop_files "Files, media and desktop settings"
 - @subpage tvvt_files "Files and PCManFM-Qt"
+- @subpage firefox_esr "Firefox ESR"
 - @subpage tvvt_validation "Testing TVVT and measuring latency"
 
 ## Display providers and graphics libraries

@@ -1,0 +1,256 @@
+--- a/dom/media/platforms/ffmpeg/FFmpegVideoDecoder.cpp
++++ b/dom/media/platforms/ffmpeg/FFmpegVideoDecoder.cpp
+@@ -1078,7 +1078,7 @@
+          aFormat == AV_PIX_FMT_YUV420P10LE || aFormat == AV_PIX_FMT_YUV420P12LE;
+ }
+ 
+-#  if defined(MOZ_WIDGET_GTK)
++#  if defined(MOZ_USE_HWDECODE) && defined(MOZ_WIDGET_GTK)
+ bool FFmpegVideoDecoder<LIBAV_VER>::IsLinuxHDR() const {
+   if (!mInfo.mColorPrimaries || !mInfo.mTransferFunction) {
+     return false;
+--- a/gfx/angle/checkout/src/common/debug.h
++++ b/gfx/angle/checkout/src/common/debug.h
+@@ -192,10 +192,12 @@
+         return FmtHexAutoSized(os, fmt.mValue, fmt.mPrefix, "0x", '0');
+     }
+ 
++#if !defined(__tunix__) || defined(_GLIBCXX_USE_WCHAR_T)
+     friend std::wostream &operator<<(std::wostream &wos, const FmtHexHelper &fmt)
+     {
+         return FmtHexAutoSized(wos, fmt.mValue, fmt.mPrefix, L"0x", L'0');
+     }
++#endif
+ };
+ 
+ }  // namespace priv
+--- a/gfx/angle/checkout/src/common/platform.h
++++ b/gfx/angle/checkout/src/common/platform.h
+@@ -28,7 +28,7 @@
+ #    define ANGLE_PLATFORM_POSIX 1
+ #elif defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__) ||              \
+     defined(__DragonFly__) || defined(__sun) || defined(__GLIBC__) || defined(__GNU__) || \
+-    defined(__QNX__) || defined(__Fuchsia__) || defined(__HAIKU__)
++    defined(__QNX__) || defined(__Fuchsia__) || defined(__HAIKU__) || defined(__tunix__)
+ #    define ANGLE_PLATFORM_POSIX 1
+ #else
+ #    error Unsupported platform.
+--- a/gfx/cairo/cairo/src/cairo-surface-observer-private.h
++++ b/gfx/cairo/cairo/src/cairo-surface-observer-private.h
+@@ -45,7 +45,7 @@
+ #include "cairo-surface-backend-private.h"
+ #include "cairo-time-private.h"
+ 
+-struct stat {
++struct observer_stat {
+     double min, max, sum, sum_sq;
+     unsigned count;
+ };
+@@ -57,7 +57,7 @@
+ #define NUM_FILL_RULE (CAIRO_FILL_RULE_EVEN_ODD+1)
+ 
+ struct extents {
+-    struct stat area;
++    struct observer_stat area;
+     unsigned int bounded, unbounded;
+ };
+ 
+@@ -152,7 +152,7 @@
+ 	unsigned int antialias[NUM_ANTIALIAS];
+ 	struct pattern source;
+ 	struct path path;
+-	struct stat line_width;
++	struct observer_stat line_width;
+ 	struct clip clip;
+ 	unsigned int noop;
+ 
+--- a/gfx/cairo/cairo/src/cairo-surface-observer.c
++++ b/gfx/cairo/cairo/src/cairo-surface-observer.c
+@@ -76,7 +76,7 @@
+ 
+ /* observation/stats */
+ 
+-static void init_stats (struct stat *s)
++static void init_stats (struct observer_stat *s)
+ {
+     s->min = HUGE_VAL;
+     s->max = -HUGE_VAL;
+@@ -279,7 +279,7 @@
+ }
+ 
+ static void
+-stats_add (struct stat *s, double v)
++stats_add (struct observer_stat *s, double v)
+ {
+     if (v < s->min)
+ 	s->min = v;
+--- a/gfx/layers/opengl/CompositorOGL.cpp
++++ b/gfx/layers/opengl/CompositorOGL.cpp
+@@ -1463,7 +1463,25 @@
+   InsertFrameDoneSync();
+ 
+   mGLContext->SetDamage(mCurrentFrameInvalidRegion);
++#ifdef XP_TUNIX
++  // As in RenderCompositorEGL, serialize attach + commit against GTK.
++  bool presented;
++  {
++    UniquePtr<widget::WaylandSurfaceLock> lock;
++    if (auto* gtkWidget = mWidget->AsGTK()) {
++      lock = gtkWidget->LockSurface();
++    }
++    presented = mGLContext->SwapBuffers();
++  }
++  static bool reported = false;  // Render thread only.
++  if (presented && !reported && getenv("TUNIX_FIREFOX_TRACE")) {
++    reported = true;
++    fprintf(stderr, "Firefox WebRender SWGL EGL swap renderer=%s\n",
++            mGLContext->fGetString(LOCAL_GL_RENDERER));
++  }
++#else
+   mGLContext->SwapBuffers();
++#endif
+   mGLContext->fBindBuffer(LOCAL_GL_ARRAY_BUFFER, 0);
+ 
+   // Unbind all textures
+--- a/gfx/thebes/gfxPlatform.cpp
++++ b/gfx/thebes/gfxPlatform.cpp
+@@ -2713,7 +2713,16 @@
+ 
+ #if defined(MOZ_WIDGET_ANDROID) || defined(MOZ_WIDGET_GTK)
+   if (StaticPrefs::gfx_webrender_software_opengl_AtStartup()) {
++#  ifdef XP_TUNIX
++    // The window system can run on CPU buffers without a render service.
++    // Reuse glxtest's result rather than retrying EGL for every widget.
++    nsCString message, failure;
++    gfxVars::SetAllowSoftwareWebRenderOGL(
++        !IsHeadless() &&
++        IsGfxInfoStatusOkay(nsIGfxInfo::FEATURE_OPENGL_LAYERS, &message, failure));
++#  else
+     gfxVars::SetAllowSoftwareWebRenderOGL(true);
++#  endif
+   }
+ #endif
+ 
+--- a/gfx/webrender_bindings/RenderCompositor.cpp
++++ b/gfx/webrender_bindings/RenderCompositor.cpp
+@@ -201,6 +201,11 @@
+ UniquePtr<RenderCompositor> RenderCompositor::Create(
+     const RefPtr<widget::CompositorWidget>& aWidget, nsACString& aError) {
+   if (aWidget->GetCompositorOptions().UseSoftwareWebRender()) {
++#ifdef XP_TUNIX
++    if (getenv("TUNIX_FIREFOX_TRACE")) {
++      fprintf(stderr, "Firefox WebRender software\n");
++    }
++#endif
+ #ifdef XP_DARWIN
+     // Mac uses NativeLayerCA
+     if (!gfxPlatform::IsHeadless()) {
+--- a/gfx/webrender_bindings/RenderCompositorEGL.cpp
++++ b/gfx/webrender_bindings/RenderCompositorEGL.cpp
+@@ -179,7 +179,18 @@
+     lock = gtkWidget->LockSurface();
+   }
+ #endif
++#ifdef XP_TUNIX
++  // Report actual presentation rather than just a successful GL probe.
++  const bool presented = gl()->SwapBuffers();
++  static bool reported = false;  // Render thread only.
++  if (presented && !reported && getenv("TUNIX_FIREFOX_TRACE")) {
++    reported = true;
++    fprintf(stderr, "Firefox WebRender EGL swap renderer=%s\n",
++            gl()->fGetString(LOCAL_GL_RENDERER));
++  }
++#else
+   gl()->SwapBuffers();
++#endif
+   return frameId;
+ }
+ 
+--- a/gfx/webrender_bindings/RenderCompositorOGLSWGL.cpp
++++ b/gfx/webrender_bindings/RenderCompositorOGLSWGL.cpp
+@@ -74,6 +74,13 @@
+   }
+   compositor = compositorOGL;
+ #elif defined(MOZ_WIDGET_GTK)
++#  ifdef XP_TUNIX
++  // A surfaceless EGL context is valid, but cannot present a top-level
++  // widget. Leave such widgets to the GTK shared memory presenter.
++  if (!aWidget->AsGTK() || !aWidget->AsGTK()->GetEGLNativeWindow()) {
++    return nullptr;
++  }
++#  endif
+   nsCString log;
+   RefPtr<CompositorOGL> compositorOGL;
+   compositorOGL = new CompositorOGL(aWidget);
+--- a/widget/gtk/DMABufDevice.cpp
++++ b/widget/gtk/DMABufDevice.cpp
+@@ -226,6 +226,12 @@
+ }
+ 
+ bool DMABufDevice::Init() {
++#ifdef XP_TUNIX
++  // The native render protocol and Wayland EGL support do not imply Linux
++  // dma-buf or the associated GBM/device-node ioctls.
++  mFailureId = "FEATURE_FAILURE_NO_DMABUF_BACKEND";
++  return false;
++#endif
+   LOGDMABUF(("DMABufDevice::Init()"));
+ 
+   if (!GbmLib::IsAvailable()) {
+--- a/widget/gtk/DMABufSurface.cpp
++++ b/widget/gtk/DMABufSurface.cpp
+@@ -1383,6 +1383,7 @@
+ #endif
+ 
+ #ifdef MOZ_LOGGING
++#ifndef XP_TUNIX
+ // We should synchronize DMA Buffer object access from CPU to avoid potential
+ // cache incoherency and data loss.
+ // See
+@@ -1416,6 +1417,8 @@
+   }
+ }
+ 
++#endif  // !XP_TUNIX
++
+ void* DMABufSurface::MapInternal(uint32_t aX, uint32_t aY, uint32_t aWidth,
+                                  uint32_t aHeight, uint32_t* aStride,
+                                  int aGbmFlags, int aPlane) {
+@@ -1442,7 +1445,9 @@
+     *aStride = mMappedRegionStride[aPlane];
+   }
+ 
++#ifndef XP_TUNIX
+   SyncDmaBuf(mDmabufFds[aPlane]->GetHandle(), DMA_BUF_SYNC_START);
++#endif
+   return mMappedRegion[aPlane];
+ }
+ 
+@@ -1469,7 +1474,9 @@
+ void DMABufSurface::Unmap(int aPlane) {
+   if (mMappedRegion[aPlane]) {
+     LOGDMABUF("DMABufSurface::Unmap() UID %d plane %d\n", mUID, aPlane);
++#ifndef XP_TUNIX
+     SyncDmaBuf(mDmabufFds[aPlane]->GetHandle(), DMA_BUF_SYNC_END);
++#endif
+     GbmLib::Unmap(mGbmBufferObject[aPlane], mMappedRegionData[aPlane]);
+     mMappedRegion[aPlane] = nullptr;
+     mMappedRegionData[aPlane] = nullptr;
+--- a/widget/gtk/nsWindow.cpp
++++ b/widget/gtk/nsWindow.cpp
+@@ -4472,7 +4472,14 @@
+   }
+ #endif
+ #ifdef MOZ_WAYLAND
+-  if (GdkIsWaylandDisplay() && mIsAccelerated) {
++  bool needsEGLWindow = mIsAccelerated;
++#  ifdef XP_TUNIX
++  // WebRender's GLES 2 compositor still needs a wl_egl_window when Gecko
++  // rasterizes tiles with SWGL (no GLES 3). Match the widget options.
++  needsEGLWindow |= WidgetTypeSupportsAcceleration() &&
++                    gfx::gfxVars::AllowSoftwareWebRenderOGL();
++#  endif
++  if (GdkIsWaylandDisplay() && needsEGLWindow) {
+     mEGLWindow = mSurface->GetEGLWindow(mClientArea.Size());
+   }
+ #endif

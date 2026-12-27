@@ -224,6 +224,8 @@ def exercise_sdk_shell(qmp, serial, *, benchmark=False, pressure=False, coreutil
         product = native_product.removesuffix('-egl')
         option = ' egl' if native_product.endswith('-egl') else ''
         commands = [(f'test-{product}{option}', f'{product} Tunix qualification passed')]
+    elif native_product == 'firefox':
+        commands = [('native-build', 'Firefox native qualification passed')]
     elif native_product == 'rust':
         commands = [('native-build', 'Rust native qualification passed')]
     elif native_product == 'driver-sdk':
@@ -266,7 +268,7 @@ def exercise_sdk_shell(qmp, serial, *, benchmark=False, pressure=False, coreutil
             qmp_commands(qmp, [('human-monitor-command', {'command-line': 'sendkey ' + key + ' 10'})])
             time.sleep(.025)
         long_native = native_product and native_product not in ('lx-packages', 'gvfs', 'vm', 'vm-fragment', 'platform', 'userfs', 'inotify', 'mesa', 'wayland-wire', 'wayland-scene', 'wlroots', 'tvvt-desktop', 'tvvt-upgrade', *QT_PRODUCTS)
-        deadline = time.monotonic() + (14400 if native_product == "cmake" else 3600 if long_native else 600 if maintainer or compiler_install else 120 if utilities or utilities_benchmark else 60)
+        deadline = time.monotonic() + (14400 if native_product == "cmake" else 150 if native_product == "firefox" else 3600 if long_native else 600 if maintainer or compiler_install else 120 if utilities or utilities_benchmark else 60)
         cursor = start
         transcript = bytearray()
         qt_key = False
@@ -304,6 +306,8 @@ def exercise_sdk_shell(qmp, serial, *, benchmark=False, pressure=False, coreutil
                 print('PASS: native SDK ' + program)
                 prefixes = (marker, 'Wave3 benchmark ', 'SDK pipe ', 'inotify timing ',
                             'GVfs timing ', 'userfs timing ')
+                if native_product == 'firefox':
+                    prefixes += ('Firefox ', 'SpiderMonkey ', 'NSPR ', 'NSS ', 'build metrics: ')
                 if native_product == 'rust':
                     prefixes += ('Rust ', 'ABI: ', 'runtime: ', 'deep shadow-stack ', 'Mio ',
                                  'Rayon ', 'Tokio ', 'Native Cargo SDK: ', 'Hyper ', 'build metrics: ')
@@ -496,7 +500,7 @@ def run(args):
     if measure_wayland:
         from wayland_latency import renderer_helpers
         args.helper_cpus = renderer_helpers(args.vcpu_pins, args.helper_cpus)
-    clean_shutdown = args.native_product in ('cmake', 'cmake-matrix', 'vm', 'vm-fragment', 'platform', 'cache-scale', 'lx-packages', 'gvfs', 'userfs', 'inotify', 'driver-sdk', 'rust', 'mesa',
+    clean_shutdown = args.native_product in ('cmake', 'cmake-matrix', 'vm', 'vm-fragment', 'platform', 'cache-scale', 'lx-packages', 'gvfs', 'userfs', 'inotify', 'driver-sdk', 'rust', 'firefox', 'mesa',
                                                'wayland-wire', 'wayland-scene', 'wlroots', 'tvvt-desktop', 'tvvt-upgrade', *QT_PRODUCTS)
     args.output.mkdir(parents=True, exist_ok=True)
     label = ('uefi' if args.uefi else 'bios') + '-' + args.vendor + '-' + args.profile + ('-nvme' if args.transport == 'nvme' else '') + ('-nic' if args.nic else '') + ('-production' if args.production else '') + ('-shell' if args.shell else '') + ('-one-disk' if args.one_disk else '')
@@ -692,7 +696,8 @@ def run(args):
         if args.nic:
             command += ['-device', 'pcie-root-port,id=nicport,bus=pcie.0,addr=3,chassis=3',
                         '-device', ('virtio-net-pci,disable-legacy=on,iommu_platform=on,ats=off,mq=off,vectors=2' if args.httpget_nic == 'virtio' else 'e1000e') + ',id=nic0,bus=nicport,addr=0,romfile=,mac=52:54:00:12:34:56']
-        if args.httpget or args.openssh or args.sntp or args.dhcp_peer or args.https_tools or (args.tpkg_tools and args.nic):
+        if (args.httpget or args.openssh or args.sntp or args.dhcp_peer or args.https_tools
+                or (args.nic and (args.tpkg_tools or args.native_product == 'firefox'))):
             command[-1] += ',netdev=httpwire'
             backend = 'user,id=httpwire,net=10.0.2.0/24'
             if args.ssh_forward:
@@ -1670,7 +1675,7 @@ if __name__ == '__main__':
     parser.add_argument('--wayland-disk-driver', action='store_true')
     parser.add_argument('--tvvt-native', choices=('pixman', 'egl'))
     parser.add_argument('--tvvt-native-panel', choices=('none', 'gtk', 'waybar', 'quickshell'), default='none')
-    parser.add_argument('--tvvt-suite', choices=('accounts', 'settings', 'settings-demo',
+    parser.add_argument('--tvvt-suite', choices=('accounts', 'settings', 'settings-demo', 'firefox',
                                                   'files', 'files-benchmark', 'launcher',
                                                   'launcher-benchmark', 'platform-benchmark'))
     parser.add_argument('--tvvt-guard', action='store_true')
@@ -1737,7 +1742,7 @@ if __name__ == '__main__':
     parser.add_argument('--fsbench-crash', action='store_true', help='Abrupt stop after unsynced writes; verify synchronized baseline and fsck repair')
     parser.add_argument('--fsbench-large', type=int, default=0, metavar='MiB')
     parser.add_argument('--dg-run', action='store_true')
-    parser.add_argument('--native-product', choices=('perl', 'libtool', 'cmake', 'cmake-matrix', 'vm', 'vm-fragment', 'platform', 'cache-scale', 'lx-packages', 'gvfs', 'userfs', 'inotify', 'driver-sdk', 'rust', 'mesa', 'wayland-wire', 'wayland-scene', 'wlroots', 'tvvt-desktop', 'tvvt-upgrade', *QT_PRODUCTS))
+    parser.add_argument('--native-product', choices=('perl', 'libtool', 'cmake', 'cmake-matrix', 'vm', 'vm-fragment', 'platform', 'cache-scale', 'lx-packages', 'gvfs', 'userfs', 'inotify', 'driver-sdk', 'rust', 'firefox', 'mesa', 'wayland-wire', 'wayland-scene', 'wlroots', 'tvvt-desktop', 'tvvt-upgrade', *QT_PRODUCTS))
     parser.add_argument('--wayland-output', action='store_true')
     parser.add_argument('--wayland-seat', action='store_true')
     parser.add_argument('--wayland-latency-trace', action='store_true')
@@ -1884,7 +1889,7 @@ if __name__ == '__main__':
                           or args.tvvt_suite == 'platform-benchmark')
     if topology_benchmark:
         args.build_cpus = len(args.vcpu_pins)
-    if args.build_cpus != 2 and not (topology_benchmark or args.native_build or args.native_product == 'rust' or args.app_bench or args.scheduler_probe or args.sdk_pressure or args.fsbench):
+    if args.build_cpus != 2 and not (topology_benchmark or args.native_build or args.native_product in ('rust', 'firefox') or args.app_bench or args.scheduler_probe or args.sdk_pressure or args.fsbench):
         parser.error('custom CPU counts require a native build, benchmark, scheduler probe or pressure fixture')
     if sum((args.sdk_pressure, args.sdk_benchmark, args.coreutils, args.utilities, args.utilities_benchmark, args.terminal_tools, args.bash_tools, args.vim)) > 1:
         parser.error('pressure, startup benchmarking, coreutils and utilities use separate fixtures')

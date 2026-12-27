@@ -1,0 +1,9 @@
+01-configure.patch
+02-nspr-nss.patch
+03-vendor-rust.patch
+04-spidermonkey.patch
+05-ipc.patch
+06-third-party.patch
+07-display.patch
+08-runtime.patch
+09-process-info.patch

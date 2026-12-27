@@ -187,14 +187,27 @@ Process* observed_process(uint64_t after, uint64_t& limit, int32_t pid, tunix_pr
         LockedIrq guard(relationships);
         if (!limit || limit >= next_incarnation)
             limit = next_incarnation - 1;
+        // Browsers and other supervisors query one child at a time. Resolve
+        // its PID once instead of scanning the whole process tree per child.
+        // The identity index is global, so require a matching incarnation
+        // in the caller's visible tree before inspecting or pinning anything.
+        // Publication and removal hold relationships across both indexes.
+        uint64_t selected = 0;
+        if (pid) {
+            identities.visit(uint32_t(pid), [&](IdRecord& id) {
+                if (id.process)
+                    selected = id.process->incarnation;
+            });
+            if (selected <= after || selected > limit)
+                return nullptr;
+        }
         for (unsigned budget = 0; budget < 8; ++budget) {
-            auto* node = visible.lower_bound(after + 1);
+            auto* node = pid ? visible.find(selected) : visible.lower_bound(after + 1);
             if (!node || node->key > limit)
                 return nullptr;
             after = node->key;
             auto& p = *static_cast<Process*>(node->object);
-            if ((!pid || pid == p.pid) &&
-                __atomic_load_n(&p.state, __ATOMIC_ACQUIRE) != State::building) {
+            if (__atomic_load_n(&p.state, __ATOMIC_ACQUIRE) != State::building) {
                 retain(p);
                 out.pid = p.pid;
                 out.ppid = domain ? local_parent(p) : p.parent;
@@ -221,6 +234,8 @@ Process* observed_process(uint64_t after, uint64_t& limit, int32_t pid, tunix_pr
                 }
                 return &p;
             }
+            if (pid)
+                return nullptr;
         }
     }
 }

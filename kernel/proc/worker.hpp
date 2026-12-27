@@ -37,7 +37,7 @@ struct Domain {
 
 /// Boot-view machine administrator only. Affects future launches.
 long qualification_control(Process&, uintptr_t digest, bool withdraw);
-long create(Process& parent, const tunix_linux_worker&, Domain*&, const vfs::Image&,
+long create(Process& parent, const tunix_worker_view&, Domain*&, const vfs::Image&,
             const vfs::Image&, const char*& name);
 /// Lookup a retained program and its interpreter. No script or VFS fallback.
 long executable(Process&, const char* path, vfs::Image&, const vfs::Image*&, const char*& name);
@@ -51,7 +51,7 @@ bool socket_target(const Process&, const char* name, vfs::Path& result);
 bool admitted(const Process&, const vfs::File&, const char** label = nullptr);
 /// Publish a caller-relative, read-only /proc/self before starting the worker.
 long mount_self(FsContext& context, const security::Credentials& credentials);
-long private_filesystem(Process&, Process& parent, const tunix_linux_worker&);
+long private_filesystem(Process&, Process& parent, const tunix_worker_view&);
 int32_t parent_id(Process&);
 }
 }

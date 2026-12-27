@@ -6,6 +6,7 @@
 #include <string.h>
 #include <stdlib.h>
 #include <sys/auxv.h>
+#include <elf.h>
 #include <dlfcn.h>
 #include <pthread.h>
 #include <tunix/service.h>
@@ -148,6 +149,12 @@ int named(const char* text) {
                 return int(i);
             continue;
         }
+        // Absolute requests above always select the exact path. Only a
+        // published global object can provide a SONAME alias to another
+        // group. A local plugin under a private directory stays private.
+        const auto& module = registry.module(i);
+        if (module.global && module.soname && !strcmp(text, module.soname))
+            return int(i);
         const auto* key = dependency_name(image);
         if (!strncmp(key, "/lib/", 5))
             key += 5;
@@ -425,7 +432,20 @@ bool stage_one(const char* text, Vector<unsigned>& created, int& result, const c
                         getauxval(AT_SECURE) != 0};
     if (!load(text, object_at(result), extent, reason, explicit_path, LoadPhase::runtime, search))
         return false;
-    if (!registry.module(result).symbols.bind(object_at(result))) {
+    auto& module = registry.module(result);
+    const auto& image = module.image;
+    if (explicit_path && *text == '/') {
+        for (size_t i = 0; i < image.dynamic_count && image.dynamic[i].tag; ++i) {
+            const auto& d = image.dynamic[i];
+            if (d.tag != DT_SONAME)
+                continue;
+            const auto* alias = name(image, d.value);
+            if (alias && *alias && !strchr(alias, '/'))
+                module.soname = alias;
+            break;
+        }
+    }
+    if (!module.symbols.bind(image)) {
         reason = "symbol hash table";
         return false;
     }

@@ -3,13 +3,14 @@
 ## General libc allocation
 
 `malloc`, `calloc`, `realloc`, `reallocarray`, `free`, `aligned_alloc`,
-`posix_memalign`, `strdup` and `strndup` use musl 1.2.6 mallocng with native
+`memalign`, `posix_memalign`, `strdup` and `strndup` use musl 1.2.6 mallocng with native
 mapping and synchronization adapters. Allocations are at least 16-byte aligned;
 zero-sized malloc may return an owned pointer. Tunix's `realloc(p, 0)` releases
 `p` and returns null. Overflow fails with ENOMEM without releasing the original
 allocation. `free` preserves errno; `posix_memalign` returns errors directly and
 preserves errno and the output pointer on failure. `aligned_alloc` requires a
-nonzero power-of-two alignment and a size that is its multiple.
+nonzero power-of-two alignment and a size that is its multiple. The legacy
+`memalign` accepts the same alignments and allows any size.
 
 Mallocng keeps metadata in separate guarded mappings, seeds the cookie with
 `getentropy` and reuses idle slots. Small allocations share the allocator

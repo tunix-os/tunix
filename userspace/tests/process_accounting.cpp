@@ -98,6 +98,8 @@ void metadata_tests() {
     check(!tunix_process_query(&legacy) && legacy.count == 1 &&
               legacy.records[0].incarnation == own.base.base.incarnation,
           "v1 metadata preserved");
+    check(!tunix_process_query(&legacy) && !legacy.count,
+          "PID selector respects an already consumed incarnation");
     const pid_t parent = getpid();
     const auto child = fork();
     check(child >= 0, "metadata fork");
@@ -113,9 +115,19 @@ void metadata_tests() {
         check(metadata().base.base.valid & TU_PROCESS_ARGS_VALID, "self argument access");
         _exit(0);
     }
+    legacy.pid = child;
+    legacy.after = 0;
+    check(!tunix_process_query(&legacy) && !legacy.count,
+          "PID selector excludes a child born after the snapshot");
+    legacy.limit = 0;
+    check(!tunix_process_query(&legacy) && legacy.count == 1 && legacy.records[0].pid == child &&
+              legacy.records[0].ppid == parent,
+          "fresh PID query observes the child until reaping");
     int status;
     check(waitpid(child, &status, 0) == child && WIFEXITED(status) && !WEXITSTATUS(status),
           "metadata child status");
+    legacy.after = 0;
+    check(!tunix_process_query(&legacy) && !legacy.count, "reaped PID is absent");
     const auto exec_child = fork();
     check(exec_child >= 0, "metadata exec fork");
     if (!exec_child) {

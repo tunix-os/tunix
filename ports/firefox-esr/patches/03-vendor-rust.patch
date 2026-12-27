@@ -1,0 +1,552 @@
+--- a/third_party/rust/mtu/src/lib.rs
++++ b/third_party/rust/mtu/src/lib.rs
+@@ -114,6 +114,7 @@
+     target_os = "ios",
+     target_os = "tvos",
+     target_os = "visionos",
++    target_os = "tunix",
+     target_os = "redox"
+ ))]
+ pub fn interface_and_mtu_impl(remote: IpAddr) -> Result<(String, usize)> {
+--- a/third_party/rust/quinn-udp/src/lib.rs
++++ b/third_party/rust/quinn-udp/src/lib.rs
+@@ -50,10 +50,10 @@
+ #[cfg(apple_fast)]
+ mod apple_fast;
+ 
+-#[cfg(any(unix, windows))]
++#[cfg(any(all(unix, not(target_os = "tunix")), windows))]
+ mod cmsg;
+ 
+-#[cfg(unix)]
++#[cfg(all(unix, not(target_os = "tunix")))]
+ #[path = "unix.rs"]
+ mod imp;
+ 
+@@ -64,7 +64,8 @@
+ #[path = "windows.rs"]
+ mod imp;
+ 
+-#[cfg(target_os = "wasi")]
++// Use the portable socket2 path without ECN, GSO or packet-info control messages.
++#[cfg(any(target_os = "wasi", target_os = "tunix"))]
+ #[path = "wasi.rs"]
+ mod imp;
+ 
+--- a/third_party/rust/rustix/src/backend/libc/net/msghdr.rs
++++ b/third_party/rust/rustix/src/backend/libc/net/msghdr.rs
+@@ -17,6 +17,7 @@
+     any(
+         target_os = "android",
+         target_os = "redox",
++        target_os = "tunix",
+         all(
+             target_os = "linux",
+             not(target_env = "musl"),
+@@ -35,6 +36,7 @@
+     not(any(
+         target_os = "android",
+         target_os = "redox",
++        target_os = "tunix",
+         all(
+             target_os = "linux",
+             not(target_env = "musl"),
+--- a/third_party/rust/rustix/src/backend/libc/net/send_recv.rs
++++ b/third_party/rust/rustix/src/backend/libc/net/send_recv.rs
+@@ -25,8 +25,10 @@
+             target_os = "redox",
+             target_os = "vita",
+         )))]
++        #[cfg(not(target_os = "tunix"))]
+         const CONFIRM = bitcast!(c::MSG_CONFIRM);
+         /// `MSG_DONTROUTE`
++        #[cfg(not(target_os = "tunix"))]
+         const DONTROUTE = bitcast!(c::MSG_DONTROUTE);
+         /// `MSG_DONTWAIT`
+         #[cfg(not(windows))]
+@@ -47,6 +49,7 @@
+             target_os = "redox",
+             target_os = "vita",
+         )))]
++        #[cfg(not(target_os = "tunix"))]
+         const MORE = bitcast!(c::MSG_MORE);
+         #[cfg(not(any(apple, windows, target_os = "redox", target_os = "vita")))]
+         /// `MSG_NOSIGNAL`
+@@ -100,6 +103,7 @@
+             target_os = "redox",
+             target_os = "vita",
+         )))]
++        #[cfg(not(target_os = "tunix"))]
+         const ERRQUEUE = bitcast!(c::MSG_ERRQUEUE);
+         /// `MSG_OOB`
+         const OOB = bitcast!(c::MSG_OOB);
+@@ -112,6 +116,7 @@
+         #[cfg(not(any(apple, solarish, target_os = "horizon", target_os = "netbsd")))]
+         const TRUNC = bitcast!(c::MSG_TRUNC);
+         /// `MSG_WAITALL`
++        #[cfg(not(target_os = "tunix"))]
+         const WAITALL = bitcast!(c::MSG_WAITALL);
+ 
+         /// <https://docs.rs/bitflags/*/bitflags/#externally-defined-flags>
+@@ -145,6 +150,7 @@
+         const CMSG_CLOEXEC = bitcast!(c::MSG_CMSG_CLOEXEC);
+         /// `MSG_ERRQUEUE`
+         #[cfg(linux_kernel)]
++        #[cfg(not(target_os = "tunix"))]
+         const ERRQUEUE = bitcast!(c::MSG_ERRQUEUE);
+ 
+         /// <https://docs.rs/bitflags/*/bitflags/#externally-defined-flags>
+--- a/third_party/rust/rustix/src/backend/libc/net/sockopt.rs
++++ b/third_party/rust/rustix/src/backend/libc/net/sockopt.rs
+@@ -380,6 +380,7 @@
+ }
+ 
+ #[inline]
++#[cfg(not(target_os = "tunix"))]
+ #[cfg(not(any(
+     apple,
+     windows,
+--- a/third_party/rust/rustix/src/net/sockopt.rs
++++ b/third_party/rust/rustix/src/net/sockopt.rs
+@@ -567,6 +567,7 @@
+ /// See the [module-level documentation] for more.
+ ///
+ /// [module-level documentation]: self#references-for-get_socket_-and-set_socket_-functions
++#[cfg(not(target_os = "tunix"))]
+ #[cfg(not(any(
+     apple,
+     windows,
+--- a/third_party/rust/rustix/src/net/types.rs
++++ b/third_party/rust/rustix/src/net/types.rs
+@@ -104,6 +104,7 @@
+         target_os = "redox",
+         target_os = "vita",
+     )))]
++    #[cfg(not(target_os = "tunix"))]
+     pub const NETLINK: Self = Self(c::AF_NETLINK as _);
+     /// `AF_UNIX`, aka `AF_LOCAL`
+     #[doc(alias = "LOCAL")]
+@@ -123,6 +124,7 @@
+         target_os = "redox",
+         target_os = "vita",
+     )))]
++    #[cfg(not(target_os = "tunix"))]
+     pub const AX25: Self = Self(c::AF_AX25 as _);
+     /// `AF_IPX`
+     #[cfg(not(any(
+@@ -133,6 +135,7 @@
+         target_os = "redox",
+         target_os = "vita",
+     )))]
++    #[cfg(not(target_os = "tunix"))]
+     pub const IPX: Self = Self(c::AF_IPX as _);
+     /// `AF_APPLETALK`
+     #[cfg(not(any(
+@@ -141,6 +144,7 @@
+         target_os = "redox",
+         target_os = "vita"
+     )))]
++    #[cfg(not(target_os = "tunix"))]
+     pub const APPLETALK: Self = Self(c::AF_APPLETALK as _);
+     /// `AF_NETROM`
+     #[cfg(not(any(
+@@ -157,6 +161,7 @@
+         target_os = "redox",
+         target_os = "vita",
+     )))]
++    #[cfg(not(target_os = "tunix"))]
+     pub const NETROM: Self = Self(c::AF_NETROM as _);
+     /// `AF_BRIDGE`
+     #[cfg(not(any(
+@@ -173,6 +178,7 @@
+         target_os = "redox",
+         target_os = "vita",
+     )))]
++    #[cfg(not(target_os = "tunix"))]
+     pub const BRIDGE: Self = Self(c::AF_BRIDGE as _);
+     /// `AF_ATMPVC`
+     #[cfg(not(any(
+@@ -189,6 +195,7 @@
+         target_os = "redox",
+         target_os = "vita",
+     )))]
++    #[cfg(not(target_os = "tunix"))]
+     pub const ATMPVC: Self = Self(c::AF_ATMPVC as _);
+     /// `AF_X25`
+     #[cfg(not(any(
+@@ -204,6 +211,7 @@
+         target_os = "redox",
+         target_os = "vita",
+     )))]
++    #[cfg(not(target_os = "tunix"))]
+     pub const X25: Self = Self(c::AF_X25 as _);
+     /// `AF_ROSE`
+     #[cfg(not(any(
+@@ -220,6 +228,7 @@
+         target_os = "redox",
+         target_os = "vita",
+     )))]
++    #[cfg(not(target_os = "tunix"))]
+     pub const ROSE: Self = Self(c::AF_ROSE as _);
+     /// `AF_DECnet`
+     #[cfg(not(any(
+@@ -229,6 +238,7 @@
+         target_os = "redox",
+         target_os = "vita"
+     )))]
++    #[cfg(not(target_os = "tunix"))]
+     pub const DECnet: Self = Self(c::AF_DECnet as _);
+     /// `AF_NETBEUI`
+     #[cfg(not(any(
+@@ -245,6 +255,7 @@
+         target_os = "redox",
+         target_os = "vita",
+     )))]
++    #[cfg(not(target_os = "tunix"))]
+     pub const NETBEUI: Self = Self(c::AF_NETBEUI as _);
+     /// `AF_SECURITY`
+     #[cfg(not(any(
+@@ -261,6 +272,7 @@
+         target_os = "redox",
+         target_os = "vita",
+     )))]
++    #[cfg(not(target_os = "tunix"))]
+     pub const SECURITY: Self = Self(c::AF_SECURITY as _);
+     /// `AF_KEY`
+     #[cfg(not(any(
+@@ -276,6 +288,7 @@
+         target_os = "redox",
+         target_os = "vita",
+     )))]
++    #[cfg(not(target_os = "tunix"))]
+     pub const KEY: Self = Self(c::AF_KEY as _);
+     /// `AF_PACKET`
+     ///
+@@ -296,6 +309,7 @@
+         target_os = "redox",
+         target_os = "vita",
+     )))]
++    #[cfg(not(target_os = "tunix"))]
+     pub const PACKET: Self = Self(c::AF_PACKET as _);
+     /// `AF_ASH`
+     #[cfg(not(any(
+@@ -312,6 +326,7 @@
+         target_os = "redox",
+         target_os = "vita",
+     )))]
++    #[cfg(not(target_os = "tunix"))]
+     pub const ASH: Self = Self(c::AF_ASH as _);
+     /// `AF_ECONET`
+     #[cfg(not(any(
+@@ -328,6 +343,7 @@
+         target_os = "redox",
+         target_os = "vita",
+     )))]
++    #[cfg(not(target_os = "tunix"))]
+     pub const ECONET: Self = Self(c::AF_ECONET as _);
+     /// `AF_ATMSVC`
+     #[cfg(not(any(
+@@ -344,6 +360,7 @@
+         target_os = "redox",
+         target_os = "vita",
+     )))]
++    #[cfg(not(target_os = "tunix"))]
+     pub const ATMSVC: Self = Self(c::AF_ATMSVC as _);
+     /// `AF_RDS`
+     #[cfg(not(any(
+@@ -360,6 +377,7 @@
+         target_os = "redox",
+         target_os = "vita",
+     )))]
++    #[cfg(not(target_os = "tunix"))]
+     pub const RDS: Self = Self(c::AF_RDS as _);
+     /// `AF_SNA`
+     #[cfg(not(any(
+@@ -369,6 +387,7 @@
+         target_os = "redox",
+         target_os = "vita"
+     )))]
++    #[cfg(not(target_os = "tunix"))]
+     pub const SNA: Self = Self(c::AF_SNA as _);
+     /// `AF_IRDA`
+     #[cfg(not(any(
+@@ -384,6 +403,7 @@
+         target_os = "redox",
+         target_os = "vita",
+     )))]
++    #[cfg(not(target_os = "tunix"))]
+     pub const IRDA: Self = Self(c::AF_IRDA as _);
+     /// `AF_PPPOX`
+     #[cfg(not(any(
+@@ -400,6 +420,7 @@
+         target_os = "redox",
+         target_os = "vita",
+     )))]
++    #[cfg(not(target_os = "tunix"))]
+     pub const PPPOX: Self = Self(c::AF_PPPOX as _);
+     /// `AF_WANPIPE`
+     #[cfg(not(any(
+@@ -416,6 +437,7 @@
+         target_os = "redox",
+         target_os = "vita",
+     )))]
++    #[cfg(not(target_os = "tunix"))]
+     pub const WANPIPE: Self = Self(c::AF_WANPIPE as _);
+     /// `AF_LLC`
+     #[cfg(not(any(
+@@ -432,6 +454,7 @@
+         target_os = "redox",
+         target_os = "vita",
+     )))]
++    #[cfg(not(target_os = "tunix"))]
+     pub const LLC: Self = Self(c::AF_LLC as _);
+     /// `AF_CAN`
+     #[cfg(not(any(
+@@ -448,6 +471,7 @@
+         target_os = "redox",
+         target_os = "vita",
+     )))]
++    #[cfg(not(target_os = "tunix"))]
+     pub const CAN: Self = Self(c::AF_CAN as _);
+     /// `AF_TIPC`
+     #[cfg(not(any(
+@@ -464,6 +488,7 @@
+         target_os = "redox",
+         target_os = "vita",
+     )))]
++    #[cfg(not(target_os = "tunix"))]
+     pub const TIPC: Self = Self(c::AF_TIPC as _);
+     /// `AF_BLUETOOTH`
+     #[cfg(not(any(
+@@ -478,6 +503,7 @@
+         target_os = "redox",
+         target_os = "vita",
+     )))]
++    #[cfg(not(target_os = "tunix"))]
+     pub const BLUETOOTH: Self = Self(c::AF_BLUETOOTH as _);
+     /// `AF_IUCV`
+     #[cfg(not(any(
+@@ -494,6 +520,7 @@
+         target_os = "redox",
+         target_os = "vita",
+     )))]
++    #[cfg(not(target_os = "tunix"))]
+     pub const IUCV: Self = Self(c::AF_IUCV as _);
+     /// `AF_RXRPC`
+     #[cfg(not(any(
+@@ -510,6 +537,7 @@
+         target_os = "redox",
+         target_os = "vita",
+     )))]
++    #[cfg(not(target_os = "tunix"))]
+     pub const RXRPC: Self = Self(c::AF_RXRPC as _);
+     /// `AF_ISDN`
+     #[cfg(not(any(
+@@ -524,6 +552,7 @@
+         target_os = "redox",
+         target_os = "vita",
+     )))]
++    #[cfg(not(target_os = "tunix"))]
+     pub const ISDN: Self = Self(c::AF_ISDN as _);
+     /// `AF_PHONET`
+     #[cfg(not(any(
+@@ -540,6 +569,7 @@
+         target_os = "redox",
+         target_os = "vita",
+     )))]
++    #[cfg(not(target_os = "tunix"))]
+     pub const PHONET: Self = Self(c::AF_PHONET as _);
+     /// `AF_IEEE802154`
+     #[cfg(not(any(
+@@ -556,6 +586,7 @@
+         target_os = "redox",
+         target_os = "vita",
+     )))]
++    #[cfg(not(target_os = "tunix"))]
+     pub const IEEE802154: Self = Self(c::AF_IEEE802154 as _);
+     /// `AF_802`
+     #[cfg(solarish)]
+@@ -816,6 +847,7 @@
+         target_os = "horizon",
+         target_os = "vita"
+     )))]
++    #[cfg(not(target_os = "tunix"))]
+     pub const IGMP: Protocol = Protocol(new_raw_protocol(c::IPPROTO_IGMP as _));
+     /// `IPPROTO_IPIP`
+     #[cfg(not(any(
+@@ -827,6 +859,7 @@
+         target_os = "redox",
+         target_os = "vita"
+     )))]
++    #[cfg(not(target_os = "tunix"))]
+     pub const IPIP: Protocol = Protocol(new_raw_protocol(c::IPPROTO_IPIP as _));
+     /// `IPPROTO_TCP`
+     pub const TCP: Protocol = Protocol(new_raw_protocol(c::IPPROTO_TCP as _));
+@@ -839,6 +872,7 @@
+         target_os = "redox",
+         target_os = "vita"
+     )))]
++    #[cfg(not(target_os = "tunix"))]
+     pub const EGP: Protocol = Protocol(new_raw_protocol(c::IPPROTO_EGP as _));
+     /// `IPPROTO_PUP`
+     #[cfg(not(any(
+@@ -848,6 +882,7 @@
+         target_os = "horizon",
+         target_os = "vita"
+     )))]
++    #[cfg(not(target_os = "tunix"))]
+     pub const PUP: Protocol = Protocol(new_raw_protocol(c::IPPROTO_PUP as _));
+     /// `IPPROTO_UDP`
+     pub const UDP: Protocol = Protocol(new_raw_protocol(c::IPPROTO_UDP as _));
+@@ -859,6 +894,7 @@
+         target_os = "horizon",
+         target_os = "vita"
+     )))]
++    #[cfg(not(target_os = "tunix"))]
+     pub const IDP: Protocol = Protocol(new_raw_protocol(c::IPPROTO_IDP as _));
+     /// `IPPROTO_TP`
+     #[cfg(not(any(
+@@ -871,6 +907,7 @@
+         target_os = "redox",
+         target_os = "vita",
+     )))]
++    #[cfg(not(target_os = "tunix"))]
+     pub const TP: Protocol = Protocol(new_raw_protocol(c::IPPROTO_TP as _));
+     /// `IPPROTO_DCCP`
+     #[cfg(not(any(
+@@ -888,6 +925,7 @@
+         target_os = "redox",
+         target_os = "vita",
+     )))]
++    #[cfg(not(target_os = "tunix"))]
+     pub const DCCP: Protocol = Protocol(new_raw_protocol(c::IPPROTO_DCCP as _));
+     /// `IPPROTO_IPV6`
+     pub const IPV6: Protocol = Protocol(new_raw_protocol(c::IPPROTO_IPV6 as _));
+@@ -902,6 +940,7 @@
+         target_os = "redox",
+         target_os = "vita",
+     )))]
++    #[cfg(not(target_os = "tunix"))]
+     pub const RSVP: Protocol = Protocol(new_raw_protocol(c::IPPROTO_RSVP as _));
+     /// `IPPROTO_GRE`
+     #[cfg(not(any(
+@@ -914,6 +953,7 @@
+         target_os = "redox",
+         target_os = "vita",
+     )))]
++    #[cfg(not(target_os = "tunix"))]
+     pub const GRE: Protocol = Protocol(new_raw_protocol(c::IPPROTO_GRE as _));
+     /// `IPPROTO_ESP`
+     #[cfg(not(any(
+@@ -924,6 +964,7 @@
+         target_os = "redox",
+         target_os = "vita"
+     )))]
++    #[cfg(not(target_os = "tunix"))]
+     pub const ESP: Protocol = Protocol(new_raw_protocol(c::IPPROTO_ESP as _));
+     /// `IPPROTO_AH`
+     #[cfg(not(any(
+@@ -934,6 +975,7 @@
+         target_os = "redox",
+         target_os = "vita"
+     )))]
++    #[cfg(not(target_os = "tunix"))]
+     pub const AH: Protocol = Protocol(new_raw_protocol(c::IPPROTO_AH as _));
+     /// `IPPROTO_MTP`
+     #[cfg(not(any(
+@@ -949,6 +991,7 @@
+         target_os = "redox",
+         target_os = "vita",
+     )))]
++    #[cfg(not(target_os = "tunix"))]
+     pub const MTP: Protocol = Protocol(new_raw_protocol(c::IPPROTO_MTP as _));
+     /// `IPPROTO_BEETPH`
+     #[cfg(not(any(
+@@ -964,6 +1007,7 @@
+         target_os = "redox",
+         target_os = "vita",
+     )))]
++    #[cfg(not(target_os = "tunix"))]
+     pub const BEETPH: Protocol = Protocol(new_raw_protocol(c::IPPROTO_BEETPH as _));
+     /// `IPPROTO_ENCAP`
+     #[cfg(not(any(
+@@ -977,6 +1021,7 @@
+         target_os = "redox",
+         target_os = "vita",
+     )))]
++    #[cfg(not(target_os = "tunix"))]
+     pub const ENCAP: Protocol = Protocol(new_raw_protocol(c::IPPROTO_ENCAP as _));
+     /// `IPPROTO_PIM`
+     #[cfg(not(any(
+@@ -989,6 +1034,7 @@
+         target_os = "redox",
+         target_os = "vita",
+     )))]
++    #[cfg(not(target_os = "tunix"))]
+     pub const PIM: Protocol = Protocol(new_raw_protocol(c::IPPROTO_PIM as _));
+     /// `IPPROTO_COMP`
+     #[cfg(not(any(
+@@ -1004,6 +1050,7 @@
+         target_os = "redox",
+         target_os = "vita",
+     )))]
++    #[cfg(not(target_os = "tunix"))]
+     pub const COMP: Protocol = Protocol(new_raw_protocol(c::IPPROTO_COMP as _));
+     /// `IPPROTO_SCTP`
+     #[cfg(not(any(
+@@ -1017,6 +1064,7 @@
+         target_os = "redox",
+         target_os = "vita",
+     )))]
++    #[cfg(not(target_os = "tunix"))]
+     pub const SCTP: Protocol = Protocol(new_raw_protocol(c::IPPROTO_SCTP as _));
+     /// `IPPROTO_UDPLITE`
+     #[cfg(not(any(
+@@ -1034,6 +1082,7 @@
+         target_os = "redox",
+         target_os = "vita",
+     )))]
++    #[cfg(not(target_os = "tunix"))]
+     pub const UDPLITE: Protocol = Protocol(new_raw_protocol(c::IPPROTO_UDPLITE as _));
+     /// `IPPROTO_MPLS`
+     #[cfg(not(any(
+@@ -1051,6 +1100,7 @@
+         target_os = "redox",
+         target_os = "vita",
+     )))]
++    #[cfg(not(target_os = "tunix"))]
+     pub const MPLS: Protocol = Protocol(new_raw_protocol(c::IPPROTO_MPLS as _));
+     /// `IPPROTO_ETHERNET`
+     #[cfg(linux_kernel)]
+@@ -1074,6 +1124,7 @@
+         target_os = "redox",
+         target_os = "vita",
+     )))]
++    #[cfg(not(target_os = "tunix"))]
+     pub const MPTCP: Protocol = Protocol(new_raw_protocol(c::IPPROTO_MPTCP as _));
+     /// `IPPROTO_FRAGMENT`
+     #[cfg(not(any(
+@@ -1084,6 +1135,7 @@
+         target_os = "redox",
+         target_os = "vita"
+     )))]
++    #[cfg(not(target_os = "tunix"))]
+     pub const FRAGMENT: Protocol = Protocol(new_raw_protocol(c::IPPROTO_FRAGMENT as _));
+     /// `IPPROTO_ICMPV6`
+     pub const ICMPV6: Protocol = Protocol(new_raw_protocol(c::IPPROTO_ICMPV6 as _));
+@@ -1102,6 +1154,7 @@
+         target_os = "redox",
+         target_os = "vita",
+     )))]
++    #[cfg(not(target_os = "tunix"))]
+     pub const MH: Protocol = Protocol(new_raw_protocol(c::IPPROTO_MH as _));
+     /// `IPPROTO_ROUTING`
+     #[cfg(not(any(
+@@ -1112,6 +1165,7 @@
+         target_os = "redox",
+         target_os = "vita"
+     )))]
++    #[cfg(not(target_os = "tunix"))]
+     pub const ROUTING: Protocol = Protocol(new_raw_protocol(c::IPPROTO_ROUTING as _));
+ }
+ 

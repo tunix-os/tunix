@@ -1,0 +1,560 @@
+--- a/js/src/gc/Memory.cpp
++++ b/js/src/gc/Memory.cpp
+@@ -1067,7 +1067,7 @@
+     return 0;
+   }
+   return pmc.PageFaultCount;
+-#elif defined(__wasi__)
++#elif defined(__wasi__) || defined(XP_TUNIX)
+   return 0;
+ #else
+   struct rusage usage;
+--- a/js/src/jit/ExecutableAllocator.cpp
++++ b/js/src/jit/ExecutableAllocator.cpp
+@@ -92,6 +92,10 @@
+ }
+ 
+ ExecutablePool* ExecutableAllocator::poolForSize(size_t n) {
++#ifdef XP_TUNIX
++  // Never co-locate two independently linked code objects on a sealed page.
++  return createPool(n);
++#endif
+   // Try to fit in an existing small allocator.  Use the pool with the
+   // least available space that is big enough (best-fit).  This is the
+   // best strategy because (a) it maximizes the chance of the next
+@@ -270,6 +274,15 @@
+                                      JitPoisonRangeVector& ranges) {
+   MOZ_ASSERT(CurrentThreadCanAccessRuntime(rt));
+ 
++#ifdef XP_TUNIX
++  // Single-object pools can be retired directly. Poisoning dead code would
++  // require reopening an executable page, which Tunix forbids.
++  for (const auto& range : ranges) {
++    range.pool->release();
++  }
++  return;
++#endif
++
+ #ifdef DEBUG
+   // Make sure no pools have the mark bit set.
+   for (size_t i = 0; i < ranges.length(); i++) {
+--- a/js/src/jit/JitContext.cpp
++++ b/js/src/jit/JitContext.cpp
+@@ -3,6 +3,12 @@
+  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+ 
+ #include "jit/JitContext.h"
++
++#ifdef XP_TUNIX
++#  pragma GCC visibility push(default)
++#  include <tunix/jit.h>
++#  pragma GCC visibility pop
++#endif
+ 
+ #include "mozilla/Assertions.h"
+ #include "mozilla/ThreadLocal.h"
+@@ -136,13 +142,29 @@
+     JitOptions.disableJitBackend = true;
+   }
+ 
++#ifdef XP_TUNIX
++  // Keep patchable JS tiers off. Wasm and regexp use separately sealed
++  // batches, and processes without the grant still run interpreted JS.
++  JitOptions.disableJitBackend |= !tunix_jit_available();
++  JitOptions.writeProtectCode = true;
++  JitOptions.baselineInterpreter = false;
++  JitOptions.baselineJit = false;
++  JitOptions.ion = false;
++  JitOptions.jitForTrustedPrincipals = false;
++#endif
+   bool supportsUnaligned = MacroAssembler::SupportsUnalignedAccesses();
+   JitOptions.supportsUnalignedAccesses = supportsUnaligned;
+   JitOptions.enable_regexp_unaligned_accesses = supportsUnaligned;
+ 
+   if (HasJitBackend()) {
+     if (!InitProcessExecutableMemory()) {
++#ifdef XP_TUNIX
++      // Eligibility is advisory. If policy changes or there is no room for
++      // a contiguous rel32 arena, stay on the portable interpreter.
++      JitOptions.disableJitBackend = true;
++#else
+       return false;
++#endif
+     }
+   }
+ 
+--- a/js/src/jit/JitFrames.h
++++ b/js/src/jit/JitFrames.h
+@@ -339,7 +339,13 @@
+   // Exception stack to push when resuming into a |finally| block.
+   JS::Value exceptionStack;
+ 
+-  BaselineBailoutInfo* bailoutInfo;
++  union {
++    BaselineBailoutInfo* bailoutInfo;
++#ifdef XP_TUNIX
++    // Mutually exclusive with a JS bailout. Keep the trampoline ABI aligned.
++    uintptr_t wasmResumeSSP;
++#endif
++  };
+ 
+   static size_t offsetOfFramePointer() {
+     return offsetof(ResumeFromException, framePointer);
+--- a/js/src/jit/JitOptions.cpp
++++ b/js/src/jit/JitOptions.cpp
+@@ -471,7 +471,9 @@
+ }
+ 
+ void DefaultJitOptions::maybeSetWriteProtectCode(bool val) {
+-#ifdef JS_USE_APPLE_FAST_WX
++#ifdef XP_TUNIX
++  writeProtectCode = true;
++#elif defined(JS_USE_APPLE_FAST_WX)
+   // On Apple Silicon we always use pthread_jit_write_protect_np, or
+   // be_memory_inline_jit_restrict_*.
+   MOZ_ASSERT(!writeProtectCode);
+--- a/js/src/jit/Linker.cpp
++++ b/js/src/jit/Linker.cpp
+@@ -62,9 +62,13 @@
+     return fail(cx);
+   }
+   awjcf.emplace(code);
++#ifndef XP_TUNIX
+   if (!awjcf->makeWritable()) {
+     return fail(cx);
+   }
++#endif
++  // Tunix commits a fresh, writable draft for every link. The guard seals
++  // it after relocation. No other caller may make published code writable.
+   code->copyFrom(masm);
+   masm.link(code);
+   if (masm.embedsNurseryPointers()) {
+--- a/js/src/jit/MacroAssembler.cpp
++++ b/js/src/jit/MacroAssembler.cpp
+@@ -6448,7 +6448,14 @@
+       InstanceReg,
+       Address(FramePointer, newArgDest + WasmCalleeInstanceOffsetBeforeCall));
+ 
+-#ifdef JS_CODEGEN_ARM
++#if defined(XP_TUNIX) && defined(JS_CODEGEN_X64)
++  // The slow cross-instance path needs a real frame to restore the
++  // previous instance. Place its return PC on both stacks with CALL.
++  masm.pop(tempForRA);
++  masm.append(wasm::CodeRangeUnwindInfo::RestoreFp, masm.currentOffset());
++  masm.addToStackPtr(Imm32(framePushedAtStart + newArgDest + reserved));
++#else
++#  ifdef JS_CODEGEN_ARM
+   // ARM has no CodeLabel -- calculate PC directly.
+   masm.mov(pc, tempForRA);
+   masm.computeEffectiveAddress(
+@@ -6500,6 +6507,8 @@
+                            sizeof(void*)));
+ #endif
+ 
++#endif  // XP_TUNIX && JS_CODEGEN_X64
++
+   // Point FramePointer to hidden frame.
+   masm.computeEffectiveAddress(Address(FramePointer, newFPOffset),
+                                FramePointer);
+@@ -6528,10 +6537,18 @@
+   jump(&done);
+   append(wasm::CodeRangeUnwindInfo::Normal, currentOffset());
+ 
++#if defined(XP_TUNIX) && defined(JS_CODEGEN_X64)
++  bind(&slow);
++  CollapseWasmFrameSlow(*this, retCallInfo, desc, {});
++  call(&done);
++  append(desc, CodeOffset(currentOffset()));
++  MakeReturnCallTrampoline(*this);
++#else
+   ReturnCallTrampolineData data = MakeReturnCallTrampoline(*this);
+ 
+   bind(&slow);
+   CollapseWasmFrameSlow(*this, retCallInfo, desc, data);
++#endif
+ 
+   bind(&done);
+ }
+--- a/js/src/jit/ProcessExecutableMemory.cpp
++++ b/js/src/jit/ProcessExecutableMemory.cpp
+@@ -3,6 +3,12 @@
+  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+ 
+ #include "jit/ProcessExecutableMemory.h"
++
++#ifdef XP_TUNIX
++#  pragma GCC visibility push(default)
++#  include <tunix/jit.h>
++#  pragma GCC visibility pop
++#endif
+ 
+ #include "mozilla/Array.h"
+ #include "mozilla/Atomics.h"
+@@ -463,6 +469,12 @@
+ static void DecommitPages(void* addr, size_t bytes);
+ 
+ static void* ReserveProcessExecutableMemory(size_t bytes) {
++#  ifdef XP_TUNIX
++  // Keep every rel32 target within reach without ever remapping a live
++  // allocation. The kernel owns the address reservation across retirements.
++  void* arena = tunix_jit_reserve(bytes);
++  return arena == MAP_FAILED ? nullptr : arena;
++#  endif
+   // On most Unix platforms our strategy is as follows:
+   //
+   // * Reserve:  mmap with PROT_NONE
+@@ -562,7 +574,11 @@
+ [[nodiscard]] static bool CommitPages(void* addr, size_t bytes,
+                                       ProtectionSetting protection) {
+   // See the comment in ReserveProcessExecutableMemory.
+-#  if defined(XP_DARWIN)
++#  if defined(XP_TUNIX)
++  // All newly funded batches are RW/NX, even when the caller specifies
++  // executable pool storage. Linker seals the batch after the last fixup.
++  return tunix_jit_commit(addr, bytes) == 0;
++#  elif defined(XP_DARWIN)
+   int ret;
+   do {
+     ret = madvise(addr, bytes, MADV_FREE_REUSE);
+@@ -592,7 +608,9 @@
+ 
+ static void DecommitPages(void* addr, size_t bytes) {
+   // See the comment in ReserveProcessExecutableMemory.
+-#  if defined(XP_DARWIN)
++#  if defined(XP_TUNIX)
++  MOZ_RELEASE_ASSERT(tunix_jit_discard(addr, bytes) == 0);
++#  elif defined(XP_DARWIN)
+   int ret;
+ #    if !defined(JS_USE_APPLE_FAST_WX)
+   ret = mprotect(addr, bytes, PROT_NONE);
+@@ -965,6 +983,10 @@
+ #else
+   std::atomic_thread_fence(std::memory_order_seq_cst);
+ 
++#  ifdef XP_TUNIX
++  return protection == ProtectionSetting::Executable &&
++         tunix_jit_publish(pageStart, size) == 0;
++#  endif
+   if (!JitOptions.writeProtectCode) {
+     return true;
+   }
+--- a/js/src/jit/ProcessExecutableMemory.h
++++ b/js/src/jit/ProcessExecutableMemory.h
+@@ -62,7 +62,12 @@
+ // Executable code is allocated in 64K chunks. ExecutableAllocator uses pools
+ // that are at least this big. Code we allocate does not necessarily have 64K
+ // alignment though.
++#ifdef XP_TUNIX
++// One independently sealed allocation consumes at least one x86 page.
++static const size_t ExecutableCodePageSize = 4096;
++#else
+ static const size_t ExecutableCodePageSize = 64 * 1024;
++#endif
+ 
+ enum class ProtectionSetting {
+   Writable,
+--- a/js/src/jit/x64/MacroAssembler-x64.cpp
++++ b/js/src/jit/x64/MacroAssembler-x64.cpp
+@@ -765,7 +765,38 @@
+ 
+   // Reset SP and FP; SP is pointing to the unwound return address to the wasm
+   // interpreter entry, so we can just ret().
++#ifdef XP_TUNIX
++  auto unwindWasm = [&] {
++    // RDSSPQ rax and INCSSPQ rcx. Only unwind toward the activation's
++    // saved boundary. INCSSPQ consumes at most 255 entries per instruction.
++    constexpr uint8_t readSSP[] = {0xf3, 0x48, 0x0f, 0x1e, 0xc8};
++    constexpr uint8_t unwind[] = {0xf3, 0x48, 0x0f, 0xae, 0xe9};
++    Label valid, more, last, done;
++    loadPtr(Address(rsp, offsetof(ResumeFromException, wasmResumeSSP)), rdx);
++    propagateOOM(appendRawCode(readSSP, sizeof(readSSP)));
++    asMasm().branchPtr(Assembler::AboveOrEqual, rdx, rax, &valid);
++    crash();
++    bind(&valid);
++    subq(rax, rdx);
++    shrq(Imm32(3), rdx);
++    asMasm().branchTestPtr(Assembler::Zero, rdx, rdx, &done);
++    move32(Imm32(255), rcx);
++    bind(&more);
++    asMasm().branchPtr(Assembler::BelowOrEqual, rdx, rcx, &last);
++    propagateOOM(appendRawCode(unwind, sizeof(unwind)));
++    subq(rcx, rdx);
++    jump(&more);
++    bind(&last);
++    movq(rdx, rcx);
++    propagateOOM(appendRawCode(unwind, sizeof(unwind)));
++    bind(&done);
++  };
++#endif
++
+   bind(&wasmInterpEntry);
++#ifdef XP_TUNIX
++  unwindWasm();
++#endif
+   loadPtr(Address(rsp, ResumeFromException::offsetOfFramePointer()), rbp);
+   loadPtr(Address(rsp, ResumeFromException::offsetOfStackPointer()), rsp);
+   movePtr(ImmPtr((const void*)wasm::InterpFailInstanceReg), InstanceReg);
+@@ -773,6 +804,9 @@
+ 
+   // Found a wasm catch handler, restore state and jump to it.
+   bind(&wasmCatch);
++#ifdef XP_TUNIX
++  unwindWasm();
++#endif
+   wasm::GenerateJumpToCatchHandler(asMasm(), rsp, rax, rbx, rcx);
+ }
+ 
+--- a/js/src/jsapi.cpp
++++ b/js/src/jsapi.cpp
+@@ -4423,6 +4423,15 @@
+ JS_PUBLIC_API void JS_SetGlobalJitCompilerOption(JSContext* cx,
+                                                  JSJitCompilerOption opt,
+                                                  uint32_t value) {
++#ifdef XP_TUNIX
++  // The baseline native interpreter, baseline compiler and Ion patch live
++  // code. Never let a profile, environment option or preference enable them.
++  if (opt == JSJITCOMPILER_BASELINE_INTERPRETER_ENABLE ||
++      opt == JSJITCOMPILER_BASELINE_ENABLE || opt == JSJITCOMPILER_ION_ENABLE ||
++      opt == JSJITCOMPILER_JIT_TRUSTEDPRINCIPALS_ENABLE) {
++    return;
++  }
++#endif
+   JSRuntime* rt = cx->runtime();
+   switch (opt) {
+ #ifdef ENABLE_PORTABLE_BASELINE_INTERP
+--- a/js/src/threading/posix/PosixThread.cpp
++++ b/js/src/threading/posix/PosixThread.cpp
+@@ -113,6 +113,8 @@
+   rv = 0;
+ #elif defined(__NetBSD__)
+   rv = pthread_setname_np(pthread_self(), "%s", (void*)name);
++#elif defined(XP_TUNIX)
++  return;
+ #else
+   rv = pthread_setname_np(pthread_self(), name);
+ #endif
+--- a/js/src/vm/CharacterEncoding.cpp
++++ b/js/src/vm/CharacterEncoding.cpp
+@@ -15,7 +15,7 @@
+ #include "mozilla/Utf8.h"
+ 
+ #include <bit>
+-#ifndef XP_LINUX
++#if !defined(XP_LINUX) && !defined(XP_TUNIX)
+ // We still support libstd++ versions without codecvt support on Linux.
+ //
+ // When the minimum supported libstd++ version is bumped to 3.4.21, we can
+@@ -687,7 +687,7 @@
+   //       `chars` for the subsequent call.  See bug 1492090.
+   const char* tmpChars = chars;
+ 
+-  size_t wideLen = std::mbsrtowcs(nullptr, &tmpChars, 0, &mb);
++  size_t wideLen = ::mbsrtowcs(nullptr, &tmpChars, 0, &mb);
+   if (wideLen == size_t(-1)) {
+     JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
+                               JSMSG_CANT_CONVERT_TO_WIDE);
+@@ -704,7 +704,7 @@
+   }
+ 
+   mozilla::DebugOnly<size_t> actualLen =
+-      std::mbsrtowcs(wideChars.get(), &chars, bufLen, &mb);
++      ::mbsrtowcs(wideChars.get(), &chars, bufLen, &mb);
+   MOZ_ASSERT(wideLen == actualLen);
+   MOZ_ASSERT(wideChars[actualLen] == '\0');
+ 
+@@ -715,11 +715,11 @@
+                                                    const wchar_t* chars) {
+   using CheckedSizeT = mozilla::CheckedInt<size_t>;
+ 
+-#ifndef XP_LINUX
++#if !defined(XP_LINUX) && !defined(XP_TUNIX)
+   // Use the standard codecvt facet to convert a wide string to UTF-8.
+   std::codecvt_utf8<wchar_t> cv;
+ 
+-  size_t len = std::wcslen(chars);
++  size_t len = ::wcslen(chars);
+   CheckedSizeT utf8MaxLen = CheckedSizeT(len) * cv.max_length();
+   CheckedSizeT utf8BufLen = utf8MaxLen + 1;
+   if (!utf8BufLen.isValid()) {
+@@ -772,7 +772,7 @@
+ 
+   constexpr size_t MaxUtf8CharLength = 4;
+ 
+-  size_t len = std::wcslen(chars);
++  size_t len = ::wcslen(chars);
+   CheckedSizeT utf8MaxLen = CheckedSizeT(len) * MaxUtf8CharLength;
+   CheckedSizeT utf8BufLen = utf8MaxLen + 1;
+   if (!utf8BufLen.isValid()) {
+@@ -811,7 +811,7 @@
+ 
+   const wchar_t* cWideChars = wideChars.get();
+   std::mbstate_t mb{};
+-  size_t narrowLen = std::wcsrtombs(nullptr, &cWideChars, 0, &mb);
++  size_t narrowLen = ::wcsrtombs(nullptr, &cWideChars, 0, &mb);
+   if (narrowLen == size_t(-1)) {
+     JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
+                               JSMSG_CANT_CONVERT_TO_NARROW);
+@@ -828,7 +828,7 @@
+   }
+ 
+   mozilla::DebugOnly<size_t> actualLen =
+-      std::wcsrtombs(narrow.get(), &cWideChars, bufLen, &mb);
++      ::wcsrtombs(narrow.get(), &cWideChars, bufLen, &mb);
+   MOZ_ASSERT(narrowLen == actualLen);
+   MOZ_ASSERT(narrow[actualLen] == '\0');
+ 
+@@ -840,7 +840,7 @@
+   // Only valid UTF-8 strings should be passed to this function.
+   MOZ_ASSERT(mozilla::IsUtf8(mozilla::Span(chars, strlen(chars))));
+ 
+-#ifndef XP_LINUX
++#if !defined(XP_LINUX) && !defined(XP_TUNIX)
+   // Use the standard codecvt facet to convert from UTF-8 to a wide string.
+   std::codecvt_utf8<wchar_t> cv;
+ 
+--- a/js/src/vm/JitActivation.h
++++ b/js/src/vm/JitActivation.h
+@@ -53,6 +53,13 @@
+   uint32_t encodedWasmExitReason_;
+ 
+   JitActivation* prevJitActivation_;
++#ifdef XP_TUNIX
++ public:
++  // SSP immediately before the C++ -> wasm entry call. Nesting a wasm
++  // export in a JS import creates a distinct activation and boundary.
++  uintptr_t wasmEntrySSP = 0;
++ private:
++#endif
+ 
+   // Rematerialized Ion frames which has info copied out of snapshots. Maps
+   // frame pointers (i.e. packedExitFP_) to a vector of rematerializations of
+--- a/js/src/vm/PortableBaselineInterpret.cpp
++++ b/js/src/vm/PortableBaselineInterpret.cpp
+@@ -164,7 +164,16 @@
+ 
+ // Assert that the stack alignment is no more than the size of a
+ // StackValNative -- we rely on this when setting up call frames.
++#if defined(XP_TUNIX) && defined(JS_CODEGEN_X64)
++// The portable interpreter uses an auxiliary array of Value cells. Native
++// Wasm/regexp code uses the real, 16-byte-aligned x64 stack, never this
++// array. Assert the alignment of the data actually stored here.
++static_assert(alignof(BaselineFrame) <= alignof(StackValNative));
++static_assert(alignof(StackVal) == alignof(StackValNative));
++static_assert(sizeof(StackVal) == sizeof(StackValNative));
++#else
+ static_assert(JitStackAlignment <= sizeof(StackValNative));
++#endif
+ 
+ #define PUSH(val) *--sp = (val)
+ #define POP() (*sp++)
+--- a/js/src/wasm/WasmBuiltins.cpp
++++ b/js/src/wasm/WasmBuiltins.cpp
+@@ -891,6 +891,12 @@
+         wasmFrame.instance()->setPendingException(wasmExn);
+ 
+         rfe->kind = ExceptionResumeKind::WasmCatch;
++#ifdef XP_TUNIX
++        // One entry trampoline plus the physical calls remaining above it.
++        MOZ_RELEASE_ASSERT(activation->wasmEntrySSP);
++        rfe->wasmResumeSSP = activation->wasmEntrySSP -
++                             (1 + wasmFrame.liveCalls()) * sizeof(uintptr_t);
++#endif
+         rfe->framePointer = (uint8_t*)wasmFrame.frame();
+         rfe->instance = wasmFrame.instance();
+ 
+@@ -988,6 +994,15 @@
+   MOZ_ASSERT(!cx->wasm().onContStack());
+ #endif
+   jit::HandleException(rfe);
++#ifdef XP_TUNIX
++  if (rfe->kind == jit::ExceptionResumeKind::WasmInterpEntry) {
++    // Leave both the real call into the entry trampoline and the call from
++    // it to the export. The two epilogues still perform checked returns.
++    auto saved = cx->activation()->asJit()->wasmEntrySSP;
++    MOZ_RELEASE_ASSERT(saved);
++    rfe->wasmResumeSSP = saved - 2 * sizeof(uintptr_t);
++  }
++#endif
+   return cx->runtime()->jitRuntime()->getExceptionTailReturnValueCheck().value;
+ }
+ 
+--- a/js/src/wasm/WasmCode.cpp
++++ b/js/src/wasm/WasmCode.cpp
+@@ -335,6 +335,12 @@
+   *allocationLength =
+       CodeSegment::AlignAllocationBytes(paddingLength + codeLength);
+ 
++#ifdef XP_TUNIX
++  // Module code and lazily added stubs have different publication times.
++  // Retire them independently and keep published segments immutable.
++  segmentPool = nullptr;
++  *allocationLength = RoundupExecutableCodePageSize(*allocationLength);
++#endif
+   // If we have a pool of segments, try to find one that has enough space. We
+   // just check the last segment in the pool for simplicity.
+   SharedCodeSegment segment;
+--- a/js/src/wasm/WasmFrameIter.h
++++ b/js/src/wasm/WasmFrameIter.h
+@@ -141,6 +141,21 @@
+     isLeavingFrames_ = true;
+   }
+ 
++#ifdef XP_TUNIX
++  // A catch keeps the caller chain through the catching frame. Inspect
++  // physical frames only, without popping the live activation or notifying
++  // hooks a second time. Only exceptions caught inside wasm need this walk.
++  size_t liveCalls() const {
++    auto cursor = *this;
++    cursor.isLeavingFrames_ = false;
++    size_t count = 0;
++    for (; !cursor.done(); ++cursor) {
++      ++count;
++    }
++    return count;
++  }
++#endif
++
+   // Visit inlined frames instead of only 'physical' frames. This is required
+   // to access source information.
+   void enableInlinedFrames() { enableInlinedFrames_ = true; }
+--- a/js/src/wasm/WasmInstance.cpp
++++ b/js/src/wasm/WasmInstance.cpp
+@@ -4142,6 +4142,9 @@
+ 
+     // Call the per-exported-function trampoline created by GenerateEntry.
+     auto funcPtr = JS_DATA_TO_FUNC_PTR(ExportFuncPtr, interpEntry);
++#ifdef XP_TUNIX
++    __asm__ volatile("rdsspq %0" : "+r"(activation.wasmEntrySSP) :: "memory");
++#endif
+     if (!CALL_GENERATED_2(funcPtr, exportArgs.begin(), this)) {
+       return false;
+     }
+--- a/js/src/wasm/WasmSignalHandlers.cpp
++++ b/js/src/wasm/WasmSignalHandlers.cpp
+@@ -75,6 +75,10 @@
+ #    define RFP_sig(p) ((p)->Fp)
+ #    define R31_sig(p) ((p)->Sp)
+ #    define RLR_sig(p) ((p)->Lr)
++#  elif defined(XP_TUNIX)
++#    define RIP_sig(p) ((p)->rip)
++#    define RBP_sig(p) ((p)->rbp)
++#    define RSP_sig(p) ((p)->rsp)
+ #  elif defined(__OpenBSD__)
+ #    define EIP_sig(p) ((p)->sc_eip)
+ #    define EBP_sig(p) ((p)->sc_ebp)
+--- a/js/src/wasm/WasmStubs.cpp
++++ b/js/src/wasm/WasmStubs.cpp
+@@ -2845,7 +2845,12 @@
+   masm.storePtr(ReturnReg, Address(masm.getStackPointer(), offsetOfReturnWord));
+   masm.PopRegsInMask(RegsToPreserve);
+ 
+-#ifdef JS_CODEGEN_ARM64
++#if defined(XP_TUNIX) && defined(JS_CODEGEN_X64)
++  // A resumed interrupt has no matching CALL. Consume the saved resume
++  // word without touching the shadow stack or clobbering a live register.
++  masm.addToStackPtr(Imm32(sizeof(void*)));
++  masm.jump(Address(rsp, -int32_t(sizeof(void*))));
++#elif defined(JS_CODEGEN_ARM64)
+   WasmPop(masm, lr);
+   masm.abiret();
+ #else

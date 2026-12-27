@@ -429,9 +429,9 @@ Final close detaches that waiter; coalesced peers continue. Detached endpoint ID
 never recycle, so late completions cannot reach a new handle. Jobs remain charged
 until producer registration retires, and TCP orphans/DMA have independent lifetime
 rules. Shutdown drains resolver producers before destroying native socket engines.
-The descriptor is distinct from a socket: socket-specific operations and direct
-socket enrollment cannot accidentally accept it. Libc getaddrinfo/getnameinfo wrap this API; their supported subset is documented
-in [Internet address APIs](network-addresses.md).
+The descriptor is distinct from a socket. Socket operations and direct
+socket enrollment reject it. See [Internet address APIs](network-addresses.md)
+for the `getaddrinfo`, `getnameinfo` and legacy host lookup contracts.
 
 ## Scoped DNS policy
 

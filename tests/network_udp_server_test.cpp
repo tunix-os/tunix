@@ -26,7 +26,7 @@ struct Transport {
         return true;
     }
 
-    bool writable() {
+    bool writable(bool) {
         return room;
     }
 

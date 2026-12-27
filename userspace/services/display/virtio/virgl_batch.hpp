@@ -13,8 +13,10 @@ namespace tunix::display::virtio {
  * and command-buffer transfers are outside this profile. */
 enum class VirglUse { sample, surface, vertex, index, uniform };
 
-// Private 2D images use linear, uncompressed rows. Glyph atlases often
-// contain only coverage. Charge, validate and transfer their actual pitch.
+// VirGL wire IDs from Mesa's virtio-gpu/virgl_hw.h, not Gallium's local
+// enum values. An unused alpha byte and sRGB encoding both preserve the
+// physical row pitch. Keep the actual format for surface views and blits.
+// The provider still has to accept the requested resource and binds.
 constexpr unsigned virgl_color_bytes(unsigned format) {
     switch (format) {
     case 9:  // L8_UNORM
@@ -26,8 +28,13 @@ constexpr unsigned virgl_color_bytes(unsigned format) {
         return 2; // R8G8_UNORM
     case 1:       // B8G8R8A8_UNORM
     case 2:       // B8G8R8X8_UNORM
-    case 67:
-        return 4; // R8G8B8A8_UNORM
+    case 67:      // R8G8B8A8_UNORM
+    case 134:     // R8G8B8X8_UNORM
+    case 100:     // B8G8R8A8_SRGB
+    case 101:     // B8G8R8X8_SRGB
+    case 104:     // R8G8B8A8_SRGB
+    case 230:     // R8G8B8X8_SRGB
+        return 4;
     default:
         return 0;
     }

@@ -13,6 +13,10 @@ typedef uint64_t Elf64_Addr, Elf64_Off, Elf64_Xword;
 typedef int64_t Elf64_Sxword;
 
 #define ELFMAG "\177ELF"
+#define ELFMAG0 0x7f
+#define ELFMAG1 'E'
+#define ELFMAG2 'L'
+#define ELFMAG3 'F'
 #define SELFMAG 4
 #define EI_MAG0 0
 #define EI_MAG1 1
@@ -205,6 +209,7 @@ typedef struct {
 #define ELF64_R_INFO(s, t) (((Elf64_Xword)(s) << 32) | ELF64_R_TYPE(t))
 
 #define SHN_UNDEF 0
+#define SHN_LORESERVE 0xff00
 #define SHN_ABS 0xfff1
 #define SHN_COMMON 0xfff2
 #define SHN_XINDEX 0xffff
@@ -266,6 +271,27 @@ typedef struct {
 #define DT_RELR 36
 #define DT_RELRENT 37
 #define DT_GNU_HASH 0x6ffffef5
+/** GNU symbol-version records. The auxiliary list links and next-record
+ * offsets are byte offsets relative to the record containing the field. */
+typedef Elf32_Half Elf32_Versym;
+typedef Elf64_Half Elf64_Versym;
+typedef struct {
+    Elf64_Half vd_version, vd_flags, vd_ndx, vd_cnt;
+    Elf64_Word vd_hash, vd_aux, vd_next;
+} Elf64_Verdef, Elf32_Verdef;
+typedef struct {
+    Elf64_Word vda_name, vda_next;
+} Elf64_Verdaux, Elf32_Verdaux;
+typedef struct {
+    Elf64_Half vn_version, vn_cnt;
+    Elf64_Word vn_file, vn_aux, vn_next;
+} Elf64_Verneed, Elf32_Verneed;
+typedef struct {
+    Elf64_Word vna_hash;
+    Elf64_Half vna_flags, vna_other;
+    Elf64_Word vna_name, vna_next;
+} Elf64_Vernaux, Elf32_Vernaux;
+
 #define DT_VERSYM 0x6ffffff0
 #define DT_RELACOUNT 0x6ffffff9
 #define DT_RELCOUNT 0x6ffffffa

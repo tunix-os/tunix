@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Firefox ESR (Tunix build)
+GenericName=Web Browser
+Comment=Browse the web with the unofficial Tunix port of Firefox ESR
+Exec=/usr/bin/firefox-esr %u
+Icon=firefox-esr
+Terminal=false
+Categories=Network;WebBrowser;
+MimeType=text/html;application/xhtml+xml;application/pdf;x-scheme-handler/http;x-scheme-handler/https;

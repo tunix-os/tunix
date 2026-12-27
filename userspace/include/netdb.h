@@ -4,6 +4,26 @@
 #pragma once
 #include <netinet/in.h>
 
+struct hostent {
+    char* h_name;
+    char** h_aliases;
+    int h_addrtype, h_length;
+    char** h_addr_list;
+};
+#define h_addr h_addr_list[0]
+
+struct protoent {
+    char* p_name;
+    char** p_aliases;
+    int p_proto;
+};
+
+#define HOST_NOT_FOUND 1
+#define TRY_AGAIN 2
+#define NO_RECOVERY 3
+#define NO_DATA 4
+#define NO_ADDRESS NO_DATA
+
 struct addrinfo {
     int ai_flags, ai_family, ai_socktype, ai_protocol;
     socklen_t ai_addrlen;
@@ -39,6 +59,19 @@ struct addrinfo {
 #ifdef __cplusplus
 extern "C" {
 #endif
+/** Per-thread legacy resolver status. Prefer getaddrinfo for new code. */
+int* __h_errno_location(void);
+#define h_errno (*__h_errno_location())
+
+/** Results last until this thread's next host lookup or thread exit. */
+struct hostent* gethostbyname(const char*);
+struct hostent* gethostbyname2(const char*, int);
+struct hostent* gethostbyaddr(const void*, socklen_t, int);
+
+/** Look up a built-in IP protocol. Storage is local to the calling thread. */
+struct protoent* getprotobyname(const char*);
+struct protoent* getprotobynumber(int);
+
 /** Caller-namespace hosts/services, builtin localhost and selected-context DNS.
  * Lists are independently owned; freeaddrinfo releases all results. Numeric
  * flags bypass the corresponding lookup. AI_ADDRCONFIG and interface-name

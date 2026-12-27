@@ -98,7 +98,9 @@ socket budget and reclaim backing after remote pins retire.
 Output acceptance means the service retained a complete datagram for transmission.
 Queue and packet pressure can remove writable readiness. A retry submits the
 entire datagram. IP fragmentation and protected NIC completion preserve ownership
-after admission.
+after admission. During [IPv4 ID recovery](network-configuration.md#ipv4-id-history-and-recovery),
+physical datagrams that need an ID can wait up to two minutes. Atomic DNS,
+IPv6 and local datagrams have a separate queue and writable readiness.
 
 | Shutdown event | Observable result |
 | --- | --- |

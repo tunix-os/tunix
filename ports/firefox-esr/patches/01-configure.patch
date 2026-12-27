@@ -1,0 +1,80 @@
+--- a/build/autoconf/config.sub
++++ b/build/autoconf/config.sub
+@@ -2006,6 +2006,7 @@
+ 	| es* \
+ 	| fiwix* \
+ 	| freebsd* \
++	| tunix* \
+ 	| fuchsia* \
+ 	| genix* \
+ 	| genode* \
+--- a/build/moz.configure/init.configure
++++ b/build/moz.configure/init.configure
+@@ -519,6 +519,8 @@
+             os = "ios-simulator"
+     elif os.startswith("dragonfly"):
+         canonical_os = canonical_kernel = "DragonFly"
++    elif os.startswith("tunix"):
++        canonical_os = canonical_kernel = "Tunix"
+     elif os.startswith("freebsd"):
+         canonical_os = canonical_kernel = "FreeBSD"
+     elif os.startswith("netbsd"):
+@@ -964,6 +966,7 @@
+ 
+ 
+ set_define("XP_FREEBSD", target_is_freebsd)
++set_define("XP_TUNIX", depends(target)(lambda t: t.kernel == "Tunix" or None))
+ 
+ 
+ @depends(target)
+--- a/python/mozbuild/mozbuild/configure/constants.py
++++ b/python/mozbuild/mozbuild/configure/constants.py
+@@ -41,6 +41,7 @@
+         "OpenBSD",
+         "OSX",
+         "SunOS",
++        "Tunix",
+         "WINNT",
+         "WASI",
+     )
+@@ -56,6 +57,7 @@
+         "NetBSD",
+         "OpenBSD",
+         "SunOS",
++        "Tunix",
+         "WINNT",
+         "WASI",
+     )
+@@ -145,6 +147,7 @@
+     "NetBSD": "__NetBSD__",
+     "OpenBSD": "__OpenBSD__",
+     "SunOS": "__sun__",
++    "Tunix": "__tunix__",
+     "WINNT": "_WIN32 || __CYGWIN__",
+     "WASI": "__wasi__",
+ }
+--- a/toolkit/moz.configure
++++ b/toolkit/moz.configure
+@@ -633,11 +633,17 @@
+ 
+ # Hardware-accelerated video decode (VAAPI, Vulkan, V4L2) on Linux
+ # ================================================================
+-set_config("MOZ_ENABLE_VAAPI", True, when=toolkit_gtk)
+-set_define("MOZ_ENABLE_VAAPI", True, when=toolkit_gtk)
+-
+-set_config("MOZ_ENABLE_VULKAN_VIDEO", True, when=toolkit_gtk)
+-set_define("MOZ_ENABLE_VULKAN_VIDEO", True, when=toolkit_gtk)
++@depends(target, toolkit_gtk)
++def gtk_video_devices(target, gtk):
++    # EGL on Tunix does not imply access to a Linux DRM video driver.
++    return gtk and target.kernel != "Tunix"
++
++
++set_config("MOZ_ENABLE_VAAPI", True, when=gtk_video_devices)
++set_define("MOZ_ENABLE_VAAPI", True, when=gtk_video_devices)
++
++set_config("MOZ_ENABLE_VULKAN_VIDEO", True, when=gtk_video_devices)
++set_define("MOZ_ENABLE_VULKAN_VIDEO", True, when=gtk_video_devices)
+ 
+ @depends(target, toolkit_gtk)
+ def v4l2(target, toolkit_gtk):

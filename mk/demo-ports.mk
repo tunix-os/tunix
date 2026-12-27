@@ -21,6 +21,11 @@ DEMO_PORTS += libfm-qt6-dev libexif-dev qt6-l10n-tools lxqt2-build-tools
 # target can bootstrap them, even when the image has a cold package cache.
 DEMO_PORTS += libllvm21 llvm-21-dev libstd-rust-1.94 libstd-rust-dev rustc cargo \
 	rustfmt rust-clippy tunix-rust-dev ripgrep
+# Keep this large port opt-in. A normal demo never depends on the Mozilla
+# build tools or the cross Rust compiler.
+ifeq ($(FIREFOX),1)
+DEMO_PORTS += firefox-esr
+endif
 # Repackage saved guest-built tools when the demo uses a different LTO profile.
 export GNU_NATIVE_BUILD ?= $(abspath build)
 DEMO_PREBUILTS ?= $(or $(XDG_DATA_HOME),$(HOME)/.local/share)/tunix/prebuilts/demo

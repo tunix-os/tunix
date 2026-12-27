@@ -264,16 +264,22 @@ def describe(paths):
 def previous_headers(sysroot, files):
     """Replay reviewed SDK snapshots for binary compatibility checks only.
 
-    New socket option names, RDHUP and BSD aliases add declarations without
+    Reviewed SDK additions (socket names, resolver declarations, native
+    worker flags, ELF constants and BSD aliases) extend headers without
     changing an existing type, constant or inline body. Only the reviewed
     successors can stand in for their predecessors. An SDK redistribution
     must still ship the new declarations, even if binaries don't need them.
     """
-    additions = {name: pair for name, pair in SDK_ADDITIONS.items()
-                 if files.get(name, {}).get('sha256') == pair['after']}
-    if additions:
-        yield {**files, **{name: dict(files[name], sha256=pair['before'])
-                           for name, pair in additions.items()}}
+    # Replay whole revisions in reverse order. Unrecognized digests never
+    # acquire an alias. Keep exact SDK and redistributed headers untouched.
+    for successor, predecessor in (('current', 'after'), ('after', 'before')):
+        changed = {name: dict(files[name], sha256=pair[predecessor])
+                   for name, pair in SDK_ADDITIONS.items()
+                   if predecessor in pair and successor in pair
+                   and files.get(name, {}).get('sha256') == pair[successor]}
+        if changed:
+            files = {**files, **changed}
+            yield files
 
     # A prior tree can also predate the SPDX prologue.
     result = files.copy()
@@ -284,9 +290,11 @@ def previous_headers(sysroot, files):
             if previous != data:
                 result[name] = dict(entry, sha256=hashlib.sha256(previous).hexdigest())
     yield result
-    if additions:
-        result = {**result, **{name: dict(result[name], sha256=pair['legacy'])
-                               for name, pair in additions.items()}}
+    legacy = {name: dict(files[name], sha256=pair['legacy'])
+              for name, pair in SDK_ADDITIONS.items()
+              if files.get(name, {}).get('sha256') == pair.get('before', pair['after'])}
+    if legacy:
+        result = {**result, **legacy}
         yield result
 
     # Before the SPDX conversion a single Doxygen workaround changed the

@@ -4669,7 +4669,7 @@ long sync_file_range(Space& space, uintptr_t address, size_t bytes) {
 
 namespace {
 bool lockable(const Region& region) {
-    return region.kind == RegionKind::ordinary;
+    return region.kind == RegionKind::ordinary && region.code != CodeState::reserved;
 }
 
 // Wire populated pages at the same publication point as mlock. Backing
@@ -5095,8 +5095,20 @@ static bool may_compile(const Space& space, uint32_t uid) {
                    : !space.image_code_only;
 }
 
+// Reserved JIT ranges have neither mappings nor compressed backing. Check all
+// slices: a compiler can reuse an extent spanning several retired batches.
+static bool code_reservation(const Space& space, uintptr_t begin, uintptr_t end) {
+    for (auto at = begin; at < end;) {
+        const auto* region = space.regions.find(at);
+        if (!region || region->code != CodeState::reserved)
+            return false;
+        at = region->end;
+    }
+    return true;
+}
+
 static long map_private(Space& space, uintptr_t hint, size_t bytes, unsigned permissions,
-                        bool draft, uint32_t uid, Arena arena, unsigned mode = 0) {
+                        CodeState code, uint32_t uid, Arena arena, unsigned mode = 0) {
     if (space.admitted_code_only() && (permissions & execute))
         return -TU_EACCES;
     if (!bytes || bytes > top - bottom - 4095 || !permissions_valid(permissions))
@@ -5106,11 +5118,17 @@ static long map_private(Space& space, uintptr_t hint, size_t bytes, unsigned per
     uintptr_t chosen = 0;
     {
         Guard guard(space, false, false, SpaceWait::lock_policy);
-        if (draft && !may_compile(space, uid))
+        if (code != CodeState::none && !may_compile(space, uid))
             return -TU_EACCES;
-        if (!mode && !hint && (arena == Arena::mapping || arena == Arena::heap) &&
-            bytes >= pmd::bytes && !space.thp_disabled)
+        const bool commit = code == CodeState::draft && hint;
+        if (commit) {
+            if (!page_range(hint, bytes) || !code_reservation(space, hint, hint + bytes))
+                return -TU_EINVAL;
+            chosen = hint;
+        } else if (!mode && !hint && (arena == Arena::mapping || arena == Arena::heap) &&
+                   bytes >= pmd::bytes && !space.thp_disabled) {
             chosen = find_mapping(space, hint, bytes, arena, pmd::bytes);
+        }
         if (!chosen) {
             const auto result = choose_mapping(space, hint, bytes, mode, arena);
             if (result < 0)
@@ -5120,8 +5138,9 @@ static long map_private(Space& space, uintptr_t hint, size_t bytes, unsigned per
         auto* region = new_region(chosen, chosen + bytes, permissions);
         if (!region)
             return -TU_ENOMEM;
-        region->backing->anonymous = !draft;
-        if (draft) {
+        region->backing->anonymous = code == CodeState::none;
+        region->code = code;
+        if (code == CodeState::draft) {
             // Fund the entire compiler batch up front. An allocation failure
             // must be reportable before the emitter starts copying instructions.
             const auto limit = memory_lock_limit(space);
@@ -5130,19 +5149,30 @@ static long map_private(Space& space, uintptr_t hint, size_t bytes, unsigned per
                 release_region(region);
                 return -TU_EAGAIN;
             }
-            if (!populate_zero_locked(space, *region)) {
+            RegionSplits splits(space, chosen, chosen + bytes);
+            if ((commit && !splits.prepare()) || !populate_zero_locked(space, *region)) {
                 release_region(region);
                 return -TU_ENOMEM;
+            }
+            if (commit) {
+                // Everything fallible preceded this point. The topology guard
+                // excludes any intervening mapping or fault in the reservation.
+                splits.commit();
+                while (auto* slice = space.regions.first_overlap(chosen, chosen + bytes)) {
+                    space.regions.remove(slice->begin);
+                    release_region(slice);
+                }
             }
             if (space.future_memory_lock) {
                 commit_memory_lock(space, *region, true);
                 space.locked_bytes += bytes;
             }
-            region->code = CodeState::draft;
             space.draft_bytes += bytes;
-        } else if (auto error = reserve_mapping(space, *region, publication, mode)) {
-            release_region(region);
-            return error;
+        } else if (code == CodeState::none) {
+            if (auto error = reserve_mapping(space, *region, publication, mode)) {
+                release_region(region);
+                return error;
+            }
         }
         insert_region(space, *region);
         ++space.generation;
@@ -5153,15 +5183,26 @@ static long map_private(Space& space, uintptr_t hint, size_t bytes, unsigned per
 
 long map_anonymous_checked(Space& space, uintptr_t hint, size_t bytes, unsigned permissions,
                            Arena arena, unsigned mode) {
-    return map_private(space, hint, bytes, permissions, false, 0, arena, mode);
+    return map_private(space, hint, bytes, permissions, CodeState::none, 0, arena, mode);
 }
 
 long jit_control(Space& space, unsigned operation, uintptr_t address, size_t bytes, uint32_t uid) {
-    if (operation == TU_JIT_ALLOCATE)
-        return address ? -TU_EINVAL
-                       : map_private(space, 0, bytes, read | write, true, uid, Arena::jit);
+    if (operation == TU_JIT_ALLOCATE || operation == TU_JIT_RESERVE) {
+        if (address)
+            return -TU_EINVAL;
+        const bool reserve = operation == TU_JIT_RESERVE;
+        return map_private(space, 0, bytes, reserve ? 0 : read | write,
+                           reserve ? CodeState::reserved : CodeState::draft, uid, Arena::jit);
+    }
+    if (operation == TU_JIT_COMMIT) {
+        if (!address)
+            return -TU_EINVAL;
+        const auto result = map_private(space, address, bytes, read | write, CodeState::draft, uid,
+                                        Arena::jit);
+        return result < 0 ? result : 0;
+    }
 
-    Guard guard(space);
+    Guard guard(space, false, false, SpaceWait::lock_policy);
     if (operation == TU_JIT_QUERY || operation == TU_JIT_DISABLE) {
         if (address || bytes)
             return -TU_EINVAL;
@@ -5172,27 +5213,47 @@ long jit_control(Space& space, unsigned operation, uintptr_t address, size_t byt
         space.jit_disabled = true;
         return 0;
     }
-    if (operation != TU_JIT_PUBLISH || !bytes || bytes > top - bottom - 4095)
+    const bool discard = operation == TU_JIT_DISCARD;
+    if ((!discard && operation != TU_JIT_PUBLISH) || !bytes || bytes > top - bottom - 4095)
         return -TU_EINVAL;
     bytes = (bytes + 4095) & ~size_t(4095);
     if (!page_range(address, bytes))
         return -TU_EINVAL;
-    if (!may_compile(space, uid))
+    if (!discard && !may_compile(space, uid))
         return -TU_EACCES;
 
     // mlock can split a draft. All slices must cover one original reservation,
     // without holes, remapped pages or pieces inherited from another process.
     const auto end = address + bytes;
     const auto* first = space.regions.find(address);
-    if (!first || first->begin != address || first->code != CodeState::draft ||
-        first->backing->bytes != bytes)
+    if (!first || first->begin != address || first->backing->bytes != bytes ||
+        (first->code != CodeState::draft && !(discard && first->code == CodeState::sealed)))
         return -TU_EINVAL;
     for (auto at = address; at < end;) {
         const auto* r = space.regions.find(at);
-        if (!r || r->code != CodeState::draft || r->backing != first->backing ||
+        if (!r || r->code != first->code || r->backing != first->backing ||
             r->offset != at - address || r->end > end)
             return -TU_EINVAL;
         at = r->end;
+    }
+    if (discard) {
+        if (has_residency_pin(space, address, end))
+            return -TU_EBUSY;
+        // Release frames and compressed locators, never reopen code. Reuse
+        // the empty range metadata so retirement requires no free memory.
+        if (first->code == CodeState::draft)
+            space.draft_bytes -= bytes;
+        retire_leaves(space, address, end);
+        for (auto* r = space.regions.lower_bound(address); r && r->begin < end;
+             r = space.regions.lower_bound(r->end)) {
+            if (r->memory_lock != MemoryLock::unlocked)
+                space.locked_bytes -= r->end - r->begin;
+            r->memory_lock = MemoryLock::unlocked;
+            r->permissions = 0;
+            r->code = CodeState::reserved;
+        }
+        ++space.generation;
+        return 0;
     }
 
     // Topology excludes faults, checked writes and COW while both phases run.
@@ -7000,6 +7061,31 @@ bool jit_memory_self_test() {
         __atomic_sub_fetch(&space->process_owners, 1u, __ATOMIC_ACQ_REL);
         release_space(*space);
         if (shared != -TU_EACCES)
+            return false;
+
+        // A failed partial commitment must leave both boundaries usable.
+        // Recycle adjacent batches together, checking fresh zero-fill and
+        // that no live sealed batch can be overwritten by the compiler.
+        const auto range = jit_control(*space, TU_JIT_RESERVE, 0, 16384, 0);
+        if (range < 0 || space->page_count || space->draft_bytes)
+            return false;
+        const auto batch = uintptr_t(range) + 4096;
+        frame_budget = 1;
+        const auto unfunded = jit_control(*space, TU_JIT_COMMIT, batch, 8192, 0);
+        frame_budget = SIZE_MAX;
+        uint64_t stamp = 1;
+        if (unfunded != -TU_ENOMEM || space->regions.count() != 1 || space->page_count ||
+            jit_control(*space, TU_JIT_COMMIT, batch, 8192, 0) ||
+            !copy_to(*space, batch, &stamp, sizeof(stamp)) ||
+            jit_control(*space, TU_JIT_PUBLISH, batch, 8192, 0) ||
+            jit_control(*space, TU_JIT_COMMIT, batch, 4096, 0) != -TU_EINVAL ||
+            jit_control(*space, TU_JIT_DISCARD, batch, 4096, 0) != -TU_EINVAL ||
+            jit_control(*space, TU_JIT_DISCARD, batch, 8192, 0) ||
+            copy_from(*space, &stamp, batch, sizeof(stamp)) ||
+            jit_control(*space, TU_JIT_COMMIT, range, 16384, 0) ||
+            !copy_from(*space, &stamp, batch, sizeof(stamp)) || stamp ||
+            jit_control(*space, TU_JIT_DISCARD, range, 16384, 0) ||
+            !unmap(*space, range, 16384) || space->draft_bytes || space->page_count)
             return false;
 
         const auto start = jit_control(*space, TU_JIT_ALLOCATE, 0, 8192, 0);

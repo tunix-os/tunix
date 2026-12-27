@@ -1,0 +1,327 @@
+--- a/dom/ipc/ParentProcessChannelHandle.cpp
++++ b/dom/ipc/ParentProcessChannelHandle.cpp
+@@ -3,6 +3,11 @@
+  * You can obtain one at http://mozilla.org/MPL/2.0/. */
+ 
+ #include "ParentProcessChannelHandle.h"
++#ifdef XP_TUNIX
++#  include "mozilla/dom/RemoteType.h"
++#  include "nsFileChannel.h"
++#  include "nsQueryObject.h"
++#endif
+ 
+ #include "mozilla/dom/CanonicalBrowsingContext.h"
+ #include "mozilla/dom/ContentChild.h"
+@@ -129,6 +134,29 @@
+         aWriter->GetActor()->ToplevelProtocol());
+     nsID uuid = cp->AddParentProcessChannelHandle(aParam);
+     IPC::WriteParam(aWriter, uuid);
++#ifdef XP_TUNIX
++    // Only parent -> file content. The normal channel checks have already
++    // selected the destination. Never accept a path supplied by the child.
++    mozilla::UniqueFileHandle document;
++    nsCString contentType;
++    if (cp->GetRemoteType() == FILE_REMOTE_TYPE) {
++      RefPtr<nsFileChannel> file =
++          do_QueryObject(aParam->mUuidOrRecord.as<paramType::Record>().mChannel);
++      if (file) {
++        document.reset(file->TakeDocument());
++        file->GetContentType(contentType);
++        if (getenv("TUNIX_FIREFOX_TRACE")) {
++          fprintf(stderr, "Firefox document handoff fd=%d type=%s\n",
++                  int(document.get()), contentType.get());
++        }
++      }
++    }
++    IPC::WriteParam(aWriter, !!document);
++    if (document) {
++      IPC::WriteParam(aWriter, std::move(document));
++      IPC::WriteParam(aWriter, contentType);
++    }
++#endif
+   }
+ }
+ 
+@@ -160,6 +188,15 @@
+     MOZ_RELEASE_ASSERT(aReader->GetActor()->GetSide() ==
+                        mozilla::ipc::ChildSide);
+     *aResult = new paramType(uuid);
++#ifdef XP_TUNIX
++    bool hasDocument;
++    if (!IPC::ReadParam(aReader, &hasDocument) ||
++        (hasDocument &&
++         (!IPC::ReadParam(aReader, &(*aResult)->mDocument) ||
++          !IPC::ReadParam(aReader, &(*aResult)->mDocumentType)))) {
++      return false;
++    }
++#endif
+     return true;
+   }
+ 
+--- a/dom/ipc/ParentProcessChannelHandle.h
++++ b/dom/ipc/ParentProcessChannelHandle.h
+@@ -7,6 +7,9 @@
+ 
+ #include "mozilla/Variant.h"
+ #include "nsIChannel.h"
++#ifdef XP_TUNIX
++#  include "mozilla/UniquePtrExtensions.h"
++#endif
+ #include "nsISupportsImpl.h"
+ 
+ namespace mozilla::dom {
+@@ -61,6 +64,12 @@
+ 
+   // NOTE: This method should only be called in the parent process.
+   uint64_t HistoryLoadId() const;
++#ifdef XP_TUNIX
++  UniqueFileHandle TakeDocument(nsACString& aType) {
++    aType = mDocumentType;
++    return std::move(mDocument);
++  }
++#endif
+ 
+  private:
+   friend struct IPC::ParamTraits<ParentProcessChannelHandle*>;
+@@ -85,6 +94,10 @@
+   };
+ 
+   const Variant<nsID, Record> mUuidOrRecord;
++#ifdef XP_TUNIX
++  UniqueFileHandle mDocument;
++  nsCString mDocumentType;
++#endif
+ };
+ 
+ }  // namespace mozilla::dom
+--- a/ipc/chromium/moz.build
++++ b/ipc/chromium/moz.build
+@@ -106,7 +106,7 @@
+         "src/base/process_util_ios.cpp",
+     ]
+ 
+-if CONFIG["TARGET_KERNEL"] in ("DragonFly", "FreeBSD", "NetBSD", "OpenBSD"):
++if CONFIG["TARGET_KERNEL"] in ("DragonFly", "FreeBSD", "NetBSD", "OpenBSD", "Tunix"):
+     SOURCES += [
+         "src/base/process_util_linux.cc",
+         "src/base/time_posix.cc",
+--- a/ipc/chromium/src/base/platform_thread.h
++++ b/ipc/chromium/src/base/platform_thread.h
+@@ -22,7 +22,7 @@
+ #else
+ #  include <pthread.h>
+ typedef pthread_t PlatformThreadHandle;
+-#  if defined(XP_LINUX) || defined(XP_OPENBSD) || defined(XP_SOLARIS) || \
++#  if defined(XP_LINUX) || defined(XP_TUNIX) || defined(XP_OPENBSD) || defined(XP_SOLARIS) || \
+       defined(__GLIBC__)
+ #    include <unistd.h>
+ typedef pid_t PlatformThreadId;
+--- a/ipc/chromium/src/base/platform_thread_posix.cc
++++ b/ipc/chromium/src/base/platform_thread_posix.cc
+@@ -48,6 +48,8 @@
+   mach_port_t port = mach_thread_self();
+   mach_port_deallocate(mach_task_self(), port);
+   return port;
++#elif defined(XP_TUNIX)
++  return gettid();
+ #elif defined(XP_LINUX)
+   return syscall(__NR_gettid);
+ #elif defined(XP_OPENBSD) || defined(XP_SOLARIS) || defined(__GLIBC__)
+--- a/ipc/chromium/src/base/process_util_posix.cc
++++ b/ipc/chromium/src/base/process_util_posix.cc
+@@ -126,6 +126,11 @@
+ #elif defined(XP_LINUX) || defined(XP_SOLARIS)
+   static const rlim_t kSystemDefaultMaxFds = 8192;
+   static const char kFDDir[] = "/proc/self/fd";
++#elif defined(XP_TUNIX)
++  // The soft descriptor limit can grow. Without it we cannot safely isolate
++  // an exec using a guessed upper bound.
++  static const rlim_t kSystemDefaultMaxFds = INT_MAX;
++  static const char kFDDir[] = "/dev/fd";
+ #elif defined(XP_DARWIN)
+   static const rlim_t kSystemDefaultMaxFds = 256;
+   static const char kFDDir[] = "/dev/fd";
+--- a/ipc/chromium/src/base/time_posix.cc
++++ b/ipc/chromium/src/base/time_posix.cc
+@@ -38,8 +38,7 @@
+ // static
+ Time Time::Now() {
+   struct timeval tv;
+-  struct timezone tz = {0, 0};  // UTC
+-  if (gettimeofday(&tv, &tz) != 0) {
++  if (gettimeofday(&tv, nullptr) != 0) {
+     DCHECK(0) << "Could not determine time of day";
+   }
+   // Combine seconds and microseconds in a 64-bit field containing microseconds
+@@ -174,7 +173,7 @@
+   // With numer and denom = 1 (the expected case), the 64-bit absolute time
+   // reported in nanoseconds is enough to last nearly 585 years.
+ 
+-#elif defined(XP_OPENBSD) || defined(XP_UNIX) &&                    \
++#elif defined(XP_TUNIX) || defined(XP_OPENBSD) || defined(XP_UNIX) &&                    \
+                                  defined(_POSIX_MONOTONIC_CLOCK) && \
+                                  _POSIX_MONOTONIC_CLOCK >= 0
+ 
+--- a/ipc/chromium/src/chrome/common/ipc_channel_posix.cc
++++ b/ipc/chromium/src/chrome/common/ipc_channel_posix.cc
+@@ -823,6 +823,20 @@
+   read_watcher_.StopWatchingFileDescriptor();
+   write_watcher_.StopWatchingFileDescriptor();
+   if (pipe_ != -1) {
++#ifdef XP_TUNIX
++    // Sample at retirement. Sampling per message would make the direct
++    // transport's steady state dependent on a syscall.
++    if (getenv("TUNIX_FIREFOX_TRACE")) {
++      tunix_unix_stream_info stats{};
++      socklen_t size = sizeof(stats);
++      if (!getsockopt(pipe_, SOL_SOCKET, SO_TUNIX_STREAM_INFO, &stats, &size)) {
++        fprintf(stderr, "Firefox IPC pid=%d active=%u direct=%llu/%llu bytes=%llu/%llu kicks=%llu\n",
++                getpid(), stats.active, (unsigned long long)stats.send_calls,
++                (unsigned long long)stats.receive_calls, (unsigned long long)stats.sent,
++                (unsigned long long)stats.received, (unsigned long long)stats.kicks);
++      }
++    }
++#endif
+     IGNORE_EINTR(close(pipe_));
+     SetPipe(-1);
+   }
+--- a/ipc/chromium/src/third_party/libevent/event_tagging.c
++++ b/ipc/chromium/src/third_party/libevent/event_tagging.c
+@@ -55,7 +55,9 @@
+ #include <stdlib.h>
+ #include <string.h>
+ #ifndef _WIN32
++#ifndef __tunix__
+ #include <syslog.h>
++#endif
+ #endif
+ #ifdef EVENT__HAVE_UNISTD_H
+ #include <unistd.h>
+--- a/ipc/chromium/src/third_party/libevent/http.c
++++ b/ipc/chromium/src/third_party/libevent/http.c
+@@ -84,7 +84,9 @@
+ #include <stdlib.h>
+ #include <string.h>
+ #ifndef _WIN32
++#ifndef __tunix__
+ #include <syslog.h>
++#endif
+ #endif /* !_WIN32 */
+ #include <signal.h>
+ #ifdef EVENT__HAVE_UNISTD_H
+--- /dev/null
++++ b/ipc/chromium/src/third_party/libevent/tunix/event2/event-config.h
+@@ -0,0 +1,14 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++/* Same POSIX sizes and epoll interface. Never enable Linux-only syscalls. */
++#include "../../linux/event2/event-config.h"
++#undef EVENT__HAVE_GETIFADDRS
++#undef EVENT__HAVE_GETSERVBYNAME
++#undef EVENT__HAVE_IFADDRS_H
++#undef EVENT__HAVE_SENDFILE
++#undef EVENT__HAVE_SPLICE
++#undef EVENT__HAVE_SYS_SENDFILE_H
++#undef EVENT__HAVE_SYS_TIMERFD_H
++#undef EVENT__HAVE_TIMERADD
+--- a/ipc/chromium/src/third_party/libeventcommon.mozbuild
++++ b/ipc/chromium/src/third_party/libeventcommon.mozbuild
+@@ -8,6 +8,8 @@
+     libevent_include_suffix = 'bsd'
+ elif CONFIG['TARGET_KERNEL'] == 'SunOS':
+     libevent_include_suffix = 'solaris'
++elif CONFIG['TARGET_KERNEL'] == 'Tunix':
++    libevent_include_suffix = 'tunix'
+ elif CONFIG['TARGET_OS'] == 'Android':
+     libevent_include_suffix = 'android'
+ else:
+--- a/ipc/chromium/src/third_party/moz.build
++++ b/ipc/chromium/src/third_party/moz.build
+@@ -51,11 +51,11 @@
+         'libevent/kqueue.c',
+     ]
+ 
+-if CONFIG["TARGET_KERNEL"] == "Linux":
++if CONFIG["TARGET_KERNEL"] in ("Linux", "Tunix"):
+     UNIFIED_SOURCES += [
+         'libevent/epoll.c',
+     ]
+-    if CONFIG['OS_TARGET'] != 'Android':
++    if CONFIG['OS_TARGET'] not in ('Android', 'Tunix'):
+         UNIFIED_SOURCES += [
+             'libevent/epoll_sub.c',
+         ]
+--- a/ipc/glue/GeckoChildProcessHost.cpp
++++ b/ipc/glue/GeckoChildProcessHost.cpp
+@@ -3,6 +3,9 @@
+  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+ 
+ #include "GeckoChildProcessHost.h"
++#ifdef XP_TUNIX
++#  include "TunixProcessLaunch.h"
++#endif
+ 
+ #include "base/command_line.h"
+ #include "base/process.h"
+@@ -1349,8 +1352,18 @@
+   } else
+ #  endif
+   {
++#  ifdef XP_TUNIX
++    result = tunix::Launch(mProcessType, mChildArgs.mArgs, *mLaunchOptions,
++                           &mResults.mHandle);
++    if (result.isErr()) {
++      const auto& error = result.inspectErr();
++      fprintf(stderr, "Firefox worker %s: %s failed (%ld)\n", ChildProcessType(),
++              error.FunctionName().get(), error.ErrorCode());
++    }
++#  else
+     result = base::LaunchApp(mChildArgs.mArgs, std::move(*mLaunchOptions),
+                              &mResults.mHandle);
++#  endif
+   }
+ 
+   if (result.isErr()) {
+--- a/ipc/glue/SharedMemoryPlatform_posix.cpp
++++ b/ipc/glue/SharedMemoryPlatform_posix.cpp
+@@ -12,6 +12,12 @@
+ #include <sys/mman.h>
+ #include <sys/stat.h>
+ #include <unistd.h>
++
++#ifdef XP_TUNIX
++#  pragma GCC visibility push(default)
++#  include <tunix/capability.h>
++#  pragma GCC visibility pop
++#endif
+ 
+ #ifdef XP_LINUX
+ #  include "base/linux_memfd_defs.h"
+@@ -83,6 +89,25 @@
+   std::string path = StringPrintf("/proc/self/fd/%d", aFd);
+   // procfs opens probably won't EINTR, but checking for it can't hurt
+   return HANDLE_EINTR(open(path.c_str(), O_RDONLY | O_CLOEXEC));
++}
++
++#  elif defined(XP_TUNIX)
++#    define USE_MEMFD_CREATE 1
++
++// Rights travel with the descriptor through both worker launch and SCM_RIGHTS.
++// Narrow the duplicate only. The producer keeps its writable descriptor until
++// Freeze seals the object against new writers and resizing.
++static int DupReadOnly(int aFd) {
++  int copy = fcntl(aFd, F_DUPFD_CLOEXEC, 0);
++  if (copy >= 0 && tunix_fd_rights_limit(copy, TU_RIGHT_READ | TU_RIGHT_STAT |
++                                                 TU_RIGHT_SEEK | TU_RIGHT_MAP_READ |
++                                                 TU_RIGHT_TRANSFER) < 0) {
++    int saved = errno;
++    close(copy);
++    errno = saved;
++    return -1;
++  }
++  return copy;
+ }
+ 
+ #  elif defined(__FreeBSD__)

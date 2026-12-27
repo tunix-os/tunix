@@ -250,8 +250,11 @@ protected device retirement before a replacement grant. Failure to prove that st
 refuses startup.
 
 No keeper service or private state file substitutes for this proof.
-ARP, atomic DF IPv4 and local loopback bypass this ID-specific delay. Pending output
-arms an explicit recovery deadline, so expiration does not require unrelated traffic.
+ARP, atomic DF IPv4 and local loopback bypass this ID-specific delay. Each pair
+of owners has separate output lanes for fragmentable physical IPv4 datagrams,
+other datagrams and TCP. Queries on the resolver's DF lane can progress even
+while a different socket is waiting for an ID. Pending output arms an explicit
+recovery deadline, so expiration does not require unrelated traffic.
 Queries expose `quiet_remaining_ns`. Normal partition wrap independently requires
 whole-egress retirement plus another 120 seconds before ID reuse.
 

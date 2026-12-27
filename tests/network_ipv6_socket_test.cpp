@@ -30,7 +30,8 @@ struct Transport {
         return true;
     }
 
-    bool writable() {
+    bool writable(bool needs_id) {
+        assert(!needs_id);
         return true;
     }
 

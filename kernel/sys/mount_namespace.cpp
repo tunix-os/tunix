@@ -154,9 +154,9 @@ static long initial_directory(FsContext& context, Process& parent, Process& chil
 }
 
 long confinement::private_filesystem(Process& child, Process& parent,
-                                     const tunix_linux_worker& extended) {
+                                     const tunix_worker_view& extended) {
     const auto& request = extended.base;
-    const bool restricted = request.flags & TU_WORKER_LINUX_X86_64;
+    const bool restricted = request.flags & (TU_WORKER_LINUX_X86_64 | TU_WORKER_PRIVATE_VIEW);
     const auto fd = request.mounts;
     const auto subtree = bool(request.flags & TU_WORKER_ROOT_FD);
     Pin pin;
@@ -204,15 +204,15 @@ long confinement::private_filesystem(Process& child, Process& parent,
         : restricted ? vfs::MountClone::readonly_tree
                      : vfs::MountClone::subtree);
     if (!error) {
-        if (request.flags & TU_WORKER_LINUX_DEVICES) {
+        if (request.flags & TU_WORKER_DEVICES) {
             vfs::Path target;
             long failure = vfs::resolve(result->root, "/dev", target, &child.credentials, false,
                                         false, result->mounts);
             if (!failure)
                 failure = vfs::project_worker_devices(*result->mounts, target);
-            if (!failure)
+            if (!failure && (request.flags & TU_WORKER_LINUX_X86_64))
                 failure = mount_self(*result, child.credentials);
-            if (!failure && (request.flags & TU_WORKER_LINUX_SCRATCH)) {
+            if (!failure && (request.flags & TU_WORKER_SCRATCH)) {
                 auto scratch = [&](const char* path) -> long {
                     vfs::Path cover;
                     if (auto error =

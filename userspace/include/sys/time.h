@@ -9,6 +9,9 @@ struct timeval {
     suseconds_t tv_usec;
 };
 
+#define timerisset(tv) ((tv)->tv_sec != 0 || (tv)->tv_usec != 0)
+#define timerclear(tv) ((void)((tv)->tv_sec = (tv)->tv_usec = 0))
+
 /** Compare normalized timevals with a relational or equality operator. */
 #define timercmp(a, b, op) \
     (((a)->tv_sec == (b)->tv_sec) ? ((a)->tv_usec op (b)->tv_usec) : \

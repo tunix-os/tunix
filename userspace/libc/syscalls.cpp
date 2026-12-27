@@ -1800,8 +1800,20 @@ void* tunix_jit_allocate(size_t bytes) {
     return reinterpret_cast<void*>(call(TU_JIT, TU_JIT_ALLOCATE, 0, bytes));
 }
 
+void* tunix_jit_reserve(size_t bytes) {
+    return reinterpret_cast<void*>(call(TU_JIT, TU_JIT_RESERVE, 0, bytes));
+}
+
+int tunix_jit_commit(void* address, size_t bytes) {
+    return call(TU_JIT, TU_JIT_COMMIT, pointer(address), bytes);
+}
+
 int tunix_jit_publish(void* address, size_t bytes) {
     return call(TU_JIT, TU_JIT_PUBLISH, pointer(address), bytes);
+}
+
+int tunix_jit_discard(void* address, size_t bytes) {
+    return call(TU_JIT, TU_JIT_DISCARD, pointer(address), bytes);
 }
 
 int tunix_jit_disable() {

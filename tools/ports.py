@@ -926,6 +926,13 @@ class Ports:
                                      inputs=tpkg.key(rust_products.compiler_inputs()),
                                      builder=tpkg.file_hash(ROOT / 'tools/rust/cargo_port.py'),
                                      notices=tpkg.file_hash(ROOT / 'tools/rust/notices.py'))
+        if recipe.get('build_system') == 'firefox':
+            # A cache hit needs the recipe, never a bootstrapped compiler.
+            selection['firefox'] = dict(
+                rust=tpkg.key(rust_products.compiler_inputs()),
+                tools={name: tpkg.file_hash(ROOT / 'tools' / name) for name in (
+                    'rust/libc.rs', 'rust/libc.h', 'firefox/build.py',
+                    'firefox/crates.py', 'firefox/socket.rs', 'firefox/layout.py')})
         if recipe.get('subpackages'):
             selection['output_format'] = 2
         if recipe.get('qt_linguist') and (
@@ -1008,7 +1015,7 @@ class Ports:
             path = shutil.which(words[0]) if words else None
             tool_inputs[role] = dict(command=command, path=path,
                                      sha256=tpkg.file_hash(Path(path)) if path else None)
-        if recipe.get('build_system') == 'cargo':
+        if recipe.get('build_system') in ('cargo', 'firefox'):
             tool_inputs['RUST'] = rust_products.cross_tools()
         # A semantic break can require a new link even with byte-identical
         # supplier files. Include it in exact provenance as well as admission.
@@ -1201,7 +1208,7 @@ class Ports:
         elif system == 'openssl':
             run(['perl', 'Configure', '--prefix=/usr', '--libdir=lib',
                  '--openssldir=/etc/ssl', *recipe.get('configure_args', [])])
-        elif system not in ('make', 'data', 'gcc-product', 'native-product'):
+        elif system not in ('make', 'data', 'gcc-product', 'native-product', 'firefox'):
             raise ValueError('unsupported build system: ' + system)
         if system == 'data' and 'install_files' not in recipe:
             raise ValueError('data recipe requires explicit install_files: ' + name)
@@ -1212,11 +1219,18 @@ class Ports:
                 if not compiler or subprocess.check_output([compiler, '-dumpmachine'], text=True).strip() != sdk['profile']['target']:
                     raise ValueError('a Tunix-targeting compiler is required; set TUNIX_' + role)
                 make_tools.append(f"{variable}={shlex.quote(compiler)} --sysroot={shlex.quote(str(view / 'sysroot'))}")
-        if system not in ('meson', 'cmake-ninja', 'data', 'cargo', 'gcc-product', 'native-product'):
+        if system not in ('meson', 'cmake-ninja', 'data', 'cargo', 'firefox', 'gcc-product', 'native-product'):
             run(['make', *make_tools, *recipe.get('make_args', [])])
         payload = stage / 'root'
         payload.mkdir()
-        if system in ('gcc-product', 'native-product'):
+        if system == 'firefox':
+            cross = tool_inputs['RUST']
+            cc = tool_inputs['CROSS_CC']['path']
+            if not cc:
+                raise ValueError('Firefox requires the Tunix GCC cross compiler')
+            run([sys.executable, '-B', str(ROOT / 'tools/firefox/build.py'), str(source),
+                 str(directory), str(view), cc, cross['path'], cross['cargo'], str(payload)])
+        elif system in ('gcc-product', 'native-product'):
             shutil.copytree(source, payload, symlinks=True, dirs_exist_ok=True)
         elif system == 'meson':
             run(['meson', 'install', '-C', 'meson', '--destdir', str(payload), '--no-rebuild',

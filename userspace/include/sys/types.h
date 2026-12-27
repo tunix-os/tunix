@@ -9,6 +9,7 @@ typedef char* caddr_t;
 typedef unsigned char u_char;
 typedef unsigned short u_short;
 typedef unsigned int u_int;
+typedef unsigned int uint;
 typedef unsigned long u_long;
 typedef int64_t blkcnt_t;
 typedef int64_t blksize_t;

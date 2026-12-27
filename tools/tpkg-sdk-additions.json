@@ -22,11 +22,53 @@
   "usr/include/sys/socket.h": {
     "after": "5d4230ce8cb925506df715be57e73ae2062a6641b528639aac81328bc273e24b",
     "before": "a33c5617e09e856be99034be8a1a3f1821a237348f89a6ad73e548e9f137d44a",
-    "legacy": "7dcceb138284c9e52b3f1157f84a1cdf489acaa29de3ccf7f008f8c59e6d8647"
+    "legacy": "7dcceb138284c9e52b3f1157f84a1cdf489acaa29de3ccf7f008f8c59e6d8647",
+    "current": "0c1e6b80ebb87f10d10325430bf2292c6f425cda5fcb72552cb77910d49b9ec1"
   },
   "usr/include/sys/types.h": {
     "after": "2072c4390797f89e4d8741f49563af850c5690c7a6cac5a698faee8b2cce3975",
     "before": "9064c0740d2fa79265d371cec7c17fcbccf6cffff85e64267cebb69cda521a09",
-    "legacy": "3bd7a7cf2818ea38c53561acba1e9c8319a70fe575bc9594ab94dc5d362dfd1c"
+    "legacy": "3bd7a7cf2818ea38c53561acba1e9c8319a70fe575bc9594ab94dc5d362dfd1c",
+    "current": "d0657f7a64b26a9bf37e26f39df5c92240fc9ebb9fcdcb56ceba1167f037029f"
+  },
+  "usr/include/tunix/confinement.h": {
+    "after": "c86221863578f8f387bec9d798c6b01c4b669da600ddf97aa1c986ad201ee2f7",
+    "legacy": "d515a3063e09cdeb5b2205ebe1331a60a9f3602327a103f9f53f603f40731b21",
+    "current": "c2b5721eded95161a02d4aad81d4b7a6a26f576b7672dcb4891cee2586db3839"
+  },
+  "usr/include/elf.h": {
+    "after": "3eb5b30e8d170440054653615e89835efda8e5d6409dad97d20c3f8a93aeb0a6",
+    "legacy": "112b3fa20c3cf9601a9256f7da726dff658ae7a3c355338d9b40942fd457b7d7",
+    "current": "b20131e7fc4652772d12688082c21a3727e9b9a4610a0edc256e7c2d24c894ff"
+  },
+  "usr/include/malloc.h": {
+    "after": "5f467753ac52a737dc191d6eda24cd8fb27aade8c1c9edc9f7bd3d88b24eb80d",
+    "legacy": "63451e9e26209d0598e503c8c456924483f802c15f3bc2b7199eec2bc822ca8d",
+    "current": "50293c5811716b3e38305aaeb11b524dd353c5b5d520838c9afa3c44d66af4ee"
+  },
+  "usr/include/netdb.h": {
+    "after": "c355718e971be254998680ee4b54b30fdd416cbb10f0b34ae642c26b90a09616",
+    "legacy": "933de4c575e8c4541e559bba9a4750d84208857062a14b7be4e72724509e171f",
+    "current": "8a33967aa898d8c3c598e74241add12a661c85941952fae472aa1523c0caf814"
+  },
+  "usr/include/sys/select.h": {
+    "after": "8f26e8489f095111a386d4fcda9d316b418103f23a2024558b95668d65bdfd22",
+    "legacy": "71580aa978ca32e77f2993cdd7e2b471324bafcf97e7773aa9ab2926783fa7f7",
+    "current": "a7386c1092be6ad95e9cb988f9f42cd2f8ccb0ef62180580053832be8c7e94d9"
+  },
+  "usr/include/sys/time.h": {
+    "after": "f5850859ac2513714f4262ae4f674fccb21f83e6e57c3cf5125be1c9a916ecbd",
+    "legacy": "893200abdea7fac1fbb646ad700d73ad9264e8a6959fc03ea93642cbcbef4c50",
+    "current": "82f30c3aaf67152b4a1e022e9e09ece70a061206c147dcdc8e66930d5f346832"
+  },
+  "usr/include/tunix.h": {
+    "after": "55f0a583f432138987e1cf409b2744448a044d977c2aa39b8d6224e6bc8700e2",
+    "legacy": "e1734b4c12576a13b372565d669f242f5b15c551fc9c1141f37bd38ec8b7ca64",
+    "current": "d307a089aa9bad51e137e1ac14b96f165594d1fe44510cdc96e54759675f849d"
+  },
+  "usr/include/tunix/jit.h": {
+    "after": "714c4c4f58eee25359d30b7b6e862e2a386e1c278e696abd99aa62219e58b6ef",
+    "legacy": "c8d45fa9847a87053ad6562cdfcfd90c4fc40336fde200adab78e00a5922ad55",
+    "current": "ea9544de7cb785ff8373a8bc35ef914149631f16af86172e4b6c1e6685f53ead"
   }
 }

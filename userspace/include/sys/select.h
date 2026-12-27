@@ -6,6 +6,7 @@
 #include <sys/time.h>
 
 #define FD_SETSIZE TU_FDSET_MAX
+typedef uint64_t fd_mask;
 
 typedef struct {
     uint64_t __bits[FD_SETSIZE / 64];

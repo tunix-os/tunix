@@ -1,0 +1,51 @@
+--- a/toolkit/components/processtools/moz.build
++++ b/toolkit/components/processtools/moz.build
+@@ -39,6 +39,8 @@
+ if toolkit == "gtk" or toolkit == "android":
+     if CONFIG["OS_TARGET"] in ("FreeBSD", "OpenBSD"):
+         UNIFIED_SOURCES += ["ProcInfo_bsd.cpp"]
++    elif CONFIG["OS_TARGET"] == "Tunix":
++        UNIFIED_SOURCES += ["ProcInfo_tunix.cpp"]
+     elif CONFIG["OS_TARGET"] == "SunOS":
+         UNIFIED_SOURCES += ["ProcInfo_solaris.cpp"]
+     else:
+--- a/mozglue/misc/TimeStamp_posix.cpp
++++ b/mozglue/misc/TimeStamp_posix.cpp
+@@ -17,6 +17,12 @@
+ #include <time.h>
+ #include <unistd.h>
+ #include <string.h>
++
++#ifdef XP_TUNIX
++#  pragma GCC visibility push(default)
++#  include <tunix/process_info.h>
++#  pragma GCC visibility pop
++#endif
+ 
+ #if defined(__DragonFly__) || defined(__FreeBSD__) || defined(__NetBSD__) || \
+     defined(__OpenBSD__)
+@@ -294,6 +300,24 @@
+   return (now - startTime) / kNsPerUs;
+ }
+ 
++#elif defined(XP_TUNIX)
++
++// Both fields use the kernel's monotonic clock. A self-only observation is
++// available before startup completes, including in a confined process.
++uint64_t TimeStamp::ComputeProcessUptime() {
++  struct tunix_process_query query{};
++  query.version = TU_PROCESS_INFO_VERSION;
++  query.bytes = sizeof(query);
++  query.pid = getpid();
++  if (tunix_process_query(&query) || query.count != 1) {
++    return 0;
++  }
++  const auto& row = query.records[0];
++  return row.sampled_ns > row.started_ns
++             ? (row.sampled_ns - row.started_ns) / kNsPerUs
++             : 0;
++}
++
+ #else
+ 
+ uint64_t TimeStamp::ComputeProcessUptime() { return 0; }

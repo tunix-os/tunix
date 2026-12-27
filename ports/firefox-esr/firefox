@@ -1,0 +1,7 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
+# An absolute executable name keeps Gecko, the loader and worker grants
+# anchored to the same private runtime even when launched through PATH.
+exec /usr/lib/firefox-esr/firefox "$@"

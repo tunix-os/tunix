@@ -264,6 +264,9 @@ def platform(desktop):
 
 
 def exercise(desktop):
+    if desktop.suite == 'firefox':
+        from firefox import desktop as browser
+        return browser.exercise(desktop)
     if desktop.suite == 'platform-benchmark':
         platform(desktop)
     elif desktop.suite == 'settings':
@@ -281,6 +284,9 @@ def exercise(desktop):
 def collect(desktop):
     report = guest_command(desktop.qmp, desktop.serial, 'cat ~/.apps', timeout=12).replace('\r', '')
     (desktop.results / f'{desktop.suite}.log').write_text(report)
+    if desktop.suite == 'firefox':
+        from firefox import desktop as browser
+        return browser.collect(desktop, report)
     if desktop.suite == 'platform-benchmark':
         required = ('platform desktop callbacks=16', 'platform verified mode=direct workers=4',
                     'result:0')

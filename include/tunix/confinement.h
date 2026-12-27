@@ -85,7 +85,8 @@ struct tunix_worker_library {
 
 /** Private /dev with null, zero, random sources and local fd aliases.
  * /dev/fd duplicates current slots with attenuated rights. No host devfs. */
-#define TU_WORKER_LINUX_DEVICES (1u << 3)
+#define TU_WORKER_DEVICES (1u << 3)
+#define TU_WORKER_LINUX_DEVICES TU_WORKER_DEVICES
 
 /** Linux qualification v1. Requires a non-root worker, a declared program
  * and interpreter, and no writable host tree. An exact, administrator-approved dependency set
@@ -96,9 +97,17 @@ struct tunix_worker_library {
 
 /** Give the worker private pageable /tmp, with no backing in the caller's
  * filesystem. With TU_ALLOW_NAMED_IPC, also provide a separate /dev/shm.
- * Requires LINUX_DEVICES, PATHS and MUTATE_PATHS. Follows worker fork/exec.
+ * Requires DEVICES, PATHS and MUTATE_PATHS. Follows worker fork/exec.
  * Mounts are nodev, nosuid and noexec. Last view drops all remaining names. */
-#define TU_WORKER_LINUX_SCRATCH (1u << 5)
+#define TU_WORKER_SCRATCH (1u << 5)
+#define TU_WORKER_LINUX_SCRATCH TU_WORKER_SCRATCH
+
+/** Native worker with a read-only root and explicit projections. Use
+ * tunix_worker_view, ROOT_FD and an absolute program name. The executable,
+ * interpreter and named image sources are the complete load authority.
+ * No EXEC or ambient local socket grants. Optional DEVICES and SCRATCH
+ * supply private resources without mounting the supervisor's /dev or /tmp. */
+#define TU_WORKER_PRIVATE_VIEW (1u << 6)
 
 struct tunix_worker {
     uint32_t version, size;
@@ -147,10 +156,12 @@ struct tunix_worker_socket {
     const char* source;
 };
 
-/** Optional Linux launch extension. Set base.size to sizeof(tunix_linux_worker)
- * and pass &base. The kernel snapshots all inputs before publication. The
- * runtime tree stays read-only even when a writable directory is supplied. */
-struct tunix_linux_worker {
+/** Extended native PRIVATE_VIEW or Linux launch. Set base.size to
+ * sizeof(tunix_worker_view) and pass &base. The kernel snapshots inputs
+ * before publication. The runtime tree stays read-only even when a writable
+ * directory is explicitly projected. The original Linux v1 struct tag is
+ * retained for source compatibility. */
+typedef struct tunix_linux_worker {
     struct tunix_worker base;
     const char* program; /**< Absolute guest name of base.executable, required for exec. */
     const struct tunix_worker_directory* directories;
@@ -160,7 +171,7 @@ struct tunix_linux_worker {
     /** Absolute guest path resolved after the private mounts are complete.
      * NULL starts at the worker root. No supervisor cwd crosses this boundary. */
     const char* working_directory;
-};
+} tunix_worker_view;
 
 #ifdef __cplusplus
 extern "C" {

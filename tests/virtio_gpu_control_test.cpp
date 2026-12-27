@@ -175,6 +175,11 @@ static void verify_virgl_batch() {
     using namespace tunix::display::virtio;
     static_assert(virgl_color_bytes(10) == 1 && virgl_color_bytes(64) == 1);
     static_assert(virgl_color_bytes(65) == 2 && virgl_color_bytes(1) == 4);
+    // Eight-bit RGBA and RGBX images keep their pitch across color spaces.
+    for (unsigned format : {1u, 2u, 67u, 134u, 100u, 101u, 104u, 230u}) {
+        assert(virgl_color_bytes(format) == 4);
+        assert(!virgl_depth_bytes(format));
+    }
     static_assert(!virgl_color_bytes(19) && !virgl_color_bytes(0xffffffff));
     auto resolve = [](uint32_t& id, VirglUse use, uint32_t format) {
         if (id == 8 && use == VirglUse::surface && format == 20) {

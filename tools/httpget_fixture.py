@@ -58,7 +58,7 @@ def server(ipv6=False):
         thread.join()
 
 @contextlib.contextmanager
-def dns_server(ipv6=False, hostname=b'tunix-http.test'):
+def dns_server(ipv6=False, hostname=b'tunix-http.test', *, unrelated=None):
     """Controlled DNS over the actual guest NIC/NAT path, with no external DNS."""
     sock = socket.socket(socket.AF_INET6 if ipv6 else socket.AF_INET, socket.SOCK_DGRAM)
     sock.bind(('::1' if ipv6 else '127.0.0.1', 0))
@@ -82,7 +82,15 @@ def dns_server(ipv6=False, hostname=b'tunix-http.test'):
                 at += 1
                 kind, klass = struct.unpack_from('!HH', packet, at)
                 at += 4
-                assert b'.'.join(labels) == hostname and klass == 1 and kind in (1, 28)
+                name = b'.'.join(labels).lower()
+                if unrelated is not None and name != hostname:
+                    # Full applications can make unrelated background lookups.
+                    # Give a definitive local NXDOMAIN, never forward them.
+                    unrelated.append(name)
+                    sock.sendto(packet[:2] + struct.pack('!HHHHH', 0x8183, 1, 0, 0, 0)
+                                + packet[12:at], peer)
+                    continue
+                assert name == hostname and klass == 1 and kind in (1, 28)
                 queries.append(kind)
                 if kind == 1:
                     answer = bytes.fromhex('c00c000100010000001e0004') + bytes([10, 0, 2, 2])

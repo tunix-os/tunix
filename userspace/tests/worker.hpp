@@ -141,6 +141,11 @@ inline int probe() {
     if (tunix_process_query(&query) || query.count != 1 || query.records[0].pid != getpid() ||
         query.records[0].ppid)
         return 12;
+    // An explicit PID uses the same domain visibility as enumeration.
+    query.after = 0;
+    query.pid = 1;
+    if (tunix_process_query(&query) || query.count)
+        return 27;
     if (open("/lib/libtest.so", O_RDONLY) >= 0 || errno != EPERM || fcntl(1, F_GETFD) >= 0 ||
         errno != EBADF)
         return 13;

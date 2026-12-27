@@ -57,6 +57,9 @@ This lookup contract covers a subset of ELF interposition.
 ### Dependency search
 
 1. Match a loaded dependency by name. An explicit absolute `dlopen` uses its selected path.
+   When a caller publishes an absolute-path DSO with `RTLD_GLOBAL`, the
+   object's `DT_SONAME` can also satisfy a later basename request in that
+   process. Local objects keep their private path. Unloading retires the alias.
 2. For a direct `DT_NEEDED` basename, try the requester's `DT_RUNPATH` in order.
    Entries accept `$ORIGIN` or descendants such as `${ORIGIN}/support`.
    A program in `bin` or `sbin` may also specify `$ORIGIN/../lib/<package>`

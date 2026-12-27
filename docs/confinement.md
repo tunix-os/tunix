@@ -120,6 +120,25 @@ The [mount snapshot](mount-namespaces.md) retains descendant mounts and
 their restrictions. Concurrent renames that change the set during preparation
 can return `EAGAIN`. Files and subsequent changes to them remain shared.
 
+### Native workers with a private runtime
+
+Use `tunix_worker_view` to run a native program against a small read-only
+directory tree. Pass `&view.base` with `base.size = sizeof(view)`,
+`TU_WORKER_ROOT_FD | TU_WORKER_PRIVATE_VIEW` and an absolute `program`
+name for the supplied executable. The kernel uses the native loader and ABI.
+
+| Need | What to grant |
+| --- | --- |
+| Runtime files | Project selected directories by FD at existing mountpoints under the worker root. The supervisor's home and current directory stay outside unless explicitly delegated. |
+| Working directory | Set an absolute `working_directory` resolved **after** projection, or leave it null for `/`. |
+| Basic devices | `TU_WORKER_DEVICES` provides private device names for null, zero, random bytes and descriptor aliases. |
+| Scratch files | Add `TU_WORKER_SCRATCH` and `TU_ALLOW_MUTATE_PATHS`. The worker gets its own pageable, noexec `/tmp`. An existing `/dev/shm` is never imported. |
+| Communication | Pass connected descriptors with exact rights. Private native views reject `EXEC`, `LOCAL_NAMES` and socket-name redirects. DNS and new network sockets require their own grants. |
+
+The [Firefox launcher](firefox.md#worker-authority) uses this interface for
+Gecko child processes. It supplies one explicitly chosen program and a catalog
+of loadable libraries, independently of writable scratch data.
+
 ### Isolation and lifetime
 
 | Operation | Visibility |

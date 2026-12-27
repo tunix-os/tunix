@@ -26,7 +26,7 @@ enum class RegionKind : uint8_t {
 enum class HugePolicy : uint8_t { automatic, encourage, exclude };
 enum class MemoryLock : uint8_t { unlocked, preparing, locked };
 /// A fork copy of an unfinished draft stays private RW/NX, with no publication right.
-enum class CodeState : uint8_t { none, draft, inherited, sealed };
+enum class CodeState : uint8_t { none, reserved, draft, inherited, sealed };
 
 /**
  * Intrusive half-open ranges. RegionIndex owns neither nodes nor backing.

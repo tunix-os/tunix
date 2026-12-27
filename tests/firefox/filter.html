@@ -1,0 +1,113 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: GPL-2.0-or-later -->
+<!-- Copyright (c) 2026 Tunix contributors -->
+<meta charset="utf-8">
+<title>Request filtering</title>
+<style>
+  body { background: #222b44; color: #fff; font: 24px sans-serif; margin: 3em; }
+  #grid { display: grid; grid-template-columns: repeat(16, 1fr); max-width: 40rem; gap: 6px; }
+  #grid div { height: 16px; border-radius: 3px; opacity: .25; background: #68dbed; }
+</style>
+<body><p>Waiting for local filter lists.</p><div id="grid"></div></body>
+<script>
+  // Exercise actual style updates. Sample the visible document's animation
+  // clock, not JS throughput or the time at which the monitor scans out.
+  async function frameIntervals() {
+    const grid = document.querySelector("#grid");
+    for (let i = 0; i < 160; i++) grid.appendChild(document.createElement("div"));
+    const samples = [];
+    let previous;
+    for (let step = 0; step < 260; step++) {
+      const now = await new Promise(resolve => requestAnimationFrame(resolve));
+      if (step >= 20) samples.push(Math.round((now - previous) * 1000));
+      previous = now;
+      for (let base = 0; base < grid.children.length; base += 32) {
+        grid.children[base + step % 32].style.opacity = "1";
+        grid.children[base + (step + 27) % 32].style.opacity = ".25";
+      }
+    }
+    return samples;
+  }
+
+  // A cold start compiles the bundled lists asynchronously. Only accept a
+  // rejected script between two successful network loads from the same peer.
+  function succeeds(name) {
+    return new Promise(resolve => {
+      const s = document.createElement("script");
+      s.src = name;
+      s.onload = () => resolve(true);
+      s.onerror = () => resolve(false);
+      document.head.append(s);
+    });
+  }
+  async function test() {
+    window.allowed = window.advert = false;
+    if (isSecureContext && await succeeds("/allowed.js") && window.allowed &&
+        !await succeeds("/adserver.js") && !window.advert) {
+      window.allowed = false;
+      if (await succeeds("/allowed.js") && window.allowed) {
+        document.querySelector("p").textContent = "Measuring animation callbacks";
+        const samples = await frameIntervals();
+        // Only this disposable profile is used. Never transmit the clipboard
+        // or include its contents in the screenshot or the downloaded report.
+        window.onpaste = e => {
+          e.preventDefault();
+          const text = e.clipboardData.getData("text/plain");
+          if (text.includes("/usr/lib/firefox-esr/firefox") &&
+              text.includes("Tunix Browser")) {
+            document.querySelector("p").textContent = "Support snapshot and clipboard passed";
+            document.body.style.background = "#633c86";
+          }
+        };
+        window.onkeydown = e => {
+          if (e.key !== "d") return;
+          const a = document.createElement("a");
+          const text = "Tunix browser download\nFirefox intervals_us=" + samples.join(",") + "\n";
+          a.href = URL.createObjectURL(new Blob([text], {type: "text/plain"}));
+          a.download = "tunix-fixture.txt";
+          a.click();
+          document.body.style.background = "#364999";
+        };
+        document.body.style.background = "#268446";
+        document.querySelector("p").textContent = "HTTPS and request filtering passed";
+        return;
+      }
+    }
+    setTimeout(test, 1000);
+  }
+  // Run off the document thread and return a structured clone. Use a
+  // separate read transaction so a stale in-memory value cannot pass.
+  async function compute() {
+    const bytes = Uint8Array.of(
+      0,97,115,109,1,0,0,0, 1,5,1,96,0,1,127, 3,2,1,0,
+      7,5,1,1,102,0,0, 10,6,1,4,0,65,42,11);
+    const {instance} = await WebAssembly.instantiate(bytes);
+    postMessage({result: instance.exports.f()});
+  }
+  function complete() {
+    const source = new Blob(["(" + compute.toString() + ")()"], {type: "text/javascript"});
+    const url = URL.createObjectURL(source);
+    const worker = new Worker(url);
+    worker.onerror = e => { document.body.textContent = "Web worker error: " + e.message; };
+    worker.onmessage = e => {
+      worker.terminate();
+      URL.revokeObjectURL(url);
+      const open = indexedDB.open("tunix-test", 1);
+      open.onupgradeneeded = () => open.result.createObjectStore("worker");
+      open.onerror = () => { document.body.textContent = "Open failed: " + open.error; };
+      open.onsuccess = () => {
+        const db = open.result;
+        const tx = db.transaction("worker", "readwrite");
+        tx.objectStore("worker").put(e.data, "wasm");
+        tx.oncomplete = () => {
+          const request = db.transaction("worker").objectStore("worker").get("wasm");
+          request.onsuccess = () => {
+            db.close();
+            if (request.result.result === 42) test();
+          };
+        };
+      };
+    };
+  }
+  complete();
+</script>

@@ -45,6 +45,9 @@ public:
         unsigned slot = 0;
         uint64_t identity = 0, owner = 0, initialized = 0;
         unsigned references = 0, tls_destructors = 0;
+        // A global private DSO can satisfy a later DT_NEEDED by its declared
+        // SONAME. Borrowed from this module's pinned string table only.
+        const char* soname = nullptr;
         Object image;
         SymbolTable symbols;
         Callbacks initialize, finalize;

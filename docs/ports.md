@@ -184,7 +184,7 @@ Other recipe fields:
 | `host_cflags` | Flags for host generators, separate from target flags |
 | `qt_host_tools` | Select [Qt host generators](qt6.md#cross-build) through `qt6-base`, `qt6-shadertools` or `qt6-declarative`. Data recipes can use `{qt_host}/libexec/rcc` in install commands. |
 | `qt_linguist` | With CMake and `qt_host_tools`, set to true to build the matched host `lrelease` and pass it as `TUNIX_LRELEASE`. Only opted-in ports depend on the translation tool. |
-| `build_system` | `configure` (default), `configure-in-tree`, `configure-simple`, `openssl`, `cmake`, `cmake-ninja`, `meson`, `make`, `data`, [`cargo` and `rust-product`](rust.md), or [`gcc-product` and `native-product`](native-toolchain.md) |
+| `build_system` | `configure` (default), `configure-in-tree`, `configure-simple`, `openssl`, `cmake`, `cmake-ninja`, `meson`, `make`, `data`, [`cargo` and `rust-product`](rust.md), [`firefox`](firefox.md), or [`gcc-product` and `native-product`](native-toolchain.md) |
 | `configure_args`, `make_args`, `install_args` | Argument arrays; no implicit shell evaluation |
 | `cflags`, `ldflags` | Additional target flags |
 | `install_target` | Upstream install target; defaults to `install` (OpenSSL uses `install_sw`) |

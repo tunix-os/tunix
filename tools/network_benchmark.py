@@ -89,7 +89,8 @@ def parse(text, owners, required, family=4):
     if any(int(r[k]) < 0 for r in cpu for k in ('user_ns', 'kernel_ns', 'irq_ns', 'rss_before', 'rss_after')):
         raise ValueError('invalid CPU/RSS counter')
     queues = records(text, 'network-bench-queues ')
-    if sorted(r['kind'] for r in queues) != ['errors', 'frames', 'output', 'stream_output', 'tcp', 'udp']:
+    if sorted(r['kind'] for r in queues) != [
+            'errors', 'fragment_output', 'frames', 'output', 'stream_output', 'tcp', 'udp']:
         raise ValueError('missing or unexpected owner queue occupancy')
     for row in queues:
         peak, publications, pressure = (int(row[key]) for key in ('peak', 'publications', 'pressure'))

@@ -89,7 +89,17 @@ NI_NUMERICHOST behavior bypasses reverse lookup even with NI_NAMEREQD.
 | Syscall failure | `EAI_SYSTEM` with the original errno |
 | Interrupted descriptor read | Close the request FD and return `EAI_SYSTEM` with `EINTR`. |
 
-Legacy `gethostbyname` and `gethostbyaddr` are outside this API.
+### Legacy resolver interfaces
+
+The returned `hostent` is borrowed. Copy any fields needed beyond the next
+successful host lookup on the same thread. Each thread owns its result
+and `h_errno`. Aliases are empty.
+
+| Call | Native behavior |
+| --- | --- |
+| `gethostbyname`, `gethostbyname2` | Use `getaddrinfo` with a canonical name. The first requests IPv4, the second accepts either IPv4 or IPv6. |
+| `gethostbyaddr` | Use `getnameinfo` with `NI_NAMEREQD`. Return the original address without a second forward lookup. |
+| `getprotobyname`, `getprotobynumber` | Consult a local table for IP, ICMP, TCP, UDP, IPv6, IPv6-ICMP and raw IP. These calls share a separate per-thread result. |
 
 ## Validation and references
 

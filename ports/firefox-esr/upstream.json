@@ -1,0 +1,7 @@
+{
+  "version": "153.9.0esr",
+  "url": "https://archive.mozilla.org/pub/firefox/releases/153.9.0esr/source/firefox-153.9.0esr.source.tar.xz",
+  "sha512": "fbb4216481440e9c3ba390c3ca1522d751dfafade5e7c3befcf61a569fe0c7b7563b65d7cb94d817f88b781bc08d7b891d1ffba6f562beee083897c9c5317a23",
+  "license": "MPL-2.0 AND bundled third party licenses",
+  "checksums": "https://archive.mozilla.org/pub/firefox/releases/153.9.0esr/SHA512SUMS"
+}

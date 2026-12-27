@@ -73,7 +73,8 @@ and NIC selection. UDP uses the same endpoint allocator.
 TCP has its own transmit lane for each pair of owners. A fragmentable IPv4
 datagram may retain its lane head throughout the fragment-ID recovery interval.
 The separate TCP lane lets SYNs, data and ACKs make progress while that datagram
-waits. Both classes use the same round-robin work budget and NIC queue credits.
+waits. All [output lanes](network-configuration.md#ipv4-id-history-and-recovery)
+share the round-robin work budget and NIC queue credits.
 
 For established remote IPv4 flows routed through an e1000e queue, a worker can
 submit several full-sized data segments as one negotiated NIC request.
