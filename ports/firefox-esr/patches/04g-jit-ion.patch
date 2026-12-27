@@ -1,0 +1,140 @@
+Subject: Invalidate Ion through generation state and OSI guards
+
+Observe invalidation at the original snapshot points without rewriting
+call sites. Resolve the owning compilation from the code range for GC
+and unwind even after the script has been recompiled.
+
+--- a/js/src/jit/CodeGenerator.cpp
++++ b/js/src/jit/CodeGenerator.cpp
+@@ -3879,7 +3879,23 @@
+ 
+   MOZ_ASSERT(masm.framePushed() == frameSize());
+ 
++#ifdef XP_TUNIX
++  // Reserve a real CALL at each OSI snapshot. Invalidation increments the
++  // owning IonScript's count and needs no executable-page transition.
++  Label valid;
++  CodeOffset owner = masm.movWithPatch(ImmWord(uintptr_t(-1)), ScratchReg);
++  masm.propagateOOM(ionScriptLabels_.append(owner));
++  masm.branch32(Assembler::Equal,
++                Address(ScratchReg, IonScript::offsetOfInvalidationCount()),
++                Imm32(0), &valid);
++#endif
+   uint32_t osiCallPointOffset = markOsiPoint(lir);
++#ifdef XP_TUNIX
++  masm.call(&invalidate_);
++  MOZ_ASSERT_IF(!masm.oom(), masm.currentOffset() - osiCallPointOffset ==
++                                 Assembler::PatchWrite_NearCallSize());
++  masm.bind(&valid);
++#endif
+ 
+   LSafepoint* safepoint = lir->associatedSafepoint();
+   MOZ_ASSERT(!safepoint->osiCallPointOffset());
+@@ -17105,6 +17121,9 @@
+ 
+   perfSpewer().recordOffset(masm, "InvalidateEpilogue");
+   generateInvalidateEpilogue();
++#ifdef XP_TUNIX
++  MOZ_ASSERT_IF(!masm.oom(), invalidate_.bound());
++#endif
+ 
+   perfSpewer().recordOffset(masm, "OOLBlocks");
+   // This must come before we generate OOL code, as OOL blocks may
+@@ -17396,6 +17415,9 @@
+   }
+ 
+   ionScript->setMethod(code);
++#ifdef XP_TUNIX
++  JitCodeHeader::FromExecutable(code->raw())->owner = ionScript;
++#endif
+ 
+   // If the Gecko Profiler is enabled, mark IonScript as having been
+   // instrumented accordingly.
+--- a/js/src/jit/Ion.cpp
++++ b/js/src/jit/Ion.cpp
+@@ -2590,6 +2590,7 @@
+ 
+     ionCode->setInvalidated();
+ 
++#ifndef XP_TUNIX
+     // Don't adjust OSI points in a bailout path.
+     if (frame.isBailoutJS()) {
+       continue;
+@@ -2619,6 +2620,7 @@
+         "   ! Invalidate ionScript %p (inv count %zu) -> patching osipoint %p",
+         ionScript, ionScript->invalidationCount(), (void*)osiPatchPoint.raw());
+     Assembler::PatchWrite_NearCall(osiPatchPoint, invalidateEpilogue);
++#endif
+   }
+ 
+   JitSpew(JitSpew_IonInvalidate, "END invalidating activation");
+--- a/js/src/jit/JSJitFrameIter.cpp
++++ b/js/src/jit/JSJitFrameIter.cpp
+@@ -68,6 +68,16 @@
+     return false;
+   }
+ 
++#ifdef XP_TUNIX
++  // Even unprofiled scripts have an entry. Find the generation by PC,
++  // without overwriting the original call to encode a back pointer.
++  auto* table = activation_->cx()->runtime()->jitRuntime()->getJitcodeGlobalTable();
++  auto* entry = table->lookup(returnAddr);
++  MOZ_RELEASE_ASSERT(entry);
++  auto* start = static_cast<uint8_t*>(entry->nativeStartAddr());
++  IonScript* ionScript = JitCodeHeader::FromExecutable(start)->owner;
++  MOZ_RELEASE_ASSERT(ionScript && ionScript->invalidated());
++#else
+   // Use memcpy because this load may not be properly aligned.
+   int32_t invalidationDataOffset;
+   memcpy(&invalidationDataOffset, returnAddr - sizeof(int32_t),
+@@ -75,6 +85,7 @@
+ 
+   uint8_t* ionScriptDataOffset = returnAddr + invalidationDataOffset;
+   IonScript* ionScript = (IonScript*)Assembler::GetPointer(ionScriptDataOffset);
++#endif
+   MOZ_ASSERT(ionScript->containsReturnAddress(returnAddr));
+   *ionScriptOut = ionScript;
+   return true;
+--- a/js/src/jit/JitCode.h
++++ b/js/src/jit/JitCode.h
+@@ -28,6 +28,11 @@
+ 
+ // Header at start of raw code buffer
+ struct JitCodeHeader {
++#ifdef XP_TUNIX
++  // Only read from a live invalidated Ion frame. Its invalidation count
++  // owns this script even after JSScript has switched generations.
++  class IonScript* owner;
++#endif
+   // Link back to corresponding gcthing
+   JitCode* jitCode_;
+ 
+--- a/js/src/jit/shared/CodeGenerator-shared.h
++++ b/js/src/jit/shared/CodeGenerator-shared.h
+@@ -52,7 +52,9 @@
+ #endif
+   uint32_t lastOsiPointOffset_;
+   SafepointWriter safepoints_;
+-  Label invalidate_;
++  // Tunix emits guards referencing this label before background code
++  // generation can be cancelled, just like the shared return path.
++  NonAssertingLabel invalidate_;
+   CodeOffset invalidateEpilogueData_;
+ 
+   // Label for the common return path.
+--- a/js/src/jit/x64/Trampoline-x64.cpp
++++ b/js/src/jit/x64/Trampoline-x64.cpp
+@@ -348,6 +348,13 @@
+   // See explanatory comment in x86's JitRuntime::generateInvalidator.
+ 
+   invalidatorOffset_ = startTrampolineCode(masm);
++#ifdef XP_TUNIX
++  // The OSI CALL provided a snapshot PC, but the invalidated Ion method
++  // is never resumed. Discard only that CALL on the shadow stack.
++  masm.move32(Imm32(1), ScratchReg);
++  constexpr uint8_t dropOsiCall[] = {0xf3, 0x49, 0x0f, 0xae, 0xeb}; // INCSSPQ r11
++  masm.propagateOOM(masm.appendRawCode(dropOsiCall, sizeof(dropOsiCall)));
++#endif
+ 
+   // Push registers such that we can access them from [base + code].
+   DumpAllRegs(masm);

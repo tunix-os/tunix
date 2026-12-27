@@ -1,0 +1,180 @@
+Subject: Toggle instrumentation through writable data
+
+Keep call sites immutable when enabling profiling, coverage, traps
+or breakpoints. Keep instrumentation flags out of GC relocation tables.
+
+--- a/js/src/jit/BaselineCodeGen.cpp
++++ b/js/src/jit/BaselineCodeGen.cpp
+@@ -7143,7 +7143,13 @@
+ }
+ 
+ bool BaselineInterpreterGenerator::emitDebugTrap() {
++#ifdef XP_TUNIX
++  JitCode* handlerCode =
++      runtime->jitRuntime()->debugTrapHandler(DebugTrapHandlerKind::Interpreter);
++  CodeOffset offset = masm.toggledCall(handlerCode, false);
++#else
+   CodeOffset offset = masm.nopPatchableToCall();
++#endif
+   if (!debugTrapOffsets_.append(offset.offset())) {
+     return false;
+   }
+--- a/js/src/jit/BaselineJIT.cpp
++++ b/js/src/jit/BaselineJIT.cpp
+@@ -1135,7 +1135,9 @@
+     return;
+   }
+ 
++#ifndef XP_TUNIX
+   AutoWritableJitCode awjc(method());
++#endif
+ 
+   for (const DebugTrapEntry& entry : debugTrapEntries()) {
+     jsbytecode* entryPC = script->offsetToPC(entry.pcOffset());
+@@ -1209,7 +1211,9 @@
+     return;
+   }
+ 
++#ifndef XP_TUNIX
+   AutoWritableJitCode awjc(code_);
++#endif
+   ToggleProfilerInstrumentation(code_, profilerEnterToggleOffset_,
+                                 profilerExitToggleOffset_, enable);
+ }
+@@ -1219,7 +1223,9 @@
+     return;
+   }
+ 
++#ifndef XP_TUNIX
+   AutoWritableJitCode awjc(code_);
++#endif
+ 
+   // Toggle jumps for debugger instrumentation.
+   for (uint32_t offset : debugInstrumentationOffsets_) {
+@@ -1233,6 +1239,11 @@
+ 
+   // Toggle DebugTrapHandler calls.
+ 
++#ifdef XP_TUNIX
++  for (uint32_t offset : debugTrapOffsets_) {
++    Assembler::setTunixToggle(codeAtOffset(offset), enable);
++  }
++#else
+   uint8_t* debugTrapHandler = codeAtOffset(debugTrapHandlerOffset_);
+ 
+   for (uint32_t offset : debugTrapOffsets_) {
+@@ -1243,6 +1254,7 @@
+       MacroAssembler::patchCallToNop(trap);
+     }
+   }
++#endif
+ }
+ 
+ void BaselineInterpreter::toggleCodeCoverageInstrumentationUnchecked(
+@@ -1251,7 +1263,9 @@
+     return;
+   }
+ 
++#ifndef XP_TUNIX
+   AutoWritableJitCode awjc(code_);
++#endif
+ 
+   for (uint32_t offset : codeCoverageOffsets_) {
+     CodeLocationLabel label(code_, CodeOffset(offset));
+@@ -1310,7 +1324,9 @@
+       if (script->hasBaselineScript()) {
+         BaselineScript* baselineScript = script->baselineScript();
+         if (baselineScript->isProfilerInstrumentationOn() != enable) {
++#ifndef XP_TUNIX
+           AutoWritableJitCode awjc(baselineScript->method());
++#endif
+           baselineScript->toggleProfilerInstrumentation(enable);
+         }
+       }
+--- a/js/src/jit/x64/Assembler-x64.h
++++ b/js/src/jit/x64/Assembler-x64.h
+@@ -1190,13 +1190,33 @@
+     addPendingJump(src, target, RelocationKind::HARDCODED);
+   }
+ 
++#ifdef XP_TUNIX
++  // Branch around optional instrumentation. The returned offset identifies
++  // the slot address in the draft, never a live opcode to rewrite. r11 is
++  // reserved for the assembler and dead at these instrumentation boundaries.
++  CodeOffset tunixGuard(Label* skip, bool enabled = false) {
++    CodeOffset offset = movWithPatch(ImmWord(uintptr_t(enabled)), ScratchReg);
++    recordTunixSlot();
++    cmpq(Imm32(0), Operand(ScratchReg, 0));
++    j(Zero, skip);
++    return offset;
++  }
++#endif
++
+   // Emit a CALL or CMP (nop) instruction. ToggleCall can be used to patch
+   // this instruction.
+   CodeOffset toggledCall(JitCode* target, bool enabled) {
++#ifdef XP_TUNIX
++    Label skip;
++    CodeOffset offset = tunixGuard(&skip, enabled);
++    call(target);
++    bind(&skip);
++#else
+     CodeOffset offset(size());
+     JmpSrc src = enabled ? masm.call() : masm.cmp_eax();
+     addPendingJump(src, ImmPtr(target->raw()), RelocationKind::JITCODE);
+     MOZ_ASSERT_IF(!oom(), size() - offset.offset() == ToggledCallSize(nullptr));
++#endif
+     return offset;
+   }
+ 
+--- a/js/src/jit/x86-shared/Assembler-x86-shared.h
++++ b/js/src/jit/x86-shared/Assembler-x86-shared.h
+@@ -4987,20 +4987,32 @@
+ 
+   // Toggle a jmp or cmp emitted by toggledJump().
+   static void ToggleToJmp(CodeLocationLabel inst) {
++#ifdef XP_TUNIX
++    setTunixToggle(inst.raw(), false);
++#else
+     uint8_t* ptr = (uint8_t*)inst.raw();
+     MOZ_ASSERT(*ptr == 0x3D);  // <CMP> eax, imm32
+     *ptr = 0xE9;               // <JMP> rel32
++#endif
+   }
+   static void ToggleToCmp(CodeLocationLabel inst) {
++#ifdef XP_TUNIX
++    setTunixToggle(inst.raw(), true);
++#else
+     uint8_t* ptr = (uint8_t*)inst.raw();
+     MOZ_ASSERT(*ptr == 0xE9);  // <JMP> rel32
+     *ptr = 0x3D;               // <CMP> eax, imm32
++#endif
+   }
+   static void ToggleCall(CodeLocationLabel inst, bool enabled) {
++#ifdef XP_TUNIX
++    setTunixToggle(inst.raw(), enabled);
++#else
+     uint8_t* ptr = (uint8_t*)inst.raw();
+     MOZ_ASSERT(*ptr == 0x3D ||  // <CMP> eax, imm32
+                *ptr == 0xE8);   // <CALL> rel32
+     *ptr = enabled ? 0xE8 : 0x3D;
++#endif
+   }
+ 
+   MOZ_COLD void verifyHeapAccessDisassembly(
+--- a/js/src/jit/x86-shared/MacroAssembler-x86-shared.h
++++ b/js/src/jit/x86-shared/MacroAssembler-x86-shared.h
+@@ -1015,9 +1015,13 @@
+ 
+   // Emit a JMP that can be toggled to a CMP. See ToggleToJmp(), ToggleToCmp().
+   CodeOffset toggledJump(Label* label) {
++#ifdef XP_TUNIX
++    return tunixGuard(label);
++#else
+     CodeOffset offset(size());
+     jump(label);
+     return offset;
++#endif
+   }
+ 
+   template <typename T>

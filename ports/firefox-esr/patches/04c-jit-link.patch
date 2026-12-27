@@ -1,0 +1,520 @@
+Subject: Publish each independently linked batch once
+
+Reserve rel32 space, fund private drafts and seal only after the last
+address fixup. Trace movable edges through non-executable cells. Charge
+whole pages and slots until GC can discard the allocation. This includes
+Wasm code segments, regular expressions, ICs and ordinary methods.
+
+--- a/js/src/irregexp/RegExpNativeMacroAssembler.cpp
++++ b/js/src/irregexp/RegExpNativeMacroAssembler.cpp
+@@ -1022,7 +1022,7 @@
+   stackOverflowHandler();
+ 
+   Linker linker(masm_);
+-  JitCode* code = linker.newCode(cx_, js::jit::CodeKind::RegExp);
++  JitCode* code = linker.newCodeForFixups(cx_, js::jit::CodeKind::RegExp);
+   if (!code) {
+     return DummyCode();
+   }
+@@ -1038,6 +1038,10 @@
+                                        ImmPtr(code->raw()), ImmPtr(nullptr));
+   }
+ 
++  if (!linker.publish(cx_, code)) {
++    return DummyCode();
++  }
++
+   CollectPerfSpewerJitCodeProfile(code, "RegExp");
+ 
+ #ifdef MOZ_VTUNE
+--- a/js/src/jit/BaselineCodeGen.cpp
++++ b/js/src/jit/BaselineCodeGen.cpp
+@@ -7380,7 +7380,7 @@
+       return false;
+     }
+ 
+-    JitCode* code = linker.newCode(cx, CodeKind::Other);
++    JitCode* code = linker.newCodeForFixups(cx, CodeKind::Other);
+     if (!code) {
+       return false;
+     }
+@@ -7410,6 +7410,10 @@
+                                            tableLoc);
+     }
+ 
++    if (!linker.publish(cx, code)) {
++      return false;
++    }
++
+     perfSpewer_.endRecording();
+     perfSpewer_.saveProfile(code);
+ 
+--- a/js/src/jit/CodeGenerator.cpp
++++ b/js/src/jit/CodeGenerator.cpp
+@@ -17330,7 +17330,7 @@
+   });
+ 
+   Linker linker(masm);
+-  JitCode* code = linker.newCode(cx, CodeKind::Ion);
++  JitCode* code = linker.newCodeForFixups(cx, CodeKind::Ion);
+   if (!code) {
+     return false;
+   }
+@@ -17441,6 +17441,10 @@
+         ImmPtr((void*)-1));
+   }
+ 
++  if (!linker.publish(cx, code)) {
++    return false;
++  }
++
+   JitSpew(JitSpew_Codegen, "Created IonScript %p (raw %p)", (void*)ionScript,
+           (void*)code->raw());
+ 
+--- a/js/src/jit/ExecutableAllocator.cpp
++++ b/js/src/jit/ExecutableAllocator.cpp
+@@ -92,6 +92,10 @@
+ }
+ 
+ ExecutablePool* ExecutableAllocator::poolForSize(size_t n) {
++#ifdef XP_TUNIX
++  // Never co-locate two independently linked code objects on a sealed page.
++  return createPool(n);
++#endif
+   // Try to fit in an existing small allocator.  Use the pool with the
+   // least available space that is big enough (best-fit).  This is the
+   // best strategy because (a) it maximizes the chance of the next
+@@ -250,6 +254,9 @@
+     sizes->regexp += pool->m_codeBytes[CodeKind::RegExp];
+     sizes->other += pool->m_codeBytes[CodeKind::Other];
+     sizes->unused += pool->m_allocation.size - pool->usedCodeBytes();
++#ifdef XP_TUNIX
++    sizes->other += pool->slotBytes();
++#endif
+   }
+ }
+ 
+--- a/js/src/jit/ExecutableAllocator.h
++++ b/js/src/jit/ExecutableAllocator.h
+@@ -92,6 +92,15 @@
+ 
+   ~ExecutablePool();
+ 
++#ifdef XP_TUNIX
++  // Data outlives every use of this pool's instructions. The linker sizes
++  // the vector once before sealing. No published slot can move.
++  Vector<void*, 0, SystemAllocPolicy> tunixSlots;
++
++  size_t slotBytes() const { return tunixSlots.capacity() * sizeof(void*); }
++  size_t chargedBytes() const { return m_allocation.size + slotBytes(); }
++#endif
++
+   ExecutablePool(const ExecutablePool&) = delete;
+   void operator=(const ExecutablePool&) = delete;
+ 
+--- a/js/src/jit/Ion.cpp
++++ b/js/src/jit/Ion.cpp
+@@ -602,7 +602,13 @@
+     return nullptr;
+   }
+ 
++#ifdef XP_TUNIX
++  // Each independent link owns whole code pages and its mutable slots.
++  // Account for both when scheduling zone GC, including alignment waste.
++  cx->zone()->incJitMemory(pool->chargedBytes());
++#else
+   cx->zone()->incJitMemory(totalSize);
++#endif
+ 
+   return codeObj;
+ }
+@@ -670,6 +676,11 @@
+ 
+   MOZ_ASSERT(pool_);
+ 
++#ifdef XP_TUNIX
++  // Retire the pool directly. There is no live neighbour to preserve and a
++  // sealed batch cannot be reopened to write a poison pattern.
++  zone()->decJitMemory(pool_->chargedBytes());
++#else
+   // With W^X JIT code, reprotecting memory for each JitCode instance is
+   // slow, so we record the ranges and poison them later all at once. It's
+   // safe to ignore OOM here, it just means we won't poison the code.
+@@ -677,10 +688,10 @@
+                                                headerSize_ + bufferSize_))) {
+     pool_->addRef();
+   }
++  zone()->decJitMemory(headerSize_ + bufferSize_);
++#endif
+   setHeaderPtr(nullptr);
+-
+   pool_->release(headerSize_ + bufferSize_, CodeKind(kind_));
+-  zone()->decJitMemory(headerSize_ + bufferSize_);
+ 
+   pool_ = nullptr;
+ }
+--- a/js/src/jit/IonCacheIRCompiler.cpp
++++ b/js/src/jit/IonCacheIRCompiler.cpp
+@@ -634,7 +634,8 @@
+   perfSpewer_.endRecording();
+ 
+   Linker linker(masm);
+-  Rooted<JitCode*> newStubCode(cx_, linker.newCode(cx_, CodeKind::Ion));
++  Rooted<JitCode*> newStubCode(cx_,
++                               linker.newCodeForFixups(cx_, CodeKind::Ion));
+   if (!newStubCode) {
+     cx_->recoverFromOutOfMemory();
+     return nullptr;
+@@ -653,6 +654,10 @@
+         ImmPtr(newStubCode.get()), ImmPtr((void*)-1));
+   }
+ 
++  if (!linker.publish(cx_, newStubCode)) {
++    cx_->recoverFromOutOfMemory();
++    return nullptr;
++  }
+   return newStubCode;
+ }
+ 
+--- a/js/src/jit/Linker.cpp
++++ b/js/src/jit/Linker.cpp
+@@ -12,7 +12,20 @@
+ namespace js {
+ namespace jit {
+ 
+-JitCode* Linker::newCode(JSContext* cx, CodeKind kind) {
++bool Linker::publish(JSContext* cx, JitCode* code) {
++#ifdef XP_TUNIX
++  // Publication is a one-way, fallible transition. In particular, policy
++  // may change after commitment. Do not attempt it from a destructor.
++  if (!ExecutableAllocator::makeExecutableAndFlushICache(
++          code->allocatedMemory(), code->allocatedSize())) {
++    ReportOutOfMemory(cx);
++    return false;
++  }
++#endif
++  return true;
++}
++
++JitCode* Linker::newCodeForFixups(JSContext* cx, CodeKind kind) {
+   JS::AutoAssertNoGC nogc(cx);
+   if (masm.oom()) {
+     return fail(cx);
+@@ -46,6 +59,13 @@
+     return fail(cx);
+   }
+ 
++#ifdef XP_TUNIX
++  if (!pool->tunixSlots.resize(masm.tunixSlotCount())) {
++    pool->release(bytesNeeded, kind);
++    return fail(cx);
++  }
++#endif
++
+   // The JitCodeHeader will be stored right before the code buffer.
+   uint8_t* codeStart = result + sizeof(JitCodeHeader);
+ 
+@@ -61,12 +81,17 @@
+   if (masm.oom()) {
+     return fail(cx);
+   }
++#ifndef XP_TUNIX
+   awjcf.emplace(code);
+   if (!awjcf->makeWritable()) {
+     return fail(cx);
+   }
++#endif
+   code->copyFrom(masm);
+   masm.link(code);
++#ifdef XP_TUNIX
++  masm.linkTunixSlots(code->raw(), pool->tunixSlots.begin());
++#endif
+   if (masm.embedsNurseryPointers()) {
+     cx->runtime()->gc.storeBuffer().putWholeCell(code);
+   }
+--- a/js/src/jit/Linker.h
++++ b/js/src/jit/Linker.h
+@@ -26,7 +26,9 @@
+ 
+ class Linker {
+   MacroAssembler& masm;
++#ifndef XP_TUNIX
+   mozilla::Maybe<AutoWritableJitCodeFallible> awjcf;
++#endif
+ 
+   JitCode* fail(JSContext* cx) {
+     ReportOutOfMemory(cx);
+@@ -41,7 +43,16 @@
+   // macro assember buffer.
+   //
+   // This method cannot GC. Errors are reported to the context.
+-  JitCode* newCode(JSContext* cx, CodeKind kind);
++  JitCode* newCode(JSContext* cx, CodeKind kind) {
++    JitCode* code = newCodeForFixups(cx, kind);
++    return code && publish(cx, code) ? code : nullptr;
++  }
++
++  // Only callers with final address-dependent relocations need these.
++  // Never expose a draft to a caller. If a fixup or publication fails,
++  // leave it unreachable: GC will retire it without making it executable.
++  JitCode* newCodeForFixups(JSContext* cx, CodeKind kind);
++  [[nodiscard]] bool publish(JSContext* cx, JitCode* code);
+ };
+ 
+ }  // namespace jit
+--- a/js/src/jit/ProcessExecutableMemory.cpp
++++ b/js/src/jit/ProcessExecutableMemory.cpp
+@@ -4,6 +4,12 @@
+ 
+ #include "jit/ProcessExecutableMemory.h"
+ 
++#ifdef XP_TUNIX
++#  pragma GCC visibility push(default)
++#  include <tunix/jit.h>
++#  pragma GCC visibility pop
++#endif
++
+ #include "mozilla/Array.h"
+ #include "mozilla/Atomics.h"
+ #include "mozilla/DebugOnly.h"
+@@ -463,6 +469,12 @@
+ static void DecommitPages(void* addr, size_t bytes);
+ 
+ static void* ReserveProcessExecutableMemory(size_t bytes) {
++#  ifdef XP_TUNIX
++  // Keep every rel32 target within reach without ever remapping a live
++  // allocation. The kernel owns the address reservation across retirements.
++  void* arena = tunix_jit_reserve(bytes);
++  return arena == MAP_FAILED ? nullptr : arena;
++#  endif
+   // On most Unix platforms our strategy is as follows:
+   //
+   // * Reserve:  mmap with PROT_NONE
+@@ -562,7 +574,11 @@
+ [[nodiscard]] static bool CommitPages(void* addr, size_t bytes,
+                                       ProtectionSetting protection) {
+   // See the comment in ReserveProcessExecutableMemory.
+-#  if defined(XP_DARWIN)
++#  if defined(XP_TUNIX)
++  // All newly funded batches are RW/NX, even when the caller specifies
++  // executable pool storage. Linker seals the batch after the last fixup.
++  return tunix_jit_commit(addr, bytes) == 0;
++#  elif defined(XP_DARWIN)
+   int ret;
+   do {
+     ret = madvise(addr, bytes, MADV_FREE_REUSE);
+@@ -592,7 +608,9 @@
+ 
+ static void DecommitPages(void* addr, size_t bytes) {
+   // See the comment in ReserveProcessExecutableMemory.
+-#  if defined(XP_DARWIN)
++#  if defined(XP_TUNIX)
++  MOZ_RELEASE_ASSERT(tunix_jit_discard(addr, bytes) == 0);
++#  elif defined(XP_DARWIN)
+   int ret;
+ #    if !defined(JS_USE_APPLE_FAST_WX)
+   ret = mprotect(addr, bytes, PROT_NONE);
+@@ -965,6 +983,10 @@
+ #else
+   std::atomic_thread_fence(std::memory_order_seq_cst);
+ 
++#  ifdef XP_TUNIX
++  return protection == ProtectionSetting::Executable &&
++         tunix_jit_publish(pageStart, size) == 0;
++#  endif
+   if (!JitOptions.writeProtectCode) {
+     return true;
+   }
+--- a/js/src/jit/ProcessExecutableMemory.h
++++ b/js/src/jit/ProcessExecutableMemory.h
+@@ -62,7 +62,12 @@
+ // Executable code is allocated in 64K chunks. ExecutableAllocator uses pools
+ // that are at least this big. Code we allocate does not necessarily have 64K
+ // alignment though.
++#ifdef XP_TUNIX
++// One independently sealed allocation consumes at least one x86 page.
++static const size_t ExecutableCodePageSize = 4096;
++#else
+ static const size_t ExecutableCodePageSize = 64 * 1024;
++#endif
+ 
+ enum class ProtectionSetting {
+   Writable,
+--- a/js/src/jit/x64/Assembler-x64.h
++++ b/js/src/jit/x64/Assembler-x64.h
+@@ -445,6 +445,11 @@
+   void movq(ImmGCPtr ptr, Register dest) {
+     masm.movq_i64r(uintptr_t(ptr.value), dest.encoding());
+     writeDataRelocation(ptr);
++#ifdef XP_TUNIX
++    if (ptr.value) {
++      movq(Operand(dest, 0), dest);
++    }
++#endif
+   }
+   void movq(const Operand& src, Register dest) {
+     switch (src.kind()) {
+--- a/js/src/jit/x64/MacroAssembler-x64.cpp
++++ b/js/src/jit/x64/MacroAssembler-x64.cpp
+@@ -1056,6 +1056,9 @@
+ 
+   movWithPatch(ImmWord(src.asRawBits()), dest.valueReg());
+   writeDataRelocation(src);
++#ifdef XP_TUNIX
++  movq(Operand(dest.valueReg(), 0), dest.valueReg());
++#endif
+ }
+ 
+ // ===============================================================
+--- a/js/src/jit/x64/MacroAssembler-x64.h
++++ b/js/src/jit/x64/MacroAssembler-x64.h
+@@ -101,6 +101,9 @@
+       embedsNurseryPointers_ = true;
+     }
+     dataRelocations_.writeUnsigned(masm.currentOffset());
++#ifdef XP_TUNIX
++    recordTunixSlot();
++#endif
+   }
+ 
+   // Refers to the upper 32 bits of a 64-bit Value operand.
+@@ -155,6 +158,9 @@
+       ScratchRegisterScope scratch(asMasm());
+       movWithPatch(ImmWord(val.asRawBits()), scratch);
+       writeDataRelocation(val);
++#ifdef XP_TUNIX
++      movq(Operand(scratch, 0), scratch);
++#endif
+       movq(scratch, Operand(dest));
+     } else {
+       storePtr(ImmWord(val.asRawBits()), dest);
+@@ -191,6 +197,9 @@
+       ScratchRegisterScope scratch(asMasm());
+       movWithPatch(ImmWord(val.asRawBits()), scratch);
+       writeDataRelocation(val);
++#ifdef XP_TUNIX
++      movq(Operand(scratch, 0), scratch);
++#endif
+       push(scratch);
+     } else {
+       push(ImmWord(val.asRawBits()));
+--- a/js/src/jit/x86-shared/Assembler-x86-shared.cpp
++++ b/js/src/jit/x86-shared/Assembler-x86-shared.cpp
+@@ -37,16 +37,33 @@
+   }
+ }
+ 
++#ifdef XP_TUNIX
++void AssemblerX86Shared::linkTunixSlots(uint8_t* code, void** slots) const {
++  for (uint32_t offset : tunixSlots_) {
++    uint8_t* end = code + offset;
++    *slots = X86Encoding::GetPointer(end);
++    X86Encoding::SetPointer(end, slots++);
++  }
++}
++#endif
++
+ /* static */
+ void AssemblerX86Shared::TraceDataRelocations(JSTracer* trc, JitCode* code,
+                                               CompactBufferReader& reader) {
++#ifndef XP_TUNIX
+   mozilla::Maybe<AutoWritableJitCode> awjc;
++#endif
+ 
+   while (reader.more()) {
+     size_t offset = reader.readUnsigned();
+     MOZ_ASSERT(offset >= sizeof(void*) && offset <= code->instructionsSize());
+ 
+     uint8_t* src = code->raw() + offset;
++#ifdef XP_TUNIX
++    // The instruction is immutable. Trace and forward its separate heap
++    // cell, using the usual relocation offsets and tagged Value rules.
++    src = static_cast<uint8_t*>(X86Encoding::GetPointer(src)) + sizeof(void*);
++#endif
+     void* data = X86Encoding::GetPointer(src);
+ 
+ #ifdef JS_PUNBOX64
+@@ -63,9 +80,11 @@
+                     gc::IsCellPointerValid(value.toGCThing()));
+       TraceManuallyBarrieredEdge(trc, &value, "jit-masm-value");
+       if (word != value.asRawBits()) {
++#ifndef XP_TUNIX
+         if (awjc.isNothing()) {
+           awjc.emplace(code);
+         }
++#endif
+         X86Encoding::SetPointer(src, value.bitsAsPunboxPointer());
+       }
+       continue;
+@@ -77,9 +96,11 @@
+     MOZ_ASSERT(gc::IsCellPointerValid(cell));
+     TraceManuallyBarrieredGenericPointerEdge(trc, &cell, "jit-masm-ptr");
+     if (cell != data) {
++#ifndef XP_TUNIX
+       if (awjc.isNothing()) {
+         awjc.emplace(code);
+       }
++#endif
+       X86Encoding::SetPointer(src, cell);
+     }
+   }
+--- a/js/src/jit/x86-shared/Assembler-x86-shared.h
++++ b/js/src/jit/x86-shared/Assembler-x86-shared.h
+@@ -308,6 +308,16 @@
+   CompactBufferWriter jumpRelocations_;
+   CompactBufferWriter dataRelocations_;
+ 
++#ifdef XP_TUNIX
++  // Offsets just after MOVABS immediates. Includes both GC edges and
++  // instrumentation flags. Only GC edges enter the GC relocation table.
++  Vector<uint32_t, 0, SystemAllocPolicy> tunixSlots_;
++
++  void recordTunixSlot() {
++    propagateOOM(tunixSlots_.append(masm.currentOffset()));
++  }
++#endif
++
+   void writeDataRelocation(ImmGCPtr ptr) {
+     // Raw GC pointer relocations and Value relocations both end up in
+     // Assembler::TraceDataRelocations.
+@@ -316,6 +326,9 @@
+         embedsNurseryPointers_ = true;
+       }
+       dataRelocations_.writeUnsigned(masm.currentOffset());
++#ifdef XP_TUNIX
++      recordTunixSlot();
++#endif
+     }
+   }
+ 
+@@ -468,6 +481,15 @@
+   // Size of the instruction stream, in bytes.
+   size_t size() const { return masm.size(); }
+   // Size of the jump relocation table, in bytes.
++#ifdef XP_TUNIX
++  size_t tunixSlotCount() const { return tunixSlots_.length(); }
++  void linkTunixSlots(uint8_t* code, void** slots) const;
++  static void setTunixToggle(uint8_t* location, bool enable) {
++    *static_cast<void**>(X86Encoding::GetPointer(location)) =
++        reinterpret_cast<void*>(uintptr_t(enable));
++  }
++#endif
++
+   size_t jumpRelocationTableBytes() const { return jumpRelocations_.length(); }
+   size_t dataRelocationTableBytes() const { return dataRelocations_.length(); }
+   // Size of the data table, in bytes.
+--- a/js/src/wasm/WasmCode.cpp
++++ b/js/src/wasm/WasmCode.cpp
+@@ -335,6 +335,12 @@
+   *allocationLength =
+       CodeSegment::AlignAllocationBytes(paddingLength + codeLength);
+ 
++#ifdef XP_TUNIX
++  // Module code and lazily added stubs have different publication times.
++  // Retire them independently and keep published segments immutable.
++  segmentPool = nullptr;
++  *allocationLength = RoundupExecutableCodePageSize(*allocationLength);
++#endif
+   // If we have a pool of segments, try to find one that has enough space. We
+   // just check the last segment in the pool for simplicity.
+   SharedCodeSegment segment;

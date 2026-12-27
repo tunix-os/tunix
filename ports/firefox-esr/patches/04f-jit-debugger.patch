@@ -1,0 +1,237 @@
+Subject: Defer Baseline debugger redirection until after RET
+
+Root the old code across GC. Use the new logical PC for stack walkers
+and transfer to it only after hardware has checked the original return.
+
+--- a/js/src/jit/BaselineCodeGen.cpp
++++ b/js/src/jit/BaselineCodeGen.cpp
+@@ -73,7 +73,7 @@
+     : frame_(snapshot->script(), masm),
+       alloc_(alloc),
+       analysis_(alloc, snapshot->script()),
+-#ifdef DEBUG
++#if defined(DEBUG) || defined(XP_TUNIX)
+       masm_(masm),
+ #endif
+       script_(snapshot->script()),
+@@ -167,6 +167,26 @@
+   return true;
+ }
+ 
++#ifdef XP_TUNIX
++void BaselineCompilerHandler::emitDebugOSRCheck() {
++  masm_.branchTest32(Assembler::NonZero,
++                     Address(FramePointer, BaselineFrame::reverseOffsetOfFlags()),
++                     Imm32(BaselineFrame::DEBUG_OSR_PENDING), &debugOSR_);
++}
++
++void BaselineCompilerHandler::emitDebugOSRTail() {
++  if (!debugOSR_.used()) {
++    return;
++  }
++  masm_.bind(&debugOSR_);
++  masm_.and32(Imm32(~BaselineFrame::DEBUG_OSR_PENDING),
++              Address(FramePointer, BaselineFrame::reverseOffsetOfFlags()));
++  masm_.jump(Address(FramePointer,
++                      BaselineFrame::reverseOffsetOfDebugContinuation()));
++  MOZ_ASSERT_IF(!masm_.oom(), debugOSR_.bound());
++}
++#endif
++
+ bool BaselineCompilerHandler::recordCallRetAddr(RetAddrEntry::Kind kind,
+                                                 uint32_t retOffset) {
+   uint32_t pcOffset = script_->pcToOffset(pc_);
+@@ -181,6 +201,9 @@
+   MOZ_ASSERT_IF(!retAddrEntries_.empty() && !masm_.oom(),
+                 retAddrEntries_.back().returnOffset().offset() < retOffset);
+ 
++#ifdef XP_TUNIX
++  emitDebugOSRCheck();
++#endif
+   if (!retAddrEntries_.emplaceBack(pcOffset, kind, CodeOffset(retOffset))) {
+     return false;
+   }
+@@ -312,6 +335,9 @@
+ 
+   perfSpewer_.recordOffset(masm, "OOLPostBarrierSlot");
+   emitOutOfLinePostBarrierSlot();
++#ifdef XP_TUNIX
++  handler.emitDebugOSRTail();
++#endif
+ 
+   perfSpewer_.endRecording();
+ 
+@@ -786,6 +812,9 @@
+   CodeOffset returnOffset;
+   EmitCallIC(masm, &returnOffset);
+ 
++#ifdef XP_TUNIX
++  handler.emitDebugOSRCheck();
++#endif
+   RetAddrEntry::Kind kind = RetAddrEntry::Kind::IC;
+   if (!handler.retAddrEntries().emplaceBack(pcOffset, kind, returnOffset)) {
+     return false;
+--- a/js/src/jit/BaselineCodeGen.h
++++ b/js/src/jit/BaselineCodeGen.h
+@@ -297,7 +297,10 @@
+   CompilerFrameInfo frame_;
+   TempAllocator& alloc_;
+   BytecodeAnalysis analysis_;
+-#ifdef DEBUG
++#ifdef XP_TUNIX
++  MacroAssembler& masm_;
++  NonAssertingLabel debugOSR_;
++#elif defined(DEBUG)
+   const MacroAssembler& masm_;
+ #endif
+   FixedList<Label> labels_;
+@@ -395,6 +398,11 @@
+ 
+   BytecodeAnalysis& analysis() { return analysis_; }
+ 
++#ifdef XP_TUNIX
++  void emitDebugOSRCheck();
++  void emitDebugOSRTail();
++#endif
++
+   RetAddrEntryVector& retAddrEntries() { return retAddrEntries_; }
+   OSREntryVector& osrEntries() { return osrEntries_; }
+ 
+--- a/js/src/jit/BaselineDebugModeOSR.cpp
++++ b/js/src/jit/BaselineDebugModeOSR.cpp
+@@ -355,7 +355,13 @@
+             MOZ_CRASH("Unexpected RetAddrEntry Kind");
+         }
+ 
++#ifdef XP_TUNIX
++        // Keep the original return PC live until RET has checked it. Only
++        // then transfer to the corresponding recompiled continuation.
++        baselineFrame->deferDebugOSR(entry.oldBaselineScript->method(), retAddr);
++#else
+         prev->setReturnAddress(retAddr);
++#endif
+         entryIndex++;
+         break;
+       }
+@@ -536,18 +542,11 @@
+     }
+   }
+ 
+-  // If all recompiles succeeded, destroy the old baseline scripts and patch
+-  // the live frames.
++  // Transfer active frames before destroying the old BaselineScripts.
++  // Tunix needs their JitCode pointers for pending checked returns.
+   //
+   // After this point the function must be infallible.
+ 
+-  for (UniqueScriptOSREntryIter iter(entries); !iter.done(); ++iter) {
+-    const DebugModeOSREntry& entry = iter.entry();
+-    if (entry.recompiled()) {
+-      BaselineScript::Destroy(cx->gcContext(), entry.oldBaselineScript);
+-    }
+-  }
+-
+   size_t processed = 0;
+   for (ActivationIterator iter(cx); !iter.done(); ++iter) {
+     if (iter->isJit()) {
+@@ -558,5 +557,12 @@
+   }
+   MOZ_ASSERT(processed == entries.length());
+ 
++  for (UniqueScriptOSREntryIter iter(entries); !iter.done(); ++iter) {
++    const DebugModeOSREntry& entry = iter.entry();
++    if (entry.recompiled()) {
++      BaselineScript::Destroy(cx->gcContext(), entry.oldBaselineScript);
++    }
++  }
++
+   return true;
+ }
+--- a/js/src/jit/BaselineFrame.cpp
++++ b/js/src/jit/BaselineFrame.cpp
+@@ -26,6 +26,11 @@
+ }
+ 
+ void BaselineFrame::trace(JSTracer* trc, const JSJitFrameIter& frameIterator) {
++#ifdef XP_TUNIX
++  if (debugContinuation()) {
++    TraceRoot(trc, &debugReturnCode_, "baseline-debug-osr-return");
++  }
++#endif
+   replaceCalleeToken(TraceCalleeToken(trc, calleeToken()));
+ 
+   // Trace |this|, actual and formal args.
+--- a/js/src/jit/BaselineFrame.h
++++ b/js/src/jit/BaselineFrame.h
+@@ -56,6 +56,11 @@
+     // Frame is executing Realm-independent Jitcode, which requires
+     // a valid interpreterScript_ field.
+     REALM_INDEPENDENT = 1 << 7,
++#ifdef XP_TUNIX
++    // The caller was recompiled underneath a running call. Its original
++    // CALL and RET must still pair on the hardware shadow stack.
++    DEBUG_OSR_PENDING = 1 << 8,
++#endif
+   };
+ 
+  protected:  // Silence Clang warning about unused private fields.
+@@ -90,6 +95,30 @@
+   uint32_t hiReturnValue_;
+ 
+  public:
++#ifdef XP_TUNIX
++ private:
++  // Valid only with DEBUG_OSR_PENDING, so the normal prologue, interpreter,
++  // generator and bailout builders need no extra initializing stores.
++  JitCode* debugReturnCode_;
++  uint8_t* debugContinuation_;
++
++ public:
++  void deferDebugOSR(JitCode* oldCode, uint8_t* continuation) {
++    if (!(flags_ & DEBUG_OSR_PENDING)) {
++      debugReturnCode_ = oldCode;
++      flags_ |= DEBUG_OSR_PENDING;
++    }
++    debugContinuation_ = continuation;
++  }
++  uint8_t* debugContinuation() const {
++    return (flags_ & DEBUG_OSR_PENDING) ? debugContinuation_ : nullptr;
++  }
++  void cancelDebugOSR() { flags_ &= ~DEBUG_OSR_PENDING; }
++  static int reverseOffsetOfDebugContinuation() {
++    return -int(Size()) + offsetof(BaselineFrame, debugContinuation_);
++  }
++#endif
++
+   void initForOsr(InterpreterFrame* fp, uint32_t numStackValues);
+ 
+ #ifdef DEBUG
+--- a/js/src/jit/JSJitFrameIter.cpp
++++ b/js/src/jit/JSJitFrameIter.cpp
+@@ -217,6 +217,13 @@
+   type_ = current()->prevType();
+   resumePCinCurrentFrame_ = current()->returnAddress();
+   current_ = prevFp();
++#ifdef XP_TUNIX
++  // Walkers need the logical PC in the current BaselineScript even while
++  // a checked return to the original method is still pending.
++  if (isBaselineJS() && baselineFrame()->debugContinuation()) {
++    resumePCinCurrentFrame_ = baselineFrame()->debugContinuation();
++  }
++#endif
+ 
+   MOZ_ASSERT_IF(isBaselineJS(),
+                 baselineFrame()->debugFrameSize() == *baselineFrameSize_);
+--- a/js/src/jit/JitFrames.cpp
++++ b/js/src/jit/JitFrames.cpp
+@@ -867,6 +867,10 @@
+ 
+     } else if (frame.isBaselineJS()) {
+       HandleExceptionBaseline(cx, frame, prevJitFrame, rfe);
++#ifdef XP_TUNIX
++      // Exception dispatch will not execute the post-CALL continuation.
++      frame.baselineFrame()->cancelDebugOSR();
++#endif
+ 
+       if (rfe->kind != ExceptionResumeKind::EntryFrame &&
+           rfe->kind != ExceptionResumeKind::ForcedReturnBaseline) {

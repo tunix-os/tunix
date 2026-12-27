@@ -135,7 +135,6 @@ def build(source, obj, jobs):
     flags = ['--target=' + TARGET, '--disable-bootstrap', '--disable-debug',
              '--disable-debug-symbols', '--enable-optimize=-O2', '--disable-tests',
              '--enable-jit', '--disable-wasm-jspi', '--enable-portable-baseline-interp',
-             '--enable-portable-baseline-interp-force',
              '--disable-warnings-as-errors', '--disable-jemalloc',
              '--enable-default-toolkit=cairo-gtk3-wayland-only',
              '--with-libclang-path=' + str(obj.parent / 'tools'),
@@ -144,6 +143,14 @@ def build(source, obj, jobs):
              '--disable-audio-backends']
     subprocess.run([source / 'configure', *flags], cwd=obj, check=True)
     config = json.loads((obj / 'config.status.json').read_bytes())['defines']
+    # Compile both JS backends. Process policy selects one at startup.
+    # JSPI would switch stacks without switching the CET shadow stack.
+    for define in ('XP_TUNIX', 'JS_CODEGEN_X64', 'ENABLE_PORTABLE_BASELINE_INTERP'):
+        if config.get(define) != '1':
+            raise ValueError('missing SpiderMonkey build option ' + define)
+    for define in ('ENABLE_PORTABLE_BASELINE_INTERP_FORCE', 'ENABLE_WASM_JSPI'):
+        if define in config:
+            raise ValueError('incompatible SpiderMonkey build option ' + define)
     for library in ('GRAPHITE', 'OGG', 'HUNSPELL', 'EXPAT', 'WOFF2', 'SOUNDTOUCH'):
         if config.get('MOZ_WASM_SANDBOXING_' + library) != '1':
             raise ValueError('missing RLBox isolation for ' + library)

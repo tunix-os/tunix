@@ -1,0 +1,139 @@
+Subject: Adapt SpiderMonkey runtime helpers to Tunix
+
+Use the Tunix libc and pthread declarations. Preserve the portable
+interpreter's x86-64 alignment contract independently of the native JIT.
+
+--- a/js/src/gc/Memory.cpp
++++ b/js/src/gc/Memory.cpp
+@@ -1067,7 +1067,7 @@
+     return 0;
+   }
+   return pmc.PageFaultCount;
+-#elif defined(__wasi__)
++#elif defined(__wasi__) || defined(XP_TUNIX)
+   return 0;
+ #else
+   struct rusage usage;
+--- a/js/src/threading/posix/PosixThread.cpp
++++ b/js/src/threading/posix/PosixThread.cpp
+@@ -113,6 +113,8 @@
+   rv = 0;
+ #elif defined(__NetBSD__)
+   rv = pthread_setname_np(pthread_self(), "%s", (void*)name);
++#elif defined(XP_TUNIX)
++  return;
+ #else
+   rv = pthread_setname_np(pthread_self(), name);
+ #endif
+--- a/js/src/vm/CharacterEncoding.cpp
++++ b/js/src/vm/CharacterEncoding.cpp
+@@ -15,7 +15,7 @@
+ #include "mozilla/Utf8.h"
+ 
+ #include <bit>
+-#ifndef XP_LINUX
++#if !defined(XP_LINUX) && !defined(XP_TUNIX)
+ // We still support libstd++ versions without codecvt support on Linux.
+ //
+ // When the minimum supported libstd++ version is bumped to 3.4.21, we can
+@@ -687,13 +687,13 @@
+   //       `chars` for the subsequent call.  See bug 1492090.
+   const char* tmpChars = chars;
+ 
+-  size_t wideLen = std::mbsrtowcs(nullptr, &tmpChars, 0, &mb);
++  size_t wideLen = ::mbsrtowcs(nullptr, &tmpChars, 0, &mb);
+   if (wideLen == size_t(-1)) {
+     JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
+                               JSMSG_CANT_CONVERT_TO_WIDE);
+     return nullptr;
+   }
+-  MOZ_ASSERT(std::mbsinit(&mb),
++  MOZ_ASSERT(::mbsinit(&mb),
+              "multi-byte state is in its initial state when no conversion "
+              "error occured");
+ 
+@@ -704,7 +704,7 @@
+   }
+ 
+   mozilla::DebugOnly<size_t> actualLen =
+-      std::mbsrtowcs(wideChars.get(), &chars, bufLen, &mb);
++      ::mbsrtowcs(wideChars.get(), &chars, bufLen, &mb);
+   MOZ_ASSERT(wideLen == actualLen);
+   MOZ_ASSERT(wideChars[actualLen] == '\0');
+ 
+@@ -715,11 +715,11 @@
+                                                    const wchar_t* chars) {
+   using CheckedSizeT = mozilla::CheckedInt<size_t>;
+ 
+-#ifndef XP_LINUX
++#if !defined(XP_LINUX) && !defined(XP_TUNIX)
+   // Use the standard codecvt facet to convert a wide string to UTF-8.
+   std::codecvt_utf8<wchar_t> cv;
+ 
+-  size_t len = std::wcslen(chars);
++  size_t len = ::wcslen(chars);
+   CheckedSizeT utf8MaxLen = CheckedSizeT(len) * cv.max_length();
+   CheckedSizeT utf8BufLen = utf8MaxLen + 1;
+   if (!utf8BufLen.isValid()) {
+@@ -772,7 +772,7 @@
+ 
+   constexpr size_t MaxUtf8CharLength = 4;
+ 
+-  size_t len = std::wcslen(chars);
++  size_t len = ::wcslen(chars);
+   CheckedSizeT utf8MaxLen = CheckedSizeT(len) * MaxUtf8CharLength;
+   CheckedSizeT utf8BufLen = utf8MaxLen + 1;
+   if (!utf8BufLen.isValid()) {
+@@ -811,13 +811,13 @@
+ 
+   const wchar_t* cWideChars = wideChars.get();
+   std::mbstate_t mb{};
+-  size_t narrowLen = std::wcsrtombs(nullptr, &cWideChars, 0, &mb);
++  size_t narrowLen = ::wcsrtombs(nullptr, &cWideChars, 0, &mb);
+   if (narrowLen == size_t(-1)) {
+     JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
+                               JSMSG_CANT_CONVERT_TO_NARROW);
+     return nullptr;
+   }
+-  MOZ_ASSERT(std::mbsinit(&mb),
++  MOZ_ASSERT(::mbsinit(&mb),
+              "multi-byte state is in its initial state when no conversion "
+              "error occured");
+ 
+@@ -828,7 +828,7 @@
+   }
+ 
+   mozilla::DebugOnly<size_t> actualLen =
+-      std::wcsrtombs(narrow.get(), &cWideChars, bufLen, &mb);
++      ::wcsrtombs(narrow.get(), &cWideChars, bufLen, &mb);
+   MOZ_ASSERT(narrowLen == actualLen);
+   MOZ_ASSERT(narrow[actualLen] == '\0');
+ 
+@@ -840,7 +840,7 @@
+   // Only valid UTF-8 strings should be passed to this function.
+   MOZ_ASSERT(mozilla::IsUtf8(mozilla::Span(chars, strlen(chars))));
+ 
+-#ifndef XP_LINUX
++#if !defined(XP_LINUX) && !defined(XP_TUNIX)
+   // Use the standard codecvt facet to convert from UTF-8 to a wide string.
+   std::codecvt_utf8<wchar_t> cv;
+ 
+--- a/js/src/vm/PortableBaselineInterpret.cpp
++++ b/js/src/vm/PortableBaselineInterpret.cpp
+@@ -164,7 +164,16 @@
+ 
+ // Assert that the stack alignment is no more than the size of a
+ // StackValNative -- we rely on this when setting up call frames.
++#if defined(XP_TUNIX) && defined(JS_CODEGEN_X64)
++// The portable interpreter uses an auxiliary array of Value cells. Native
++// Wasm/regexp code uses the real, 16-byte-aligned x64 stack, never this
++// array. Assert the alignment of the data actually stored here.
++static_assert(alignof(BaselineFrame) <= alignof(StackValNative));
++static_assert(alignof(StackVal) == alignof(StackValNative));
++static_assert(sizeof(StackVal) == sizeof(StackValNative));
++#else
+ static_assert(JitStackAlignment <= sizeof(StackValNative));
++#endif
+ 
+ #define PUSH(val) *--sp = (val)
+ #define POP() (*sp++)

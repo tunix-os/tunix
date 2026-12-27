@@ -1,0 +1,122 @@
+Subject: Expose opt-in process-level tier diagnostics
+
+Report engine selection, successful native attachment and inlined
+bailout to the existing Tunix qualification harness. The trace helper
+is in overlay/js/src/jit/TunixTrace.h.
+
+--- a/js/src/jit/BaselineBailouts.cpp
++++ b/js/src/jit/BaselineBailouts.cpp
+@@ -20,6 +20,9 @@
+ #include "jit/IonScript.h"
+ #include "jit/JitFrames.h"
+ #include "jit/JitRuntime.h"
++#ifdef XP_TUNIX
++#  include "jit/TunixTrace.h"
++#endif
+ #include "jit/JitSpewer.h"
+ #include "jit/JitZone.h"
+ #include "jit/RematerializedFrame.h"
+@@ -1811,6 +1814,11 @@
+ };
+ 
+ bool jit::FinishBailoutToBaseline(BaselineBailoutInfo* bailoutInfoArg) {
++#ifdef XP_TUNIX
++  if (bailoutInfoArg->returnBytes) {
++    TraceTunixJit<TunixJitEvent::InlineBailout>();
++  }
++#endif
+   JitSpew(JitSpew_BaselineBailouts, "  Done restoring frames");
+ 
+   JSContext* cx = TlsContext.get();
+--- a/js/src/jit/BaselineCodeGen.cpp
++++ b/js/src/jit/BaselineCodeGen.cpp
+@@ -19,6 +19,9 @@
+ #include "jit/JitcodeMap.h"
+ #include "jit/JitFrames.h"
+ #include "jit/JitRuntime.h"
++#ifdef XP_TUNIX
++#  include "jit/TunixTrace.h"
++#endif
+ #include "jit/JitSpewer.h"
+ #include "jit/Linker.h"
+ #include "jit/PerfSpewer.h"
+@@ -455,6 +458,9 @@
+   script->jitScript()->setIonThreshold(handler.baseWarmUpThreshold());
+ 
+   script->jitScript()->setBaselineScript(script, baselineScript.release());
++#ifdef XP_TUNIX
++  TraceTunixJit<TunixJitEvent::Baseline>();
++#endif
+ 
+   perfSpewer_.saveProfile(cx, script, code);
+ 
+--- a/js/src/jit/CodeGenerator.cpp
++++ b/js/src/jit/CodeGenerator.cpp
+@@ -39,6 +39,9 @@
+ #include "jit/JitcodeMap.h"
+ #include "jit/JitFrames.h"
+ #include "jit/JitRuntime.h"
++#ifdef XP_TUNIX
++#  include "jit/TunixTrace.h"
++#endif
+ #include "jit/JitSpewer.h"
+ #include "jit/JitZone.h"
+ #include "jit/Linker.h"
+@@ -17532,6 +17535,9 @@
+   // of the IonScript must be initialized for IonScript::Destroy to work.
+   freeIonScript.release();
+   script->jitScript()->setIonScript(script, ionScript);
++#ifdef XP_TUNIX
++  TraceTunixJit<TunixJitEvent::Ion>();
++#endif
+ 
+   return true;
+ }
+--- a/js/src/jit/Jit.cpp
++++ b/js/src/jit/Jit.cpp
+@@ -9,6 +9,9 @@
+ #include "jit/Ion.h"
+ #include "jit/JitCommon.h"
+ #include "jit/JitRuntime.h"
++#ifdef XP_TUNIX
++#  include "jit/TunixTrace.h"
++#endif
+ #include "js/friend/StackLimits.h"  // js::AutoCheckRecursionLimit
+ #include "vm/Interpreter.h"
+ #include "vm/JitActivation.h"
+@@ -105,6 +108,9 @@
+       }
+       unsigned numFormals =
+           state.isInvoke() ? state.script()->function()->nargs() : 0;
++#ifdef XP_TUNIX
++      TraceTunixJit<TunixJitEvent::PortableEntry>();
++#endif
+       if (!pbl::PortableBaselineTrampoline(cx, maxArgc, maxArgv, numFormals,
+                                            calleeToken, envChain,
+                                            result.address())) {
+--- a/js/src/jit/JitContext.cpp
++++ b/js/src/jit/JitContext.cpp
+@@ -21,6 +21,9 @@
+ #include "jit/JitCode.h"
+ #include "jit/JitOptions.h"
+ #include "jit/JitSpewer.h"
++#ifdef XP_TUNIX
++#  include "jit/TunixTrace.h"
++#endif
+ #include "jit/MacroAssembler.h"
+ #include "jit/PerfSpewer.h"
+ #include "js/HeapAPI.h"
+@@ -174,6 +177,13 @@
+     JitOptions.enableWasmIonFastCalls = false;
+   }
+ #endif
++#ifdef XP_TUNIX
++  if (IsPortableBaselineInterpreterEnabled()) {
++    TraceTunixJit<TunixJitEvent::Portable>();
++  } else if (IsBaselineInterpreterEnabled()) {
++    TraceTunixJit<TunixJitEvent::Native>();
++  }
++#endif
+   PerfSpewer::Init();
+   return true;
+ }

@@ -1,0 +1,158 @@
+Subject: Rebuild checked Baseline returns after Ion inlining
+
+Reconstruct the additional physical callers by executing canonical CALL
+sites. Store their ordered list with the growable bailout stack image.
+
+--- a/js/src/jit/BaselineBailouts.cpp
++++ b/js/src/jit/BaselineBailouts.cpp
+@@ -293,6 +293,11 @@
+     memcpy(newHeader->copyStackBottom, header_->copyStackBottom, bufferUsed_);
+     bufferTotal_ = newSize;
+     bufferAvail_ = newSize - (sizeof(BaselineBailoutInfo) + bufferUsed_);
++#ifdef XP_TUNIX
++    memcpy(reinterpret_cast<uint8_t*>(newHeader.get() + 1),
++           reinterpret_cast<uint8_t*>(header_.get() + 1), header_->returnBytes);
++    bufferAvail_ -= header_->returnBytes;
++#endif
+     header_ = std::move(newHeader);
+     return true;
+   }
+@@ -353,6 +358,22 @@
+     return true;
+   }
+ 
++  [[nodiscard]] bool writeReturnAddress(void* pc) {
++#ifdef XP_TUNIX
++    // Compilation recorded the address just past a fixed CALL r11. Replay
++    // it once for each real return in the reconstructed Baseline stack.
++    if (bufferAvail_ < sizeof(void*) && !enlarge()) {
++      return false;
++    }
++    auto* calls = reinterpret_cast<uint8_t*>(header_.get() + 1);
++    auto* call = static_cast<uint8_t*>(pc) - Assembler::BailoutCallBytes;
++    memcpy(calls + header_->returnBytes, &call, sizeof(call));
++    header_->returnBytes += sizeof(call);
++    bufferAvail_ -= sizeof(call);
++#endif
++    return writePtr(pc, "ReturnAddr");
++  }
++
+   [[nodiscard]] bool writeWord(size_t w, const char* info) {
+     if (!write<size_t>(w)) {
+       return false;
+@@ -996,7 +1017,7 @@
+   }
+ 
+   uint8_t* retAddr = baselineInterp.retAddrForIC(op_);
+-  return writePtr(retAddr, "ReturnAddr");
++  return writeReturnAddress(retAddr);
+ }
+ 
+ template <typename GetSlot>
+@@ -1174,7 +1195,7 @@
+   // Push return address into ICCall_Scripted stub, immediately after the call.
+   void* baselineCallReturnAddr = getStubReturnAddress();
+   MOZ_ASSERT(baselineCallReturnAddr);
+-  if (!writePtr(baselineCallReturnAddr, "ReturnAddr")) {
++  if (!writeReturnAddress(baselineCallReturnAddr)) {
+     return false;
+   }
+ 
+--- a/js/src/jit/BaselineCodeGen.cpp
++++ b/js/src/jit/BaselineCodeGen.cpp
+@@ -828,8 +828,13 @@
+   saveInterpreterPCReg();
+   masm.loadPtr(frame.addressOfInterpreterICEntry(), ICStubReg);
+   masm.loadPtr(Address(ICStubReg, ICEntry::offsetOfFirstStub()), ICStubReg);
++#ifdef XP_TUNIX
++  masm.loadPtr(Address(ICStubReg, ICStub::offsetOfStubCode()), ScratchReg);
++  uint32_t returnOffset = masm.callForBailout().offset();
++#else
+   uint32_t returnOffset =
+       masm.call(Address(ICStubReg, ICStub::offsetOfStubCode())).offset();
++#endif
+   restoreInterpreterPCReg();
+ 
+   // If this is an IC for a bytecode op where Ion may inline scripts, we need to
+--- a/js/src/jit/BaselineIC.cpp
++++ b/js/src/jit/BaselineIC.cpp
+@@ -643,6 +643,10 @@
+ }
+ 
+ void FallbackICCodeCompiler::assumeStubFrame() {
++#ifdef XP_TUNIX
++  // These continuations are entered only by reconstructed frames.
++  masm.callForBailout();
++#endif
+   MOZ_ASSERT(!inStubFrame_);
+   inStubFrame_ = true;
+ 
+--- a/js/src/jit/BaselineJIT.h
++++ b/js/src/jit/BaselineJIT.h
+@@ -433,6 +433,12 @@
+   // there.
+   jsid tempId = PropertyKey::Void();
+ 
++#ifdef XP_TUNIX
++  // CALL sites in outermost-to-innermost order follow the header, growing
++  // toward the stack image. No separate allocation or inline-depth limit.
++  size_t returnBytes = 0;
++#endif
++
+   // Number of baseline frames to push on the stack.
+   uint32_t numFrames = 0;
+ 
+--- a/js/src/jit/MacroAssembler.cpp
++++ b/js/src/jit/MacroAssembler.cpp
+@@ -4094,6 +4094,32 @@
+       bind(&endOfCopy);
+     }
+ 
++#if defined(XP_TUNIX) && defined(JS_CODEGEN_X64)
++    // A plain stack copy cannot create CET return entries. For each extra
++    // physical frame, run the canonical CALL immediately preceding its
++    // return site. It calls back here, leaving a real hardware return on
++    // both stacks. The ordinary stack already contains its final copy.
++    {
++      Label next, done;
++      CodeLabel back;
++      loadPtr(Address(bailoutInfo, offsetof(BaselineBailoutInfo, returnBytes)),
++              copyEnd);
++      branchTestPtr(Assembler::Zero, copyEnd, copyEnd, &done);
++      computeEffectiveAddress(Address(bailoutInfo, sizeof(BaselineBailoutInfo)),
++                              copyCur);
++      addPtr(copyCur, copyEnd);
++      mov(&back, ScratchReg);
++      bind(&next);
++      loadPtr(Address(copyCur, 0), temp);
++      addPtr(Imm32(sizeof(void*)), copyCur);
++      jump(temp);
++      bind(&back);
++      addCodeLabel(back);
++      addToStackPtr(Imm32(sizeof(void*)));
++      branchPtr(Assembler::Below, copyCur, copyEnd, &next);
++      bind(&done);
++    }
++#endif
+     loadPtr(Address(bailoutInfo, offsetof(BaselineBailoutInfo, resumeFramePtr)),
+             FramePointer);
+ 
+--- a/js/src/jit/x64/Assembler-x64.h
++++ b/js/src/jit/x64/Assembler-x64.h
+@@ -1191,6 +1191,16 @@
+   }
+ 
+ #ifdef XP_TUNIX
++  // Also used when expanding an inlined Ion frame. The bailout tail can
++  // execute the same CALL with r11 pointing back to the reconstruction loop.
++  static constexpr uint32_t BailoutCallBytes = 3;  // CALL r11
++  CodeOffset callForBailout() {
++    uint32_t start = size();
++    CodeOffset end = call(ScratchReg);
++    MOZ_RELEASE_ASSERT(oom() || end.offset() - start == BailoutCallBytes);
++    return end;
++  }
++
+   // Branch around optional instrumentation. The returned offset identifies
+   // the slot address in the draft, never a live opcode to rewrite. r11 is
+   // reserved for the assembler and dead at these instrumentation boundaries.

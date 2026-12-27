@@ -22,6 +22,17 @@ const wasm = Uint8Array.of(
   7,5,1,1,102,0,0, 10,6,1,4,0,65,42,11);
 const module = new WebAssembly.Module(wasm);
 if (new WebAssembly.Instance(module).exports.f() !== 42) throw new Error("Wasm");
+// Reach the normal off-thread thresholds in a real content process.
+// Require the computed value before painting the fixture's success pixel.
+function checksum(input) {
+  let value = 0;
+  for (let i = 0; i < input.length; ++i) value += input[i].n;
+  return value;
+}
+const rows = Array.from({length: 64}, (_, n) => ({n}));
+let total = 0;
+for (let i = 0; i < 12000; ++i) total += checksum(rows);
+if (total !== 24192000) throw new Error("JS checksum");
 const ctx = document.querySelector("canvas").getContext("2d");
 ctx.fillStyle = "#60c280";
 ctx.fillRect(0, 0, 120, 120);
@@ -55,6 +66,10 @@ cat > portable.html <<'HTML'
 <canvas width="120" height="120"></canvas>
 <script>
 if (typeof WebAssembly !== "undefined") throw Error("Wasm with no JIT");
+function plusOne(x) { return x + 1; }
+let sum = 0;
+for (let i = 0; i < 1000; ++i) sum += plusOne(i);
+if (sum !== 500500) throw Error("Portable JS");
 // Expat runs inside Firefox's ahead-of-time RLBox module. A process
 // which cannot publish new code still needs that parser and its callbacks.
 const parser = new DOMParser();

@@ -103,13 +103,33 @@ cannot overlap. An unavailable provider reports unknown connectivity.
 This port does not implement Linux namespaces, seccomp or a Linux ABI
 inside the browser.
 
-## Engines and limits
+## JavaScript and WebAssembly
 
-- **JavaScript** uses SpiderMonkey's portable baseline interpreter and
-  inline caches. Mutable machine-code JS tiers stay off. Native regular
-  expressions and WebAssembly use [one-way code publication](process-address-space.md#generated-code).
-  A process without permission runs interpreted JS and has no WebAssembly.
-  CET shadow stacks remain active, including across Wasm traps and exceptions.
+SpiderMonkey checks the process's authority and reserves a code arena
+before it creates any inline caches. This choice lasts for the process.
+Each Firefox worker makes its own decision.
+
+| At engine startup | JavaScript | WebAssembly |
+| --- | --- | --- |
+| JIT allowed and arena available | Native Baseline Interpreter, Baseline Compiler and optimizing Ion tier. Hot functions can compile on helper threads. | Native code with direct JS calls where supported. |
+| JIT denied or arena unavailable | Portable Baseline Interpreter and interpreted inline caches. | Unavailable. |
+| Test shell with `--portable-baseline` and JIT allowed | Portable interpreter. Native regular expressions can still run. | Native code with the C++ call bridge. |
+
+JS, regular expressions and Wasm use [one-way code publication](process-address-space.md#generated-code).
+The linker makes the last address fixups while pages are writable and
+non-executable. Only successfully sealed code may run. Moving garbage
+collection and debugger switches update separate data. A failed publication
+leaves the code unreachable. Already running code keeps its original
+calling convention.
+
+Hardware shadow stacks stay active. The engine accounts for real calls when
+unwinding mixed JS and Wasm frames. When Ion inlining is undone, SpiderMonkey
+recreates missing returns with actual calls. Wasm JavaScript Promise
+Integration (JSPI) remains off because it needs stack switching. Ordinary
+JavaScript promises and async functions work independently of JSPI.
+
+## Other engines and limits
+
 - **Library isolation** uses Mozilla's RLBox for Expat, Graphite, Hunspell,
   Ogg, SoundTouch and WOFF2. During the build, the WASI compiler produces
   WebAssembly and Mozilla's wasm2c translates it to C. The Tunix compiler
@@ -137,7 +157,9 @@ exist only in temporary profiles.
 | `make -j32 test-firefox` | Runtime, worker policy, default profile creation, screenshots, persistent cookies and storage, TLS rejection and acceptance, native DNS, speculative lookup checks and an independent HTTPS peer across a virtual NIC. With host Node.js, also tests HTTP/2 and gzip. |
 | `make -j32 test-firefox-uefi` | Same checks under UEFI. Use `FIREFOX_SUITE=runtime`, `headless`, `loopback`, `https` or `network` for one fixture. |
 | `make -j32 test-firefox-desktop FIREFOX_RENDERER=egl` | GTK presentation through VirGL, canvas and WebGL pixels, mouse, tabs, Web Worker Wasm, IndexedDB, HTTPS filtering, support snapshot, clipboard, animation callbacks, downloads and exit. Repeat with `pixman` for software presentation. |
-| `make -j32 benchmark-firefox` | JS and Wasm call samples, fresh and warm process lifetimes, role observations and direct IPC endpoint counters. |
+| `make -j32 test-firefox FIREFOX_SUITE=runtime` | Shell tier assertions, inlined bailouts, debugger changes, concurrent compilation and compacting GC, mixed JS/Wasm exceptions and denial across exec. |
+| `make -j32 benchmark-firefox` | First-call and repeated JS and Wasm timings, fresh and warm browser lifetimes, role observations and direct IPC endpoint counters. |
+| `make -j32 benchmark-firefox FIREFOX_SOURCE=/path/to/firefox-source` | Adds CodeLoad, Splay, PDF.js and TypeScript from the matching ESR's Octane suite. |
 
 The network fixture starts the browser with fragmentable UDP traffic queued
 during [IPv4 ID recovery](network-configuration.md#ipv4-id-history-and-recovery).
@@ -156,11 +178,90 @@ group. It can count shared pages more than once and miss short peaks.
 Endpoint byte counts describe one side of a channel and must not be added
 together as network throughput.
 
+The shell comparison runs identical, checksum-checked workloads in five
+configurations. They select the C++ interpreter, portable Baseline, native
+Baseline Interpreter, Baseline Compiler without Ion and normal tiering.
+`spidermonkey_first_ms` reports one initial invocation per workload.
+`spidermonkey_ms` reports five samples in milliseconds per invocation
+after each configuration crosses the portable interpreter's call threshold.
+Background compilation can continue during sampling. Compare medians within
+each workload. The browser lifetime includes much more than JS.
+
+The optional Octane workloads run in separate shell processes. Compare the
+default and portable scores for each workload in `firefox.json` under
+`octane.scores`. Higher is better. Compare only the same suite version.
+Each score describes that JavaScript workload in isolation.
+
 Desktop tests download 240 intervals between `requestAnimationFrame` callbacks
 while the page updates a grid of DOM elements. Find `animation.json` beside
 the screenshots in the renderer's results directory. These timestamps measure
 browser scheduling. They cannot tell you when each frame reached the monitor.
 
+### Measure web application responsiveness
+
+For an end-to-end comparison, use the Speedometer copy bundled with the
+matching Firefox sources. Start a loopback server on the development host
+after setting `FIREFOX_SOURCE` to the prepared tree.
+
+```sh
+python3 -m http.server 8000 --bind 127.0.0.1 \
+    --directory "$FIREFOX_SOURCE/third_party/webkit/PerformanceTests/Speedometer3"
+```
+
+In a regular account in the default QEMU user network, open
+`http://10.0.2.2:8000/index.html?startAutomatically` in Firefox. Keep the
+browser visible in the foreground. Use **Details → Download JSON** for
+per-workload times. Compare fresh profiles with the same suite, vCPU count,
+display size and renderer. Stop the host server after the run.
+
+### Inspect execution tiers
+
 To inspect individual launches, set
 `TUNIX_FIREFOX_TRACE=1` in a test session. It also delegates diagnostic
-stderr to children. Leave it unset in everyday use.
+stderr to children. `SpiderMonkey pid=… event=…` reports engine selection,
+entry into the portable interpreter, successful Baseline and Ion attachments
+and inlined bailouts once per process and event. For each browser lifetime,
+`firefox.json` groups these events by content process. Check that one process
+reached both compilers, then check `no_jit_content_events` for actual
+portable execution under denied rights. Leave tracing unset in everyday use.
+
+## Updating the ESR port
+
+Treat `ports/firefox-esr/patches/series` as the application order. Update
+the source pins in `package.json` and the exact `firefox-esr-tests` dependency
+together. Work from a fresh source tree under the build directory. The ports
+workflow applies each patch with `-p1 --fuzz=0` and protects prepared trees
+against edits. Keep new files in `overlay/` and edits to Mozilla files in
+the patch that owns the behavior. Refresh dependent patches in order.
+
+Use `make -j32 port-fetch PORT=firefox-esr BUILD_DIR=build/firefox/esr`
+to prepare the sources and dependencies without compiling. Inspect any
+hunk offsets. Use the printed `firefox-esr-…` directory for `FIREFOX_SOURCE`.
+The package check compares the ordered filenames and hashes in the installed
+manifest against the entire series, including on a binary cache hit.
+
+| Patch | Review when upgrading |
+| --- | --- |
+| 01–03 | Platform selection, NSPR/NSS, vendored Rust and the crate adjustments in `tools/firefox/crates.py`. |
+| 04a–b | SpiderMonkey platform helpers, startup gates and inline-cache calling conventions. Check new ways to enable tiers, including shell options and preferences. |
+| 04c | Executable memory, GC relocations and linker ownership. Check every new code producer and move late fixups before publication. |
+| 04d | Profiling, coverage and debug traps. Inspect new live instruction patching paths. |
+| 04e | Shadow-stack anchors, OSR entry, JS/Wasm transitions and exception unwinding. Review new frame types and trampolines. |
+| 04f–h | Debugger continuations, Ion invalidation and reconstruction of inlined callers. Recheck return sites, safepoints and GC roots together. |
+| 04i | Opt-in diagnostics for the guest tests. Keep them independent of engine decisions. |
+| 05–09 | IPC, bundled libraries, graphics, browser runtime and process observation. |
+
+After building, run the normal matrix above and the optional Mozilla
+regression subset using the matching, trusted Firefox source tree.
+The latter imports Mozilla's Python test metadata on the host and runs the
+packaged shell as a regular user in the guest. It does not require a build
+of a host JS shell.
+
+```sh
+make -j32 test-firefox FIREFOX_SUITE=upstream FIREFOX_SOURCE=/path/to/firefox-source
+```
+
+`tools/firefox/upstream.py` selects tests around the port's changed call
+paths. It stops on missing families or incompatible test directives. Review
+renamed or replaced cases against the new ESR before updating the selection.
+The ordinary test targets need only binary packages.

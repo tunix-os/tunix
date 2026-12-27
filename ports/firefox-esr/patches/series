@@ -1,7 +1,15 @@
 01-configure.patch
 02-nspr-nss.patch
 03-vendor-rust.patch
-04-spidermonkey.patch
+04a-js-platform.patch
+04b-js-tiers.patch
+04c-jit-link.patch
+04d-jit-probes.patch
+04e-jit-cet.patch
+04f-jit-debugger.patch
+04g-jit-ion.patch
+04h-jit-bailout.patch
+04i-jit-trace.patch
 05-ipc.patch
 06-third-party.patch
 07-display.patch

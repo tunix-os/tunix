@@ -1,0 +1,328 @@
+Subject: Choose native or portable JS before creating ICs
+
+Build both interpreters and use one IC calling convention for the
+process lifetime. Do not let preferences or test switches override
+kernel code-generation policy. Keep Wasm on the C++ bridge under PBL.
+
+--- a/js/src/jit/BaselineCacheIRCompiler.cpp
++++ b/js/src/jit/BaselineCacheIRCompiler.cpp
+@@ -2320,7 +2320,9 @@
+   newStub->setTypeData(writer.typeData());
+ 
+ #ifdef ENABLE_PORTABLE_BASELINE_INTERP
+-  newStub->updateRawJitCode(pbl::GetICInterpreter());
++  if (IsPortableBaselineInterpreterEnabled()) {
++    newStub->updateRawJitCode(pbl::GetICInterpreter());
++  }
+ #endif
+ 
+   stub->addNewStub(icEntry, newStub);
+--- a/js/src/jit/BaselineIC.h
++++ b/js/src/jit/BaselineIC.h
+@@ -13,6 +13,7 @@
+ 
+ #include "jit/ICState.h"
+ #include "jit/JitCode.h"
++#include "jit/JitOptions.h"
+ #include "jit/shared/Assembler-shared.h"
+ #include "jit/TypeData.h"
+ #include "js/TypeDecls.h"
+@@ -191,15 +192,15 @@
+     return isFallback();
+   }
+ 
+-#ifndef ENABLE_PORTABLE_BASELINE_INTERP
+   JitCode* jitCode() {
++    if (IsPortableBaselineInterpreterEnabled()) {
++      return nullptr;
++    }
+     MOZ_ASSERT(!usesTrampolineCode());
+     return JitCode::FromExecutable(stubCode_);
+   }
+-  bool hasJitCode() { return !!stubCode_; }
+-#else  // !ENABLE_PORTABLE_BASELINE_INTERP
+-  JitCode* jitCode() { return nullptr; }
+-  bool hasJitCode() { return false; }
++  bool hasJitCode() { return stubCode_ && !IsPortableBaselineInterpreterEnabled(); }
++#ifdef ENABLE_PORTABLE_BASELINE_INTERP
+   uint8_t* rawJitCode() const { return stubCode_; }
+   void updateRawJitCode(uint8_t* ptr) { stubCode_ = ptr; }
+ #endif
+--- a/js/src/jit/CacheIR.cpp
++++ b/js/src/jit/CacheIR.cpp
+@@ -7715,9 +7715,9 @@
+ // Returns the RegExp stub used by the optimized code path for this intrinsic.
+ // We store a pointer to this in the IC stub to ensure GC doesn't discard it.
+ static JitCode* GetOrCreateRegExpStub(JSContext* cx, InlinableNative native) {
+-#ifdef ENABLE_PORTABLE_BASELINE_INTERP
+-  return nullptr;
+-#else
++  if (jit::IsPortableBaselineInterpreterEnabled()) {
++    return nullptr;
++  }
+   // The stubs assume the global has non-null RegExpStatics and match result
+   // shape.
+   if (!GlobalObject::getRegExpStatics(cx, cx->global()) ||
+@@ -7750,7 +7750,6 @@
+     return nullptr;
+   }
+   return code;
+-#endif
+ }
+ 
+ static void EmitGuardLastIndexIsNonNegativeInt32(CacheIRWriter& writer,
+--- a/js/src/jit/Jit.cpp
++++ b/js/src/jit/Jit.cpp
+@@ -28,12 +28,11 @@
+   // We don't want to call the interpreter stub here (because
+   // C++ -> interpreterStub -> C++ is slower than staying in C++).
+   MOZ_ASSERT(code);
+-#ifndef ENABLE_PORTABLE_BASELINE_INTERP
+-  MOZ_ASSERT(code != cx->runtime()->jitRuntime()->interpreterStub().value);
+-  MOZ_ASSERT(IsBaselineInterpreterEnabled());
+-#else
+-  MOZ_ASSERT(IsBaselineInterpreterEnabled() ||
+-             IsPortableBaselineInterpreterEnabled());
++#ifdef DEBUG
++  if (!IsPortableBaselineInterpreterEnabled()) {
++    MOZ_ASSERT(code != cx->runtime()->jitRuntime()->interpreterStub().value);
++    MOZ_ASSERT(IsBaselineInterpreterEnabled());
++  }
+ #endif
+ 
+   AutoCheckRecursionLimit recursion(cx);
+@@ -96,31 +95,29 @@
+     AssertRealmUnchanged aru(cx);
+     JitActivation activation(cx);
+ 
+-#ifndef ENABLE_PORTABLE_BASELINE_INTERP
+-    EnterJitCode enter = cx->runtime()->jitRuntime()->enterJit();
+-
+-#  ifdef DEBUG
+-    nogc.reset();
+-#  endif
+-    CALL_GENERATED_CODE(enter, code, maxArgc, maxArgv, /* osrFrame = */ nullptr,
+-                        calleeToken, envChain, /* osrNumStackValues = */ 0,
+-                        result.address());
+-#else  // !ENABLE_PORTABLE_BASELINE_INTERP
+-    (void)code;
+-#  ifdef DEBUG
++#ifdef DEBUG
+     nogc.reset();
+-#  endif
+-    if (!pbl::PortablebaselineInterpreterStackCheck(cx, state, numActualArgs)) {
+-      return EnterJitStatus::NotEntered;
+-    }
+-    unsigned numFormals =
+-        state.isInvoke() ? state.script()->function()->nargs() : 0;
+-    if (!pbl::PortableBaselineTrampoline(cx, maxArgc, maxArgv, numFormals,
+-                                         calleeToken, envChain,
+-                                         result.address())) {
+-      return EnterJitStatus::Error;
++#endif
++#ifdef ENABLE_PORTABLE_BASELINE_INTERP
++    if (IsPortableBaselineInterpreterEnabled()) {
++      if (!pbl::PortablebaselineInterpreterStackCheck(cx, state, numActualArgs)) {
++        return EnterJitStatus::NotEntered;
++      }
++      unsigned numFormals =
++          state.isInvoke() ? state.script()->function()->nargs() : 0;
++      if (!pbl::PortableBaselineTrampoline(cx, maxArgc, maxArgv, numFormals,
++                                           calleeToken, envChain,
++                                           result.address())) {
++        return EnterJitStatus::Error;
++      }
++    } else
++#endif
++    {
++      EnterJitCode enter = cx->runtime()->jitRuntime()->enterJit();
++      CALL_GENERATED_CODE(enter, code, maxArgc, maxArgv, /* osrFrame = */ nullptr,
++                          calleeToken, envChain, /* osrNumStackValues = */ 0,
++                          result.address());
+     }
+-#endif  // ENABLE_PORTABLE_BASELINE_INTERP
+   }
+ 
+   // Ensure the counter was reset to zero after exiting from JIT code.
+@@ -187,7 +184,6 @@
+ 
+     script->incWarmUpCounter();
+ 
+-#ifndef ENABLE_PORTABLE_BASELINE_INTERP
+     // Try to Ion-compile.
+     if (jit::IsIonEnabled(cx)) {
+       jit::MethodStatus status = jit::CanEnterIon(cx, state);
+@@ -226,8 +222,7 @@
+       }
+     }
+ 
+-#else  // !ENABLE_PORTABLE_BASELINE_INTERP
+-
++#ifdef ENABLE_PORTABLE_BASELINE_INTERP
+     // Try to enter the Portable Baseline Interpreter.
+     if (IsPortableBaselineInterpreterEnabled()) {
+       jit::MethodStatus status =
+--- a/js/src/jit/JitContext.cpp
++++ b/js/src/jit/JitContext.cpp
+@@ -4,6 +4,12 @@
+ 
+ #include "jit/JitContext.h"
+ 
++#ifdef XP_TUNIX
++#  pragma GCC visibility push(default)
++#  include <tunix/jit.h>
++#  pragma GCC visibility pop
++#endif
++
+ #include "mozilla/Assertions.h"
+ #include "mozilla/ThreadLocal.h"
+ 
+@@ -136,16 +142,38 @@
+     JitOptions.disableJitBackend = true;
+   }
+ 
++#ifdef XP_TUNIX
++  // Keep W^X independent of tier selection, including shell overrides.
++  JitOptions.disableJitBackend |= !tunix_jit_available();
++  JitOptions.writeProtectCode = true;
++#endif
+   bool supportsUnaligned = MacroAssembler::SupportsUnalignedAccesses();
+   JitOptions.supportsUnalignedAccesses = supportsUnaligned;
+   JitOptions.enable_regexp_unaligned_accesses = supportsUnaligned;
+ 
+   if (HasJitBackend()) {
+     if (!InitProcessExecutableMemory()) {
++#ifdef XP_TUNIX
++      // Eligibility is advisory. If policy changes or there is no room for
++      // a contiguous rel32 arena, stay on the portable interpreter.
++      JitOptions.disableJitBackend = true;
++#else
+       return false;
++#endif
+     }
+   }
+ 
++#if defined(XP_TUNIX) && defined(ENABLE_PORTABLE_BASELINE_INTERP)
++  // Pick the IC representation before the first runtime is created.
++  JitOptions.portableBaselineInterpreter |= !HasJitBackend();
++  if (JitOptions.portableBaselineInterpreter) {
++    // A portable IC entry is an interpreter handler, not a native JS
++    // callee. Use the C++ bridge for calls to and from Wasm in this mode.
++    JitOptions.enableWasmJitExit = false;
++    JitOptions.enableWasmJitEntry = false;
++    JitOptions.enableWasmIonFastCalls = false;
++  }
++#endif
+   PerfSpewer::Init();
+   return true;
+ }
+--- a/js/src/jit/JitFrames.cpp
++++ b/js/src/jit/JitFrames.cpp
+@@ -1197,12 +1197,12 @@
+       MOZ_ASSERT(stub->toCacheIRStub()->makesGCCalls());
+       stub->toCacheIRStub()->trace(trc);
+ 
+-#ifndef ENABLE_PORTABLE_BASELINE_INTERP
+-      for (int i = 0; i < stub->jitCode()->localTracingSlots(); ++i) {
+-        TraceRoot(trc, layout->locallyTracedValuePtr(i),
+-                  "baseline-local-tracing-slot");
++      if (stub->hasJitCode()) {
++        for (int i = 0; i < stub->jitCode()->localTracingSlots(); ++i) {
++          TraceRoot(trc, layout->locallyTracedValuePtr(i),
++                    "baseline-local-tracing-slot");
++        }
+       }
+-#endif
+     }
+   }
+ }
+--- a/js/src/jit/JitOptions.cpp
++++ b/js/src/jit/JitOptions.cpp
+@@ -471,7 +471,9 @@
+ }
+ 
+ void DefaultJitOptions::maybeSetWriteProtectCode(bool val) {
+-#ifdef JS_USE_APPLE_FAST_WX
++#ifdef XP_TUNIX
++  writeProtectCode = true;
++#elif defined(JS_USE_APPLE_FAST_WX)
+   // On Apple Silicon we always use pthread_jit_write_protect_np, or
+   // be_memory_inline_jit_restrict_*.
+   MOZ_ASSERT(!writeProtectCode);
+--- a/js/src/jit/JitOptions.h
++++ b/js/src/jit/JitOptions.h
+@@ -196,6 +196,11 @@
+ }
+ 
+ inline bool IsBaselineInterpreterEnabled() {
++#if defined(XP_TUNIX) && defined(ENABLE_PORTABLE_BASELINE_INTERP)
++  if (JitOptions.portableBaselineInterpreter) {
++    return false;
++  }
++#endif
+   return HasJitBackend() && JitOptions.baselineInterpreter;
+ }
+ 
+--- a/js/src/jsapi.cpp
++++ b/js/src/jsapi.cpp
+@@ -4423,6 +4423,13 @@
+ JS_PUBLIC_API void JS_SetGlobalJitCompilerOption(JSContext* cx,
+                                                  JSJitCompilerOption opt,
+                                                  uint32_t value) {
++#ifdef XP_TUNIX
++  // Native and portable IC stubs have different call conventions. A
++  // pref change must never reinterpret an existing stub.
++  if (opt == JSJITCOMPILER_PORTABLE_BASELINE_ENABLE) {
++    return;
++  }
++#endif
+   JSRuntime* rt = cx->runtime();
+   switch (opt) {
+ #ifdef ENABLE_PORTABLE_BASELINE_INTERP
+@@ -4639,6 +4646,14 @@
+ #ifndef JS_CODEGEN_NONE
+   JSRuntime* rt = cx->runtime();
+   switch (opt) {
++#  ifdef ENABLE_PORTABLE_BASELINE_INTERP
++    case JSJITCOMPILER_PORTABLE_BASELINE_ENABLE:
++      *valueOut = jit::IsPortableBaselineInterpreterEnabled();
++      break;
++    case JSJITCOMPILER_PORTABLE_BASELINE_WARMUP_THRESHOLD:
++      *valueOut = jit::JitOptions.portableBaselineInterpreterWarmUpThreshold;
++      break;
++#  endif
+     case JSJITCOMPILER_BASELINE_INTERPRETER_WARMUP_TRIGGER:
+       *valueOut = jit::JitOptions.baselineInterpreterWarmUpThreshold;
+       break;
+--- a/js/src/shell/js.cpp
++++ b/js/src/shell/js.cpp
+@@ -13535,6 +13535,16 @@
+     return false;
+   }
+ 
++#ifdef ENABLE_PORTABLE_BASELINE_INTERP
++  // Initialize the call ABI before Wasm selects its import/export stubs.
++  if (op.getBoolOption("portable-baseline")) {
++    jit::JitOptions.portableBaselineInterpreter = true;
++  }
++  if (op.getBoolOption("no-portable-baseline")) {
++    jit::JitOptions.portableBaselineInterpreter = false;
++  }
++#endif
++
+   // Note: DisableJitBackend must be called before JS_InitWithFailureDiagnostic.
+   if (op.getBoolOption("no-jit-backend")) {
+     JS::DisableJitBackend();
+@@ -14146,12 +14156,6 @@
+   if (op.getBoolOption("portable-baseline-eager")) {
+     jit::JitOptions.setEagerPortableBaselineInterpreter();
+   }
+-  if (op.getBoolOption("portable-baseline")) {
+-    jit::JitOptions.portableBaselineInterpreter = true;
+-  }
+-  if (op.getBoolOption("no-portable-baseline")) {
+-    jit::JitOptions.portableBaselineInterpreter = false;
+-  }
+ #endif
+ 
+ #ifdef ENABLE_JS_AOT_ICS

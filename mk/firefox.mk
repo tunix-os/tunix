@@ -25,6 +25,7 @@ firefox:
 # files. Only the test image needs SpiderMonkey's shell and the SDK headers.
 FIREFOX_CPUS ?= 4
 FIREFOX_SUITE ?= all
+FIREFOX_SOURCE ?=
 FIREFOX_RENDERER ?= egl
 FIREFOX_VENDOR ?= $(IOMMU_TEST_VENDOR)
 FIREFOX_TEST_PORTS = firefox-esr-tests libpng-dev libssl-dev
@@ -36,6 +37,7 @@ test-firefox test-firefox-uefi benchmark-firefox: check-qemu
 	+$(FIREFOX_ENV) $(MAKE) ports-stage BUILD_DIR="$(FIREFOX_DIR)/vm" \
 	  SELF_TESTS=0 SCHED_DEBUG=0 USER_LTO=1 KERNEL_LTO=1 PORTS="$(FIREFOX_TEST_PORTS)"
 	$(FIREFOX_QUALIFY) $(if $(filter benchmark-firefox,$@),benchmark,$(FIREFOX_SUITE)) \
+	  $(if $(FIREFOX_SOURCE),--source "$(FIREFOX_SOURCE)") \
 	  --vendor "$(FIREFOX_VENDOR)" --cpus "$(FIREFOX_CPUS)" $(if $(filter %-uefi,$@),--uefi)
 
 test-firefox-desktop: check-qemu

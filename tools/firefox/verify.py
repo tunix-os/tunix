@@ -22,6 +22,17 @@ def require(test, description):
         raise ValueError('Firefox package: ' + description)
 
 
+def patch_series():
+    """Catch forgotten topic patches and stale or reordered binary builds."""
+    path = RECIPE / 'patches'
+    names = [line.strip() for line in (path / 'series').read_text().splitlines()
+             if line.strip() and not line.lstrip().startswith('#')]
+    require(sorted(names) == sorted(p.name for p in path.glob('*.patch')),
+            'series must list every Firefox patch exactly once')
+    return [{'name': name, 'sha256': sha256((path / name).read_bytes()).hexdigest()}
+            for name in names]
+
+
 def check_elf(path):
     """Inspect interpreter, CET indication and segment permissions without running target code."""
     tags = subprocess.check_output(['readelf', '-Wlnd', path], env={**os.environ, 'LC_ALL': 'C'},
@@ -50,16 +61,22 @@ def check(root, *, tests=False):
     require(main['package_version'] == recipe['package_version'] and
             main['package_revision'] == recipe['package_revision'], 'wrong ESR release')
     require(main['source'] == recipe['source'], 'stale application or toolchain pin')
+    require(main['patches'] == patch_series(), 'stale Firefox patch series')
     require({'fonts-dejavu-core', 'fonts-dejavu-mono', 'fonts-unifont',
              'fonts-noto-color-emoji'} <= packages.keys(), 'missing browser font fallback')
-    requires = main['interfaces']['requires']['libc.so.1']
-    for op in ('jit_reserve', 'jit_commit', 'jit_publish', 'jit_discard', 'worker_spawn_limited',
-               'confinement_get', 'network_management', 'fd_rights_limit', 'wait32', 'wake32',
-               'process_query', 'process_query_v2'):
-        require(requires.get('tunix_' + op) == 'FUNC', 'missing native dependency ' + op)
+    browser_ops = ('worker_spawn_limited', 'confinement_get', 'network_management',
+                   'fd_rights_limit', 'wait32', 'wake32', 'process_query', 'process_query_v2')
+    jit_ops = ('jit_available', 'jit_reserve', 'jit_commit', 'jit_publish', 'jit_discard')
     count = 0
     for name in (('firefox-esr', 'firefox-esr-tests') if tests else ('firefox-esr',)):
-        require(not packages[name]['interfaces']['provides'], f'{name} exports private DSOs')
+        pkg = packages[name]
+        require(all(pkg[k] == main[k] for k in ('package_version', 'package_revision',
+                                                'source', 'patches')),
+                f'{name} does not match the browser')
+        require(not pkg['interfaces']['provides'], f'{name} exports private DSOs')
+        requires = pkg['interfaces']['requires']['libc.so.1']
+        for op in jit_ops + (browser_ops if name == 'firefox-esr' else ()):
+            require(requires.get('tunix_' + op) == 'FUNC', f'{name} missing native dependency {op}')
         for path in (root / 'usr/lib' / name).iterdir():
             if path.is_file() and (path.suffix == '.so' or path.stat().st_mode & 0o111):
                 check_elf(path)

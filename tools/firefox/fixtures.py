@@ -14,6 +14,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
 TESTS = ROOT / 'tests/firefox'
+OCTANE = ('code-load', 'splay', 'pdfjs', 'typescript')
 
 
 def run(*args, **kwargs):
@@ -41,6 +42,16 @@ def certificates(destination, identity='IP:127.0.0.1'):
             (destination / name).chmod(0o644)
 
 
+def octane(source, output):
+    """Copy unmodified workloads from the same ESR into the disposable guest."""
+    out = output / 'usr/share/firefox-test/octane'
+    out.mkdir()
+    for name in ('base', *OCTANE, 'typescript-input', 'typescript-compiler'):
+        shutil.copyfile(source / 'js/src/octane' / (name + '.js'), out / (name + '.js'))
+    shutil.copyfile(TESTS / 'octane.js', out / 'run.js')
+    (out / 'cases').write_text(''.join(name + '\n' for name in OCTANE))
+
+
 def prepare(cc, packages, output, desktop):
     # The packages and the SDK stay immutable. Target fixture programs are
     # linked with the same native toolchain used by the ordinary SDK tests.
@@ -52,7 +63,8 @@ def prepare(cc, packages, output, desktop):
     bindir = output / 'usr/bin'
     bindir.mkdir(parents=True)
     certificates(data)
-    for name in ('engine.js', 'wasm.js', 'compute.js', 'desktop.sh', 'filter.html', 'headless.sh'):
+    for name in ('engine.js', 'wasm.js', 'compute.js', 'jit.js', 'bailout.js', 'debugger.js',
+                 'concurrent.js', 'desktop.sh', 'filter.html', 'headless.sh'):
         shutil.copyfile(TESTS / name, data / name)
     shutil.copyfile(TESTS / 'desktop.html', output / 'usr/share/firefox-test.html')
 

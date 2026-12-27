@@ -1,0 +1,339 @@
+Subject: Preserve checked returns across JS and Wasm frames
+
+Record the shadow stack at native entry. Count surviving physical
+calls through the engine iterator before resuming an exception. Keep OSR,
+Wasm interrupts and cross-instance tail calls paired on both stacks.
+
+--- a/js/src/jit/BaselineJIT.cpp
++++ b/js/src/jit/BaselineJIT.cpp
+@@ -143,6 +143,9 @@
+     nogc.reset();
+ #endif
+     // Single transition point from Interpreter to Baseline.
++#ifdef XP_TUNIX
++    activation.saveEntrySSP();
++#endif
+     CALL_GENERATED_CODE(enter, data.jitcode, data.maxArgc, data.maxArgv,
+                         data.osrFrame, data.calleeToken, data.envChain.get(),
+                         data.osrNumStackValues, data.result.address());
+--- a/js/src/jit/Jit.cpp
++++ b/js/src/jit/Jit.cpp
+@@ -114,6 +114,9 @@
+ #endif
+     {
+       EnterJitCode enter = cx->runtime()->jitRuntime()->enterJit();
++#ifdef XP_TUNIX
++      activation.saveEntrySSP();
++#endif
+       CALL_GENERATED_CODE(enter, code, maxArgc, maxArgv, /* osrFrame = */ nullptr,
+                           calleeToken, envChain, /* osrNumStackValues = */ 0,
+                           result.address());
+--- a/js/src/jit/JitFrames.cpp
++++ b/js/src/jit/JitFrames.cpp
+@@ -698,6 +698,38 @@
+   return nullptr;
+ }
+ 
++#ifdef XP_TUNIX
++static void SetResumeSSP(const JitFrameIter& iter, ResumeFromException* rfe) {
++  if (IsPortableBaselineInterpreterEnabled() && iter.isJSJit()) {
++    // PBL dispatches its synthetic frames in C++. Only Wasm enters the
++    // native exception tail in this mode.
++    MOZ_ASSERT(!iter.activation()->entrySSP);
++    return;
++  }
++
++  // Include the real C++ call to the entry trampoline. At the activation
++  // boundary, the call from the trampoline to the first frame is still
++  // live: both epilogues will execute checked returns.
++  size_t calls = 1;
++  uint8_t* pc;
++  if (iter.done()) {
++    calls++;
++    pc = *reinterpret_cast<uint8_t**>(rfe->stackPointer);
++  } else {
++    calls += iter.liveCalls();
++    pc = iter.isWasm() ? iter.asWasm().frame()->returnAddress()
++                       : iter.asJSJit().current()->returnAddress();
++  }
++  uintptr_t saved = iter.activation()->entrySSP;
++  MOZ_RELEASE_ASSERT(saved);
++  uintptr_t ssp = saved - calls * sizeof(uintptr_t);
++  // Recursion can repeat a return PC. Verify the computed slot, never
++  // search for a matching address or manufacture a shadow stack entry.
++  MOZ_RELEASE_ASSERT(*reinterpret_cast<uint8_t**>(ssp) == pc);
++  rfe->resumeSSP = ssp;
++}
++#endif
++
+ void HandleException(ResumeFromException* rfe) {
+   JSContext* cx = TlsContext.get();
+ 
+@@ -757,6 +789,9 @@
+   }
+ 
+   JitFrameIter iter(activation, /* mustUnwindActivation = */ true);
++#ifdef XP_TUNIX
++  auto resume = mozilla::MakeScopeExit([&] { SetResumeSSP(iter, rfe); });
++#endif
+   CommonFrameLayout* prevJitFrame = nullptr;
+   while (!iter.done()) {
+     if (iter.isWasm()) {
+--- a/js/src/jit/JitFrames.h
++++ b/js/src/jit/JitFrames.h
+@@ -340,6 +340,11 @@
+   JS::Value exceptionStack;
+ 
+   BaselineBailoutInfo* bailoutInfo;
++#ifdef XP_TUNIX
++  // CET state remains live even when resuming through a bailout.
++  uintptr_t resumeSSP;
++  uintptr_t padding;
++#endif
+ 
+   static size_t offsetOfFramePointer() {
+     return offsetof(ResumeFromException, framePointer);
+--- a/js/src/jit/MacroAssembler.cpp
++++ b/js/src/jit/MacroAssembler.cpp
+@@ -6448,7 +6448,14 @@
+       InstanceReg,
+       Address(FramePointer, newArgDest + WasmCalleeInstanceOffsetBeforeCall));
+ 
+-#ifdef JS_CODEGEN_ARM
++#if defined(XP_TUNIX) && defined(JS_CODEGEN_X64)
++  // The slow cross-instance path needs a real frame to restore the
++  // previous instance. Place its return PC on both stacks with CALL.
++  masm.pop(tempForRA);
++  masm.append(wasm::CodeRangeUnwindInfo::RestoreFp, masm.currentOffset());
++  masm.addToStackPtr(Imm32(framePushedAtStart + newArgDest + reserved));
++#else
++#  ifdef JS_CODEGEN_ARM
+   // ARM has no CodeLabel -- calculate PC directly.
+   masm.mov(pc, tempForRA);
+   masm.computeEffectiveAddress(
+@@ -6500,6 +6507,8 @@
+                            sizeof(void*)));
+ #endif
+ 
++#endif  // XP_TUNIX && JS_CODEGEN_X64
++
+   // Point FramePointer to hidden frame.
+   masm.computeEffectiveAddress(Address(FramePointer, newFPOffset),
+                                FramePointer);
+@@ -6528,10 +6537,18 @@
+   jump(&done);
+   append(wasm::CodeRangeUnwindInfo::Normal, currentOffset());
+ 
++#if defined(XP_TUNIX) && defined(JS_CODEGEN_X64)
++  bind(&slow);
++  CollapseWasmFrameSlow(*this, retCallInfo, desc, {});
++  call(&done);
++  append(desc, CodeOffset(currentOffset()));
++  MakeReturnCallTrampoline(*this);
++#else
+   ReturnCallTrampolineData data = MakeReturnCallTrampoline(*this);
+ 
+   bind(&slow);
+   CollapseWasmFrameSlow(*this, retCallInfo, desc, data);
++#endif
+ 
+   bind(&done);
+ }
+--- a/js/src/jit/TrampolineNatives.cpp
++++ b/js/src/jit/TrampolineNatives.cpp
+@@ -329,6 +329,9 @@
+   EnterJitCode enter = cx->runtime()->jitRuntime()->enterJit();
+   void* code = *cx->runtime()->jitRuntime()->trampolineNativeJitEntry(native);
+ 
++#ifdef XP_TUNIX
++  activation.saveEntrySSP();
++#endif
+   CALL_GENERATED_CODE(enter, code, maxArgc, maxArgv, /* osrFrame = */ nullptr,
+                       calleeToken, /* envChain = */ nullptr,
+                       /* osrNumStackValues = */ 0, result.address());
+--- a/js/src/jit/x64/MacroAssembler-x64.cpp
++++ b/js/src/jit/x64/MacroAssembler-x64.cpp
+@@ -653,6 +653,34 @@
+ 
+   *returnValueCheckOffset = asMasm().currentOffset();
+ 
++#ifdef XP_TUNIX
++  {
++    // RDSSPQ rax and INCSSPQ rcx. Only unwind toward the activation's
++    // saved boundary. INCSSPQ consumes at most 255 entries per instruction.
++    constexpr uint8_t readSSP[] = {0xf3, 0x48, 0x0f, 0x1e, 0xc8};
++    constexpr uint8_t unwind[] = {0xf3, 0x48, 0x0f, 0xae, 0xe9};
++    Label valid, more, last, done;
++    loadPtr(Address(rsp, offsetof(ResumeFromException, resumeSSP)), rdx);
++    propagateOOM(appendRawCode(readSSP, sizeof(readSSP)));
++    asMasm().branchPtr(Assembler::AboveOrEqual, rdx, rax, &valid);
++    crash();
++    bind(&valid);
++    subq(rax, rdx);
++    shrq(Imm32(3), rdx);
++    asMasm().branchTestPtr(Assembler::Zero, rdx, rdx, &done);
++    move32(Imm32(255), rcx);
++    bind(&more);
++    asMasm().branchPtr(Assembler::BelowOrEqual, rdx, rcx, &last);
++    propagateOOM(appendRawCode(unwind, sizeof(unwind)));
++    subq(rcx, rdx);
++    jump(&more);
++    bind(&last);
++    movq(rdx, rcx);
++    propagateOOM(appendRawCode(unwind, sizeof(unwind)));
++    bind(&done);
++  }
++#endif
++
+   Label entryFrame;
+   Label catch_;
+   Label finally;
+--- a/js/src/jit/x64/Trampoline-x64.cpp
++++ b/js/src/jit/x64/Trampoline-x64.cpp
+@@ -163,9 +163,18 @@
+     Register numStackValues = regs.takeAny();
+     masm.movq(numStackValuesAddr, numStackValues);
+ 
++#ifdef XP_TUNIX
++    // OSR constructs the normal arguments here, but CET requires the return
++    // address on both stacks. The body tail-enters the compiled frame.
++    Label osr;
++    masm.call(&osr);
++    masm.jump(&oomReturnLabel);
++    masm.bind(&osr);
++#else
+     // Push return address
+     masm.mov(&returnLabel, scratch);
+     masm.push(scratch);
++#endif
+ 
+     // Frame prologue.
+     masm.push(rbp);
+--- a/js/src/vm/FrameIter.cpp
++++ b/js/src/vm/FrameIter.cpp
+@@ -215,6 +215,36 @@
+   }
+ }
+ 
++#ifdef XP_TUNIX
++size_t JitFrameIter::liveCalls() const {
++  // Start at the handler. Count physical calls only, ignoring inline
++  // scripts. Use the engine's own walk for interleaved JS and Wasm.
++  JitFrameIter it(*this);
++  it.mustUnwindActivation_ = false;
++  if (it.isWasm()) {
++    it.asWasm().clearIsLeavingFrames();
++  }
++  size_t count = 0;
++  for (; !it.done(); ++it) {
++    if (it.isJSJit()) {
++      auto& frame = it.asJSJit();
++      // Ion jumps to CacheIR stubs. Its direct call to Wasm bypasses
++      // the generic entry stub. Both leave a synthetic stack-walker link.
++      if (frame.type() == jit::FrameType::IonICCall ||
++          frame.isExitFrameLayout<jit::DirectWasmJitCallFrameLayout>()) {
++        continue;
++      }
++      // settle() steps over the real Wasm import trampoline.
++      if (frame.prevType() == jit::FrameType::WasmToJSJit) {
++        count++;
++      }
++    }
++    count++;
++  }
++  return count;
++}
++#endif
++
+ void JitFrameIter::operator++() {
+   MOZ_ASSERT(isSome());
+   if (isJSJit()) {
+--- a/js/src/vm/FrameIter.h
++++ b/js/src/vm/FrameIter.h
+@@ -143,6 +143,11 @@
+     return iter_.ref<wasm::WasmFrameIter>();
+   }
+ 
++#ifdef XP_TUNIX
++  // Count live hardware return entries without unwinding the activation.
++  size_t liveCalls() const;
++#endif
++
+   // Operations common to all frame iterators.
+   const jit::JitActivation* activation() const { return act_; }
+   bool done() const;
+--- a/js/src/vm/JitActivation.h
++++ b/js/src/vm/JitActivation.h
+@@ -53,6 +53,18 @@
+   uint32_t encodedWasmExitReason_;
+ 
+   JitActivation* prevJitActivation_;
++#ifdef XP_TUNIX
++ public:
++  // Capture at each C++ entry. JS and Wasm can then call each other
++  // directly within the same activation. A re-entry from a C++ callback
++  // gets an independent anchor.
++  uintptr_t entrySSP = 0;
++  MOZ_ALWAYS_INLINE void saveEntrySSP() {
++    __asm__ volatile("rdsspq %0" : "+r"(entrySSP) :: "memory");
++  }
++
++ private:
++#endif
+ 
+   // Rematerialized Ion frames which has info copied out of snapshots. Maps
+   // frame pointers (i.e. packedExitFP_) to a vector of rematerializations of
+--- a/js/src/wasm/WasmFrameIter.h
++++ b/js/src/wasm/WasmFrameIter.h
+@@ -141,6 +141,10 @@
+     isLeavingFrames_ = true;
+   }
+ 
++#ifdef XP_TUNIX
++  void clearIsLeavingFrames() { isLeavingFrames_ = false; }
++#endif
++
+   // Visit inlined frames instead of only 'physical' frames. This is required
+   // to access source information.
+   void enableInlinedFrames() { enableInlinedFrames_ = true; }
+--- a/js/src/wasm/WasmInstance.cpp
++++ b/js/src/wasm/WasmInstance.cpp
+@@ -4142,6 +4142,9 @@
+ 
+     // Call the per-exported-function trampoline created by GenerateEntry.
+     auto funcPtr = JS_DATA_TO_FUNC_PTR(ExportFuncPtr, interpEntry);
++#ifdef XP_TUNIX
++    activation.saveEntrySSP();
++#endif
+     if (!CALL_GENERATED_2(funcPtr, exportArgs.begin(), this)) {
+       return false;
+     }
+--- a/js/src/wasm/WasmSignalHandlers.cpp
++++ b/js/src/wasm/WasmSignalHandlers.cpp
+@@ -75,6 +75,10 @@
+ #    define RFP_sig(p) ((p)->Fp)
+ #    define R31_sig(p) ((p)->Sp)
+ #    define RLR_sig(p) ((p)->Lr)
++#  elif defined(XP_TUNIX)
++#    define RIP_sig(p) ((p)->rip)
++#    define RBP_sig(p) ((p)->rbp)
++#    define RSP_sig(p) ((p)->rsp)
+ #  elif defined(__OpenBSD__)
+ #    define EIP_sig(p) ((p)->sc_eip)
+ #    define EBP_sig(p) ((p)->sc_ebp)
+--- a/js/src/wasm/WasmStubs.cpp
++++ b/js/src/wasm/WasmStubs.cpp
+@@ -2845,7 +2845,12 @@
+   masm.storePtr(ReturnReg, Address(masm.getStackPointer(), offsetOfReturnWord));
+   masm.PopRegsInMask(RegsToPreserve);
+ 
+-#ifdef JS_CODEGEN_ARM64
++#if defined(XP_TUNIX) && defined(JS_CODEGEN_X64)
++  // A resumed interrupt has no matching CALL. Consume the saved resume
++  // word without touching the shadow stack or clobbering a live register.
++  masm.addToStackPtr(Imm32(sizeof(void*)));
++  masm.jump(Address(rsp, -int32_t(sizeof(void*))));
++#elif defined(JS_CODEGEN_ARM64)
+   WasmPop(masm, lr);
+   masm.abiret();
+ #else

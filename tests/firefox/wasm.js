@@ -85,3 +85,65 @@ const second = instantiate(`(module
   {env: first});
 for (let i = 0; i < 50; i++) assertEq(second.run(i), i + 2);
 print("Wasm tail-call across instances passed");
+
+// An import can call native JS directly after warming up. Check catches
+// on both sides, including a JS handler inside a Wasm-to-JS trampoline.
+let throwing = false;
+function imported(n) {
+  if (throwing) throw marker;
+  try {
+    if (n % 17 === 0) throw marker;
+  } catch (error) {
+    assertEq(error, marker);
+  }
+  return n + 1;
+}
+const mixed = instantiate(`(module
+  (import "env" "inc" (func $inc (param i32) (result i32)))
+  (func $compute (export "uncaught") (param i32) (result i32)
+    local.get 0 call $inc)
+  (func (export "caught") (param i32) (result i32)
+    (block $handler
+      (try_table (catch_all $handler)
+        local.get 0 call $compute return)
+      unreachable)
+    i32.const 100))`, {env: {inc: imported}});
+
+function callBoth(n) {
+  assertEq(mixed.caught(n), throwing ? 100 : n + 1);
+  try {
+    assertEq(mixed.uncaught(n), n + 1);
+    assertEq(throwing, false);
+  } catch (error) {
+    assertEq(error, marker);
+    assertEq(throwing, true);
+  }
+}
+for (let i = 0; i < 12000; ++i) {
+  throwing = i >= 5000 && i % 7 === 0;
+  callBoth(i);
+}
+print("Wasm and JS mixed handlers passed");
+
+// A resumable trap must preserve the original caller's checked return.
+// Make the watchdog interrupt a running Wasm loop. Atomic loads keep the
+// poll inside the loop even under optimization. Bound the failure path too.
+const poll = instantiate(`(module
+  (memory (export "memory") 1 1 shared)
+  (func (export "run") (param $remaining i32) (result i32)
+    (loop $again
+      i32.const 0 i32.atomic.load
+      if i32.const 42 return end
+      local.get $remaining i32.const 1 i32.sub local.tee $remaining br_if $again)
+    i32.const 0))`);
+const signal = new Int32Array(poll.memory.buffer);
+assertEq(poll.run(1), 0);
+timeout(0.025, () => {
+  gc();
+  Atomics.store(signal, 0, 1);
+  return true;
+});
+assertEq(poll.run(1 << 30), 42);
+timeout(0);
+assertEq(poll.run(1), 42);
+print("Wasm interrupt and resume passed");
