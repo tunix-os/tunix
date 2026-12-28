@@ -157,6 +157,7 @@ extern "C" [[noreturn]] void secondary_main(x86::CpuLocal* cpu) {
     const auto& local = state(cpu->id.value);
     x86::initialize_secondary_interrupts(*cpu, local.boot_stack_bottom, local.boot_stack);
     mark_startup("PCID");
+    x86::initialize_page_attributes();
     x86::initialize_pcid();
     mark_startup("local APIC");
     if (!apic::initialize_local())

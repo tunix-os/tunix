@@ -22,7 +22,7 @@ elf() {
         install -D "$dep" "$root${dep#"$sdk"}"
     done < <(ldd "$1" | awk '/=> \// {print $3} /^[[:space:]]*\// {print $1}')
 }
-cp tests/wayland/{Makefile,latency.c,latency_load.c,latency_load.h,seat_events.h,window.h} "$out"
+cp tests/wayland/{Makefile,latency.c,latency_load.c,latency_load.h,renderer.h,seat_events.h,window.h} "$out"
 make -j32 -C "$out" wayland-latency PKG_CONFIG=pkg-config CFLAGS=-O2
 elf "$out/wayland-latency" /probe
 elf "$sdk/usr/bin/weston" /usr/bin/weston
@@ -119,7 +119,7 @@ elif [ "$load" = legacy ]; then
 else
     set -- gui "$samples" "$workers" "$load"
 fi
-if /probe "$@"; then echo W4_CLIENT_EXIT_OK; fi
+if LATENCY_GPU_RENDERER=virgl /probe "$@"; then echo W4_CLIENT_EXIT_OK; fi
 if [ "$keys" = 1 ]; then
     echo 0 > /trace/tracing_on
     busybox cat /trace/trace

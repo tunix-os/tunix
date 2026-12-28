@@ -1,0 +1,53 @@
+From: Tunix contributors
+Subject: vrend: reset unused bindings for active image uniforms
+
+diff --git a/src/vrend/vrend_renderer.c b/src/vrend/vrend_renderer.c
+index 4bf88e0..3390511 100644
+--- a/src/vrend/vrend_renderer.c
++++ b/src/vrend/vrend_renderer.c
+@@ -5425,16 +5425,13 @@ static void vrend_draw_bind_images_shader(struct vrend_sub_context *sub_ctx, int
+    uint32_t mask, tex_id, level, first_layer;
+ 
+ 
+-   if (!sub_ctx->images_used_mask[shader_type])
+-      return;
+-
+    if (!sub_ctx->prog->img_locs[shader_type])
+       return;
+ 
+    if (!has_feature(feat_images))
+       return;
+ 
+-   mask = sub_ctx->images_used_mask[shader_type] & sub_ctx->prog->images_used_mask[shader_type];
++   mask = sub_ctx->prog->images_used_mask[shader_type];
+ 
+    while (mask) {
+       unsigned i = u_bit_scan(&mask);
+@@ -5443,6 +5440,17 @@ static void vrend_draw_bind_images_shader(struct vrend_sub_context *sub_ctx, int
+ 
+       if (binding == -1)
+           continue;
++      if (!vrend_state.use_gles)
++         glUniform1i(image_unit, binding);
++
++      /* Unbound images still have shader uniforms. Clear any old unit
++       * instead of leaving its previous resource or the default unit 0. */
++      if (!(sub_ctx->images_used_mask[shader_type] & (1u << i))) {
++         glBindImageTexture(vrend_state.use_gles ? image_unit : binding,
++                            0, 0, GL_FALSE, 0, GL_READ_ONLY, GL_R32UI);
++         continue;
++      }
++
+       iview = &sub_ctx->image_views[shader_type][i];
+       tex_id = iview->texture->gl_id;
+       if (has_bit(iview->texture->storage_bits, VREND_STORAGE_GL_BUFFER)) {
+@@ -5527,9 +5535,6 @@ static void vrend_draw_bind_images_shader(struct vrend_sub_context *sub_ctx, int
+          }
+       }
+ 
+-      if (!vrend_state.use_gles)
+-         glUniform1i(image_unit, binding);
+-
+       switch (iview->access) {
+       case PIPE_IMAGE_ACCESS_READ:
+          access = GL_READ_ONLY;

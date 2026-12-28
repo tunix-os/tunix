@@ -24,7 +24,17 @@ int main() {
     auto submit = [&](uint64_t fence) {
         return queue.submit(detach(3, fence), fence, 0x1100, sizeof(Header));
     };
-    assert(submit(1) && submit(2) && !submit(3) && queue.needs_kick(0));
+    // A delayed first fetch after reset can require another notification.
+    // The available index and descriptor identity must stay unchanged.
+    const auto before = queue.published();
+    assert(submit(1) && queue.needs_kick(before));
+    const auto first = ring.available[2];
+    ring.used[0] = 1; // VIRTQ_USED_F_NO_NOTIFY
+    assert(!queue.needs_kick(before));
+    ring.used[0] = 0;
+    assert(queue.needs_kick(before) && queue.published() == 1 && ring.available[1] == 1 &&
+           ring.available[2] == first);
+    assert(submit(2) && !submit(3) && queue.needs_kick(0));
     auto finish = [&](unsigned position, unsigned head, uint64_t fence, uint32_t type) {
         auto reply = request(type, fence);
         memcpy(arena + (ring.descriptors[head + 1].address - iova), &reply, sizeof(reply));

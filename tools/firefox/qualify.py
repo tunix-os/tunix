@@ -5,6 +5,7 @@
 
 import argparse
 import json
+import os
 from pathlib import Path
 import re
 import statistics
@@ -176,7 +177,7 @@ def report(results, benchmark, package, args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('base', type=Path)
-    parser.add_argument('suite', choices=['all', 'benchmark', 'desktop', 'runtime',
+    parser.add_argument('suite', choices=['all', 'benchmark', 'desktop', 'webgl', 'runtime',
                                            'loopback', 'headless', 'https', 'network', 'upstream'])
     parser.add_argument('--source', type=Path, help='matching Firefox tree for the upstream suite')
     parser.add_argument('--cpus', type=int, default=4)
@@ -187,10 +188,23 @@ def main():
     if args.suite == 'upstream' and not args.source:
         parser.error('FIREFOX_SUITE=upstream requires FIREFOX_SOURCE=/path/to/firefox-source')
     base = args.base.resolve()
-    graphical = args.suite == 'desktop'
+    graphical = args.suite in ('desktop', 'webgl')
     vm = base / (args.renderer if graphical else 'vm')
     package = verify.check(vm / 'ports-root', tests=True)
-    if args.source and args.suite in ('benchmark', 'upstream'):
+    os.environ.pop('FIREFOX_WEBGL_SOURCE', None)
+    if args.suite == 'webgl':
+        if args.renderer != 'egl':
+            parser.error('the WebGL suite requires the accelerated EGL desktop')
+        if not args.source:
+            for source in sorted((base / 'esr/ports/sources').glob('firefox-esr-*')):
+                marker = source / 'browser/config/version_display.txt'
+                if marker.is_file() and marker.read_text().strip() == package['package_version']:
+                    args.source = source
+                    break
+        if not args.source:
+            parser.error('set FIREFOX_SOURCE to the matching ESR tree for WebGL conformance')
+        os.environ['FIREFOX_WEBGL_SOURCE'] = str(args.source.resolve())
+    if args.source and args.suite in ('benchmark', 'upstream', 'webgl'):
         version = (args.source / 'browser/config/version_display.txt').read_text().strip()
         if version != package['package_version']:
             parser.error('FIREFOX_SOURCE does not match the packaged Firefox version')

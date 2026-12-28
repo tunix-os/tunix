@@ -25,4 +25,12 @@ driverctl sign signer/private.pem pitched-display-drv pitched-display-drv gpu 12
 driverctl verify signer/public.pem pitched-display-drv pitched-display-drv gpu 1234:1111 display.record
 g++ -std=c++20 -I/usr/share/tunix/driver-sdk/include -I/tmp -o display-client display-client.cpp
 ./display-client ./pitched-display-drv
+# Build the render-only implementation without the source checkout. This
+# checks that the public SDK carries the complete server and wire headers.
+printf '%s\n' 'DRIVER = linear-render-drv' 'DRIVER_CLASS = gpu' 'DRIVER_PROFILE = render' \
+    'CXXFLAGS += -std=c++20 -fno-exceptions' 'DRIVER_OBJECTS = linear-render.o' 'include /usr/share/tunix/driver-sdk/driver.mk' > Makefile
+make CC=gcc CXX=g++
+strip linear-render-drv
+driverctl sign signer/private.pem linear-render-drv linear-render-drv gpu 1234:1111 render.record
+driverctl verify signer/public.pem linear-render-drv linear-render-drv gpu 1234:1111 render.record
 echo 'Native driver SDK qualification passed'

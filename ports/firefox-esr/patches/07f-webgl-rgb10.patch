@@ -1,0 +1,190 @@
+Subject: Support WebGL 2 RGB10_A2 uploads from DOM sources and packed transforms
+
+--- a/dom/canvas/WebGLTypes.h
++++ b/dom/canvas/WebGLTypes.h
+@@ -184,6 +184,7 @@
+   RGB32F,  // OES_texture_float
+   // 4-channel formats
+   RGBA8,
++  RGB10_A2,
+   RGBA5551,
+   RGBA4444,
+   RGBA16F,  // OES_texture_half_float
+--- a/dom/canvas/WebGLTexelConversions.h
++++ b/dom/canvas/WebGLTexelConversions.h
+@@ -380,6 +380,18 @@
+                                          : WebGLTexelFormat::RGBA8;
+ };
+ 
++// Keep all ten color bits through flips and alpha conversion. The source
++// and destination are 32-bit packed words, not arrays of four bytes.
++template <>
++struct DataTypeForFormat<WebGLTexelFormat::RGB10_A2> {
++  using Type = uint32_t;
++};
++
++template <>
++struct IntermediateFormat<WebGLTexelFormat::RGB10_A2> {
++  static const WebGLTexelFormat Value = WebGLTexelFormat::RGBA32F;
++};
++
+ inline size_t TexelBytesForFormat(WebGLTexelFormat format) {
+   switch (format) {
+     case WebGLTexelFormat::A8:
+@@ -399,6 +411,7 @@
+     case WebGLTexelFormat::R32F:
+     case WebGLTexelFormat::RA16F:
+     case WebGLTexelFormat::RG16F:
++    case WebGLTexelFormat::RGB10_A2:
+     case WebGLTexelFormat::RGB11F11F10F:
+     case WebGLTexelFormat::RGBA8:
+     case WebGLTexelFormat::RGBX8:
+@@ -427,6 +440,7 @@
+       format == WebGLTexelFormat::A32F || format == WebGLTexelFormat::RA8 ||
+       format == WebGLTexelFormat::RA16F || format == WebGLTexelFormat::RA32F ||
+       format == WebGLTexelFormat::RGBA4444 ||
++      format == WebGLTexelFormat::RGB10_A2 ||
+       format == WebGLTexelFormat::RGBA5551 ||
+       format == WebGLTexelFormat::RGBA8 ||
+       format == WebGLTexelFormat::RGBA16F ||
+@@ -445,6 +459,7 @@
+       format == WebGLTexelFormat::RGB16F ||
+       format == WebGLTexelFormat::RGB32F ||
+       format == WebGLTexelFormat::RGBA4444 ||
++      format == WebGLTexelFormat::RGB10_A2 ||
+       format == WebGLTexelFormat::RGBA5551 ||
+       format == WebGLTexelFormat::RGBA8 ||
+       format == WebGLTexelFormat::RGBA16F ||
+@@ -665,6 +680,16 @@
+ }
+ 
+ template <>
++MOZ_ALWAYS_INLINE void unpack<WebGLTexelFormat::RGB10_A2, uint32_t, float>(
++    const uint32_t* __restrict src, float* __restrict dst) {
++  const uint32_t rgba = *src;
++  dst[0] = (rgba & 1023) / 1023.0f;
++  dst[1] = ((rgba >> 10) & 1023) / 1023.0f;
++  dst[2] = ((rgba >> 20) & 1023) / 1023.0f;
++  dst[3] = (rgba >> 30) / 3.0f;
++}
++
++template <>
+ MOZ_ALWAYS_INLINE void unpack<WebGLTexelFormat::RGBA8, uint8_t, uint8_t>(
+     const uint8_t* __restrict src, uint8_t* __restrict dst) {
+   dst[0] = src[0];
+@@ -1242,6 +1267,41 @@
+   uint8_t srcB = static_cast<uint8_t>(src[2] * scaleFactor);
+   *dst = uint16_t(((srcR & 0xF0) << 8) | ((srcG & 0xF0) << 4) | (srcB & 0xF0) |
+                   (src[3] >> 4));
++}
++
++// UNSIGNED_INT_2_10_10_10_REV places red at the low end. Convert
++// alpha before rounding so that RGB uses the source alpha precision.
++MOZ_ALWAYS_INLINE void PackRGB10A2(const float* src, float scale,
++                                  uint32_t* dst) {
++  const auto unorm = [](float value, uint32_t max) -> uint32_t {
++    if (!(value > 0)) return 0;
++    if (value >= 1) return max;
++    return uint32_t(value * max + 0.5f);
++  };
++  *dst = unorm(src[0] * scale, 1023) |
++         (unorm(src[1] * scale, 1023) << 10) |
++         (unorm(src[2] * scale, 1023) << 20) | (unorm(src[3], 3) << 30);
++}
++
++template <>
++MOZ_ALWAYS_INLINE void
++pack<WebGLTexelFormat::RGB10_A2, WebGLTexelPremultiplicationOp::None,
++     float, uint32_t>(const float* __restrict src, uint32_t* __restrict dst) {
++  PackRGB10A2(src, 1.0f, dst);
++}
++
++template <>
++MOZ_ALWAYS_INLINE void
++pack<WebGLTexelFormat::RGB10_A2, WebGLTexelPremultiplicationOp::Premultiply,
++     float, uint32_t>(const float* __restrict src, uint32_t* __restrict dst) {
++  PackRGB10A2(src, src[3], dst);
++}
++
++template <>
++MOZ_ALWAYS_INLINE void
++pack<WebGLTexelFormat::RGB10_A2, WebGLTexelPremultiplicationOp::Unpremultiply,
++     float, uint32_t>(const float* __restrict src, uint32_t* __restrict dst) {
++  PackRGB10A2(src, src[3] ? 1.0f / src[3] : 1.0f, dst);
+ }
+ 
+ template <>
+--- a/dom/canvas/WebGLTexelConversions.cpp
++++ b/dom/canvas/WebGLTexelConversions.cpp
+@@ -49,6 +49,7 @@
+       case WebGLTexelFormat::R32F:
+       case WebGLTexelFormat::RGB565:
+       case WebGLTexelFormat::RGB11F11F10F:
++      case WebGLTexelFormat::RGB10_A2:
+       case WebGLTexelFormat::RGBA4444:
+       case WebGLTexelFormat::RGBA5551:
+         return 1;
+@@ -351,6 +352,7 @@
+       WEBGLIMAGECONVERTER_CASE_DSTFORMAT(WebGLTexelFormat::RGB8)
+       WEBGLIMAGECONVERTER_CASE_DSTFORMAT(WebGLTexelFormat::RGB565)
+       WEBGLIMAGECONVERTER_CASE_DSTFORMAT(WebGLTexelFormat::RGB11F11F10F)
++      WEBGLIMAGECONVERTER_CASE_DSTFORMAT(WebGLTexelFormat::RGB10_A2)
+       WEBGLIMAGECONVERTER_CASE_DSTFORMAT(WebGLTexelFormat::RGB16F)
+       WEBGLIMAGECONVERTER_CASE_DSTFORMAT(WebGLTexelFormat::RGB32F)
+       // 4-channel formats
+@@ -400,6 +402,7 @@
+       WEBGLIMAGECONVERTER_CASE_SRCFORMAT(WebGLTexelFormat::RGB8)
+       WEBGLIMAGECONVERTER_CASE_SRCFORMAT(WebGLTexelFormat::RGB565)
+       WEBGLIMAGECONVERTER_CASE_SRCFORMAT(WebGLTexelFormat::RGB11F11F10F)
++      WEBGLIMAGECONVERTER_CASE_SRCFORMAT(WebGLTexelFormat::RGB10_A2)
+       WEBGLIMAGECONVERTER_CASE_SRCFORMAT(WebGLTexelFormat::RGB16F)
+       WEBGLIMAGECONVERTER_CASE_SRCFORMAT(WebGLTexelFormat::RGB32F)
+       // 4-channel formats
+--- a/dom/canvas/TexUnpackBlob.cpp
++++ b/dom/canvas/TexUnpackBlob.cpp
+@@ -123,6 +123,8 @@
+     case LOCAL_GL_FLOAT:
+     case LOCAL_GL_UNSIGNED_INT_10F_11F_11F_REV:
+       break;
++    case LOCAL_GL_UNSIGNED_INT_2_10_10_10_REV:
++      return pi.format == LOCAL_GL_RGBA;
+ 
+     default:
+       return false;
+@@ -231,6 +233,10 @@
+       }
+       break;
+ 
++    case LOCAL_GL_UNSIGNED_INT_2_10_10_10_REV:
++      if (pi.format == LOCAL_GL_RGBA) return WebGLTexelFormat::RGB10_A2;
++      break;
++
+     case LOCAL_GL_UNSIGNED_INT_10F_11F_11F_REV:
+       if (pi.format == LOCAL_GL_RGB) return WebGLTexelFormat::RGB11F11F10F;
+       break;
+@@ -367,6 +373,7 @@
+     case WebGLTexelFormat::RA16F:
+     case WebGLTexelFormat::RA32F:
+     case WebGLTexelFormat::RGBA8:
++    case WebGLTexelFormat::RGB10_A2:
+     case WebGLTexelFormat::RGBA5551:
+     case WebGLTexelFormat::RGBA4444:
+     case WebGLTexelFormat::RGBA16F:
+--- a/dom/canvas/WebGLTextureUpload.cpp
++++ b/dom/canvas/WebGLTextureUpload.cpp
+@@ -1120,6 +1120,15 @@
+   }
+ 
+   if (!blob->Validate(mContext, pi)) return;
++
++  // Reject an invalid DOM format/type (e.g. RGBA_INTEGER) above, before
++  // testing whether the valid RGBA pair matches its destination.
++  if (blob->mDesc.structuredSrcSize &&
++      pi.type == LOCAL_GL_UNSIGNED_INT_2_10_10_10_REV &&
++      dstUsage->format->effectiveFormat != webgl::EffectiveFormat::RGB10_A2) {
++    mContext->ErrorInvalidOperation("Packed DOM source requires RGB10_A2.");
++    return;
++  }
+ 
+   ////////////////////////////////////
+   // Do the thing!

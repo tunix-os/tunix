@@ -17,6 +17,8 @@ bool owns_engine(const iommu::Engine&);
 bool initialize_lab(iommu::Engine* const[2], iommu::Domain*, const acpi::IoFirmware&,
                     const pci::Function* const[2], const memory::DeviceMapping*);
 bool bootstrap(user::Process&);
+/// Only an active render-capable grant can publish the public render listener.
+bool may_publish_render(const user::Process&);
 // Trusted controlled-launch adapter. Publishes only an operating FD into an
 // unpublished authorized process; no manager or transferable claim ticket.
 long service_device_count(const service_policy::Profile&);

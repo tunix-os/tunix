@@ -1,0 +1,22 @@
+Subject: Expose the bundled video decoder independently of audio on Tunix
+
+--- a/dom/media/platforms/PDMFactory.cpp
++++ b/dom/media/platforms/PDMFactory.cpp
+@@ -708,6 +708,17 @@
+   }
+ #endif  // !defined(MOZ_WIDGET_ANDROID)
+ 
++#ifdef XP_TUNIX
++  // The upstream gate above also suppresses the built-in video module
++  // when audio uses the utility process. Keep VP8/VP9 in the confined
++  // content process for video textures. Leave audio policy unchanged,
++  // and never reroute decoding after an opted-in RDD launch failure.
++  if (!StaticPrefs::media_allow_audio_non_utility() &&
++      !StaticPrefs::media_rdd_process_enabled()) {
++    StartupPDM(AgnosticDecoderModule::Create());
++  }
++#endif
++
+   // Android still needs this, the actual decoder is remoted on java side
+ #ifdef MOZ_WIDGET_ANDROID
+   if (AndroidDecoderModule::IsJavaDecoderModuleAllowed()) {

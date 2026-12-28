@@ -10,6 +10,27 @@ from pathlib import Path
 GUEST_MEMORY_MIB = 8192
 
 
+def gpu_aperture(model):
+    """Optional guest BAR for GPU allocations, not preallocated guest RAM."""
+    if model != 'virtio-vga-gl':
+        return {}
+    size = os.environ.get('QEMU_GPU_HOSTMEM', '1G')
+    if size == '0':
+        return {}
+    if len(size) < 2 or size[-1] not in 'MG' or not size[:-1].isascii() or not size[:-1].isdecimal():
+        raise ValueError('QEMU_GPU_HOSTMEM must be 0 or a power-of-two size in M or G')
+    length = int(size[:-1]) << (20 if size[-1] == 'M' else 30)
+    if not length or length >= 1 << 64 or length & (length - 1):
+        raise ValueError('QEMU_GPU_HOSTMEM must be a power of two fitting a 64-bit BAR')
+    return dict(blob=True, hostmem=length)
+
+
+def gpu_aperture_options(model):
+    """The same negotiated aperture for -device key/value and JSON callers."""
+    options = gpu_aperture(model)
+    return f',blob=on,hostmem={options["hostmem"]}' if options else ''
+
+
 def native_wait_profile(profile=None):
     """Resolve the supported wait profile independently of the virtual IOMMU."""
     profile = os.environ.get('QEMU_WAIT', 'auto') if profile is None else profile

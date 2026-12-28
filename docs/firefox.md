@@ -17,8 +17,12 @@ when another browser is installed, run
 | Prepare the target Rust compiler once | Follow [Rust setup](rust.md), then `make -j32 rust-cross`. |
 | Populate the binary package cache | `make -j32 firefox` |
 | Start a fresh desktop and create a regular account | `make -j32 demo FIREFOX=1 DEMO_LOGIN_POLICY=graphical` |
-| Use a VirGL-capable host for EGL and WebGL | `make -j32 demo FIREFOX=1 QEMU_VIRGL=1` |
+| Start an accelerated desktop with account setup | `make -j32 demo FIREFOX=1 QEMU_VIRGL=1 DEMO_LOGIN_POLICY=graphical` |
 | Require saved binaries for the entire image | `make -j32 demo FIREFOX=1 TPKG_BINARY_ONLY=1` |
+
+For the accelerated desktop, first [build QEMU with the matching renderer](graphics-render-plan.md#virgl-qualification).
+Run `firefox` as the regular account and open `about:support` to check
+the compositor and both WebGL renderers.
 
 **Demo recreates the disk on every launch.** Use a persistent root to keep
 bookmarks, passwords and add-ons. You can combine the demo options above.
@@ -134,13 +138,20 @@ JavaScript promises and async functions work independently of JSPI.
   Ogg, SoundTouch and WOFF2. During the build, the WASI compiler produces
   WebAssembly and Mozilla's wasm2c translates it to C. The Tunix compiler
   then emits native code. This works even in a process without JIT rights.
-- **Graphics** uses GTK 3 on Wayland. WebRender rasterizes with SWGL and
-  can present tiles through EGL and GLES 2. A software output needs no
-  render grant. With VirGL, a page can separately obtain a WebGL 1 context.
-  The tested profile supports basic shader drawing and pixel readback.
-  WebGL 2, full GPU WebRender and WebGL conformance remain unqualified.
-- **Media** has no audio backend. WebRTC, external media plugins, encrypted
-  playback and Linux hardware video decoding are unavailable.
+- **Graphics** uses GTK 3 and Wayland. With a suitable
+  [EGL renderer](render-contract.md) Gecko can use GPU WebRender and create WebGL 1 and 2 contexts. Without a
+  suitable render provider, SWGL can draw the browser on a software output.
+  An EGL swap from SWGL alone does not establish GPU WebRender. Browser
+  composition, page WebGL and TVVT composition have separate checks.
+- **Media** can use Firefox's bundled VP8 and VP9 software decoder for video
+  textures in the confined content process. This needs no additional device
+  grants. Audio output, WebRTC, external media plugins, encrypted playback
+  and Linux hardware video decoding are unavailable.
+- **Packed color** in WebGL 2 can retain ten bits per color component when
+  uploading a 16-bit PNG to `RGB10_A2`. This uses a separate image-cache
+  entry at the original size. Resizing, orientation changes, interlacing,
+  animation and color-profile transforms use the ordinary eight-bit decoder.
+  This does not change the desktop scanout format.
 - **Scope** is an experimental port. The native process boundaries and
   regression tests do not establish parity with an upstream supported
   Firefox release.
@@ -156,7 +167,8 @@ exist only in temporary profiles.
 | --- | --- |
 | `make -j32 test-firefox` | Runtime, worker policy, default profile creation, screenshots, persistent cookies and storage, TLS rejection and acceptance, native DNS, speculative lookup checks and an independent HTTPS peer across a virtual NIC. With host Node.js, also tests HTTP/2 and gzip. |
 | `make -j32 test-firefox-uefi` | Same checks under UEFI. Use `FIREFOX_SUITE=runtime`, `headless`, `loopback`, `https` or `network` for one fixture. |
-| `make -j32 test-firefox-desktop FIREFOX_RENDERER=egl` | GTK presentation through VirGL, canvas and WebGL pixels, mouse, tabs, Web Worker Wasm, IndexedDB, HTTPS filtering, support snapshot, clipboard, animation callbacks, downloads and exit. Repeat with `pixman` for software presentation. |
+| `make -j32 test-firefox-desktop FIREFOX_RENDERER=egl` | GTK presentation through EGL, canvas and WebGL pixels, mouse, tabs, Web Worker Wasm, IndexedDB, HTTPS filtering, support snapshot, clipboard, animation callbacks, downloads and exit. Repeat with `pixman` for software presentation. |
+| `make -j32 test-firefox-webgl` | Requires GPU WebRender and independent WebGL 1 and 2 contexts, instancing, readback and loss/restoration. Runs selected upstream Khronos pages through the normal browser on a local HTTPS origin. |
 | `make -j32 test-firefox FIREFOX_SUITE=runtime` | Shell tier assertions, inlined bailouts, debugger changes, concurrent compilation and compacting GC, mixed JS/Wasm exceptions and denial across exec. |
 | `make -j32 benchmark-firefox` | First-call and repeated JS and Wasm timings, fresh and warm browser lifetimes, role observations and direct IPC endpoint counters. |
 | `make -j32 benchmark-firefox FIREFOX_SOURCE=/path/to/firefox-source` | Adds CodeLoad, Splay, PDF.js and TypeScript from the matching ESR's Octane suite. |
@@ -192,10 +204,13 @@ default and portable scores for each workload in `firefox.json` under
 `octane.scores`. Higher is better. Compare only the same suite version.
 Each score describes that JavaScript workload in isolation.
 
-Desktop tests download 240 intervals between `requestAnimationFrame` callbacks
-while the page updates a grid of DOM elements. Find `animation.json` beside
-the screenshots in the renderer's results directory. These timestamps measure
-browser scheduling. They cannot tell you when each frame reached the monitor.
+Desktop tests measure 240 intervals between `requestAnimationFrame` callbacks
+after 20 warmup frames per workload. Find `animation.json` beside the
+screenshots. Its top-level samples cover a grid of DOM elements. The
+`webgl2` record covers a separate 640 × 360 canvas with 576 rotating cubes,
+instanced drawing and depth testing. Accelerated runs require a successful
+readback after the last draw. These timestamps measure browser scheduling.
+They cannot tell you when each frame reached the monitor.
 
 ### Measure web application responsiveness
 
@@ -249,7 +264,13 @@ manifest against the entire series, including on a binary cache hit.
 | 04e | Shadow-stack anchors, OSR entry, JS/Wasm transitions and exception unwinding. Review new frame types and trampolines. |
 | 04f–h | Debugger continuations, Ion invalidation and reconstruction of inlined callers. Recheck return sites, safepoints and GC roots together. |
 | 04i | Opt-in diagnostics for the guest tests. Keep them independent of engine decisions. |
-| 05–09 | IPC, bundled libraries, graphics, browser runtime and process observation. |
+| 05–06 | IPC and bundled libraries. |
+| 07 | GTK, Wayland, EGL and WebRender platform selection. |
+| 07a–d | WebGL drawing-buffer budgets, framebuffer completeness, pixel conversion and immutable mip levels. |
+| 07e–h | In-process video decoding, packed WebGL uploads, video rotation and high-depth PNG surfaces. Recheck the decoder and WebGL sides together. |
+| 07i–j | Shader enumeration, initial transform feedback mode and program queries before and after linking. Detach a deleted shader while the host can still resolve its ID. |
+| 07k | Texture unit and copy validation. Keep multisample queries and storage consistent with the ES 3.0 rules for integer color formats. |
+| 08–09 | Browser runtime and process observation. |
 
 After building, run the normal matrix above and the optional Mozilla
 regression subset using the matching, trusted Firefox source tree.
@@ -265,3 +286,38 @@ make -j32 test-firefox FIREFOX_SUITE=upstream FIREFOX_SOURCE=/path/to/firefox-so
 paths. It stops on missing families or incompatible test directives. Review
 renamed or replaced cases against the new ESR before updating the selection.
 The ordinary test targets need only binary packages.
+
+### WebGL regression tests
+
+The WebGL fixture reads the matching ESR source from the Firefox build tree.
+For a binary-only install, supply `FIREFOX_SOURCE=/path/to/firefox-source`.
+The EGL check reads both WebGL driver rows in `about:support` and requires
+a GPU WebRender swap. The [accelerated QEMU fixture](graphics-render-plan.md#virgl-qualification)
+expects VirGL on both rows. Firefox itself uses the EGL renderer selected
+for its Wayland display. The fixture verifies
+instanced drawing, all 1,024 red values of a packed RGB10_A2 texture and
+restoration of one context while the other stays live.
+
+| Selection | Coverage |
+| --- | --- |
+| Default lists in `tests/firefox/` | Shaders, offscreen canvases, extensions, rendering and API validation. Includes rotated video, high-depth PNG and large Wasm memory transfers. |
+| `FIREFOX_WEBGL_LISTS=tests/firefox/extended` | Additional WebGL 1 shader and image-source tests and the full WebGL 2 texture matrix from this ESR. |
+| `FIREFOX_WEBGL_LISTS=tests/firefox/shaders` | dEQP shader cases for both WebGL versions, the GLES reference checks and additional WebGL 1 validation. |
+| `FIREFOX_WEBGL_LISTS=full` | Start from the ESR checkout's root list for both API versions, using the upstream version filters. Include the Tunix packed-color and Memory64 cases. |
+| `FIREFOX_WEBGL_LISTS=/path/to/lists` | Isolate cases with a `webgl-1.txt` and a `webgl-2.txt`, each naming at least one test. |
+
+The 4 GiB memory tests use the upstream pages. The 16 GiB pages in this ESR
+use a superseded Wasm constructor and pass byte offsets outside WebGL's
+32-bit element-offset range. In `full` mode the fixture adapts the six pages
+in the disposable image to use the shipping Memory64 API and a view of the
+last 4 GiB. The transfer operations and expected values stay intact.
+`webgl-memory64.html` checks the high address and a low-address guard independently.
+
+The harness reports passed, skipped and failed assertions separately and
+rejects incomplete runs. Its progress bar advances by page, with half of
+the bar reserved for each WebGL version. The host checks for inactivity
+so a long suite can finish on a slower GPU. The renderer's results directory
+contains `firefox.log` with individual errors. A successful run records
+the page and assertion counts under `conformance` in `animation.json`,
+alongside the raw callback intervals. These tests do not establish Khronos
+certification.

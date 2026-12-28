@@ -2,6 +2,8 @@
 // Copyright (c) 2026 Tunix contributors
 
 #include "userspace/services/display/virtio/virgl_batch.hpp"
+#include "userspace/services/display/virtio/virgl_flights.hpp"
+#include "userspace/services/display/virtio/virgl_transfers.hpp"
 #include "userspace/services/display/virtio/presentation.hpp"
 #include "userspace/services/display/virtio/surface_arena.hpp"
 #include "userspace/services/display/virtio/render_commands.hpp"
@@ -202,13 +204,209 @@ static void verify_virgl_batch() {
     assert(check(depth) && depth[2] == 43);
     uint32_t truncated[]{(6u << 16) | (6u << 8) | 1u, 1, 7};
     assert(!check(truncated));
-    uint32_t global_create[]{49};
+    uint32_t global_create[]{VIRGL_CMD0(VIRGL_CCMD_PIPE_RESOURCE_CREATE, 0, 0)};
     assert(!check(global_create));
-    uint32_t indirect[21]{(20u << 16) | 8u};
+    // Rewriting every handle is important. Indirect draws can smuggle
+    // a second buffer reference in the optional draw-count field.
+    auto writable = [](uint32_t& id, VirglUse use, uint32_t) {
+        if (id != 1 ||
+            (use != VirglUse::indirect && use != VirglUse::storage && use != VirglUse::image))
+            return false;
+        id = 101;
+        return true;
+    };
+    auto submit = [&](auto& words) {
+        return translate_virgl(words, sizeof(words) / sizeof(words[0]), writable);
+    };
+    uint32_t indirect[1 + VIRGL_DRAW_VBO_SIZE_INDIRECT]{
+        VIRGL_CMD0(VIRGL_CCMD_DRAW_VBO, 0, VIRGL_DRAW_VBO_SIZE_INDIRECT)};
     assert(!check(indirect));
+    indirect[VIRGL_DRAW_VBO_INDIRECT_HANDLE] = 1;
+    indirect[VIRGL_DRAW_VBO_INDIRECT_DRAW_COUNT_HANDLE] = 7;
+    assert(!submit(indirect));
+    indirect[VIRGL_DRAW_VBO_INDIRECT_HANDLE] = 1;
+    indirect[VIRGL_DRAW_VBO_INDIRECT_DRAW_COUNT_HANDLE] = 1;
+    assert(submit(indirect));
+    assert(indirect[VIRGL_DRAW_VBO_INDIRECT_HANDLE] == 101 &&
+           indirect[VIRGL_DRAW_VBO_INDIRECT_DRAW_COUNT_HANDLE] == 101);
+
+    uint32_t dispatch[]{VIRGL_CMD0(VIRGL_CCMD_SET_SHADER_BUFFERS, 0, 8),
+                        VIRGL_SHADER_COMPUTE,
+                        0,
+                        16,
+                        32,
+                        1,
+                        0,
+                        16,
+                        0,
+                        VIRGL_CMD0(VIRGL_CCMD_SET_SHADER_IMAGES, 0, 7),
+                        VIRGL_SHADER_COMPUTE,
+                        0,
+                        1,
+                        0,
+                        0,
+                        0,
+                        1,
+                        VIRGL_CMD0(VIRGL_CCMD_LAUNCH_GRID, 0, 8),
+                        1,
+                        1,
+                        1,
+                        2,
+                        2,
+                        2,
+                        1,
+                        0};
+    assert(submit(dispatch) && dispatch[5] == 101 && !dispatch[8] && dispatch[16] == 101 &&
+           dispatch[24] == 101);
+    uint32_t invalid[]{
+        VIRGL_CMD0(VIRGL_CCMD_SET_SHADER_IMAGES, 0, 6), VIRGL_SHADER_COMPUTE, 0, 1, 0, 0, 0};
+    assert(!submit(invalid));
+    uint32_t wrong_type[]{
+        VIRGL_CMD0(VIRGL_CCMD_LAUNCH_GRID, VIRGL_OBJECT_SHADER, 8), 1, 1, 1, 2, 2, 2, 1, 0};
+    assert(!submit(wrong_type));
+    uint32_t raw_transfer[]{VIRGL_CMD0(VIRGL_CCMD_TRANSFER3D, 0, 0)};
+    assert(!submit(raw_transfer));
+}
+
+static void verify_virgl_layout() {
+    virgl_caps_v2 caps{};
+    caps.max_texture_2d_size = caps.max_texture_3d_size = caps.max_texture_cube_size = 32768;
+    caps.v1.max_texture_array_layers = 2048;
+    caps.v1.max_samples = 8;
+    constexpr unsigned rgba = VIRGL_FORMAT_R8G8B8A8_UNORM, dxt = VIRGL_FORMAT_DXT1_RGB;
+    for (auto f : {rgba, dxt})
+        caps.v1.sampler.bitmask[f / 32] |= 1u << (f % 32);
+    caps.v1.render.bitmask[rgba / 32] |= 1u << (rgba % 32);
+
+    uint64_t charge{};
+    tunix_virgl_image a{volume, rgba, VIRGL_BIND_SAMPLER_VIEW, 7, 3, 4, 1, 2, 0, 0};
+    assert(!validate_image(a, caps, charge) && charge == (7 * 3 * 4 + 3 * 1 * 2 + 1) * 4);
+    a.last_level = 3;
+    assert(validate_image(a, caps, charge) == EINVAL);
+    a = {plane_array, rgba, VIRGL_BIND_RENDER_TARGET, 7, 3, 1, 17, 0, 4, 0};
+    assert(!validate_image(a, caps, charge) && charge == 7 * 3 * 17 * 4 * 4);
+    uint32_t span{};
+    tunix_virgl_box box{{1, 0, 0, 7, 3}, 28, 0, 0, 0};
+    assert(!validate_box(a, box, 4096, span)); // Resolve multisample storage first.
+    a.samples = 16;
+    assert(validate_image(a, caps, charge) == EINVAL);
+    a = {cube_array, dxt, VIRGL_BIND_SAMPLER_VIEW, 9, 9, 1, 18, 3, 0, 0};
+    assert(!validate_image(a, caps, charge) && charge == 18 * 8 * (9 + 1 + 1 + 1));
+    box = {{1, 4, 0, 5, 9}, 32, 8, 0, 17};
+    assert(validate_box(a, box, 88, span) && span == 80);
+    assert(!validate_box(a, box, 87, span));
+    box.rect.width = 3;
+    assert(!validate_box(a, box, 88, span));
+    box = {{1, 0, 0, 2, 2}, 8, 0, 2, 17};
+    assert(validate_box(a, box, 8, span) && span == 8);
+    box.z++;
+    assert(!validate_box(a, box, 8, span));
+    box.z = 0;
+    box.offset = UINT64_MAX;
+    assert(!validate_box(a, box, 8, span));
+    a.layers--;
+    assert(validate_image(a, caps, charge) == EINVAL);
+    caps.max_texture_3d_size = INT32_MAX;
+    a = {volume, rgba, VIRGL_BIND_SAMPLER_VIEW, INT32_MAX, INT32_MAX, INT32_MAX, 1, 0, 0, 0};
+    assert(validate_image(a, caps, charge) == EOVERFLOW);
+}
+
+static void verify_transfer_bindings() {
+    // Two upload slots and a readback range in one DMA grant. Model the
+    // device at every ATTACH/DETACH, including a client that changes offsets.
+    constexpr uint32_t page = 4096;
+    TransferBindings bindings;
+    uint32_t owner[5]{};
+    unsigned attaches{}, detaches{};
+    auto detach = [&](uint32_t id) {
+        bool found = false;
+        for (auto& current : owner)
+            if (current == id) {
+                current = 0;
+                found = true;
+            }
+        assert(found);
+        ++detaches;
+    };
+    auto attach = [&](uint32_t id, uint32_t base, uint32_t bytes) {
+        assert(id && !(base % page) && bytes && !(bytes % page));
+        assert(base + bytes <= 5 * page);
+        for (auto current : owner)
+            assert(current != id);
+        for (auto i = base / page; i < (base + bytes) / page; ++i) {
+            assert(!owner[i]);
+            owner[i] = id;
+        }
+        ++attaches;
+    };
+    auto transfer = [&](uint32_t id, bool upload, uint32_t offset, uint32_t size) {
+        const auto start = bindings.bind(id, upload, 5 * page, offset, size, attach, detach);
+        assert(start <= offset && !((offset - start) % page));
+        for (auto i = 0u; i < (offset - start) / page; ++i)
+            assert(owner[i] != id);
+        for (auto i = (offset - start) / page; i * page < offset + size; ++i)
+            assert(owner[i] == id);
+        return start;
+    };
+    assert(!transfer(1, true, 0, 2 * page));
+    assert(transfer(2, false, 4 * page + 9, 17) == 9);
+    assert(!transfer(1, true, 0, 2 * page));
+    assert(transfer(1, true, 2 * page, 2 * page) == 2 * page);
+    assert(!transfer(2, false, 4 * page, page));
+    assert(attaches == 3 && detaches == 1);
+    // A change of direction alone does not force a new mapping.
+    assert(transfer(1, false, 1, page) == 1);
+    assert(transfer(2, true, 4 * page + 7, 1) == 7);
+    assert(attaches == 3 && detaches == 1);
+    // Crossing the boundary requires both previous translations to be gone.
+    assert(transfer(2, false, 3 * page + 1, page) == 1);
+    assert(attaches == 4 && detaches == 3);
+    assert(!transfer(3, true, 0, page));
+    bindings.release(2, detach);
+    assert(owner[0] == 3 && !owner[3]);
+    assert(!transfer(3, false, 4 * page, page));
+    assert(!transfer(4, true, 0, 5 * page));
+    bindings.release(0, detach);
+    // Spare capacity is not part of a synchronous read's DMA attachment.
+    assert(transfer(5, false, 2 * page + 1, page) == 1);
+    assert(!owner[1] && owner[2] == 5 && owner[3] == 5 && !owner[4]);
+    assert(!transfer(5, false, 2 * page, 3 * page) && owner[4] == 5);
+    bindings.release(0, detach);
+    assert(attaches == detaches);
+}
+
+static void verify_virgl_flights() {
+    VirglFlights work;
+    tunix_render_status a{}, b{};
+    RenderTimeline first{&a}, second{&b};
+    assert(work.prepare(3));
+    size_t offset;
+    assert(work.reserve(128, 40, offset) && !offset);
+    assert(work.publish(99, first, 3, 40));
+    assert(work.reserve(128, 48, offset) && offset == 40);
+    assert(work.publish(100, second, 7, 88));
+    assert(work.publish(101, first, 5, 112) && work.full());
+    assert(!work.reserve(128, 16, offset));
+    assert(work.complete(99, false));
+    assert(work.reserve(128, 32, offset) && !offset); // Wrap into the retired prefix.
+    assert(work.publish(102, second, 10, 32));
+    assert(work.complete(101, false) && work.complete(102, true));
+    assert(!work.complete(102, false) && !work.complete(98, false));
+    assert(a.completed == 3 && !b.completed && work.pending() == 1);
+    // A client can overwrite its copy, but the driver never trusts it.
+    a.completed = 42;
+    assert(first.retired == 3 && work.complete(100, false));
+    assert(!work.pending() && a.completed == 5 && b.completed == UINT64_MAX);
+    assert(second.lost && second.retired == 10 && !first.lost);
+    assert(work.reserve(128, 128, offset) && !offset);
+    assert(work.publish(108, first, 8, 128) && work.complete(108, false));
+    assert(first.retired == 8);
 }
 
 int main() {
+    verify_virgl_layout();
+    verify_virgl_flights();
+    verify_transfer_bindings();
     verify_render_names();
     verify_virgl_batch();
     SurfaceArena pool;

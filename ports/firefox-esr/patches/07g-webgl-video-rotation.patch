@@ -1,0 +1,82 @@
+Subject: Honor track orientation for WebGL uploads from video elements
+
+--- a/dom/canvas/WebGLTextureUpload.cpp
++++ b/dom/canvas/WebGLTextureUpload.cpp
+@@ -150,6 +150,44 @@
+   return FromSurfaceFromElementResult(webgl, target, size, sfer, out_error);
+ }
+ 
++// Video decoders return a frame in coded orientation. As in Canvas2D
++// drawImage(), apply track orientation before selecting the upload
++// rectangle. Use exact quarter turns so texel centres stay aligned.
++static already_AddRefed<gfx::SourceSurface> OrientWebGLVideo(
++    gfx::SourceSurface* src, VideoRotation rotation) {
++  if (!src) return nullptr;
++  const auto extent = src->GetSize();
++  const auto w = extent.width;
++  const auto h = extent.height;
++  gfx::IntSize upright = extent;
++  gfx::Matrix transform;
++  switch (rotation) {
++    case VideoRotation::kDegree_90:
++      upright = {h, w};
++      transform = gfx::Matrix(0, 1, -1, 0, h, 0);
++      break;
++    case VideoRotation::kDegree_180:
++      transform = gfx::Matrix(-1, 0, 0, -1, w, h);
++      break;
++    case VideoRotation::kDegree_270:
++      upright = {h, w};
++      transform = gfx::Matrix(0, -1, 1, 0, 0, w);
++      break;
++    default:
++      return nullptr;
++  }
++
++  RefPtr<gfx::DrawTarget> dt = gfx::Factory::CreateDrawTarget(
++      gfx::BackendType::SKIA, upright, gfx::SurfaceFormat::B8G8R8A8);
++  if (!dt) return nullptr;
++  dt->SetTransform(transform);
++  const gfx::Rect bounds(0, 0, w, h);
++  dt->DrawSurface(src, bounds, bounds,
++                  gfx::DrawSurfaceOptions(gfx::SamplingFilter::POINT),
++                  gfx::DrawOptions(1.0f, gfx::CompositionOp::OP_SOURCE));
++  return dt->Snapshot();
++}
++
+ Maybe<webgl::TexUnpackBlobDesc> FromDomElem(const ClientWebGLContext& webgl,
+                                             const GLenum target,
+                                             Maybe<uvec3> size,
+@@ -173,7 +211,31 @@
+   RefPtr<gfx::DrawTarget> idealDrawTarget = nullptr;  // Don't care for now.
+   auto sfer = nsLayoutUtils::SurfaceFromElement(
+       const_cast<dom::Element*>(&elem), flags, idealDrawTarget);
+-  return FromSurfaceFromElementResult(webgl, target, size, sfer, out_error);
++  auto desc = FromSurfaceFromElementResult(webgl, target, size, sfer, out_error);
++  if (!desc || !desc->image || !elem.IsHTMLElement(nsGkAtoms::video)) {
++    return desc;
++  }
++
++  const auto& video = static_cast<const dom::HTMLVideoElement&>(elem);
++  const auto rotation = video.RotationDegrees();
++  if (rotation == VideoRotation::kDegree_0) return desc;
++
++  // Keep the normal descriptor fast path for unrotated frames. Only read
++  // pixels after the ordinary origin and write-only checks have succeeded.
++  RefPtr<gfx::SourceSurface> rotated =
++      OrientWebGLVideo(sfer.GetSourceSurface(), rotation);
++  if (!rotated || !(desc->sourceSurf = rotated->GetDataSurface())) {
++    webgl.EnqueueError(LOCAL_GL_OUT_OF_MEMORY, "Cannot rotate video frame.");
++    return {};
++  }
++  desc->image = nullptr;
++  desc->sd.reset();
++  desc->structuredSrcSize = uvec2::FromSize(rotated->GetSize());
++  if (!size) {
++    const auto& extent = desc->structuredSrcSize.ref();
++    desc->size = uvec3(extent.x, extent.y, 1);
++  }
++  return desc;
+ }
+ 
+ Maybe<webgl::TexUnpackBlobDesc> FromSurfaceFromElementResult(

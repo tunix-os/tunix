@@ -114,9 +114,8 @@ int main(int argc, char** argv) {
             CHECK(window.isExposed() && context.makeCurrent(&window));
             auto* gl = context.functions();
             const auto* renderer = gl->glGetString(GL_RENDERER);
-            CHECK(renderer);
+            CHECK(renderer && *renderer);
             printf("Qt GL renderer %s\n", renderer);
-            CHECK(QByteArray(reinterpret_cast<const char*>(renderer)).toLower().contains("virgl"));
             gl->glClearColor(0.25f, 0.75f, 0.5f, 1);
             gl->glClear(GL_COLOR_BUFFER_BIT);
             context.swapBuffers(&window);

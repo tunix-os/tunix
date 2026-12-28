@@ -69,7 +69,7 @@ demo image. See [TVVT](docs/tvvt.md) for session and panel options.
 | Text login | `DEMO_LOGIN_POLICY=demo` |
 | Provision the first administrator instead of using the demo password | `DEMO_LOGIN_POLICY=graphical` |
 | Two displays | `QEMU_GPU_OUTPUTS=1920x1080,1280x800` |
-| Accelerated rendering on a VirGL-capable host | `QEMU_VIRGL=1` |
+| [Accelerated OpenGL and WebGL](docs/graphics-render-plan.md#virgl-qualification) | Build QEMU with `QEMU_VIRGL=1`, then pass it to `make demo` as well |
 | Legacy filesystem testing | `ROOT_FS=ext2` |
 
 To retain files across boots, use `make run ROOT_DISK=1 ROOT_IMAGE=/path/to/root.img`

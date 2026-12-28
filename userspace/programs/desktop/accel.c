@@ -2,11 +2,9 @@
 // Copyright (c) 2026 Tunix contributors
 
 #include "accel.h"
+#include "renderer.h"
 #include "tunix-buffer-v1-server.h"
 
-#include <EGL/egl.h>
-#include <EGL/eglext.h>
-#include <EGL/egltunix.h>
 #include <GLES2/gl2.h>
 #include <GLES2/gl2ext.h>
 #include <drm_fourcc.h>
@@ -15,11 +13,8 @@
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include <sys/ioctl.h>
 #include <time.h>
 #include <tunix/display_inventory.h>
-#include <tunix/render_allocation.h>
-#include <tunix/render_selection.h>
 #include <unistd.h>
 #include <wlr/interfaces/wlr_buffer.h>
 #include <wlr/render/drm_format_set.h>
@@ -30,7 +25,7 @@
 struct Accel {
     struct wlr_renderer renderer;
     struct wlr_drm_format_set formats;
-    uint64_t provider;
+    struct tunix_render_provider renderer_info;
     EGLDisplay display;
     EGLContext context;
     GLuint program, vertices;
@@ -47,6 +42,7 @@ struct Imported {
     struct wl_resource* resource;
     struct wl_listener release;
     GLuint texture;
+    uint64_t layout;
     int leaf;
     bool released;
 };
@@ -228,11 +224,11 @@ static void free_import(struct wlr_buffer* base) {
 
 static const struct wlr_buffer_impl import_impl = {.destroy = free_import};
 
-int accel_scanout_leaf(struct Accel* gpu, struct wlr_buffer* base) {
+int accel_scanout_leaf(struct Accel* gpu, struct wlr_buffer* base, uint64_t layouts) {
     if (base->impl != &import_impl)
         return -1;
     struct Imported* import = wl_container_of(base, import, base);
-    return import->owner == gpu ? import->leaf : -1;
+    return import->owner == gpu && (import->layout & layouts) ? import->leaf : -1;
 }
 
 static void close_resource(struct wl_client* client, struct wl_resource* resource) {
@@ -265,18 +261,9 @@ static void release_resource(struct wl_resource* resource) {
 
 static void wire_import(struct wl_client* client, struct wl_resource* object, uint32_t id, int fd) {
     struct Accel* gpu = wl_resource_get_user_data(object);
-    struct tunix_render_allocation allocation;
-    if (fcntl(fd, F_SETFD, FD_CLOEXEC) || ioctl(fd, TU_RENDER_DESCRIBE, &allocation) ||
-        allocation.provider != gpu->provider || allocation.layout.rights != TU_RENDER_SAMPLE ||
-        !allocation.layout.width || !allocation.layout.height ||
-        allocation.layout.width > (unsigned)gpu->texture_limit ||
-        allocation.layout.height > (unsigned)gpu->texture_limit) {
-        close(fd);
-        goto invalid;
-    }
-    // Successful EGL import proves the snapshot was sealed by the render
-    // provider. Merely attenuating a writable leaf to SAMPLE is insufficient.
-    EGLImage image = eglImportTunixImageTUNIX(gpu->display, fd);
+    struct tunix_render_single view;
+    EGLImage image =
+        renderer_import(gpu->display, &gpu->renderer_info, fd, gpu->texture_limit, &view);
     if (image == EGL_NO_IMAGE) {
         close(fd);
         goto invalid;
@@ -291,7 +278,8 @@ static void wire_import(struct wl_client* client, struct wl_resource* object, ui
     }
     buffer->owner = gpu;
     buffer->leaf = fd;
-    wlr_buffer_init(&buffer->base, &import_impl, allocation.layout.width, allocation.layout.height);
+    buffer->layout = tunix_render_snapshot_layout(&view);
+    wlr_buffer_init(&buffer->base, &import_impl, view.image.width, view.image.height);
     buffer->release.notify = release_import;
     wl_signal_add(&buffer->base.events.release, &buffer->release);
     glGenTextures(1, &buffer->texture);
@@ -330,8 +318,9 @@ static void bind_manager(struct wl_client* client, void* opaque, uint32_t versio
     }
     wl_resource_set_implementation(resource, &manager_wire, opaque, NULL);
     if (version >= 2) {
-        const uint64_t provider = ((struct Accel*)opaque)->provider;
-        tunix_buffer_manager_v1_send_device(resource, provider >> 32, (uint32_t)provider, 1);
+        const struct tunix_render_provider* info = &((struct Accel*)opaque)->renderer_info;
+        tunix_buffer_manager_v1_send_device(resource, info->provider >> 32,
+                                            (uint32_t)info->provider, renderer_imports(info));
     }
 }
 
@@ -609,18 +598,12 @@ static const struct wlr_renderer_impl renderer_impl = {
     .begin_buffer_pass = begin_pass,
 };
 
-struct Accel* accel_create(struct wl_display* wayland, uint64_t provider) {
+struct Accel* accel_create(uint64_t provider) {
     struct Accel* gpu = calloc(1, sizeof(*gpu));
     if (!gpu)
         return NULL;
-    gpu->provider = provider;
     gpu->profile = getenv("TUNIX_DESKTOP_PROFILE") != NULL;
-    const uint64_t previous = tunix_render_select(gpu->provider);
-    gpu->display = eglGetPlatformDisplay(EGL_PLATFORM_SURFACELESS_MESA, EGL_DEFAULT_DISPLAY, NULL);
-    const EGLBoolean initialized =
-        gpu->display != EGL_NO_DISPLAY && eglInitialize(gpu->display, NULL, NULL);
-    tunix_render_select(previous);
-    if (!initialized || !eglBindAPI(EGL_OPENGL_ES_API))
+    if (!renderer_open(&gpu->display, provider, &gpu->renderer_info))
         goto failed;
     const EGLint attrs[] = {EGL_SURFACE_TYPE, EGL_PBUFFER_BIT, EGL_RENDERABLE_TYPE,
                             EGL_OPENGL_ES2_BIT, EGL_NONE};
@@ -637,15 +620,26 @@ struct Accel* accel_create(struct wl_display* wayland, uint64_t provider) {
         (PFNGLEGLIMAGETARGETTEXTURE2DOESPROC)eglGetProcAddress("glEGLImageTargetTexture2DOES");
     if (!gpu->image_target || !setup_program(gpu) ||
         !wlr_drm_format_set_add(&gpu->formats, DRM_FORMAT_XRGB8888, DRM_FORMAT_MOD_LINEAR) ||
-        !wlr_drm_format_set_add(&gpu->formats, DRM_FORMAT_ARGB8888, DRM_FORMAT_MOD_LINEAR) ||
-        !wl_global_create(wayland, &tunix_buffer_manager_v1_interface, 2, gpu, bind_manager))
+        !wlr_drm_format_set_add(&gpu->formats, DRM_FORMAT_ARGB8888, DRM_FORMAT_MOD_LINEAR))
         goto failed;
-    wlr_buffer_register_resource_interface(&import_wire);
     wlr_renderer_init(&gpu->renderer, &renderer_impl, WLR_BUFFER_CAP_DATA_PTR);
     return gpu;
 failed:
     destroy_renderer(&gpu->renderer);
     return NULL;
+}
+
+bool accel_supports(const struct Accel* gpu, uint64_t provider, uint64_t layouts) {
+    return gpu->renderer_info.provider == provider && (gpu->renderer_info.exports & layouts);
+}
+
+bool accel_publish(struct Accel* gpu, struct wl_display* wayland) {
+    if (!renderer_imports(&gpu->renderer_info))
+        return true; // SHM composition remains usable on an export-only renderer.
+    if (!wl_global_create(wayland, &tunix_buffer_manager_v1_interface, 2, gpu, bind_manager))
+        return false;
+    wlr_buffer_register_resource_interface(&import_wire);
+    return true;
 }
 
 struct wlr_renderer* accel_renderer(struct Accel* gpu) {
@@ -674,10 +668,10 @@ bool accel_read_pixels(struct Accel* gpu, struct wlr_buffer* buffer, uint32_t* p
 }
 
 bool accel_present(const struct AccelTarget* target, const struct tunix_gpu_output* lease,
-                   uint64_t* exported) {
+                   uint64_t layouts, uint64_t* exported) {
     // The event-loop thread flushed this image and will not draw into or
     // destroy it until completion. Export does not require a current context.
-    const int fd = eglExportTunixImageTUNIX(target->display, target->frame);
+    const int fd = eglExportTunixImageForLayoutsTUNIX(target->display, target->frame, layouts);
     if (fd < 0)
         return false;
     if (exported) {

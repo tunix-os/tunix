@@ -418,10 +418,20 @@ struct wlr_output* native_output(struct NativeDesktop* native) {
 struct wlr_renderer* native_renderer(struct NativeDesktop* native) {
     if (!native->accelerated)
         return wlr_pixman_renderer_create();
-    native->accel = accel_create(native->display, native->gpu.provider);
-    for (struct NativeDesktop* head = native->next; head; head = head->next)
-        head->accel = native->accel;
-    return native->accel ? accel_renderer(native->accel) : NULL;
+    struct Accel* gpu = accel_create(native->gpu.provider);
+    if (!gpu)
+        return NULL;
+    for (struct NativeDesktop* head = native; head; head = head->next)
+        if (!accel_supports(gpu, head->gpu.provider, head->metadata.import_layouts))
+            goto failed;
+    if (!accel_publish(gpu, native->display))
+        goto failed;
+    for (struct NativeDesktop* head = native; head; head = head->next)
+        head->accel = gpu;
+    return accel_renderer(gpu);
+failed:
+    wlr_renderer_destroy(accel_renderer(gpu));
+    return NULL;
 }
 
 bool native_publish(struct NativeDesktop* native) {

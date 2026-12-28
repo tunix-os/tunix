@@ -18,6 +18,8 @@
 - @subpage md_docs_2display-contract "Native display contract"
 - @subpage md_docs_2display-driver-plan "Native display bring-up"
 - @subpage qt6_port "Qt 6 and native QML"
-- @subpage graphics_render_plan "VirGL, EGL and Wayland"
+- @subpage render_contract "Render providers and image exchange"
+- @subpage virgl_transport "VirGL on virtio-gpu"
+- @subpage graphics_render_plan "Rendering, EGL and Wayland"
 - [Testing two accelerated GPU providers](../../tests/display/README.md)
 - @subpage md_docs_2intel-display-reference "Intel display resource discovery"

@@ -493,7 +493,7 @@ files on the disk root. Disk-installed drivers have separate package owners.
 
 | Package | Payload |
 | --- | --- |
-| `tunix-drivers-base` | Drivers shipped with the default system build, initially `e1000e-drv`, `virtio-net-drv`, `rtl8169-drv`, `virtio-gpu-drv`, and `edu-drv` in profiles that include it |
+| `tunix-drivers-base` | Drivers shipped with the default system build, including `e1000e-drv`, `virtio-net-drv`, `rtl8169-drv`, `virtio-gpu-drv`, `intel-gpu-drv`, and `edu-drv` in profiles that include it |
 | `tunix-drivers-gpu` | A future optional set of advanced GPU drivers |
 | `btmtk-drivers` | Example of a separate package for a hardware family, maintained by Tunix or a third party |
 
@@ -650,6 +650,12 @@ native compiler and Make. It depends on `tunix-devel` for the common headers,
 startup object and static libc. Cross builds get the same driver files from
 `make sdk` under `sysroot/usr/share/tunix/driver-sdk`.
 
+Select the profile required by the device backend. For example, a driver
+using only the [render protocol](render-contract.md) sets `DRIVER_CLASS = gpu`
+and `DRIVER_PROFILE = render`. A display-only implementation can select
+`display`. The bundled `virtio-gpu` profile includes both interfaces and its
+private wire protocol. Endorsement never substitutes for a device grant.
+
 For a local PCI NIC driver, a minimal Makefile is:
 
 ```make
@@ -718,5 +724,6 @@ also covers the linked contract note.
 `make -j32 test-driver-contract` exercises the core contract reader on all
 bundled drivers. `make -j32 test-driver-sdk DRIVER_TEST_ROOT=build/demo` uses
 a populated demo toolchain tree and a disposable KVM root. It installs the
-SDK package, compiles and strips a driver with native GCC, enrolls a local
-key, signs and verifies the executable, tests tampering and powers off.
+SDK package, builds and strips sample NIC, display and render drivers with
+native GCC, enrolls a local NIC key, verifies signatures and powers off.
+Use `test-render-provider` to exercise the render driver with live clients.

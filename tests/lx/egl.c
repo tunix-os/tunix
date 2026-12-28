@@ -8,15 +8,18 @@
 #include <stdlib.h>
 #include <string.h>
 #include <x86gprintrin.h>
-#include "../virgl/draw.h"
+#include "../mesa/draw.h"
+#include "../mesa/profile.h"
 
 int main(void) {
-    CHECK(setenv("GALLIUM_DRIVER", "virpipe", 1) == 0);
     EGLDisplay display =
         eglGetPlatformDisplay(EGL_PLATFORM_SURFACELESS_MESA, EGL_DEFAULT_DISPLAY, NULL);
     EGLint major, minor;
     CHECK(display && eglInitialize(display, &major, &minor));
     CHECK(major == 1 && minor >= 5);
+    // Exercise coherent buffers through the same Gallium entry points
+    // as a native client, then re-enter the legacy contexts below.
+    probe_profiles(display);
     const EGLenum apis[] = {EGL_OPENGL_ES_API, EGL_OPENGL_API};
     for (unsigned i = 0; i < sizeof(apis) / sizeof(apis[0]); ++i) {
         const int gles = apis[i] == EGL_OPENGL_ES_API;

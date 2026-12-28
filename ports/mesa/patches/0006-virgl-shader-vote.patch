@@ -1,0 +1,70 @@
+Subject: tgsi: encode VirGL group voting intrinsics and normalize boolean results
+
+--- a/src/gallium/include/pipe/p_shader_tokens.h
++++ b/src/gallium/include/pipe/p_shader_tokens.h
+@@ -454,7 +454,9 @@
+    TGSI_OPCODE_FSNE               = 111,
+ 
+    TGSI_OPCODE_MEMBAR             = 112,
+-                                /* gap */
++   TGSI_OPCODE_VOTE_ANY           = 113,
++   TGSI_OPCODE_VOTE_ALL           = 114,
++   TGSI_OPCODE_VOTE_EQ            = 115,
+    TGSI_OPCODE_KILL_IF            = 116  /* conditional kill */,
+    TGSI_OPCODE_END                = 117  /* aka HALT */,
+    TGSI_OPCODE_DFMA               = 118,
+--- a/src/gallium/auxiliary/tgsi/tgsi_info_opcodes.h
++++ b/src/gallium/auxiliary/tgsi/tgsi_info_opcodes.h
+@@ -111,9 +111,9 @@
+ OPCODE(1, 2, COMP, FSLT)
+ OPCODE(1, 2, COMP, FSNE)
+ OPCODE(0, 1, OTHR, MEMBAR)
+-OPCODE_GAP(113) /* removed */
+-OPCODE_GAP(114) /* removed */
+-OPCODE_GAP(115) /* removed */
++OPCODE(1, 1, COMP, VOTE_ANY)
++OPCODE(1, 1, COMP, VOTE_ALL)
++OPCODE(1, 1, COMP, VOTE_EQ)
+ OPCODE(0, 1, NONE, KILL_IF)
+ OPCODE(0, 0, NONE, END)
+ OPCODE(1, 3, COMP, DFMA)
+--- a/src/gallium/auxiliary/tgsi/tgsi_opcode_tmp.h
++++ b/src/gallium/auxiliary/tgsi/tgsi_opcode_tmp.h
+@@ -113,6 +113,9 @@
+ OP01(ENDPRIM)
+ OP00(BARRIER)
+ OP01(MEMBAR)
++OP11(VOTE_ANY)
++OP11(VOTE_ALL)
++OP11(VOTE_EQ)
+ OP00_LBL(BGNLOOP)
+ OP00(BGNSUB)
+ OP00_LBL(ENDLOOP)
+--- a/src/gallium/auxiliary/nir/nir_to_tgsi.c
++++ b/src/gallium/auxiliary/nir/nir_to_tgsi.c
+@@ -2646,6 +2646,25 @@
+       ntt_store(c, &instr->def, ntt_get_src(c, instr->src[0]));
+       break;
+ 
++   case nir_intrinsic_vote_all:
++   case nir_intrinsic_vote_any:
++   case nir_intrinsic_vote_ieq: {
++      /* ARB_shader_group_vote uses a scalar boolean for all three
++       * operations. The renderer writes a scalar 0.0 or 1.0, while
++       * nir_lower_bool_to_int32 expects a mask for bitwise consumers. */
++      struct ureg_src src = ntt_get_src(c, instr->src[0]);
++      struct ureg_dst vote = ntt_temp(c);
++      if (instr->intrinsic == nir_intrinsic_vote_any)
++         ntt_VOTE_ANY(c, vote, src);
++      else if (instr->intrinsic == nir_intrinsic_vote_all)
++         ntt_VOTE_ALL(c, vote, src);
++      else
++         ntt_VOTE_EQ(c, vote, src);
++      ntt_USNE(c, ntt_get_dest(c, &instr->def),
++               ureg_scalar(ureg_src(vote), 0), ureg_imm1u(c->ureg, 0));
++      break;
++   }
++
+    case nir_intrinsic_shader_clock:
+       ntt_CLOCK(c, ntt_get_dest(c, &instr->def));
+       break;

@@ -29,7 +29,7 @@ public:
     SurfaceArena(const SurfaceArena&) = delete;
 
     bool initialize(uint64_t begin, uint64_t end, SurfaceArena* resource_owner = nullptr) {
-        if (end_ || !begin || begin >= end || ((begin | end) & 4095))
+        if (end_ || begin >= end || ((begin | end) & 4095))
             return false;
         resource_owner_ = resource_owner ? resource_owner : this;
         begin_ = begin;

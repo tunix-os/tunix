@@ -1,0 +1,70 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: GPL-2.0-or-later -->
+<!-- Copyright (c) 2026 Tunix contributors -->
+<meta charset="utf-8">
+<title>WebGL 2 packed color, alpha and decoded image cache</title>
+<script src="js/js-test-pre.js"></script>
+<div id="description"></div><div id="console"></div>
+<script>
+"use strict";
+description(document.title);
+const gl = document.createElement("canvas").getContext("webgl2");
+const type = gl.UNSIGNED_INT_2_10_10_10_REV;
+const texture = gl.createTexture();
+gl.bindTexture(gl.TEXTURE_2D, texture);
+gl.bindFramebuffer(gl.FRAMEBUFFER, gl.createFramebuffer());
+gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
+const canvas = document.createElement("canvas");
+canvas.width = 2;
+canvas.height = 1;
+const ctx = canvas.getContext("2d");
+
+function read(label, expected, tolerance = 0) {
+  if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
+    testFailed(label + ": incomplete framebuffer (error " + gl.getError() + ")");
+    return;
+  }
+  const out = new Uint32Array(expected.length / 4);
+  gl.readPixels(0, 0, out.length, 1, gl.RGBA, type, out);
+  const got = Array.from(out).flatMap(v =>
+    [v & 1023, (v >>> 10) & 1023, (v >>> 20) & 1023, v >>> 30]);
+  const error = gl.getError();
+  if (!error && got.every((v, i) => Math.abs(v - expected[i]) <= (i % 4 === 3 ? 0 : tolerance)))
+    testPassed(label);
+  else
+    testFailed(label + ": got " + got + ", expected " + expected + ", error " + error);
+}
+
+async function check() {
+  // The halves stress rounding and pre-multiplication before quantizing alpha.
+  const img = new Image();
+  img.src = "tunix-deep.png";
+  await img.decode();
+  function paint() {
+    ctx.clearRect(0, 0, 2, 1);
+    ctx.drawImage(img, 0, 0);
+    return Array.from(ctx.getImageData(0, 0, 2, 1).data);
+  }
+  const first = paint();
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB10_A2, gl.RGBA, type, img);
+  read("16-bit PNG channels", [1, 511, 1022, 3, 521, 131, 997, 2], 1);
+
+  gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
+  gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, type, img);
+  read("16-bit PNG alpha", [1, 511, 1022, 3, 261, 66, 499, 2], 1);
+  if (first.join() === paint().join() && first[2] === 255 && first[3] === 255)
+    testPassed("ordinary drawImage remains unchanged");
+  else
+    testFailed("normal and packed surfaces interfered");
+
+  gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+  const image = new ImageData(new Uint8ClampedArray([19, 71, 243, 85]), 1, 1);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB10_A2, gl.RGBA, type, image);
+  read("ImageData channel order", [76, 285, 975, 1]);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB5_A1, gl.RGBA, type, image);
+  if (gl.getError() === gl.INVALID_OPERATION) testPassed("invalid DOM destination");
+  else testFailed("packed DOM upload to RGB5_A1 should fail");
+}
+var successfullyParsed = true;
+check().catch(e => testFailed(String(e))).finally(() => finishTest());
+</script>

@@ -66,7 +66,11 @@ USER_TIME_OBJECTS := $(patsubst userspace/%.c,$(BUILD_DIR)/userspace/%.o,$(USER_
 USER_COMMON += $(patsubst userspace/%.c,$(BUILD_DIR)/userspace/%.o,$(wildcard userspace/libc/upstream/musl/pattern/*.c)) $(BUILD_DIR)/userspace/libc/port.o $(BUILD_DIR)/userspace/libc/auxiliary.o $(BUILD_DIR)/userspace/libc/acl.o $(BUILD_DIR)/userspace/libc/xattr.o $(USER_TIME_OBJECTS) $(BUILD_DIR)/userspace/libc/time.o $(BUILD_DIR)/userspace/libc/account.o $(BUILD_DIR)/userspace/libc/posix.o $(BUILD_DIR)/userspace/libc/pty.o $(BUILD_DIR)/userspace/libc/prng.o $(USER_SORT_OBJECTS) $(BUILD_DIR)/userspace/libc/jump.o $(USER_SCAN_OBJECTS) $(USER_FORMAT_OBJECTS) $(BUILD_DIR)/userspace/libc/environment.o $(BUILD_DIR)/userspace/libc/locale.o $(BUILD_DIR)/userspace/libc/convert.o $(BUILD_DIR)/userspace/libc/errors.o $(BUILD_DIR)/userspace/libc/format.o $(USER_STRING_OBJECTS) $(USER_ALLOC_OBJECTS) $(BUILD_DIR)/userspace/libc/allocate.o $(BUILD_DIR)/userspace/libc/stdio.o
 USER_COMMON += $(BUILD_DIR)/userspace/libc/syscall_entry.o
 USER_COMMON += $(BUILD_DIR)/userspace/libc/epoll.o
-USER_COMMON += $(BUILD_DIR)/userspace/libc/display_client.o
+USER_COMMON += $(BUILD_DIR)/userspace/libc/display_client.o $(BUILD_DIR)/userspace/libc/render_client.o
+# Compile the same provider discovery code for libc and the GNU-ABI bridge.
+$(BUILD_DIR)/userspace/libc/render_client.o: userspace/libc/render_client.c $(BUILD_DIR)/userspace/flags mk/userspace.mk
+	@mkdir -p "$(@D)"
+	$(CC) $(USER_CFLAGS) -Iuserspace/include -Iinclude -MMD -MP -c "$<" -o "$@"
 USER_MATH_OBJECTS := $(patsubst userspace/%.c,$(BUILD_DIR)/userspace/%.o,$(wildcard userspace/libc/upstream/musl/math/*.c))
 USER_COMMON += $(USER_MATH_OBJECTS)
 USER_COMMON += $(BUILD_DIR)/userspace/libc/storage_client.o $(BUILD_DIR)/userspace/libc/wide.o $(BUILD_DIR)/userspace/libc/port_extra.o
@@ -121,7 +125,7 @@ endif
 userspace: $(USER_ELFS)
 $(BUILD_DIR)/userspace/flags: force-user-flags
 	@mkdir -p "$(@D)"
-	@printf '%s\n' '$(USER_FLAGS) USER_ASLR=$(USER_ASLR) RANDOM_UNSEEDED_TEST=$(RANDOM_UNSEEDED_TEST) DISPLAY_TEST_RETAIN_FRONT=$(DISPLAY_TEST_RETAIN_FRONT) GPU_SESSION_TEST=$(GPU_SESSION_TEST) WAYLAND_OUTPUT_TEST=$(WAYLAND_OUTPUT_TEST) MESA_VIRGL=$(MESA_VIRGL) MESA_PRESENT_TEST=$(MESA_PRESENT_TEST) GPU_CONSOLE_TEST=$(GPU_CONSOLE_TEST) SCHED_WAKE_PROFILE=$(SCHED_WAKE_PROFILE) KEY_LATENCY_PROFILE=$(KEY_LATENCY_PROFILE) USER_TEST=$(USER_TEST) SHARED_RESIZE_TEST=$(SHARED_RESIZE_TEST) STREAM_TEST=$(STREAM_TEST) DIAGNOSTIC_BOOT=$(DIAGNOSTIC_BOOT) COMPAT_TEST=$(COMPAT_TEST) LOG_TEST=$(LOG_TEST) LOG_DISK=$(LOG_DISK) USB_BOOT=$(USB_BOOT) USB_RUNTIME_TEST=$(USB_RUNTIME_TEST) PROCESS_INFO_TEST=$(PROCESS_INFO_TEST) POWER_TEST=$(POWER_TEST) ROOT_DISK=$(ROOT_DISK) ROOT_BOOT_TEST=$(ROOT_BOOT_TEST) FAT32_WRITE_TEST=$(FAT32_WRITE_TEST) PRIV_EXEC_TEST=$(PRIV_EXEC_TEST) EXT2_WRITE_TEST=$(EXT2_WRITE_TEST) DISK_EXEC_TEST=$(DISK_EXEC_TEST) EXT2_TEST=$(EXT2_TEST) FAT32_TEST=$(FAT32_TEST) N100_NIC_TEST=$(N100_NIC_TEST) NIC_BOOT_TEST=$(NIC_BOOT_TEST) NIC_MULTI_TEST=$(NIC_MULTI_TEST) NETWORK_OWNERS=$(NETWORK_OWNERS) NETWORK_BENCHMARK=$(NETWORK_BENCHMARK) NETWORK_DIRECT_SPINS=$(NETWORK_DIRECT_SPINS) NIC_QUEUE_ENTRIES=$(NIC_QUEUE_ENTRIES) NIC_BATCH=$(NIC_BATCH) NIC_SHARED_EVENTS=$(NIC_SHARED_EVENTS) NETWORK_CHECKSUM_AVX2=$(NETWORK_CHECKSUM_AVX2) NETWORK_BENCH_WAIT=$(NETWORK_BENCH_WAIT) NETWORK_BENCH_FAMILY=$(NETWORK_BENCH_FAMILY) NIC_LAB=$(NIC_LAB) IOMMU_QUEUE_TEST=$(IOMMU_QUEUE_TEST) IOMMU_RETIRE_TEST=$(IOMMU_RETIRE_TEST) IOMMU_USER_LAB=$(IOMMU_USER_LAB) BASH=$(BASH) BUSYBOX=$(BUSYBOX) SERVICE_DEMO=$(SERVICE_DEMO) SERVICE_BENCHMARK=$(SERVICE_BENCHMARK) SELF_TESTS=$(SELF_TESTS) PERF_TESTS=$(PERF_TESTS) IPC_BENCHMARK=$(IPC_BENCHMARK) TASK_SCALE_COUNT=$(TASK_SCALE_COUNT) TASK_SCALE_ROUNDS=$(TASK_SCALE_ROUNDS)' > "$@.tmp"
+	@printf '%s\n' '$(USER_FLAGS) USER_ASLR=$(USER_ASLR) RANDOM_UNSEEDED_TEST=$(RANDOM_UNSEEDED_TEST) DISPLAY_TEST_RETAIN_FRONT=$(DISPLAY_TEST_RETAIN_FRONT) GPU_SESSION_TEST=$(GPU_SESSION_TEST) RENDER_REFERENCE_TEST=$(RENDER_REFERENCE_TEST) WAYLAND_OUTPUT_TEST=$(WAYLAND_OUTPUT_TEST) MESA_PRESENT_TEST=$(MESA_PRESENT_TEST) GPU_CONSOLE_TEST=$(GPU_CONSOLE_TEST) SCHED_WAKE_PROFILE=$(SCHED_WAKE_PROFILE) KEY_LATENCY_PROFILE=$(KEY_LATENCY_PROFILE) USER_TEST=$(USER_TEST) SHARED_RESIZE_TEST=$(SHARED_RESIZE_TEST) STREAM_TEST=$(STREAM_TEST) DIAGNOSTIC_BOOT=$(DIAGNOSTIC_BOOT) COMPAT_TEST=$(COMPAT_TEST) LOG_TEST=$(LOG_TEST) LOG_DISK=$(LOG_DISK) USB_BOOT=$(USB_BOOT) USB_RUNTIME_TEST=$(USB_RUNTIME_TEST) PROCESS_INFO_TEST=$(PROCESS_INFO_TEST) POWER_TEST=$(POWER_TEST) ROOT_DISK=$(ROOT_DISK) ROOT_BOOT_TEST=$(ROOT_BOOT_TEST) FAT32_WRITE_TEST=$(FAT32_WRITE_TEST) PRIV_EXEC_TEST=$(PRIV_EXEC_TEST) EXT2_WRITE_TEST=$(EXT2_WRITE_TEST) DISK_EXEC_TEST=$(DISK_EXEC_TEST) EXT2_TEST=$(EXT2_TEST) FAT32_TEST=$(FAT32_TEST) N100_NIC_TEST=$(N100_NIC_TEST) NIC_BOOT_TEST=$(NIC_BOOT_TEST) NIC_MULTI_TEST=$(NIC_MULTI_TEST) NETWORK_OWNERS=$(NETWORK_OWNERS) NETWORK_BENCHMARK=$(NETWORK_BENCHMARK) NETWORK_DIRECT_SPINS=$(NETWORK_DIRECT_SPINS) NIC_QUEUE_ENTRIES=$(NIC_QUEUE_ENTRIES) NIC_BATCH=$(NIC_BATCH) NIC_SHARED_EVENTS=$(NIC_SHARED_EVENTS) NETWORK_CHECKSUM_AVX2=$(NETWORK_CHECKSUM_AVX2) NETWORK_BENCH_WAIT=$(NETWORK_BENCH_WAIT) NETWORK_BENCH_FAMILY=$(NETWORK_BENCH_FAMILY) NIC_LAB=$(NIC_LAB) IOMMU_QUEUE_TEST=$(IOMMU_QUEUE_TEST) IOMMU_RETIRE_TEST=$(IOMMU_RETIRE_TEST) IOMMU_USER_LAB=$(IOMMU_USER_LAB) BASH=$(BASH) BUSYBOX=$(BUSYBOX) SERVICE_DEMO=$(SERVICE_DEMO) SERVICE_BENCHMARK=$(SERVICE_BENCHMARK) SELF_TESTS=$(SELF_TESTS) PERF_TESTS=$(PERF_TESTS) IPC_BENCHMARK=$(IPC_BENCHMARK) TASK_SCALE_COUNT=$(TASK_SCALE_COUNT) TASK_SCALE_ROUNDS=$(TASK_SCALE_ROUNDS)' > "$@.tmp"
 	@cmp -s "$@.tmp" "$@" || cp "$@.tmp" "$@"
 $(BUILD_DIR)/userspace/%.o: userspace/%.cpp $(BUILD_DIR)/userspace/flags mk/userspace.mk userspace/include/stdint.h
 	@mkdir -p "$(@D)"
@@ -703,8 +707,23 @@ $(BUILD_DIR)/userspace/init.elf: $(BUILD_DIR)/userspace/init/storage.o
 
 $(BUILD_DIR)/kernel/arch/x86_64/user_images.o: data/pci/pci.ids
 
-$(BUILD_DIR)/userspace/services/display/virtio/main.o: USER_EXTRA_CPPFLAGS += -DTUNIX_TEST_DISPLAY_TIMINGS=$(if $(filter 1,$(GPU_CONSOLE_TEST)),1,0) -DTUNIX_TEST_RETAIN_FRONT=$(if $(filter 1,$(DISPLAY_TEST_RETAIN_FRONT)),1,0) -DTUNIX_MESA_VIRGL=$(if $(filter 1,$(MESA_VIRGL)),1,0)
-$(BUILD_DIR)/userspace/virtio-gpu-drv.elf: $(BUILD_DIR)/userspace/services/display/virtio/main.o $(USER_COMMON)
+$(BUILD_DIR)/userspace/services/display/virtio/main.o: USER_EXTRA_CPPFLAGS += -DTUNIX_TEST_DISPLAY_TIMINGS=$(if $(filter 1,$(GPU_CONSOLE_TEST)),1,0) -DTUNIX_TEST_RETAIN_FRONT=$(if $(filter 1,$(DISPLAY_TEST_RETAIN_FRONT)),1,0)
+# The reference guest replaces the signed driver and its exact SDK profile.
+# Reuse PCI ownership and reset on a 2D-only device, without any device-specific
+# userspace headers, GPU commands, display endpoint or client DMA mappings.
+ifeq ($(RENDER_REFERENCE_TEST),1)
+CPPFLAGS += -DTUNIX_RENDER_REFERENCE_TEST=1
+GPU_DRIVER_UNIT := tests/linear-render
+GPU_DRIVER_PROFILE := render
+$(BUILD_DIR)/userspace/tests/linear-render.o: tests/driver-sdk/linear-render.cpp $(BUILD_DIR)/userspace/flags mk/userspace.mk
+	@mkdir -p "$(@D)"
+	$(CXX) $(USER_FLAGS) -Iuserspace/include -Iinclude -Idata/driver-sdk/include -MMD -MP -c "$<" -o "$@"
+-include $(BUILD_DIR)/userspace/tests/linear-render.d
+else
+GPU_DRIVER_UNIT := services/display/virtio/main
+GPU_DRIVER_PROFILE := virtio-gpu
+endif
+$(BUILD_DIR)/userspace/virtio-gpu-drv.elf: $(BUILD_DIR)/userspace/$(GPU_DRIVER_UNIT).o $(USER_COMMON)
 	+$(USER_LD) -z shstk -pie --no-dynamic-linker -z now -z relro --gc-sections -o "$@" $(filter %.o,$^)
 -include $(BUILD_DIR)/userspace/services/display/virtio/main.d
 
@@ -736,7 +755,7 @@ $(BUILD_DIR)/userspace/edu-drv.elf: $(DRIVER_CONTRACT_DIR)/edu.o
 $(BUILD_DIR)/userspace/e1000e-drv.elf: $(DRIVER_CONTRACT_DIR)/e1000e.o
 $(BUILD_DIR)/userspace/virtio-net-drv.elf: $(DRIVER_CONTRACT_DIR)/virtio-net.o
 $(BUILD_DIR)/userspace/rtl8169-drv.elf: $(DRIVER_CONTRACT_DIR)/rtl8169.o
-$(BUILD_DIR)/userspace/virtio-gpu-drv.elf: $(DRIVER_CONTRACT_DIR)/virtio-gpu.o
+$(BUILD_DIR)/userspace/virtio-gpu-drv.elf: $(DRIVER_CONTRACT_DIR)/$(GPU_DRIVER_PROFILE).o
 $(BUILD_DIR)/userspace/drivers/intel-gpu/test-profile: FORCE
 	@mkdir -p "$(@D)"
 	@printf '%s\n' '$(if $(filter 1,$(INTEL_DISPLAY_TEST)),1,0)' > "$@.tmp"

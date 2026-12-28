@@ -22,6 +22,10 @@ inline constexpr DevicePolicy virtio_policy{
     1,
     "virtio-vga 2D scanout and notify; kernel-owned VGA, configuration, IRQ and reset",
     {arena_ceiling, {4096, 4096 + arena_ceiling}, 1, 1, device_read | device_write},
+#ifdef TUNIX_RENDER_REFERENCE_TEST
+    "render",
+#else
     "virtio-gpu",
+#endif
     "gpu"};
 }

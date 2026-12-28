@@ -1,0 +1,263 @@
+Subject: virgl: borrow a completed pixel window for read-only texture maps
+
+Keep the original staging path for nested, tiled or writable access. A
+lease also follows the lifetime of a resolved texture if conversion fails.
+Refuse failed transfers before exposing a stale CPU shadow to Gallium.
+An ordered readback also covers earlier GPU work. Keep the explicit
+wait for the generic transfer path.
+
+--- a/src/gallium/drivers/virgl/virgl_winsys.h
++++ b/src/gallium/drivers/virgl/virgl_winsys.h
+@@ -28,6 +28,7 @@
+ 
+ struct pipe_box;
+ struct pipe_resource;
++struct pipe_transfer;
+ struct pipe_fence_handle;
+ struct winsys_handle;
+ struct virgl_hw_res;
+@@ -63,6 +64,13 @@
+    bool (*upload_texture)(struct virgl_winsys *vws, struct virgl_hw_res *res,
+                           const struct pipe_box *box, const void *data,
+                           unsigned stride, unsigned level);
++
++   /* A read-only texture map can borrow completed transfer storage.
++    * Success must include ordering against prior submissions. Return zero
++    * with *addr unset to decline, negative on a failed request. */
++   int (*map_readback)(struct virgl_winsys *, struct virgl_hw_res *,
++                       const struct pipe_transfer *, void **addr);
++   void (*unmap_readback)(struct virgl_winsys *);
+ 
+    int (*transfer_put)(struct virgl_winsys *vws,
+                        struct virgl_hw_res *res,
+--- a/src/gallium/drivers/virgl/virgl_resource.h
++++ b/src/gallium/drivers/virgl/virgl_resource.h
+@@ -91,6 +91,7 @@
+ 
+    struct virgl_hw_res *hw_res;
+    void *hw_res_map;
++   void *read_lease;
+    /* If not NULL, denotes that this is a copy transfer, i.e.,
+     * that the transfer source data should be taken from this
+     * resource instead of the original transfer resource.
+--- a/src/gallium/drivers/virgl/virgl_resource.c
++++ b/src/gallium/drivers/virgl/virgl_resource.c
+@@ -44,6 +44,7 @@
+ enum virgl_transfer_map_type {
+    VIRGL_TRANSFER_MAP_ERROR = -1,
+    VIRGL_TRANSFER_MAP_HW_RES,
++   VIRGL_TRANSFER_MAP_READ_LEASE,
+ 
+    /* Map a range of a staging buffer. The updated contents should be transferred
+     * with a copy transfer.
+@@ -289,8 +290,16 @@
+        */
+       if (!is_blob) {
+-         vws->resource_wait(vws, res->hw_res);
+-         vws->transfer_get(vws, res->hw_res, &xfer->base.box, xfer->base.stride,
+-                           xfer->l_stride, xfer->offset, xfer->base.level);
++         if (vws->map_readback && res->b.target != PIPE_BUFFER &&
++             xfer->base.usage == PIPE_MAP_READ) {
++            if (vws->map_readback(vws, res->hw_res, &xfer->base, &xfer->read_lease))
++               return VIRGL_TRANSFER_MAP_ERROR;
++            if (xfer->read_lease)
++               return VIRGL_TRANSFER_MAP_READ_LEASE;
++         }
++         vws->resource_wait(vws, res->hw_res);
++         if (vws->transfer_get(vws, res->hw_res, &xfer->base.box, xfer->base.stride,
++                               xfer->l_stride, xfer->offset, xfer->base.level))
++            return VIRGL_TRANSFER_MAP_ERROR;
+       }
+       /* transfer_get puts the resource into a maybe_busy state, so we will have
+        * to wait another time if we want to use that resource. */
+@@ -522,8 +531,13 @@
+    trans = virgl_resource_create_transfer(vctx, resource,
+                                           &vres->metadata, level, usage, box);
+ 
++   if (!trans)
++      return NULL;
+    map_type = virgl_resource_transfer_prepare(vctx, trans, is_blob);
+    switch (map_type) {
++   case VIRGL_TRANSFER_MAP_READ_LEASE:
++      map_addr = trans->read_lease;
++      break;
+    case VIRGL_TRANSFER_MAP_REALLOC:
+       if (!virgl_resource_realloc(vctx, vres)) {
+          map_addr = NULL;
+@@ -1133,6 +1147,9 @@
+ {
+    struct virgl_winsys *vws = virgl_screen(vctx->base.screen)->vws;
+ 
++   /* Includes nested maps of a temporary resolve texture. */
++   if (trans->read_lease)
++      vws->unmap_readback(vws);
+    vws->resource_reference(vws, &trans->copy_src_hw_res, NULL);
+ 
+    util_range_destroy(&trans->range);
+--- a/src/gallium/drivers/virgl/virgl_texture.c
++++ b/src/gallium/drivers/virgl/virgl_texture.c
+@@ -216,6 +216,9 @@
+    }
+ 
+ fail:
++   /* Conversion can fail after the resolve map acquired a lease. */
++   if (trans->resolve_transfer)
++      virgl_resource_destroy_transfer(vctx, virgl_transfer(trans->resolve_transfer));
+    pipe_resource_reference(&resolve_tmp, NULL);
+    virgl_resource_destroy_transfer(vctx, trans);
+    return NULL;
+--- a/src/gallium/winsys/virgl/vtest/virgl_vtest_winsys.h
++++ b/src/gallium/winsys/virgl/vtest/virgl_vtest_winsys.h
+@@ -62,6 +62,7 @@
+    /* Alternate host consumption and CPU copies. Device queue depth and
+     * texture capacity are independent of the two pipeline stages. */
+    unsigned pixel_turn;
++   bool read_mapped;
+    uint64_t pixel_busy[2];
+ #endif
+ 
+@@ -135,6 +136,9 @@
+ void virgl_tunix_detach(struct virgl_hw_res *);
+ int virgl_tunix_export(struct virgl_vtest_winsys *, uint32_t name);
+ uint32_t virgl_tunix_import(struct virgl_vtest_winsys *, int leaf);
++int virgl_tunix_map_readback(struct virgl_winsys *, struct virgl_hw_res *,
++                              const struct pipe_transfer *, void **);
++void virgl_tunix_unmap_readback(struct virgl_winsys *);
+ int virgl_tunix_transfer(struct virgl_vtest_winsys *, struct virgl_hw_res *,
+                         const struct pipe_box *, uint32_t, uint32_t, uint32_t,
+                         uint32_t, void *, bool);
+--- a/src/gallium/winsys/virgl/vtest/virgl_vtest_winsys.c
++++ b/src/gallium/winsys/virgl/vtest/virgl_vtest_winsys.c
+@@ -1002,6 +1002,8 @@
+    vtws->base.destroy = virgl_vtest_winsys_destroy;
+ 
+ #ifdef __tunix__
++   vtws->base.map_readback = virgl_tunix_map_readback;
++   vtws->base.unmap_readback = virgl_tunix_unmap_readback;
+    vtws->base.upload_texture = virgl_tunix_upload_texture;
+ #endif
+    vtws->base.transfer_put = virgl_vtest_transfer_put;
+--- a/src/gallium/winsys/virgl/vtest/virgl_tunix_wire.c
++++ b/src/gallium/winsys/virgl/vtest/virgl_tunix_wire.c
+@@ -329,7 +329,7 @@
+ static int
+ prepare_pixels(struct virgl_vtest_winsys *ws, uint64_t slice, bool upload)
+ {
+-   if (slice <= ws->lane_bytes || !ws->timeline ||
++   if (ws->read_mapped || slice <= ws->lane_bytes || !ws->timeline ||
+        !(ws->features & TU_VIRGL_TRANSFER_LANE))
+       return 0;
+    const uint64_t page = getpagesize();
+@@ -389,6 +389,64 @@
+    return 0;
+ }
+ 
++/* The split is stable under wire_mutex until the next grow. Preserve
++ * disjoint translations while we alternate upload and readback. */
++static unsigned
++upload_prefix(const struct virgl_vtest_winsys *ws)
++{
++   if (ws->pixel_target[0] &&
++       ws->pixel_bytes >= (uint64_t)ws->pixel_target[0] + ws->pixel_target[1])
++      return ws->pixel_target[1];
++   return 0;
++}
++
++/* A read map may outlive the call and overlap other GL contexts. Reserve
++ * the window, never the wire lock, until Gallium destroys this transfer.
++ * Another map, an oversized row or a padded slice takes the copy path.
++ */
++int
++virgl_tunix_map_readback(struct virgl_winsys *vws, struct virgl_hw_res *res,
++                         const struct pipe_transfer *xfer, void **addr)
++{
++   struct virgl_vtest_winsys *ws = virgl_vtest_winsys(vws);
++   const struct pipe_box *box = &xfer->box;
++   if (res->dt || res->window || box->depth != 1 || box->width <= 0 || box->height <= 0 ||
++       util_format_get_stride(res->format, box->width) != xfer->stride)
++      return 0;
++   uint64_t bytes = (uint64_t)xfer->stride *
++                    util_format_get_nblocksy(res->format, box->height);
++   if (bytes <= ws->lane_bytes)
++      return 0;
++
++   mtx_lock(&ws->wire_mutex);
++   int error = prepare_pixels(ws, bytes, false);
++   unsigned start = upload_prefix(ws);
++   if (!error && ws->pixels && !ws->read_mapped && bytes <= ws->pixel_bytes - start) {
++      struct tunix_render_request req = {.operation = TU_RENDER_VIRGL_READ_DIRECT};
++      req.arguments.box = (struct tunix_virgl_box) {
++         {res->res_handle, box->x, box->y, box->width, box->height},
++         xfer->stride, start, xfer->level, box->z,
++      };
++      error = exchange(ws, &req, NULL, NULL, -1);
++      if (!error) {
++         ws->read_mapped = true;
++         *addr = (char *)ws->pixels + start;
++      }
++   }
++   mtx_unlock(&ws->wire_mutex);
++   return error;
++}
++
++void
++virgl_tunix_unmap_readback(struct virgl_winsys *vws)
++{
++   struct virgl_vtest_winsys *ws = virgl_vtest_winsys(vws);
++   mtx_lock(&ws->wire_mutex);
++   assert(ws->read_mapped);
++   ws->read_mapped = false;
++   mtx_unlock(&ws->wire_mutex);
++}
++
+ int
+ virgl_tunix_transfer(struct virgl_vtest_winsys *ws, struct virgl_hw_res *res,
+                      const struct pipe_box *box, uint32_t stride,
+@@ -427,27 +485,19 @@
+       unsigned pos = 0, column = 0;
+       while (remaining) {
+          mtx_lock(&ws->wire_mutex);
+-         unsigned length = ws->pixels ? ws->pixel_bytes : ws->lane_bytes;
+-         char *lane = ws->pixels ? ws->pixels : ws->lane;
+-         /* Preserve both resource translations across e.g. texture
+-          * upload and framebuffer readback without aliasing DMA ranges.
+-          * The split is stable under the wire mutex until the next grow.
+-          */
+-         unsigned start = 0;
+-         if (ws->pixels && ws->pixel_target[0] && ws->pixel_target[1] &&
+-             ws->pixel_bytes >= (uint64_t)ws->pixel_target[0] + ws->pixel_target[1]) {
+-            if (upload) {
+-               length = ws->pixel_target[1];
+-            } else {
+-               start = ws->pixel_target[1];
+-               length -= start;
+-               lane += start;
+-            }
+-         }
+-         bool queued = ws->pixels && upload && (ws->features & TU_VIRGL_QUEUE_UPLOAD) &&
++         /* Never displace a borrowed range. A concurrent context can
++          * still submit commands or transfer through the ordinary lane. */
++         const bool direct = ws->pixels && !ws->read_mapped;
++         unsigned length = direct ? ws->pixel_bytes : ws->lane_bytes;
++         char *lane = direct ? ws->pixels : ws->lane;
++         unsigned prefix = direct ? upload_prefix(ws) : 0;
++         unsigned start = upload ? 0 : prefix;
++         length = upload && prefix ? prefix : length - start;
++         lane += start;
++         bool queued = direct && upload && (ws->features & TU_VIRGL_QUEUE_UPLOAD) &&
+                        (buffer || row <= length / 2);
+          unsigned turn = ws->pixel_turn;
+-         if (ws->pixels && upload) {
++         if (direct && upload) {
+             uint64_t busy = MAX2(ws->pixel_busy[0], ws->pixel_busy[1]);
+             if (queued) {
+                length /= 2;
+@@ -495,7 +545,7 @@
+          };
+          if (queued)
+             req.operation = TU_RENDER_VIRGL_QUEUE_UPLOAD;
+-         else if (ws->pixels)
++         else if (direct)
+             req.operation = upload ? TU_RENDER_VIRGL_WRITE_DIRECT : TU_RENDER_VIRGL_READ_DIRECT;
+          if (upload) {
+             if (bytes == stride || count == 1)

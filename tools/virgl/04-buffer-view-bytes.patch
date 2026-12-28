@@ -1,0 +1,103 @@
+Subject: Negotiate byte-accurate buffer texture ranges and clamp the size of the view
+
+--- a/src/virgl_hw.h
++++ b/src/virgl_hw.h
+@@ -753,6 +753,12 @@
+  * This struct should be growable when used in capset 2,
+  * so we shouldn't have to add a v3 ever.
+  */
++/* Negotiated local extension. A tagged tail avoids overloading a future
++ * upstream capability bit. Both endpoints must recognize the tag before
++ * using bit 12, immediately above the four 3-bit swizzles, for a buffer. */
++#define VIRGL_TBO_BYTES_V1 0x314f4254u /* TBO1 */
++#define VIRGL_TBO_VIEW_BYTES (1u << 12)
++
+ struct virgl_caps_v2 {
+         struct virgl_caps_v1 v1;
+         float min_aliased_point_size;
+@@ -815,6 +821,7 @@
+         uint32_t max_tcs_outputs;
+         uint32_t max_tes_outputs;
+         uint32_t max_shader_storage_blocks[6]; // PIPE_SHADER_TYPES
++        uint32_t tbo_bytes_tag;
+ };
+ 
+ union virgl_caps {
+--- a/src/vrend/vrend_renderer.c
++++ b/src/vrend/vrend_renderer.c
+@@ -579,8 +579,9 @@
+            GLuint last_level:8;       /**< last mipmap level to use */
+        } tex;
+        struct {
+-           GLuint first_element;
+-           GLuint last_element;
++           uint32_t first_element;
++           uint32_t last_element;
++           bool byte_range;
+        } buf;
+    } u;
+    GLint gl_swizzle[4];
+@@ -2715,6 +2716,7 @@
+ 
+       view->u.buf.first_element = val0;
+       view->u.buf.last_element = val1;
++      view->u.buf.byte_range = (swizzle_packed & VIRGL_TBO_VIEW_BYTES) != 0;
+    } else {
+       view->u.tex.first_layer = val0 & 0xffff;
+       view->u.tex.last_layer = (val0 >> 16) & 0xffff;
+@@ -3758,14 +3760,17 @@
+          }
+ 
+          if (has_feature(feat_texture_buffer_range)) {
+-            unsigned offset = view->u.buf.first_element;
+-            unsigned size = view->u.buf.last_element - view->u.buf.first_element + 1;
+-            int blsize = util_format_get_blocksize(view->format);
+-
+-            if (offset + size > vrend_state.max_texture_buffer_size)
+-               size = vrend_state.max_texture_buffer_size - offset;
+-            offset *= blsize;
+-            size *= blsize;
++            /* Legacy ranges are inclusive texels. The tagged extension carries
++             * offset and length in bytes, including sub-texel start offsets.
++             * GL_MAX_TEXTURE_BUFFER_SIZE bounds the view, not the backing. */
++            uint64_t block = util_format_get_blocksize(view->format);
++            uint64_t offset = view->u.buf.first_element;
++            uint64_t size = view->u.buf.last_element;
++            if (!view->u.buf.byte_range) {
++               size = size >= offset ? (size - offset + 1) * block : 0;
++               offset *= block;
++            }
++            size = MIN2(size, block * vrend_state.max_texture_buffer_size);
+             glTexBufferRange(GL_TEXTURE_BUFFER, internalformat, view->texture->gl_id, offset, size);
+          } else
+             glTexBuffer(GL_TEXTURE_BUFFER, internalformat, view->texture->gl_id);
+@@ -5493,17 +5498,10 @@
+ 
+          if (has_feature(feat_arb_or_gles_ext_texture_buffer)) {
+             if (has_feature(feat_texture_buffer_range)) {
+-               /* Offset and size are given in byte, but the max_texture_buffer_size
+-                * is given as texels, so we have to take the blocksize into account.
+-                * To avoid an unsigned int overflow, we divide by blocksize,
+-                */
+-               int blsize = util_format_get_blocksize(iview->vformat);
+-               unsigned offset = iview->u.buf.offset / blsize;
+-               unsigned size = iview->u.buf.size / blsize;
+-               if (offset + size > vrend_state.max_texture_buffer_size)
+-                  size = vrend_state.max_texture_buffer_size - offset;
+-               glTexBufferRange(GL_TEXTURE_BUFFER, format, iview->texture->gl_id, iview->u.buf.offset,
+-                                size * blsize);
++               uint64_t block = util_format_get_blocksize(iview->vformat);
++               uint64_t size = MIN2(iview->u.buf.size, block * vrend_state.max_texture_buffer_size);
++               glTexBufferRange(GL_TEXTURE_BUFFER, format, iview->texture->gl_id,
++                                iview->u.buf.offset, size);
+             } else {
+                glTexBuffer(GL_TEXTURE_BUFFER, format, iview->texture->gl_id);
+             }
+@@ -12465,6 +12463,7 @@
+ 
+    if (has_feature(feat_texture_buffer_range)) {
+       glGetIntegerv(GL_TEXTURE_BUFFER_OFFSET_ALIGNMENT, (GLint*)&caps->v2.texture_buffer_offset_alignment);
++      caps->v2.tbo_bytes_tag = VIRGL_TBO_BYTES_V1;
+    }
+ 
+    if (has_feature(feat_ssbo)) {

@@ -2,6 +2,7 @@
   "version": 1,
   "name": "mesa",
   "package_version": "26.3.1",
+  "package_revision": 3,
   "source": {
     "kind": "archive",
     "url": "https://archive.mesa3d.org/mesa-26.3.1.tar.xz",
@@ -12,10 +13,16 @@
   "cxx": true,
   "build_dependencies": ["libstdc++-15-dev", "libm-dev", "zlib1g-dev", "libwayland-dev", "tunix-wayland-protocols"],
   "runtime_dependencies": ["libgcc", "libstdcxx", "libm", "zlib1g"],
+  "features": {
+    "devices": {
+      "default": true,
+      "on": {"configure_args": ["-Dgallium-drivers=softpipe,virgl"]},
+      "off": {"configure_args": ["-Dgallium-drivers=softpipe"]}
+    }
+  },
   "configure_args": [
     "--buildtype=release",
     "-Dplatforms=wayland",
-    "-Dgallium-drivers=softpipe,virgl",
     "-Dvulkan-drivers=",
     "-Degl=enabled",
     "-Dglx=disabled",
@@ -32,7 +39,8 @@
   ],
   "install_commands": [
     ["install", "-Dm644", "{source}/docs/license.rst", "{destdir}/usr/share/licenses/mesa/license.rst"],
-    ["install", "-Dm644", "{source}/include/EGL/egltunix.h", "{destdir}/usr/include/EGL/egltunix.h"]
+    ["install", "-Dm644", "{source}/include/EGL/egltunix.h", "{destdir}/usr/include/EGL/egltunix.h"],
+    ["install", "-Dm644", "{source}/include/EGL/egltunix_render.h", "{destdir}/usr/include/EGL/egltunix_render.h"]
   ],
   "package_name": "mesa-libgallium",
   "subpackages": {
@@ -44,9 +52,17 @@
       "globs": ["usr/lib/libGLESv2.so.*"],
       "runtime_dependencies": ["mesa-libgallium"]
     },
+    "libgl1": {
+      "globs": ["usr/lib/libGL.so.*"],
+      "runtime_dependencies": ["mesa-libgallium"]
+    },
+    "libopengl0": {
+      "globs": ["usr/lib/libOpenGL.so.*"],
+      "runtime_dependencies": ["mesa-libgallium"]
+    },
     "mesa-dev": {
-      "paths": ["usr/include", "usr/lib/pkgconfig", "usr/lib/libEGL.so", "usr/lib/libGLESv2.so"],
-      "runtime_dependencies": ["libegl-mesa0", "libgles2"]
+      "paths": ["usr/include", "usr/lib/pkgconfig", "usr/lib/libEGL.so", "usr/lib/libGLESv2.so", "usr/lib/libGL.so", "usr/lib/libOpenGL.so"],
+      "runtime_dependencies": ["libegl-mesa0", "libgles2", "libgl1", "libopengl0"]
     }
   }
 }

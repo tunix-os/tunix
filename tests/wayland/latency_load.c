@@ -4,6 +4,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include <time.h>
 #include "latency_load.h"
+#include "renderer.h"
 
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
@@ -101,10 +102,6 @@ static GLuint shader(GLenum type, const char* source) {
 }
 
 static bool gpu_load(int fd, struct LatencyWork* work) {
-#ifdef __tunix__
-    if (setenv("GALLIUM_DRIVER", "virpipe", 1))
-        return false;
-#endif
     const EGLDisplay display =
         eglGetPlatformDisplay(EGL_PLATFORM_SURFACELESS_MESA, EGL_DEFAULT_DISPLAY, NULL);
     const EGLint config_attrs[] = {EGL_SURFACE_TYPE, EGL_PBUFFER_BIT, EGL_RENDERABLE_TYPE,
@@ -123,8 +120,7 @@ static bool gpu_load(int fd, struct LatencyWork* work) {
     if (context == EGL_NO_CONTEXT ||
         !eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, context))
         return false;
-    const char* renderer = (const char*)glGetString(GL_RENDERER);
-    if (!renderer || !strstr(renderer, "virgl"))
+    if (!accelerated_context())
         return false;
 
     const GLuint vs = shader(GL_VERTEX_SHADER, "attribute vec2 point;"

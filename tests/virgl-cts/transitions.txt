@@ -1,0 +1,5 @@
+# Focused comparison for host depth/stencil transitions and NIR varying exports.
+dEQP-GLES3.functional.texture.shadow.*
+KHR-GL46.texture_repeat_mode.depth*
+KHR-GL46.texture_cube_map_array.sampling
+KHR-GL46.gpu_shader_fp64.fp64.varyings

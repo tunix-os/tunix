@@ -7,6 +7,9 @@ PORT ?=
 TPKG_BINARY_ONLY ?= 0
 TPKG_EXACT ?= 0
 TPKG_SELECTION_FLAGS = $(if $(filter 1,$(TPKG_EXACT)),--exact) $(if $(filter 1,$(TPKG_BINARY_ONLY)),--binary-only)
+# Feature overrides belong to the selected userland, never to the recovery
+# checkers or the SDK's own bootstrap dependencies.
+PORTS_FEATURE_FLAGS = $(foreach feature,$(PORTS_FEATURES),--feature "$(feature)")
 TPKG_REPLAY_SDK ?= $(SDK_DIR)
 TPKG_LOCK ?=
 export TPKG_CACHE_DIR
@@ -25,10 +28,11 @@ PORTS_PLAN_DIR ?= $(if $(filter command line,$(origin BUILD_DIR)),$(BUILD_DIR),$
 PORTS_PLAN_SDK ?= $(if $(filter command line,$(origin SDK_DIR)),$(SDK_DIR),$(abspath $(PORTS_PLAN_DIR))/sdk)
 ports-plan:
 ifneq ($(strip $(TPKG_LOCK)),)
+	$(if $(strip $(PORTS_FEATURES)),$(error A tpkg lock already fixes the port features))
 	@$(PYTHON) tools/tpkg.py lock plan --build-dir "$(PORTS_PLAN_DIR)" \
 	  --sdk "$(if $(filter command line,$(origin TPKG_REPLAY_SDK)),$(TPKG_REPLAY_SDK),$(PORTS_PLAN_SDK))" "$(TPKG_LOCK)"
 else
-	@$(PYTHON) tools/ports.py plan $(TPKG_SELECTION_FLAGS) \
+	@$(PYTHON) tools/ports.py plan $(TPKG_SELECTION_FLAGS) $(PORTS_FEATURE_FLAGS) \
 	  --build-dir "$(PORTS_PLAN_DIR)" --sdk "$(PORTS_PLAN_SDK)" \
 	  $(foreach port,$(or $(PORT),$(PORTS),$(DEMO_PORTS)),--port "$(port)")
 endif
@@ -45,13 +49,15 @@ endif
 port-fetch:
 	$(PYTHON) tools/ports.py fetch --port "$(PORT)" --build-dir "$(BUILD_DIR)"
 port-build port-test: sdk
-	+$(PYTHON) tools/ports.py $(if $(filter port-test,$@),test,build) --port "$(PORT)" --build-dir "$(BUILD_DIR)" --sdk "$(SDK_DIR)"
+	+$(PYTHON) tools/ports.py $(if $(filter port-test,$@),test,build) $(PORTS_FEATURE_FLAGS) --port "$(PORT)" --build-dir "$(BUILD_DIR)" --sdk "$(SDK_DIR)"
 ifneq ($(strip $(TPKG_LOCK)),)
 ports-stage:
+	$(if $(strip $(PORTS_FEATURES)),$(error A tpkg lock already fixes the port features))
 	+$(PYTHON) tools/tpkg.py lock stage --build-dir "$(BUILD_DIR)" --sdk "$(TPKG_REPLAY_SDK)" "$(TPKG_LOCK)"
 else
 ports-stage: sdk
-	+$(PYTHON) tools/ports.py stage $(TPKG_SELECTION_FLAGS) $(foreach port,$(PORTS),--port "$(port)") --build-dir "$(BUILD_DIR)" --sdk "$(SDK_DIR)"
+	+$(PYTHON) tools/ports.py stage $(TPKG_SELECTION_FLAGS) $(PORTS_FEATURE_FLAGS) \
+	  $(foreach port,$(PORTS),--port "$(port)") --build-dir "$(BUILD_DIR)" --sdk "$(SDK_DIR)"
 endif
 test-ports:
 	$(PYTHON) tests/ports_test.py $(DEMO_PORTS)

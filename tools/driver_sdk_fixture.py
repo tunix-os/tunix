@@ -40,6 +40,7 @@ def run(root, vm, package):
         create(image, vm / 'userspace', 'busybox', packages=overlay,
                login='autologin', fixture_files=[(package, 'tmp/driver-dev.tpkg'),
                (Path('tests/driver-sdk/pitched-display.cpp'), 'tmp/pitched-display.cpp'),
+               (Path('tests/driver-sdk/linear-render.cpp'), 'tmp/linear-render.cpp'),
                (Path('tests/display_portability_test.cpp'), 'tmp/display-client.cpp'),
                (Path('userspace/libc/display_selection.hpp'), 'tmp/display_selection.hpp'),
                (Path('userspace/programs/desktop/native_topology.h'), 'tmp/native_topology.h'),

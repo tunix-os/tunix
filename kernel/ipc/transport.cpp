@@ -14,6 +14,8 @@
 #include <kernel/tuning.hpp>
 #include <kernel/usb/seat.hpp>
 #include "../proc/user_internal.hpp"
+#include <tunix/render_allocation.h>
+#include <tunix/render_provider.h>
 #include <tunix/socket_pair.h>
 #include <tunix/socket_options.h>
 #include <new>
@@ -2091,7 +2093,7 @@ long socket_option(int descriptor, int level, int option, uintptr_t value, uintp
             if (!set && level == TU_SOL_SOCKET &&
                 (option == TU_SO_SNDBUF || option == TU_SO_PEERCRED || option == TU_SO_TYPE ||
                  option == TU_SO_ERROR || option == TUNIX_SO_SERVICE_PEER ||
-                 option == TUNIX_SO_LOGIN_PEER)) {
+                 option == TUNIX_SO_LOGIN_PEER || option == TUNIX_SO_RENDER_PROVIDER)) {
                 const int kind = transport.kind == TransportKind::stream     ? TU_SOCK_STREAM
                                  : transport.kind == TransportKind::datagram ? TU_SOCK_DGRAM
                                                                              : TU_SOCK_SEQPACKET;
@@ -2102,6 +2104,16 @@ long socket_option(int descriptor, int level, int option, uintptr_t value, uintp
                                        ? static_cast<const void*>(&endpoint.peer)
                                        : static_cast<const void*>(&integer);
                 uint32_t size = option == TU_SO_PEERCRED ? sizeof(endpoint.peer) : sizeof(integer);
+                // The accepted endpoint's attestation is immutable after
+                // publication. Expose only the lookup result to the client.
+                uint64_t renderer = 0;
+                if (option == TUNIX_SO_RENDER_PROVIDER) {
+                    const auto& peer = transport.endpoints[1].service_peer;
+                    if (&endpoint == transport.endpoints && peer.flags == TUNIX_SERVICE_PEER_RENDER)
+                        renderer = peer.provider;
+                    data = &renderer;
+                    size = sizeof(renderer);
+                }
                 if (option == TUNIX_SO_SERVICE_PEER) {
                     data = &endpoint.service_peer;
                     size = sizeof(endpoint.service_peer);

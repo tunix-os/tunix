@@ -30,3 +30,10 @@
  * discover arbitrary service endpoints or import a device capability.
  */
 #define TU_LX_RENDER_V1 0x54550005
+
+/** Attach or detach a render buffer offered to this worker image.
+ * Argument 2 points to a tunix_display_surface. Requires TU_ALLOW_RENDER.
+ * The driver chooses the buffer. No physical address, device handle or
+ * display lease can be supplied by the client.
+ */
+#define TU_LX_RENDER_MAPPING_V1 0x54550006

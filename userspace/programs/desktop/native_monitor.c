@@ -30,11 +30,11 @@ bool native_open_lease(struct NativeDesktop* native, int scope) {
     native->height = native->accelerated ? native->gpu.height
                      : native->pool      ? native->metadata.height
                                          : native->lease.height;
-    if (native->accelerated && native->accel && native->provider != native->gpu.provider) {
+    if (native->accelerated && native->accel &&
+        !accel_supports(native->accel, native->gpu.provider, native->metadata.import_layouts)) {
         errno = ESTALE;
         return false;
     }
-    native->provider = native->accelerated ? native->gpu.provider : 0;
     if (!native->width || !native->height || native->width > INT_MAX / 4 ||
         native->height > INT_MAX || native->lease.stride > INT_MAX) {
         errno = EOVERFLOW;
@@ -207,7 +207,8 @@ static bool prepare_target(struct NativeDesktop* seat, struct NativeTarget* targ
     }
     if (head->metadata.revision != seat->notice.revision ||
         !same_target(&head->metadata, &target->mode) ||
-        (head->accelerated && head->provider != seat->provider))
+        (head->accelerated &&
+         !accel_supports(seat->accel, head->gpu.provider, head->metadata.import_layouts)))
         return false;
     if (attach) {
         head->detached = false;

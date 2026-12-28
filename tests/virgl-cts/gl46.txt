@@ -1,0 +1,2 @@
+# Upstream OpenGL 4.6 main list for core contexts. GTF is distributed separately.
+@gl46-main

@@ -4,13 +4,20 @@
 #include <kernel/render_allocation.hpp>
 #include <kernel/poll.hpp>
 #include "../proc/user_internal.hpp"
-#include <tunix/render_allocation.h>
+#include <tunix/render_image.h>
 #include <new>
 
 namespace kernel::device::render_allocation {
 
 struct Allocation {
-    tunix_render_allocation info{};
+    tunix_render_image info{};
+
+    // Plane records live in the same allocation as this immutable header.
+    // Budget-only reservations have no trailing records.
+    tunix_render_plane* planes() {
+        return reinterpret_cast<tunix_render_plane*>(this + 1);
+    }
+
     user::DeviceCharge charge{};
     unsigned references = 1;
     unsigned leaves = 0;
@@ -20,7 +27,6 @@ struct Allocation {
 };
 
 namespace {
-constexpr unsigned rights_mask = TU_RENDER_SAMPLE | TU_RENDER_TARGET;
 uint64_t issued;
 SpinLock allocations_lock;
 
@@ -58,10 +64,35 @@ void release(vfs::File& file) {
     memory::deallocate(leaf);
 }
 
-tunix_render_allocation describe(const Leaf& leaf) {
+// Legacy consumers cannot distinguish padding, modifiers or other formats.
+// Only the original provider-private, packed BGRA8 representation projects.
+long describe(const Leaf& leaf, tunix_render_allocation& result) {
+    const auto& image = leaf.object->info;
+    const auto& first = *leaf.object->planes();
+    if (image.format != TU_RENDER_ARGB8888 || image.modifier != TU_RENDER_MOD_PRIVATE ||
+        first.offset || first.stride != uint64_t(image.width) * 4)
+        return -TU_ENOTSUP;
+    result = {image.provider, image.grant, image.allocation,
+              {image.width, image.height, leaf.rights, 0}};
+    return 0;
+}
+
+long describe_image(const Leaf& leaf, vfs::Transfer& transfer, size_t offset = 0) {
+    struct {
+        uint32_t version, size;
+    } query;
+    if (!transfer.in(transfer.context, offset, &query, sizeof(query)))
+        return -TU_EFAULT;
     auto info = leaf.object->info;
-    info.layout.rights = leaf.rights;
-    return info;
+    if (query.version != TU_RENDER_IMAGE_VERSION || query.size < sizeof(info))
+        return -TU_EINVAL;
+    info.rights = leaf.rights;
+    if (!transfer.out(transfer.context, offset, &info, sizeof(info)))
+        return -TU_EFAULT;
+    if (query.size < info.size)
+        return -TU_ENOSPC;
+    return transfer.out(transfer.context, offset + sizeof(info), leaf.object->planes(),
+                        info.size - sizeof(info)) ? 0 : -TU_EFAULT;
 }
 
 long publish(user::Process&, Allocation&, unsigned, uint64_t = TU_RIGHT_ALL);
@@ -102,8 +133,12 @@ long ioctl(vfs::File& file, uint64_t command, vfs::Transfer& transfer, uint64_t)
     const auto& leaf = *static_cast<Leaf*>(file.context);
     if (command == TU_RENDER_WATCH)
         return watch(*user::current_task()->process, *leaf.object);
+    if (command == TU_RENDER_DESCRIBE_IMAGE)
+        return describe_image(leaf, transfer);
     if (command == TU_RENDER_DESCRIBE) {
-        const auto info = describe(leaf);
+        tunix_render_allocation info;
+        if (auto error = describe(leaf, info))
+            return error;
         return transfer.out(transfer.context, 0, &info, sizeof(info)) ? 0 : -TU_EFAULT;
     }
     return -TU_ENOTTY;
@@ -158,8 +193,8 @@ void retire(Allocation*& first) {
 }
 
 static long allocate(Allocation*& first, user::Process& driver, uint64_t bytes,
-                     Allocation*& object) {
-    auto* storage = memory::allocate(sizeof(Allocation), alignof(Allocation));
+                     Allocation*& object, size_t tail = 0) {
+    auto* storage = memory::allocate(sizeof(Allocation) + tail, alignof(Allocation));
     if (!storage)
         return -TU_ENOMEM;
     object = new (storage) Allocation{};
@@ -225,19 +260,46 @@ long reserve(Allocation*& first, user::Process& driver, vfs::Transfer& transfer)
     return fd;
 }
 
-long create(Allocation*& first, user::Process& driver, uint64_t grant, vfs::Transfer& transfer) {
-    tunix_render_layout layout;
-    if (!transfer.in(transfer.context, 0, &layout, sizeof(layout)))
-        return -TU_EFAULT;
-    const uint64_t pixels = uint64_t(layout.width) * layout.height;
-    if (!pixels || pixels > UINT64_MAX / 4 || layout.reserved || !layout.rights ||
-        (layout.rights & ~rights_mask))
+long create(Allocation*& first, user::Process& driver, uint64_t grant, vfs::Transfer& transfer,
+            bool versioned) {
+    tunix_render_image image{};
+    if (versioned) {
+        if (!transfer.in(transfer.context, 0, &image, sizeof(image)))
+            return -TU_EFAULT;
+        if (image.provider || image.grant || image.allocation)
+            return -TU_EINVAL;
+    } else {
+        tunix_render_layout layout;
+        if (!transfer.in(transfer.context, 0, &layout, sizeof(layout)))
+            return -TU_EFAULT;
+        const auto pixels = uint64_t(layout.width) * layout.height;
+        if (layout.reserved || pixels > UINT64_MAX / 4)
+            return -TU_EINVAL;
+        image = {TU_RENDER_IMAGE_VERSION, sizeof(tunix_render_single), 0, 0, 0,
+                 layout.width, layout.height, TU_RENDER_ARGB8888, 1, TU_RENDER_MOD_PRIVATE,
+                 pixels * 4, layout.rights, 0, {}};
+    }
+    if (!tunix_render_image_header(&image))
         return -TU_EINVAL;
+    const size_t tail = image.size - sizeof(image);
+    const auto metadata = sizeof(Allocation) + tail;
+    if (image.bytes > UINT64_MAX - metadata)
+        return -TU_EOVERFLOW;
+    // Account the actual storage footprint, including alignment and gaps.
+    // No leaf escapes until the complete private snapshot has been validated.
     Allocation* object{};
-    if (pixels > (UINT64_MAX - sizeof(Allocation)) / 4)
-        return -TU_EINVAL;
-    if (auto error = allocate(first, driver, pixels * 4 + sizeof(Allocation), object))
+    if (auto error = allocate(first, driver, image.bytes + metadata, object, tail))
         return error;
+    if (!versioned) {
+        *object->planes() = {0, uint64_t(image.width) * 4, image.bytes};
+    } else if (!transfer.in(transfer.context, sizeof(image), object->planes(), tail)) {
+        put(object);
+        return -TU_EFAULT;
+    }
+    if (!tunix_render_image_valid(&image, object->planes())) {
+        put(object);
+        return -TU_EINVAL;
+    }
     uint64_t previous = __atomic_load_n(&issued, __ATOMIC_RELAXED);
     do {
         if (previous == UINT64_MAX) {
@@ -246,27 +308,38 @@ long create(Allocation*& first, user::Process& driver, uint64_t grant, vfs::Tran
         }
     } while (!__atomic_compare_exchange_n(&issued, &previous, previous + 1, true, __ATOMIC_RELAXED,
                                           __ATOMIC_RELAXED));
-    object->info = {driver.incarnation, grant, previous + 1, layout};
-    const auto fd = publish(driver, *object, layout.rights);
+    image.provider = driver.incarnation;
+    image.grant = grant;
+    image.allocation = previous + 1;
+    object->info = image;
+    const auto fd = publish(driver, *object, image.rights);
     put(object);
     return fd;
 }
 
-long import(user::Process& driver, uint64_t grant, vfs::Transfer& transfer) {
-    tunix_render_import request;
-    if (!transfer.in(transfer.context, 0, &request, sizeof(request)))
+long import(user::Process& driver, uint64_t grant, vfs::Transfer& transfer, bool versioned) {
+    tunix_render_image_source source;
+    if (!transfer.in(transfer.context, 0, &source, sizeof(source)))
         return -TU_EFAULT;
-    if (request.reserved)
+    if (source.reserved)
         return -TU_EINVAL;
     vfs::File* file{};
-    if (auto error = vfs::get(*driver.files, request.fd, TU_RIGHT_IOCTL, file))
+    if (auto error = vfs::get(*driver.files, source.fd, TU_RIGHT_IOCTL, file))
         return error;
     long result = -TU_EINVAL;
     if (file->operations == &operations) {
-        request.allocation = describe(*static_cast<Leaf*>(file->context));
-        result = -TU_ESTALE;
-        if (request.allocation.provider == driver.incarnation && request.allocation.grant == grant)
-            result = transfer.out(transfer.context, 0, &request, sizeof(request)) ? 0 : -TU_EFAULT;
+        const auto& leaf = *static_cast<Leaf*>(file->context);
+        const auto& image = leaf.object->info;
+        if (image.provider != driver.incarnation || image.grant != grant) {
+            result = -TU_ESTALE;
+        } else if (versioned) {
+            result = describe_image(leaf, transfer, sizeof(source));
+        } else {
+            tunix_render_import request{source.fd, 0, {}};
+            result = describe(leaf, request.allocation);
+            if (!result && !transfer.out(transfer.context, 0, &request, sizeof(request)))
+                result = -TU_EFAULT;
+        }
     }
     vfs::put(file);
     return result;

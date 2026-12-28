@@ -1,0 +1,73 @@
+Subject: WebGL2: apply typed-array transformations to the selected rectangle
+
+--- a/dom/canvas/ClientWebGLContext.cpp
++++ b/dom/canvas/ClientWebGLContext.cpp
+@@ -4453,19 +4453,13 @@
+   // -
+ 
+   const auto& rawUnpacking = State().mPixelUnpackState;
+-  {
+-    auto defaultSubrectState = webgl::PixelPackingState{};
+-    defaultSubrectState.alignmentInTypeElems =
+-        rawUnpacking.alignmentInTypeElems;
+-    const bool isSubrect = (rawUnpacking != defaultSubrectState);
+-    if (isDataUpload && isSubrect) {
+-      if (rawUnpacking.flipY || rawUnpacking.premultiplyAlpha) {
+-        EnqueueError(LOCAL_GL_INVALID_OPERATION,
+-                     "Non-DOM-Element uploads with alpha-premult"
+-                     " or y-flip do not support subrect selection.");
+-        return;
+-      }
+-    }
++  // WebGL 2 permits these transformations for client-side 2D data.
++  // PBOs and 3D uploads have no such conversion path.
++  if (isDataUpload && (src.mPboOffset || funcDims == 3) &&
++      (rawUnpacking.flipY || rawUnpacking.premultiplyAlpha)) {
++    EnqueueError(LOCAL_GL_INVALID_OPERATION,
++                 "PBO and 3D uploads do not allow premultiplication or Y-flip.");
++    return;
+   }
+   desc->unpacking = rawUnpacking;
+ 
+--- a/dom/canvas/TexUnpackBlob.cpp
++++ b/dom/canvas/TexUnpackBlob.cpp
+@@ -572,15 +572,32 @@
+ 
+     MOZ_RELEASE_ASSERT(unpackingRes.isOk());
+     const auto& unpacking = unpackingRes.inspect();
+-    const auto stride = unpacking.metrics.bytesPerRowStride;
+-    // clang-format off
+-    if (!ConvertIfNeeded(webgl, unpacking.metrics.usedPixelsPerRow,
+-                         unpacking.metrics.totalRows,
+-                         format, uploadPtr, AutoAssertCast(stride),
+-                         format, AutoAssertCast(stride), &uploadPtr, &tempBuffer)) {
++    if (!size.x || !size.y || !size.z) break;
++    if (IsTexTarget3D(target) || size.z != 1) {
++      webgl->ErrorInvalidOperation("Cannot transform a 3D upload.");
+       return false;
+     }
+-    // clang-format on
++
++    // ValidateUnpackBytes checks the last byte of the last selected row,
++    // including both skips. Flip only those rows, never leading padding.
++    // The input can end at the last pixel without final row padding.
++    const auto& metrics = unpacking.metrics;
++    const size_t stride = metrics.bytesPerRowStride;
++    const size_t offset = stride * unpacking.state.skipRows +
++                          metrics.bytesPerPixel * unpacking.state.skipPixels;
++    const size_t packedStride = metrics.bytesPerPixel * size.x;
++    if (!ConvertIfNeeded(webgl, size.x, size.y, format, uploadPtr + offset,
++                         AutoAssertCast(stride), format,
++                         AutoAssertCast(packedStride), &uploadPtr, &tempBuffer)) {
++      return false;
++    }
++
++    // ConvertIfNeeded also returns a pointer into the selected input
++    // for identity conversions with a matching stride. Do not apply
++    // skips twice. The caller restores GL unpack state on every exit.
++    auto packed = webgl::PixelPackingState{};
++    packed.alignmentInTypeElems = 1;
++    packed.ApplyUnpack(*webgl->gl, webgl->IsWebGL2(), size);
+   } while (false);
+ 
+   //////

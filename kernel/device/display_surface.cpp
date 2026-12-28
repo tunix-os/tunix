@@ -6,24 +6,29 @@
 #include <kernel/ipc.hpp>
 #include <kernel/object_index.hpp>
 #include <tunix/display_inventory.h>
+#include <tunix/render_allocation.h>
+#include <tunix/render_memory.h>
 #include "../proc/user_internal.hpp"
 #include <new>
 
 namespace kernel::device::display_surface {
 struct Offer {
-    ObjectNode id_node, receiver_node;
+    ObjectNode id_node, receiver_node, range_node;
+    Offer** windows{};
+    uint64_t physical{};
+    memory::Cache cache{};
     Offer* next{};
     Offer** link{};
     const uint64_t* frames{};
     uint64_t identity{}, receiver{}, image{}, offset{}, bytes{};
     user::Space* space{};
     uintptr_t address{};
-    bool released{};
+    bool stream{}, released{};
 };
 
 namespace {
 thread::Mutex gate;
-ObjectIndex identities, receivers;
+ObjectIndex identities, receivers, window_ranges;
 uint64_t issued;
 
 struct Guard {
@@ -46,16 +51,63 @@ unsigned __int128 key(uint64_t incarnation, uint64_t identity) {
 void remove(Offer& o) {
     if (!identities.remove(o.id_node) || !receivers.remove(o.receiver_node))
         debug::panic("display", "lost surface membership");
+    if (o.windows && !window_ranges.remove(o.range_node))
+        debug::panic("display", "lost host-visible extent");
     *o.link = o.next;
     if (o.next)
         o.next->link = o.link;
     if (o.space) {
-        if (!user::close_service_mapping(*o.space, o.address, &o))
+        // A GPU reset cannot wait for a dead client to unmap. Substitute
+        // the VM's private discard frame, then wait for remote TLBs before
+        // the grant owner can return this PCI range to the GPU.
+        const bool closed = o.stream ? user::close_stream_mappings(*o.space, &o.address, 1, &o)
+                                     : user::close_service_mapping(*o.space, o.address, &o);
+        if (!closed)
             debug::panic("display", "lost live renderer mapping");
         user::release_space(*o.space);
     }
     o.~Offer();
     memory::deallocate(&o);
+}
+
+// Registry gate held. Publish the identity only after successful copyout.
+long publish(Offer*& first, const tunix_service_peer& peer, vfs::Transfer& transfer,
+             tunix_display_surface& r, const uint64_t* frames, uintptr_t driver_address,
+             uint64_t physical = 0, memory::Cache cache = memory::Cache::write_back) {
+    if (issued == UINT64_MAX)
+        return -TU_EOVERFLOW;
+    auto* storage = memory::allocate(sizeof(Offer), alignof(Offer));
+    if (!storage)
+        return -TU_ENOMEM;
+    auto* o = new (storage) Offer{};
+    o->identity = r.identity = ++issued;
+    o->receiver = peer.incarnation;
+    o->image = peer.image;
+    o->offset = r.offset;
+    o->bytes = r.bytes;
+    o->frames = frames;
+    o->physical = physical;
+    o->cache = cache;
+    o->stream = physical || r.operation == TU_RENDER_WINDOW_TRANSFER;
+    if (physical)
+        o->windows = &first;
+    r.address = driver_address;
+    if (!transfer.out(transfer.context, 0, &r, sizeof(r))) {
+        o->~Offer();
+        memory::deallocate(o);
+        return -TU_EFAULT;
+    }
+    if (!identities.insert(o->id_node, o->identity, o) ||
+        !receivers.insert(o->receiver_node, key(o->receiver, o->identity), o))
+        debug::panic("display", "duplicate surface identity");
+    if (physical && !window_ranges.insert(o->range_node, physical + o->bytes - 1, o))
+        debug::panic("display", "overlapping device aperture");
+    o->next = first;
+    o->link = &first;
+    if (first)
+        first->link = &o->next;
+    first = o;
+    return 0;
 }
 }
 
@@ -78,8 +130,12 @@ long offer(Offer*& first, user::Process& driver, const uint64_t* frames, size_t 
     const bool terminal =
         peer.role == TU_ROLE_TERMINAL && peer.flags == TUNIX_SERVICE_PEER_DELEGATED;
     const bool compositor = peer.role == TU_ROLE_NONE && peer.flags == TUNIX_SERVICE_PEER_DISPLAY;
-    if ((!supervisor && !terminal && !compositor) || !peer.incarnation || !peer.image ||
-        peer.provider != driver.incarnation)
+    // Only a new allocation can reach a render client. Never alias an
+    // existing scanout, another peer's data or the command/response prefix.
+    const bool renderer = driver_address && !peer.role && peer.flags == TUNIX_SERVICE_PEER_RENDER;
+    const bool eligible =
+        r.operation == TU_RENDER_WINDOW_TRANSFER ? renderer : supervisor || terminal || compositor;
+    if (!eligible || !peer.incarnation || !peer.image || peer.provider != driver.incarnation)
         return -TU_EPERM;
     {
         Guard lock;
@@ -95,33 +151,64 @@ long offer(Offer*& first, user::Process& driver, const uint64_t* frames, size_t 
         __builtin_memset(data, 0, memory::page_size);
     }
     Guard lock;
-    if (issued == UINT64_MAX)
-        return -TU_EOVERFLOW;
-    auto* storage = memory::allocate(sizeof(Offer), alignof(Offer));
-    if (!storage)
-        return -TU_ENOMEM;
-    auto* o = new (storage) Offer{};
-    o->identity = r.identity = ++issued;
-    o->receiver = peer.incarnation;
-    o->image = peer.image;
-    o->offset = r.offset;
-    o->bytes = r.bytes;
-    o->frames = frames + first_page;
-    r.address = driver_address;
-    if (!transfer.out(transfer.context, 0, &r, sizeof(r))) {
-        o->~Offer();
-        memory::deallocate(o);
-        return -TU_EFAULT;
+    return publish(first, peer, transfer, r, frames + first_page, driver_address);
+}
+
+long window(Offer*& first, user::Process& driver, uint64_t base, uint64_t bytes,
+            vfs::Transfer& transfer, tunix_display_surface& r) {
+    if (r.address || user::active_service_role(driver) != service_image::Role::gpu_driver)
+        return -TU_EPERM;
+    if (r.operation == TU_RENDER_WINDOW_INFO) {
+        if (r.peer != -1 || r.identity || r.offset || r.bytes)
+            return -TU_EINVAL;
+        r.bytes = bytes;
+        return transfer.out(transfer.context, 0, &r, sizeof(r)) ? 0 : -TU_EFAULT;
     }
-    if (!identities.insert(o->id_node, o->identity, o) ||
-        !receivers.insert(o->receiver_node, key(o->receiver, o->identity), o))
-        debug::panic("display", "duplicate surface identity");
-    o->next = first;
-    o->link = &first;
-    if (first)
-        first->link = &o->next;
-    first = o;
-    return 0;
+    if (r.operation == TU_RENDER_WINDOW_WITHDRAW) {
+        if (r.peer != -1 || !r.identity || r.offset || r.bytes)
+            return -TU_EINVAL;
+        Guard lock;
+        const auto* node = identities.find(r.identity);
+        if (!node)
+            return -TU_ENOENT; // Image retirement may have won.
+        auto& o = *static_cast<Offer*>(node->object);
+        if (o.windows != &first)
+            return -TU_EPERM;
+        remove(o);
+        return 0;
+    }
+
+    memory::Cache cache;
+    switch (r.operation) {
+    case TU_RENDER_WINDOW_OFFER_WB:
+        cache = memory::Cache::write_back;
+        break;
+    case TU_RENDER_WINDOW_OFFER_WC:
+        cache = memory::Cache::write_combining;
+        break;
+    case TU_RENDER_WINDOW_OFFER_UC:
+        cache = memory::Cache::uncached;
+        break;
+    default:
+        return -TU_EINVAL;
+    }
+    if (r.peer < 0 || r.identity || !r.bytes || ((r.offset | r.bytes) & (memory::page_size - 1)) ||
+        r.offset >= bytes || r.bytes > bytes - r.offset)
+        return -TU_EINVAL;
+    tunix_service_peer peer{};
+    if (auto error = ipc::service_peer(r.peer, peer))
+        return error;
+    if (peer.role || peer.flags != TUNIX_SERVICE_PEER_RENDER || !peer.incarnation || !peer.image ||
+        peer.provider != driver.incarnation)
+        return -TU_EPERM;
+    Guard lock;
+    // The first occupied interval ending at or above our first byte is
+    // the only possible overlap, since admitted intervals are disjoint.
+    const auto start = base + r.offset;
+    const auto* next = window_ranges.lower_bound(start);
+    if (next && static_cast<Offer*>(next->object)->physical < start + r.bytes)
+        return -TU_EBUSY;
+    return publish(first, peer, transfer, r, nullptr, 0, start, cache);
 }
 
 long attach(user::Process& p, uintptr_t request) {
@@ -137,7 +224,10 @@ long attach(user::Process& p, uintptr_t request) {
     if (!node)
         return user::active_service_role(p) == service_image::Role::none ? -TU_EPERM : -TU_ENOENT;
     auto& o = *static_cast<Offer*>(node->object);
-    if (o.receiver != p.incarnation || o.image != p.image_epoch)
+    // A render-only worker can accept pixel-transfer and coherent buffer
+    // offers. Login and compositor surfaces remain outside that grant.
+    if (o.receiver != p.incarnation || o.image != p.image_epoch ||
+        (!o.stream && user::confinement::active(p)))
         return -TU_EPERM;
     if (r.operation == TU_DISPLAY_DETACH) {
         if (o.space != p.space || !o.address || o.released)
@@ -154,12 +244,20 @@ long attach(user::Process& p, uintptr_t request) {
         return -TU_EPERM;
     if (o.space || __atomic_load_n(&p.space->process_owners, __ATOMIC_ACQUIRE) != 1)
         return -TU_EBUSY;
-    r.address = user::reserve_service_pages(*p.space, o.frames, o.bytes / memory::page_size, &o);
+    if (o.stream && !user::prepare_stream_close(*p.space))
+        return -TU_ENOMEM;
+    if (o.windows)
+        r.address = user::reserve_stream_window(*p.space, o.physical, o.bytes, o.cache, &o);
+    else {
+        const auto pages = o.bytes / memory::page_size;
+        r.address = o.stream ? user::reserve_stream_pages(*p.space, o.frames, pages, &o)
+                             : user::reserve_service_pages(*p.space, o.frames, pages, &o);
+    }
     if (!r.address)
         return -TU_ENOMEM;
     r.bytes = o.bytes;
     long error = -TU_ENOMEM;
-    if (user::prepare_service_mapping_close(*p.space, r.address, &o) &&
+    if ((o.stream || user::prepare_service_mapping_close(*p.space, r.address, &o)) &&
         user::activate_service_mapping(*p.space, r.address, &o, user::read | user::write)) {
         if (user::copy_to(*p.space, request, &r, sizeof(r))) {
             o.space = p.space;

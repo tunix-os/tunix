@@ -208,7 +208,12 @@ uint64_t PageAllocator::take_order(size_t id, unsigned order) {
         ++rank;
     if (rank > span_order + 1)
         return 0;
-    const size_t index = shard.heads[rank] - 1;
+    return claim_order(id, shard.heads[rank] - 1, order);
+}
+
+// The shard lock protects both the candidate's rank and its ownership bits.
+uint64_t PageAllocator::claim_order(size_t id, size_t index, unsigned order) {
+    auto& shard = shards_[id];
     const auto& extent = extents_[index];
     const size_t first = index * shard_words;
     const size_t count = size_t(1) << order;
@@ -240,6 +245,25 @@ uint64_t PageAllocator::take_order(size_t id, unsigned order) {
     }
     __atomic_sub_fetch(&shard.free, count, __ATOMIC_RELAXED);
     return page * page_size;
+}
+
+bool PageAllocator::try_span_at(uint64_t address) {
+    constexpr auto span = page_size << span_order;
+    if (!address || address % span || address >= limit_ || span > limit_ - address)
+        return false;
+#if !__STDC_HOSTED__
+    if (!allocation_context())
+        return false;
+#endif
+    const size_t index = address / span;
+    const auto id = shard_for(index * shard_words);
+    ShardGuard guard(*this, 1u << id);
+    // A whole span consists entirely of eligible, unowned frames. Isolated
+    // spans leave the free index until the compactor reopens them.
+    if (extents_[index].rank != span_order + 1)
+        return false;
+    claim_order(id, index, span_order);
+    return true;
 }
 
 uint64_t PageAllocator::try_folio(unsigned order) {

@@ -1,0 +1,163 @@
+Subject: mesa: skip a draw when current vertex attributes could not be uploaded
+
+--- a/src/mesa/state_tracker/st_context.h
++++ b/src/mesa/state_tracker/st_context.h
+@@ -368,6 +368,7 @@
+    void *winsys_drawable_handle;
+ 
+    bool uses_user_vertex_buffers;
++   bool vertex_upload_failed;
+    /* Whether the current vertex elements have a format that u_vbuf must
+     * translate. Only updated if cso_context::vertex_format_fallbacks is set.
+     */
+--- a/src/mesa/state_tracker/st_atom_array.cpp
++++ b/src/mesa/state_tracker/st_atom_array.cpp
+@@ -37,6 +37,7 @@
+ 
+ #include "st_context.h"
+ #include "st_atom.h"
++#include "main/errors.h"
+ #include "st_draw.h"
+ #include "st_program.h"
+ 
+@@ -332,6 +333,16 @@
+       u_upload_alloc(uploader, 0, max_size, 16,
+                      &vbuffer[bufidx].buffer_offset,
+                      &vbuffer[bufidx].buffer.resource, &releasebuf, (void**)&ptr);
++      if (unlikely(!ptr)) {
++         /* Leave the last complete binding intact. Validation clears dirty
++          * bits up front, so explicitly request another try on the next draw.
++          */
++         st_add_releasebuf(st, releasebuf);
++         st->vertex_upload_failed = true;
++         ST_SET_STATE(ctx->NewDriverState, ST_NEW_VERTEX_ARRAYS);
++         _mesa_error(ctx, GL_OUT_OF_MEMORY, "uploading current vertex attributes");
++         return;
++      }
+       uint8_t *cursor = ptr;
+ 
+       if (FILL_TC_SET_VB) {
+@@ -474,10 +485,13 @@
+ 
+    /* _NEW_CURRENT_ATTRIB */
+    /* Setup zero-stride attribs. */
++   st->vertex_upload_failed = false;
+    if (ALLOW_ZERO_STRIDE_ATTRIBS) {
+       st_setup_current<POPCNT, FILL_TC_SET_VB, UPDATE_VELEMS>
+          (st, dual_slot_inputs, inputs_read, inputs_read & ~enabled_arrays,
+           &velements, vbuffer, &num_vbuffers);
++      if (unlikely(st->vertex_upload_failed))
++         return;
+    } else {
+       assert(!(inputs_read & ~enabled_arrays));
+    }
+@@ -683,8 +697,10 @@
+    const GLbitfield enabled_arrays_read = inputs_read & enabled_arrays;
+ 
+    /* Check cso_context whether it goes directly to TC. */
+-   bool fill_tc_set_vbs = st->cso_context->draw_vbo == tc_draw_vbo;
+    bool has_zero_stride_attribs = inputs_read & ~enabled_arrays;
++   /* Do not append a threaded-context command before a fallible upload. */
++   bool fill_tc_set_vbs = !has_zero_stride_attribs &&
++                          st->cso_context->draw_vbo == tc_draw_vbo;
+    uint32_t non_identity_attrib_mapping =
+       vao->_AttributeMapMode == ATTRIBUTE_MAP_MODE_IDENTITY ? 0 :
+       vao->_AttributeMapMode == ATTRIBUTE_MAP_MODE_POSITION ? VERT_BIT_GENERIC0
+--- a/src/mesa/state_tracker/st_draw.h
++++ b/src/mesa/state_tracker/st_draw.h
+@@ -79,7 +79,8 @@
+    return (unsigned) (((GLsizeiptr) ptr) & 0xffffffffUL);
+ }
+ 
+-void
++/* A draw that needs vertex arrays can fail during upload. */
++bool
+ st_prepare_draw(struct gl_context *ctx, const st_state_bitset state_mask);
+ 
+ bool
+--- a/src/mesa/state_tracker/st_draw.c
++++ b/src/mesa/state_tracker/st_draw.c
+@@ -121,7 +121,7 @@
+    }
+ }
+ 
+-void
++bool
+ st_prepare_draw(struct gl_context *ctx, const st_state_bitset state_mask)
+ {
+    struct st_context *st = ctx->st;
+@@ -136,7 +136,10 @@
+ 
+    /* Validate state. */
+    st_validate_state(st, state_mask);
++   if (unlikely(st->vertex_upload_failed && BITSET_TEST(state_mask, ST_NEW_VERTEX_ARRAYS)))
++      return false;
+    st_context_add_work(st);
++   return true;
+ }
+ 
+ bool
+@@ -185,7 +188,8 @@
+    MESA_TRACE_FUNC();
+ 
+    ST_PIPELINE_RENDER_STATE_MASK(mask);
+-   st_prepare_draw(ctx, mask);
++   if (unlikely(!st_prepare_draw(ctx, mask)))
++      return;
+ 
+    st_draw_gallium_prepared(ctx, info, drawid_offset, indirect, draws, num_draws);
+ }
+@@ -220,7 +224,8 @@
+    struct cso_context *cso = st->cso_context;
+ 
+    ST_PIPELINE_RENDER_STATE_MASK(mask);
+-   st_prepare_draw(ctx, mask);
++   if (unlikely(!st_prepare_draw(ctx, mask)))
++      return;
+ 
+    /* Find consecutive draws where mode doesn't vary. */
+    for (i = 0, first = 0; i <= num_draws; i++) {
+@@ -512,7 +517,8 @@
+    struct pipe_resource *releasebuf = NULL;
+ 
+    ST_PIPELINE_RENDER_STATE_MASK(mask);
+-   st_prepare_draw(ctx, mask);
++   if (unlikely(!st_prepare_draw(ctx, mask)))
++      return;
+ 
+    if (!st_prepare_index_bounds(ctx, info, indirect, draws, num_draws))
+       return;
+@@ -541,7 +547,8 @@
+    struct pipe_resource *releasebuf = NULL;
+ 
+    ST_PIPELINE_RENDER_STATE_MASK(mask);
+-   st_prepare_draw(ctx, mask);
++   if (unlikely(!st_prepare_draw(ctx, mask)))
++      return;
+ 
+    if (!st_draw_hw_select_prepare_common(ctx, &releasebuf))
+       goto out;
+--- a/src/mesa/state_tracker/st_draw_feedback.c
++++ b/src/mesa/state_tracker/st_draw_feedback.c
+@@ -115,7 +115,8 @@
+       return;
+ 
+    ST_PIPELINE_RENDER_STATE_MASK(mask);
+-   st_prepare_draw(ctx, mask);
++   if (unlikely(!st_prepare_draw(ctx, mask)))
++      return;
+ 
+    if (!st_prepare_index_bounds(ctx, info, indirect, draws, num_draws))
+       return;
+--- a/src/mesa/main/draw.c
++++ b/src/mesa/main/draw.c
+@@ -1610,7 +1610,8 @@
+    if (prepared) {
+       st_prepare_stipple_input_prim(ctx->st, mode);
+       ST_PIPELINE_RENDER_STATE_MASK(mask);
+-      st_prepare_draw(ctx, mask);
++      if (unlikely(!st_prepare_draw(ctx, mask)))
++         return;
+ 
+       if (st->cso_context->draw_vbo == tc_draw_vbo &&
+           cso_draw_mode_supported(st->cso_context, mode, 1 << index_size_shift,

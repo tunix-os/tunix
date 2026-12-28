@@ -45,6 +45,7 @@ struct PresentJob {
     size_t rectangles;
     uint32_t commit;
     uint64_t source_ticket;
+    uint64_t layouts; // Import mask of the captured output generation.
     uint64_t damaged, staged, primary_frames;
     int scanout_leaf; // Borrowed from the locked imported buffer until completion.
     bool delay, success;
@@ -79,7 +80,6 @@ struct NativeDesktop {
     struct tunix_gpu_output gpu;
     struct tunix_display_metadata metadata;
     struct Accel* accel;
-    uint64_t provider;
     struct tunix_display_damage* rectangles;
     size_t rectangle_capacity;
     struct PresentJob job;

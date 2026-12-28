@@ -3,7 +3,8 @@
 # Copyright (c) 2026 Tunix contributors
 
 """Exercise isolated AHCI disks; never opens a host block device."""
-from qemu_platform import GUEST_MEMORY_MIB, native_wait_args, native_wait_profile
+from qemu_platform import (GUEST_MEMORY_MIB, gpu_aperture, gpu_aperture_options, native_wait_args,
+                           native_wait_profile)
 import argparse
 import contextlib
 import errno
@@ -166,7 +167,26 @@ def exercise_busybox(qmp, serial):
     line('exit')
 
 
-def exercise_sdk_shell(qmp, serial, *, benchmark=False, pressure=False, coreutils_fs=None,
+def exercise_virgl_staging(qmp, serial):
+    """Limit new mappings only in the disposable guest. Existing leases stay live."""
+    from httpget_fixture import guest_command
+    key = 'vm.service_mapping_space_limit'
+    original = guest_command(qmp, serial, 'sysctl ' + key, key + ' = ')
+    previous = re.search(re.escape(key) + r' = (\d+)', original)
+    if not previous:
+        raise RuntimeError('Missing service mapping budget')
+    try:
+        guest_command(qmp, serial, 'sysctl ' + key + '=1', key + ' = 1')
+        report = guest_command(qmp, serial, '/usr/bin/mesa-smoke --staging',
+                               'VA staging under mapping pressure passed')
+        if ('VA GLES version=' not in report or 'renderer=virgl' not in report or
+                'VA wide texture rows passed' not in report or 'tunix virgl:' in report):
+            raise RuntimeError('VirGL staging failed: ' + report)
+    finally:
+        guest_command(qmp, serial, 'sysctl ' + key + '=' + previous[1], key + ' = ' + previous[1])
+
+
+def exercise_sdk_shell(qmp, serial, *, benchmark=False, pressure=False, mesa_backend=None, coreutils_fs=None,
                        utilities=False, utilities_benchmark=False, bash=False, pipe_benchmark=False, toolchain=False, native_build=False, native_product=None, htop=False, dg_run=False, maintainer=False, compiler_install=False, rebuilt_ed=False):
     """Execute installed SDK programs through real shell input; never on Linux."""
     commands = [('sdk-launch', 'SDK image startup:')] if benchmark else [
@@ -209,7 +229,15 @@ def exercise_sdk_shell(qmp, serial, *, benchmark=False, pressure=False, coreutil
     elif native_product == 'cache-scale':
         commands = [('cache-pressure', 'VM cache growth, pressure reclaim and regrowth passed')]
     elif native_product == 'mesa':
-        commands = [('mesa-smoke', 'Mesa EGL qualification passed')]
+        options = ' --benchmark' if benchmark else ''
+        if pressure:
+            options = ' --pressure ' + str(gpu_aperture('virtio-vga-gl')['hostmem'])
+        commands = [] if mesa_backend == 'linear' else [
+            ('mesa-smoke' + options, 'Mesa EGL qualification passed')]
+        if mesa_backend and not benchmark and not pressure:
+            commands.append(('mesa-exchange ' + mesa_backend, 'Mesa provider exchange passed'))
+    elif native_product == 'virgl-cts':
+        commands = [('virgl-cts', 'VirGL CTS groups passed')]
     elif native_product == 'wayland-wire':
         commands = [('wayland-smoke', 'Wayland wire and event-loop qualification passed')]
     elif native_product == 'wayland-scene':
@@ -303,6 +331,8 @@ def exercise_sdk_shell(qmp, serial, *, benchmark=False, pressure=False, coreutil
             if has_shell_prompt(observed) and marker not in observed:
                 raise RuntimeError('SDK program exited without its success marker: ' + observed)
             if marker in observed and has_shell_prompt(observed):
+                if native_product == 'qt6-egl' and 'Qt GL renderer virgl' not in observed:
+                    raise RuntimeError('Qt did not use the QEMU GPU renderer: ' + observed)
                 print('PASS: native SDK ' + program)
                 prefixes = (marker, 'Wave3 benchmark ', 'SDK pipe ', 'inotify timing ',
                             'GVfs timing ', 'userfs timing ')
@@ -496,11 +526,13 @@ def readback(qmp, qtest, device_id='storage'):
 
 def run(args):
     app_benchmark = args.tvvt_suite and args.tvvt_suite.endswith('-benchmark')
-    measure_wayland = args.wayland_latency or args.tvvt_native_latency or app_benchmark
+    webgl = args.tvvt_suite == 'firefox' and os.getenv('FIREFOX_WEBGL_SOURCE')
+    measure_wayland = (args.wayland_latency or args.tvvt_native_latency or app_benchmark
+                       or (args.sdk_benchmark and args.native_product == 'mesa'))
     if measure_wayland:
         from wayland_latency import renderer_helpers
         args.helper_cpus = renderer_helpers(args.vcpu_pins, args.helper_cpus)
-    clean_shutdown = args.native_product in ('cmake', 'cmake-matrix', 'vm', 'vm-fragment', 'platform', 'cache-scale', 'lx-packages', 'gvfs', 'userfs', 'inotify', 'driver-sdk', 'rust', 'firefox', 'mesa',
+    clean_shutdown = args.native_product in ('cmake', 'cmake-matrix', 'vm', 'vm-fragment', 'platform', 'cache-scale', 'lx-packages', 'gvfs', 'userfs', 'inotify', 'driver-sdk', 'rust', 'firefox', 'mesa', 'virgl-cts',
                                                'wayland-wire', 'wayland-scene', 'wlroots', 'tvvt-desktop', 'tvvt-upgrade', *QT_PRODUCTS)
     args.output.mkdir(parents=True, exist_ok=True)
     label = ('uefi' if args.uefi else 'bios') + '-' + args.vendor + '-' + args.profile + ('-nvme' if args.transport == 'nvme' else '') + ('-nic' if args.nic else '') + ('-production' if args.production else '') + ('-shell' if args.shell else '') + ('-one-disk' if args.one_disk else '')
@@ -637,14 +669,15 @@ def run(args):
                    *uefi.flags(args, work)]
         def graphics_device(driver, resolution):
             if not args.tvvt_extended:
-                return f'{driver},bus=gpurp,iommu_platform=on,{resolution}'
+                return f'{driver},bus=gpurp,iommu_platform=on,{resolution}{gpu_aperture_options(driver)}'
             # Distinct modes catch coordinate, buffer-size and ownership mixups.
             return json.dumps({'driver': driver, 'bus': 'gpurp', 'id': 'testdisplay',
-                               'iommu_platform': True, 'max_outputs': 3 if args.tvvt_hotplug else 2,
+                               'iommu_platform': True, **gpu_aperture(driver),
+                               'max_outputs': 3 if args.tvvt_hotplug else 2,
                                'outputs': [{'name': 'Primary', 'xres': 1920, 'yres': 1080},
                                            {'name': 'Side', 'xres': 1280, 'yres': 800}]})
 
-        if args.native_product in ('qt6', 'quickshell') or args.wayland_output or args.wayland_seat or (args.wayland_login and args.tvvt_native != 'egl'):
+        if args.mesa_linear or args.native_product in ('qt6', 'quickshell') or args.wayland_output or args.wayland_seat or (args.wayland_login and args.tvvt_native != 'egl'):
             resolution = 'xres=1920,yres=1080' if args.wayland_login else 'xres=1280,yres=800'
             command += ['-vga', 'none', '-device', 'pcie-root-port,id=gpurp,bus=pcie.0,addr=2,chassis=1',
                         '-device', graphics_device('virtio-vga', resolution)]
@@ -664,7 +697,10 @@ def run(args):
             command[command.index('-display') + 1] = 'egl-headless'
             command += ['-vga', 'none', '-device', 'pcie-root-port,id=gpurp,bus=pcie.0,addr=2,chassis=1',
                         '-device', graphics_device('virtio-vga-gl', 'xres=1920,yres=1080'),
-                        *([] if args.wayland_latency or args.tvvt_native_latency else [
+                        # WebGL runs can submit millions of draws. The browser
+                        # verifies its renderer, presents and pixels separately.
+                        *([] if args.wayland_latency or args.tvvt_native_latency or webgl or
+                            (args.sdk_benchmark and args.mesa_virgl) else [
                             '-trace', 'enable=virtio_gpu_cmd_ctx_submit',
                             '-trace', 'enable=virtio_gpu_cmd_res_xfer_toh_2d',
                             '-trace', 'enable=virtio_gpu_cmd_res_xfer_toh_3d',
@@ -748,7 +784,7 @@ def run(args):
             if guest:
                 guest.close()
             try:
-                gpu_port = (2,) if args.linux_render or args.native_product in QT_PRODUCTS or args.mesa_virgl or args.wayland_output or args.wayland_egl or args.wayland_seat or args.wayland_login or args.wayland_latency else ()
+                gpu_port = (2,) if args.linux_render or args.native_product in QT_PRODUCTS or args.mesa_virgl or args.mesa_linear or args.wayland_output or args.wayland_egl or args.wayland_seat or args.wayland_login or args.wayland_latency else ()
                 nic_port = (3,) if args.nic else ()
                 storage_ports = (5, 6) if args.multi_controller else (5,)
                 usb_port = (6,) if args.wayland_seat or args.wayland_greeter or args.tvvt_native else ()
@@ -808,9 +844,12 @@ def run(args):
                             from wayland_latency import measure_tunix
                             def measure(x, y, **case):
                                 measure_tunix(args, process, affinity, work, qmp, qtest, x=x, y=y, **case)
+                        # This fixture explicitly boots virtio-vga-gl for the EGL desktop.
+                        # Assert hardware identity here, outside applications and GL libraries.
                         login = NativeDesktopFixture(qmp, serial, args.uefi, work, args.tvvt_native,
                                                      args.tvvt_native_panel, measure, apps=args.tvvt_apps, bus=args.tvvt_bus,
                                                      panel_profile=args.tvvt_panel_profile, suite=args.tvvt_suite,
+                                                     expected_renderer='virgl' if args.tvvt_native == 'egl' else None,
                                                      interactive_samples=args.tvvt_interactive_samples,
                                                      workers=args.build_cpus, loads=args.tvvt_w9_load,
                                                      w9_trace=args.tvvt_w9_trace, tuning=args.sysctl,
@@ -952,12 +991,19 @@ def run(args):
                             raise RuntimeError('captured EGL scanout does not match the textured draw')
                         if 'init: EGL export retained after renderer exit' not in text:
                             raise RuntimeError('missing EGL export lifetime marker')
-                        if egl_trace_start is None:
-                            raise RuntimeError('missing EGL presentation trace start')
-                        with (args.output / (label + '.stderr')).open('rb') as gpu_trace:
-                            gpu_trace.seek(egl_trace_start)
-                            if b'res_xfer_' in gpu_trace.read():
-                                raise RuntimeError('guest pixel transfers occurred during EGL presentation')
+                        if not args.sdk_benchmark:
+                            if egl_trace_start is None:
+                                raise RuntimeError('missing EGL presentation trace start')
+                            with (args.output / (label + '.stderr')).open('rb') as gpu_trace:
+                                gpu_trace.seek(egl_trace_start)
+                                if b'res_xfer_' in gpu_trace.read():
+                                    raise RuntimeError('guest pixel transfers occurred during EGL presentation')
+                            if args.native_product == 'virgl-cts':
+                                # The scanout check is complete. CTS deliberately
+                                # reads pixels on every case and otherwise logs
+                                # millions of transfers that we never inspect.
+                                qmp_commands(qmp, [('trace-event-set-state', {
+                                    'name': 'virtio_gpu_cmd_*', 'enable': False})])
                         print('PASS: EGL pixels on resized scanout, ' + timing)
                         captured_egl = True
                     if '[panic]' in text and '\n' in text[text.index('[panic]'):]:
@@ -976,7 +1022,14 @@ def run(args):
                     if process.poll() is not None:
                         raise RuntimeError('QEMU exited; see stderr')
                     if login:
+                        # The browser harness has its own progress watchdog.
+                        # Don't charge a long, active suite against login and
+                        # shutdown time or depend on the number of test pages.
+                        if webgl:
+                            tick_started = time.monotonic()
                         login.tick(text)
+                        if webgl:
+                            deadline += time.monotonic() - tick_started
                     if getattr(args, 'busybox_input', False) and not exercised_busybox and 'busybox-test$ ' in text:
                         exercise_busybox(qmp, serial)
                         exercised_busybox = True
@@ -1121,10 +1174,14 @@ def run(args):
                                 else:
                                     observed = exercise_sdk_shell(qmp, serial, benchmark=args.sdk_benchmark,
                                                                   pressure=args.sdk_pressure,
+                                                                  mesa_backend=('linear' if args.mesa_linear else
+                                                                                'device' if args.mesa_virgl else 'software'),
                                                                   coreutils_fs=args.root_fs if args.coreutils else None,
                                                                   utilities=args.utilities,
                                                                   utilities_benchmark=args.utilities_benchmark, toolchain=args.toolchain_probes, native_build=args.native_build, native_product=args.native_product, dg_run=args.dg_run, maintainer=args.maintainer_tools, compiler_install=args.compiler_install, rebuilt_ed=args.rebuilt_ed)
-                                if args.sdk_benchmark and args.native_product in ('inotify', 'gvfs', 'userfs', 'vm', 'vm-fragment', 'platform', 'rust'):
+                                if args.sdk_pressure and args.native_product == 'mesa':
+                                    exercise_virgl_staging(qmp, serial)
+                                if args.sdk_benchmark and args.native_product in ('mesa', 'inotify', 'gvfs', 'userfs', 'vm', 'vm-fragment', 'platform', 'rust'):
                                     suite = args.native_product
                                     prefix = ('GVfs' if suite == 'gvfs' else suite) + ' timing '
                                     if suite == 'platform':
@@ -1132,6 +1189,12 @@ def run(args):
                                     timings = [line for line in observed.splitlines() if line.startswith(prefix)]
                                     if not timings:
                                         raise RuntimeError(f'{suite} timings missing')
+                                    if suite == 'mesa':
+                                        # Carry the contexts and renderer with the timings.
+                                        # A reference log might have used a different capset.
+                                        timings[:0] = [line for line in observed.splitlines()
+                                                       if line.startswith(('VA GL version=',
+                                                                           'VA GLES version='))]
                                     if suite == 'vm':
                                         wake = [line for line in observed.splitlines()
                                                 if line.startswith('vm wake ')]
@@ -1742,13 +1805,15 @@ if __name__ == '__main__':
     parser.add_argument('--fsbench-crash', action='store_true', help='Abrupt stop after unsynced writes; verify synchronized baseline and fsck repair')
     parser.add_argument('--fsbench-large', type=int, default=0, metavar='MiB')
     parser.add_argument('--dg-run', action='store_true')
-    parser.add_argument('--native-product', choices=('perl', 'libtool', 'cmake', 'cmake-matrix', 'vm', 'vm-fragment', 'platform', 'cache-scale', 'lx-packages', 'gvfs', 'userfs', 'inotify', 'driver-sdk', 'rust', 'firefox', 'mesa', 'wayland-wire', 'wayland-scene', 'wlroots', 'tvvt-desktop', 'tvvt-upgrade', *QT_PRODUCTS))
+    parser.add_argument('--native-product', choices=('perl', 'libtool', 'cmake', 'cmake-matrix', 'vm', 'vm-fragment', 'platform', 'cache-scale', 'lx-packages', 'gvfs', 'userfs', 'inotify', 'driver-sdk', 'rust', 'firefox', 'mesa', 'virgl-cts', 'wayland-wire', 'wayland-scene', 'wlroots', 'tvvt-desktop', 'tvvt-upgrade', *QT_PRODUCTS))
     parser.add_argument('--wayland-output', action='store_true')
     parser.add_argument('--wayland-seat', action='store_true')
     parser.add_argument('--wayland-latency-trace', action='store_true')
     parser.add_argument('--wayland-latency', action='store_true')
     parser.add_argument('--wayland-egl', action='store_true')
-    parser.add_argument('--mesa-virgl', action='store_true')
+    mesa = parser.add_mutually_exclusive_group()
+    mesa.add_argument('--mesa-virgl', action='store_true')
+    mesa.add_argument('--mesa-linear', action='store_true')
     parser.add_argument('--linux-render', action='store_true')
     parser.add_argument('--maintainer-tools', action='store_true')
     parser.add_argument('--compiler-install', action='store_true')

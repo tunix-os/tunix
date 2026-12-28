@@ -33,6 +33,10 @@ LD_LIBRARY_PATH="$PWD/build/display-fixture/lib/lib${LD_LIBRARY_PATH:+:$LD_LIBRA
 The guest must open both exact render endpoints, reject a foreign allocation
 while both contexts are live, restart the selected driver,
 and transfer the terminal to the surviving GPU. The test repeats with reversed
-PCI port order. During firmware probing QEMU can report rejected byte reads
-on unimplemented offsets in the remote VGA BAR. DMA map/unmap failures are a
-fixture error.
+PCI port order.
+
+During firmware probing, QEMU can report a run of rejected byte reads at
+BAR 2 offsets `0x00` to `0x7f`. [OVMF probes for a VGA EDID block there](https://github.com/tianocore/edk2/blob/master/OvmfPkg/QemuVideoDxe/Initialize.c#L287-L320).
+QEMU's `hw/display/virtio-vga.c` leaves that legacy block unmapped. The
+Tunix driver queries EDID over the VirtIO control queue. Investigate other
+offsets and any DMA map or unmap failures separately.

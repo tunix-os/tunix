@@ -1,0 +1,328 @@
+Subject: tunix: intersect native EGL image contracts with Wayland feedback
+
+--- /dev/null
++++ b/include/EGL/egltunix_render.h
+@@ -0,0 +1,33 @@
++/* SPDX-License-Identifier: MIT */
++#ifndef EGLTUNIX_RENDER_H
++#define EGLTUNIX_RENDER_H
++
++#include <EGL/egltunix.h>
++#include <stdint.h>
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++struct tunix_render_provider;
++struct tunix_render_single;
++
++/* Query this display's selected screen. Standalone software returns a zero
++ * record. The result describes capabilities and does not grant access. */
++EGLAPI EGLBoolean EGLAPIENTRY eglQueryTunixRendererTUNIX(
++   EGLDisplay display, struct tunix_render_provider *renderer);
++
++/* Import a completed, sample-only snapshot and return its validated layout
++ * on success. The caller retains the descriptor. */
++EGLAPI EGLImage EGLAPIENTRY eglImportTunixSnapshotTUNIX(
++   EGLDisplay display, EGLint fd, struct tunix_render_single *layout);
++
++/* Flush writes before exporting. Select from the consumer's accepted layout
++ * mask. Close the resulting descriptor. Failure returns -1 and an EGL error. */
++EGLAPI EGLint EGLAPIENTRY eglExportTunixImageForLayoutsTUNIX(
++   EGLDisplay display, EGLImage image, uint64_t layouts);
++
++#ifdef __cplusplus
++}
++#endif
++#endif
+--- a/src/egl/drivers/dri2/egl_dri2.c
++++ b/src/egl/drivers/dri2/egl_dri2.c
+@@ -2099,16 +2099,40 @@
+ }
+ 
+ #ifdef __tunix__
+-#include <tunix/render.h>
++#include <tunix/render_image.h>
+ #include <sys/ioctl.h>
+ 
+-_EGLImage *dri2_import_tunix_image(_EGLDisplay *disp, EGLint fd);
++void dri2_query_tunix_renderer(_EGLDisplay *, struct tunix_render_provider *);
++
++void
++dri2_query_tunix_renderer(_EGLDisplay *disp, struct tunix_render_provider *renderer)
++{
++   struct dri2_egl_display *dpy = dri2_egl_display_lock(disp);
++   *renderer = dpy->dri_screen_render_gpu->base.screen->tunix;
++   mtx_unlock(&dpy->lock);
++}
++
++static enum pipe_format
++tunix_color_format(uint32_t format)
++{
++   switch (format) {
++   case TU_RENDER_ARGB8888: return PIPE_FORMAT_B8G8R8A8_UNORM;
++   case TU_RENDER_XRGB8888: return PIPE_FORMAT_B8G8R8X8_UNORM;
++   case TU_RENDER_ABGR8888: return PIPE_FORMAT_R8G8B8A8_UNORM;
++   case TU_RENDER_XBGR8888: return PIPE_FORMAT_R8G8B8X8_UNORM;
++   default: return PIPE_FORMAT_NONE;
++   }
++}
++
++_EGLImage *dri2_import_tunix_image(_EGLDisplay *disp, EGLint fd, struct tunix_render_single *metadata);
+ 
+ _EGLImage *
+-dri2_import_tunix_image(_EGLDisplay *disp, EGLint fd)
+-{
+-   struct tunix_render_allocation allocation;
+-   if (ioctl(fd, TU_RENDER_DESCRIBE, &allocation) || allocation.layout.rights != TU_RENDER_SAMPLE) {
++dri2_import_tunix_image(_EGLDisplay *disp, EGLint fd, struct tunix_render_single *metadata)
++{
++   struct tunix_render_single view = {
++      .image = {.version = TU_RENDER_IMAGE_VERSION, .size = sizeof(view)}
++   };
++   if (ioctl(fd, TU_RENDER_DESCRIBE_IMAGE, &view)) {
+       _eglError(EGL_BAD_PARAMETER, "eglImportTunixImageTUNIX");
+       return NULL;
+    }
+@@ -2116,17 +2140,25 @@
+    struct dri_screen *screen = dpy->dri_screen_render_gpu;
+    struct pipe_screen *pipe = screen->base.screen;
+    struct dri_image *image = NULL;
+-   if (pipe->caps.tunix_render && pipe->resource_from_handle) {
++   const enum pipe_format format = tunix_color_format(view.image.format);
++   const uint64_t contract = tunix_render_snapshot_layout(&view);
++   if (format != PIPE_FORMAT_NONE && (pipe->tunix.imports & contract) &&
++       pipe->tunix.provider == view.image.provider && pipe->resource_from_handle &&
++       view.image.width <= pipe->caps.max_texture_2d_size &&
++       view.image.height <= pipe->caps.max_texture_2d_size) {
+       const struct pipe_resource layout = {
+-         .target = PIPE_TEXTURE_2D, .format = PIPE_FORMAT_B8G8R8A8_UNORM,
+-         .width0 = allocation.layout.width, .height0 = allocation.layout.height,
++         .target = PIPE_TEXTURE_2D, .format = format,
++         .width0 = view.image.width, .height0 = view.image.height,
+          .depth0 = 1, .array_size = 1, .bind = PIPE_BIND_SAMPLER_VIEW,
+       };
+-      struct winsys_handle handle = {.type = WINSYS_HANDLE_TYPE_TUNIX_LEAF, .handle = fd};
++      struct winsys_handle handle = {
++         .type = WINSYS_HANDLE_TYPE_TUNIX_LEAF, .handle = fd,
++         .tunix_image = &view, .tunix_layouts = contract,
++      };
+       image = calloc(1, sizeof *image);
+       if (image) {
+          image->screen = screen;
+-         image->dri_format = PIPE_FORMAT_B8G8R8A8_UNORM;
++         image->dri_format = format;
+          image->in_fence_fd = -1;
+          image->texture = pipe->resource_from_handle(pipe, &layout, &handle, PIPE_HANDLE_USAGE_EXPLICIT_FLUSH);
+          if (!image->texture) {
+@@ -2143,19 +2175,23 @@
+    _EGLImage *result = dri2_create_image_from_dri(disp, image);
+    if (!result)
+       dri2_destroy_image(image);
++   else if (metadata)
++      *metadata = view;
+    return result;
+ }
+ 
+-EGLint dri2_export_tunix_image(_EGLDisplay *disp, _EGLImage *img);
++EGLint dri2_export_tunix_image(_EGLDisplay *disp, _EGLImage *img, uint64_t layouts);
+ 
+ EGLint
+-dri2_export_tunix_image(_EGLDisplay *disp, _EGLImage *img)
++dri2_export_tunix_image(_EGLDisplay *disp, _EGLImage *img, uint64_t layouts)
+ {
+    struct dri2_egl_display *dpy = dri2_egl_display_lock(disp);
+    struct dri_image *image = dri2_egl_image(img)->dri_image;
+    struct pipe_screen *screen = image->texture->screen;
+-   struct winsys_handle handle = {.type = WINSYS_HANDLE_TYPE_TUNIX_LEAF};
+-   bool success = !image->level && !image->layer && !image->texture->next &&
++   struct winsys_handle handle = {
++      .type = WINSYS_HANDLE_TYPE_TUNIX_LEAF, .tunix_layouts = screen->tunix.exports & layouts
++   };
++   bool success = handle.tunix_layouts && !image->level && !image->layer && !image->texture->next &&
+                   screen->resource_get_handle &&
+                   screen->resource_get_handle(screen, NULL, image->texture, &handle, 0);
+    mtx_unlock(&dpy->lock);
+--- a/src/egl/drivers/dri2/egl_dri2.h
++++ b/src/egl/drivers/dri2/egl_dri2.h
+@@ -266,7 +266,7 @@
+    struct wl_display *wl_dpy;
+    struct wl_event_queue *wl_queue;
+    struct tunix_buffer_manager_v1 *tunix_buffer_manager;
+-   uint64_t tunix_provider;
++   uint64_t tunix_provider, tunix_formats;
+ #elif defined(HAVE_WAYLAND_PLATFORM)
+    struct wl_display *wl_dpy;
+    struct wl_display *wl_dpy_wrapper;
+--- a/src/egl/drivers/dri2/platform_tunix_wayland.c
++++ b/src/egl/drivers/dri2/platform_tunix_wayland.c
+@@ -211,9 +211,13 @@
+       return _eglError(EGL_BAD_SURFACE, "Wayland back buffer has no contents");
+ 
+    struct pipe_resource *resource = window->back->texture;
+-   struct winsys_handle handle = {.type = WINSYS_HANDLE_TYPE_TUNIX_LEAF};
+    struct pipe_screen *screen = resource->screen;
+-   if (!screen->resource_get_handle(screen, NULL, resource, &handle, 0))
++   struct winsys_handle handle = {
++      .type = WINSYS_HANDLE_TYPE_TUNIX_LEAF,
++      .tunix_layouts = screen->tunix.exports & dpy->tunix_formats
++   };
++   if (!handle.tunix_layouts || screen->tunix.provider != dpy->tunix_provider ||
++       !screen->resource_get_handle(screen, NULL, resource, &handle, 0))
+       return _eglError(EGL_BAD_ALLOC, "Wayland allocation export");
+ 
+    window->submitted = tunix_buffer_manager_v1_create_buffer(window->manager,
+@@ -260,8 +264,8 @@
+ device(void *opaque, struct tunix_buffer_manager_v1 *manager, uint32_t hi, uint32_t lo, uint32_t formats)
+ {
+    struct dri2_egl_display *dpy = opaque;
+-   if (formats & 1)
+-      dpy->tunix_provider = ((uint64_t)hi << 32) | lo;
++   dpy->tunix_provider = ((uint64_t)hi << 32) | lo;
++   dpy->tunix_formats = formats;
+ }
+ 
+ static const struct tunix_buffer_manager_v1_listener feedback = {device};
+@@ -318,9 +322,12 @@
+    uint64_t previous = tunix_render_select(dpy->tunix_provider);
+    bool ready = !disp->Options.ForceSoftware && dri2_create_screen(disp);
+    tunix_render_select(previous);
+-   if (!ready ||
+-       !dpy->dri_screen_render_gpu->base.screen->caps.tunix_render)
++   if (!ready)
+       return _eglError(EGL_NOT_INITIALIZED, "Tunix render provider required");
++   struct pipe_screen *pipe = dpy->dri_screen_render_gpu->base.screen;
++   if (pipe->tunix.provider != dpy->tunix_provider ||
++       !(pipe->tunix.exports & dpy->tunix_formats) || !pipe->resource_get_handle)
++      return _eglError(EGL_NOT_INITIALIZED, "No common Tunix buffer layout");
+    dri2_setup_screen(disp);
+    dpy->min_swap_interval = 0;
+    dpy->max_swap_interval = 1;
+@@ -329,7 +336,10 @@
+    unsigned configs = 0;
+    for (unsigned i = 0; dpy->driver_configs[i]; ++i) {
+       const struct gl_config *gl = (const struct gl_config *)dpy->driver_configs[i];
+-      if ((gl->color_format != PIPE_FORMAT_B8G8R8A8_UNORM &&
++      const bool rgba = (pipe->tunix.exports & dpy->tunix_formats & TU_RENDER_LINEAR_V2) &&
++                        (gl->color_format == PIPE_FORMAT_R8G8B8A8_UNORM ||
++                         gl->color_format == PIPE_FORMAT_R8G8B8X8_UNORM);
++      if ((!rgba && gl->color_format != PIPE_FORMAT_B8G8R8A8_UNORM &&
+            gl->color_format != PIPE_FORMAT_B8G8R8X8_UNORM) ||
+           gl->samples ||
+           !gl->doubleBufferMode)
+--- a/src/egl/main/eglapi.c
++++ b/src/egl/main/eglapi.c
+@@ -2402,19 +2402,41 @@
+ }
+ 
+ #ifdef __tunix__
+-#include <EGL/egltunix.h>
+-extern EGLint dri2_export_tunix_image(_EGLDisplay *disp, _EGLImage *image);
+-extern _EGLImage *dri2_import_tunix_image(_EGLDisplay *disp, EGLint fd);
++#include <EGL/egltunix_render.h>
++extern EGLint dri2_export_tunix_image(_EGLDisplay *, _EGLImage *, uint64_t);
++extern _EGLImage *dri2_import_tunix_image(_EGLDisplay *, EGLint, struct tunix_render_single *);
++
++extern void dri2_query_tunix_renderer(_EGLDisplay *, struct tunix_render_provider *);
++
++PUBLIC EGLBoolean EGLAPIENTRY
++eglQueryTunixRendererTUNIX(EGLDisplay dpy, struct tunix_render_provider *renderer)
++{
++   _EGLDisplay *disp = _eglLockDisplay(dpy);
++   _EGL_FUNC_START(disp, EGL_NONE, NULL);
++   _EGL_CHECK_DISPLAY(disp, EGL_FALSE);
++   if (!renderer)
++      RETURN_EGL_ERROR(disp, EGL_BAD_PARAMETER, EGL_FALSE);
++   egl_relax (disp, NULL) {
++      dri2_query_tunix_renderer(disp, renderer);
++   }
++   RETURN_EGL_SUCCESS(disp, EGL_TRUE);
++}
+ 
+ PUBLIC EGLImage EGLAPIENTRY
+ eglImportTunixImageTUNIX(EGLDisplay dpy, EGLint fd)
++{
++   return eglImportTunixSnapshotTUNIX(dpy, fd, NULL);
++}
++
++PUBLIC EGLImage EGLAPIENTRY
++eglImportTunixSnapshotTUNIX(EGLDisplay dpy, EGLint fd, struct tunix_render_single *layout)
+ {
+    _EGLDisplay *disp = _eglLockDisplay(dpy);
+    _EGLImage *image = NULL;
+    _EGL_FUNC_START(disp, EGL_NONE, NULL);
+    _EGL_CHECK_DISPLAY(disp, EGL_NO_IMAGE);
+    egl_relax (disp, NULL) {
+-      image = dri2_import_tunix_image(disp, fd);
++      image = dri2_import_tunix_image(disp, fd, layout);
+    }
+    EGLImage result = image ? _eglLinkImage(image) : EGL_NO_IMAGE;
+    RETURN_EGL_EVAL(disp, result);
+@@ -2422,6 +2444,12 @@
+ 
+ PUBLIC EGLint EGLAPIENTRY
+ eglExportTunixImageTUNIX(EGLDisplay dpy, EGLImage image)
++{
++   return eglExportTunixImageForLayoutsTUNIX(dpy, image, UINT64_MAX);
++}
++
++PUBLIC EGLint EGLAPIENTRY
++eglExportTunixImageForLayoutsTUNIX(EGLDisplay dpy, EGLImage image, uint64_t layouts)
+ {
+    _EGLDisplay *disp = _eglLockDisplay(dpy);
+    _EGLImage *img = _eglLookupImage(image, disp);
+@@ -2431,7 +2459,7 @@
+    if (!img)
+       RETURN_EGL_ERROR(disp, EGL_BAD_PARAMETER, -1);
+    egl_relax (disp, &img->Resource) {
+-      fd = dri2_export_tunix_image(disp, img);
++      fd = dri2_export_tunix_image(disp, img, layouts);
+    }
+    if (fd < 0)
+       RETURN_EGL_ERROR(disp, EGL_BAD_MATCH, -1);
+--- a/src/gallium/include/frontend/winsys_handle.h
++++ b/src/gallium/include/frontend/winsys_handle.h
+@@ -108,6 +108,12 @@
+     * Output for resource_get_handle.
+     */
+    uint64_t size;
++#ifdef __tunix__
++   /* Borrowed for one import or export. The driver still authenticates the
++    * allocation FD against its own current grant before exposing storage. */
++   const struct tunix_render_single *tunix_image;
++   uint64_t tunix_layouts;
++#endif
+ };
+ 
+ #ifdef __cplusplus
+--- a/src/gallium/winsys/virgl/vtest/virgl_vtest_winsys.c
++++ b/src/gallium/winsys/virgl/vtest/virgl_vtest_winsys.c
+@@ -928,13 +928,10 @@
+                         uint32_t *stride, uint32_t *offset, uint64_t *modifier,
+                         uint32_t *blob)
+ {
+-   struct tunix_render_single view = {
+-      .image = {.version = TU_RENDER_IMAGE_VERSION, .size = sizeof(view)}
+-   };
+-   if (handle->type != WINSYS_HANDLE_TYPE_TUNIX_LEAF || !image ||
+-       ioctl(handle->handle, TU_RENDER_DESCRIBE_IMAGE, &view) ||
+-       tunix_render_snapshot_layout(&view) != TU_RENDER_BGRA8_V1 ||
+-       view.image.width != image->width0 || view.image.height != image->height0 ||
++   const struct tunix_render_single *view = handle->tunix_image;
++   if (handle->type != WINSYS_HANDLE_TYPE_TUNIX_LEAF || !image || !view ||
++       tunix_render_snapshot_layout(view) != TU_RENDER_BGRA8_V1 ||
++       view->image.width != image->width0 || view->image.height != image->height0 ||
+        image->format != PIPE_FORMAT_B8G8R8A8_UNORM)
+       return NULL;
+ 
+@@ -970,7 +967,8 @@
+ virgl_tunix_get_handle(struct virgl_winsys *ws, struct virgl_hw_res *res, uint32_t stride,
+                        struct winsys_handle *handle)
+ {
+-   if (handle->type != WINSYS_HANDLE_TYPE_TUNIX_LEAF)
++   if (handle->type != WINSYS_HANDLE_TYPE_TUNIX_LEAF ||
++       !(handle->tunix_layouts & TU_RENDER_BGRA8_V1))
+       return false;
+    int fd = virgl_tunix_export(virgl_vtest_winsys(ws), res->res_handle);
+    if (fd < 0)

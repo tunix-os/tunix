@@ -16,9 +16,24 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
 import run_qemu
 import tvvt_wc_report as wc
 import wayland_w9
+from firefox import desktop as browser
+from virgl import stats as virgl
 
 
 class DisplayTests(unittest.TestCase):
+    def test_host_visible_window(self):
+        for size, length in (('0', 0), ('256M', 256 << 20), ('2G', 2 << 30)):
+            with patch.dict(os.environ, QEMU_GPU_HOSTMEM=size):
+                for model in ('virtio-vga', 'virtio-vga-gl'):
+                    expected = length if model == 'virtio-vga-gl' else 0
+                    for single in (False, True):
+                        output = json.loads(run_qemu.display_device(model, '1600x900', single))
+                        self.assertEqual(output.get('hostmem', 0), expected)
+                        self.assertEqual(output.get('blob', False), bool(expected))
+        for size in ('-1M', '0G', '1G,other=on', '257M', '1', '17179869184G'):
+            with patch.dict(os.environ, QEMU_GPU_HOSTMEM=size), self.assertRaises(ValueError):
+                run_qemu.display_device('virtio-vga-gl', '1600x900')
+
     def test_modes(self):
         for model in ('virtio-vga', 'virtio-vga-gl'):
             gpu = json.loads(run_qemu.display_device(model, '800x1280, 1600x900,1024x768'))
@@ -94,6 +109,45 @@ class SessionTests(unittest.TestCase):
 
 
 class ReportTests(unittest.TestCase):
+    @patch('builtins.print')
+    def test_webgl_counts(self, _print):
+        one = 'Firefox WebGL CTS 1/52/6835/0/0\n'
+        two = 'Firefox WebGL CTS 2/883/88424/3/0\n'
+        result = browser.webgl_counts(one + two)
+        self.assertEqual(result['2'], dict(pages=883, passed=88424, skipped=3, failed=0))
+        for invalid in (one, two, two + one, one + one + two,
+                        one + two.replace('/883/', '/0/'), one + two.replace('/88424/', '/0/'),
+                        one + two.replace('/3/0', '/3/1'),
+                        one + 'Firefox WebGL CTS 2/error/missing%20pixels\n' + two):
+            with self.assertRaises(RuntimeError):
+                browser.webgl_counts(invalid)
+
+    def test_graphics_profiles(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / 'guest.log'
+            gl = 'VA GL version=4.6 (Core Profile) Mesa shading=4.60 renderer=virgl (host)\n'
+            es = 'VA GLES version=OpenGL ES 3.2 Mesa shading=3.20 renderer=virgl (host)\n'
+            log.write_text(gl + es)
+            self.assertEqual(virgl.profiles(log)['GL'], ('4.6 (Core Profile) Mesa', 'virgl (host)'))
+            for invalid in (gl, es, gl + es + gl, gl + es.replace('virgl', 'softpipe')):
+                log.write_text(invalid)
+                with self.assertRaises(ValueError):
+                    virgl.profiles(log)
+
+    def test_graphics_batches(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / 'guest.log'
+            rows = [f'mesa timing workload={name} sample={sample} count=8 size=1024 ns=880 cpu_ns=24\n'
+                    for name in sorted(virgl.WORKLOADS)
+                    for sample in range(1, virgl.TIMED_PASSES + 1)]
+            log.write_text(''.join(rows))
+            self.assertEqual(virgl.load(log)['upload', 8, 1024][0], (110, 3))
+            for invalid in (rows[:-1], rows + rows, [r for r in rows if 'sample=11 ' not in r],
+                            [r.replace('count=8', 'count=0') for r in rows]):
+                log.write_text(''.join(invalid))
+                with self.assertRaises(ValueError):
+                    virgl.load(log)
+
     def test_keys_without_frame_files(self):
         login = dict(renderer='egl', panel='waybar', text_restored=True, loads=['idle', 'cpu'],
                      samples_per_case=2, tuning=[], synchronous_present=False, loaded_workers=1)

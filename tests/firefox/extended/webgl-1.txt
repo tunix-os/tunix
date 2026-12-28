@@ -1,0 +1,9 @@
+// Supplemental shader and texture source tests from Firefox's WebGL checkout.
+conformance/ogles/00_test_list.txt
+conformance/textures/canvas_sub_rectangle/00_test_list.txt
+conformance/textures/svg_image/00_test_list.txt
+conformance/textures/image_bitmap_from_image_data/00_test_list.txt
+conformance/textures/image_bitmap_from_image/00_test_list.txt
+conformance/textures/image_bitmap_from_video/00_test_list.txt
+conformance/textures/image_bitmap_from_blob/00_test_list.txt
+conformance/textures/image_bitmap_from_image_bitmap/00_test_list.txt

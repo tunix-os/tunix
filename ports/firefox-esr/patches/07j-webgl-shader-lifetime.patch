@@ -1,0 +1,54 @@
+Subject: WebGL: retire deleted attachments after detach and check query state
+
+An attached shader stays live after deleteShader until its last detach.
+Send the detach while the parent still knows the shader. Reject location
+queries before successful link, including the locally cached lookups.
+
+--- a/dom/canvas/ClientWebGLContext.cpp
++++ b/dom/canvas/ClientWebGLContext.cpp
+@@ -6084,9 +6084,10 @@
+     EnqueueError(LOCAL_GL_INVALID_OPERATION, "`shader` is not attached.");
+     return;
+   }
++  // If deleteShader has already dropped the script's reference, clearing
++  // the slot queues DeleteShader. The host still needs the ID for detach.
++  Run<RPROC(DetachShader)>(prog.mId, shader.mId);
+   slot = {};
+-
+-  Run<RPROC(DetachShader)>(prog.mId, shader.mId);
+ }
+ 
+ // Keep the stage order observable by getAttachedShaders independent of
+@@ -6374,6 +6375,10 @@
+ 
+   const auto nameU8 = ToString(NS_ConvertUTF16toUTF8(name));
+   const auto& res = GetLinkResult(prog);
++  if (!res.success) {
++    EnqueueError(LOCAL_GL_INVALID_OPERATION, "Program has not been linked.");
++    return -1;
++  }
+   for (const auto& cur : res.active.activeAttribs) {
+     if (cur.name == nameU8) return cur.location;
+   }
+@@ -6393,6 +6398,10 @@
+   }
+   const FuncScope funcScope(*this, "getFragDataLocation");
+   if (!prog.ValidateUsable(*this, "program")) return -1;
++  if (!GetLinkResult(prog).success) {
++    EnqueueError(LOCAL_GL_INVALID_OPERATION, "Program has not been linked.");
++    return -1;
++  }
+ 
+   const auto nameU8 = ToString(NS_ConvertUTF16toUTF8(name));
+ 
+@@ -6469,6 +6478,10 @@
+   if (!prog.ValidateUsable(*this, "program")) return nullptr;
+ 
+   const auto& res = GetLinkResult(prog);
++  if (!res.success) {
++    EnqueueError(LOCAL_GL_INVALID_OPERATION, "Program has not been linked.");
++    return nullptr;
++  }
+ 
+   if (!prog.mUniformLocByName) {
+     // Cache a map from name->location.

@@ -1,0 +1,3 @@
+// Additional shader and validation cases shipped in the Firefox ESR checkout.
+conformance/more/00_test_list.txt
+deqp/data/gles2/shaders/00_test_list.txt

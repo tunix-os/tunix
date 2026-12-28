@@ -3,10 +3,11 @@
 
 #include <kernel/device_runtime.hpp>
 #include <kernel/device_tree.hpp>
-#include <kernel/intel_display.hpp>
+#include <kernel/retained_display.hpp>
 #include <kernel/display_surface.hpp>
 #include <kernel/render_allocation.hpp>
-#include <tunix/render_allocation.h>
+#include <tunix/render_image.h>
+#include <tunix/render_memory.h>
 #include <kernel/debug.hpp>
 #include <kernel/storage_faults.hpp>
 #include <kernel/device_contract.hpp>
@@ -23,6 +24,7 @@
 #include <kernel/x86_io.hpp>
 #include <kernel/clock.hpp>
 #include <kernel/console.hpp>
+#include <kernel/folio.hpp>
 #include <kernel/heap.hpp>
 #include <kernel/poll.hpp>
 #include <tunix/device_regions.h>
@@ -31,6 +33,8 @@
 #include <new>
 
 namespace kernel::device {
+constinit RetainedDisplays retained_displays;
+
 namespace {
 static_assert(sizeof(tunix_device_request) == 120);
 static_assert(sizeof(tunix_device_catalog) == 96);
@@ -78,11 +82,13 @@ struct Device {
     thread::WaitQueue cleanup_queue;
 };
 
-struct DisplayBacking {
+enum class GpuUse { scanout, transfer, staging };
+
+struct GpuBacking {
     OwnedArray<uint64_t> frames;
     user::DeviceCharge charge;
-    DisplayBacking* next{};
-    bool driver_private{};
+    GpuBacking* next{};
+    GpuUse use{};
     uint64_t identity{}, offset{}, bytes{};
     uintptr_t address{};
 };
@@ -111,7 +117,9 @@ struct Grant {
     uint64_t physical = 0;
     OwnedArray<uint64_t> dma_frames; ///< Scatter backing for IOMMU-addressed device arenas.
     display_surface::Offer* surfaces{};
-    DisplayBacking* display_backing{};
+    display_surface::Offer* transfers{};
+    display_surface::Offer* windows{};
+    GpuBacking* gpu_backing{};
     render_allocation::Allocation* render_objects{};
     OwnedArray<uintptr_t> registers;
     uintptr_t arena = 0;
@@ -505,16 +513,77 @@ bool allocate_dma(Grant& g, const Device& d) {
     return true;
 }
 
-void free_display_backing(DisplayBacking& backing) {
-    for (auto frame : backing.frames)
-        if (frame && !memory::pages.release(frame))
+// A virtual GPU can transfer a single physical run directly. Try the
+// immediate neighbors of a free span, stopping at the first hole on either
+// side. No scan, compaction or cache drain. Only one shard is held at a time.
+void extend_gpu_run(uint64_t& start, size_t& count, size_t room) {
+    constexpr auto span = size_t{1} << memory::PageAllocator::span_order;
+    constexpr auto page = memory::page_size;
+    constexpr auto last = iommu::Engine::dma_physical_end - span * page;
+    while (room - count >= span && start + count * page <= last &&
+           memory::pages.try_span_at(start + count * page))
+        count += span;
+    while (room - count >= span && start >= span * page &&
+           memory::pages.try_span_at(start - span * page)) {
+        start -= span * page;
+        count += span;
+    }
+}
+
+// The IOMMU presents a contiguous range even under fragmentation. Try
+// each failed folio order only once, falling back to ordinary single pages.
+bool allocate_gpu_frames(OwnedArray<uint64_t>& frames) {
+    constexpr auto ceiling = iommu::Engine::dma_physical_end;
+    constexpr auto page = memory::page_size;
+    unsigned order = memory::PageAllocator::span_order;
+    for (size_t i = 0; i < frames.size;) {
+        const auto room = frames.size - i;
+        while ((size_t{1} << order) > room)
+            --order;
+        uint64_t start;
+        size_t count = size_t{1} << order;
+        if (order) {
+            memory::Folio folio(order);
+            if (!folio || folio.physical() > ceiling - count * page) {
+                --order;
+                continue;
+            }
+            start = folio.take(count);
+            if (order == memory::PageAllocator::span_order)
+                extend_gpu_run(start, count, room);
+        } else {
+            start = memory::pages.allocate(1, 1, 0, ceiling);
+            if (!start)
+                return false;
+        }
+        __builtin_memset(memory::physical_pointer({start}), 0, count * page);
+        for (size_t n = 0; n < count; ++n)
+            frames[i++] = start + n * page;
+    }
+    return true;
+}
+
+void free_gpu_backing(GpuBacking& backing) {
+    // A failed preparation owns only a prefix. Return each contiguous run
+    // within a single allocator shard, after device and CPU retirement.
+    constexpr auto span = memory::page_size << memory::PageAllocator::span_order;
+    const auto& frames = backing.frames;
+    for (size_t i = 0; i < frames.size && frames[i];) {
+        const auto start = frames[i];
+        size_t end = i + 1;
+        while (end < frames.size && frames[end] / span == start / span &&
+               frames[end] == frames[end - 1] + memory::page_size)
+            ++end;
+        if (!memory::pages.release(start, end - i))
             debug::panic("display", "surface frame release failed");
+        i = end;
+    }
     user::service_release_charge(backing.charge);
-    backing.~DisplayBacking();
+    backing.~GpuBacking();
     memory::deallocate(&backing);
 }
 
-void charge_display(Grant& g, uint64_t bytes, bool charge) {
+void charge_gpu(Grant& g, uint64_t bytes, bool charge) {
     LockedIrq guard(g.event_lock);
     if (charge) {
         g.status_bytes += bytes;
@@ -525,7 +594,7 @@ void charge_display(Grant& g, uint64_t bytes, bool charge) {
     }
 }
 
-bool translate_display(Device& d, const DisplayBacking& backing, bool map) {
+bool translate_gpu(Device& d, const GpuBacking& backing, bool map) {
     auto& engine = *d.controller->engine;
     iommu::Engine::Completion done;
     const auto deadline = clock::now() + 1000000000;
@@ -539,7 +608,7 @@ bool translate_display(Device& d, const DisplayBacking& backing, bool map) {
             if (capacity == iommu::QueueSpace::ready) {
                 if (!engine.update_pages(*d.domain, d.limits.iova.begin + backing.offset,
                                          map ? backing.frames.data : nullptr, backing.frames.size,
-                                         done, backing.driver_private)) {
+                                         done, backing.use != GpuUse::scanout)) {
                     if (!map || !engine.healthy())
                         uncertain();
                     return false; // No leaf changed on failed map preflight.
@@ -559,44 +628,39 @@ bool translate_display(Device& d, const DisplayBacking& backing, bool map) {
     return true;
 }
 
-long allocate_display(Grant& g, Device& d, user::Process& p, vfs::Transfer& transfer,
-                      tunix_display_surface& r) {
+long allocate_gpu(Grant& g, Device& d, user::Process& p, vfs::Transfer& transfer,
+                      tunix_display_surface& r, GpuUse use) {
     const auto aperture = d.provider->policy->limits.dma_bytes;
-    const bool driver_private = r.operation == TU_DISPLAY_PRIVATE_ALLOCATE;
+    const bool driver_private = use == GpuUse::staging;
     if (r.identity || r.address || (driver_private ? r.peer != -1 : r.peer < 0) || !r.bytes ||
-        ((r.offset | r.bytes) & 4095) || r.offset < driver_bytes(d) || r.offset >= aperture ||
+        ((r.offset | r.bytes) & (memory::page_size - 1)) ||
+        r.offset < d.limits.dma_bytes || r.offset >= aperture ||
         r.bytes > aperture - r.offset)
         return -TU_EINVAL;
-    for (auto* b = g.display_backing; b; b = b->next)
+    for (auto* b = g.gpu_backing; b; b = b->next)
         if (r.offset < b->offset + b->bytes && b->offset < r.offset + r.bytes)
             return -TU_EBUSY;
 
-    auto* storage = memory::allocate(sizeof(DisplayBacking), alignof(DisplayBacking));
+    auto* storage = memory::allocate(sizeof(GpuBacking), alignof(GpuBacking));
     if (!storage)
         return -TU_ENOMEM;
-    auto* backing = new (storage) DisplayBacking{};
-    backing->driver_private = driver_private;
+    auto* backing = new (storage) GpuBacking{};
+    // Scanout loans are device-read-only. Transfer and staging allocations
+    // are bidirectional and can never alias even a kernel-private tail page.
+    backing->use = use;
     backing->offset = r.offset;
     backing->bytes = r.bytes;
     const size_t pages = r.bytes / 4096;
     if (!user::service_display_charge(p, r.bytes, backing->charge) ||
-        !backing->frames.allocate(pages)) {
-        free_display_backing(*backing);
+        !backing->frames.allocate(pages) || !allocate_gpu_frames(backing->frames)) {
+        free_gpu_backing(*backing);
         return -TU_ENOMEM;
     }
-    for (auto& frame : backing->frames) {
-        frame = memory::pages.allocate(1, 1, 0, iommu::Engine::dma_physical_end);
-        if (!frame) {
-            free_display_backing(*backing);
-            return -TU_ENOMEM;
-        }
-        __builtin_memset(memory::physical_pointer({frame}), 0, 4096);
-    }
     backing->address = user::reserve_device_pages(*g.space, backing->frames.data, pages, backing);
-    if (!backing->address || !translate_display(d, *backing, true)) {
+    if (!backing->address || !translate_gpu(d, *backing, true)) {
         if (backing->address && !user::revoke_device(*g.space, backing->address, backing))
             debug::panic("display", "lost prepared driver mapping");
-        free_display_backing(*backing);
+        free_gpu_backing(*backing);
         return -TU_ENOMEM;
     }
     // The offer's copyout precedes activation of the prepared driver PTEs.
@@ -605,30 +669,32 @@ long allocate_display(Grant& g, Device& d, user::Process& p, vfs::Transfer& tran
         r.address = backing->address;
         error = transfer.out(transfer.context, 0, &r, sizeof(r)) ? 0 : -TU_EFAULT;
     } else {
-        error = display_surface::offer(g.surfaces, p, backing->frames.data, pages, driver_bytes(d),
+        auto& offers = use == GpuUse::transfer ? g.transfers : g.surfaces;
+        error = display_surface::offer(offers, p, backing->frames.data, pages, d.limits.dma_bytes,
                                        transfer, r, r.offset, backing->address);
     }
     if (error) {
         if (!user::revoke_device(*g.space, backing->address, backing))
             debug::panic("display", "lost unpublished driver mapping");
-        translate_display(d, *backing, false);
-        free_display_backing(*backing);
+        translate_gpu(d, *backing, false);
+        free_gpu_backing(*backing);
         return error;
     }
     if (!user::activate_device(*g.space, backing->address, backing))
         debug::panic("display", "prepared driver mapping activation failed");
     backing->identity = r.identity;
-    backing->next = g.display_backing;
-    g.display_backing = backing;
-    charge_display(g, r.bytes, true);
+    backing->next = g.gpu_backing;
+    g.gpu_backing = backing;
+    charge_gpu(g, r.bytes, true);
     return 0;
 }
 
-long withdraw_display(Grant& g, Device& d, uint64_t identity, bool driver_private = false) {
-    const auto error =
-        driver_private ? -TU_ENOENT : display_surface::withdraw(g.surfaces, identity);
-    auto** link = &g.display_backing;
-    while (*link && ((*link)->driver_private != driver_private ||
+long withdraw_gpu(Grant& g, Device& d, uint64_t identity, GpuUse use) {
+    const bool driver_private = use == GpuUse::staging;
+    auto& offers = use == GpuUse::transfer ? g.transfers : g.surfaces;
+    const auto error = driver_private ? -TU_ENOENT : display_surface::withdraw(offers, identity);
+    auto** link = &g.gpu_backing;
+    while (*link && ((*link)->use != use ||
                      (driver_private ? (*link)->offset : (*link)->identity) != identity))
         link = &(*link)->next;
     if (!*link)
@@ -638,19 +704,19 @@ long withdraw_display(Grant& g, Device& d, uint64_t identity, bool driver_privat
     auto* backing = *link;
     if (!user::revoke_device(*g.space, backing->address, backing))
         debug::panic("display", "lost active driver mapping");
-    translate_display(d, *backing, false);
+    translate_gpu(d, *backing, false);
     *link = backing->next;
-    charge_display(g, backing->bytes, false);
-    free_display_backing(*backing);
+    charge_gpu(g, backing->bytes, false);
+    free_gpu_backing(*backing);
     return 0;
 }
 
 void release_dma(Grant& g, const Device& d) {
     render_allocation::retire(g.render_objects);
-    while (auto* b = g.display_backing) {
-        g.display_backing = b->next;
-        charge_display(g, b->bytes, false);
-        free_display_backing(*b);
+    while (auto* b = g.gpu_backing) {
+        g.gpu_backing = b->next;
+        charge_gpu(g, b->bytes, false);
+        free_gpu_backing(*b);
     }
     if (!g.dma_frames.size && !g.physical)
         return;
@@ -697,9 +763,11 @@ void withdraw_registers(Grant& g) {
 }
 
 void detach_cpu(Grant& g) { // g.control held, never catalog or unit lock
+    display_surface::retire(g.windows);
     display_surface::retire(g.surfaces);
+    display_surface::retire(g.transfers);
     if (g.space) {
-        for (auto* b = g.display_backing; b; b = b->next)
+        for (auto* b = g.gpu_backing; b; b = b->next)
             if (!user::revoke_device(*g.space, b->address, b))
                 debug::panic("display", "lost driver mapping on grant retirement");
         withdraw_registers(g);
@@ -1568,7 +1636,7 @@ long activate(Grant& g, user::Process& p, vfs::File& input) {
         first += count;
     }
 #if TUNIX_SELF_TESTS
-    if (d.queues.surfaces.render_allocations && d.queues.surfaces.protected_prefix &&
+    if (d.queues.render.allocations && d.queues.surfaces.protected_prefix &&
         d.queues.surfaces.bootstrap_bytes > d.queues.surfaces.protected_prefix) {
         Lock unit(c.engine->submission_mutex());
         const size_t front = d.queues.surfaces.protected_prefix / 4096;
@@ -1684,10 +1752,11 @@ long activate(Grant& g, user::Process& p, vfs::File& input) {
 }
 
 long ioctl(vfs::File& file, uint64_t command, vfs::Transfer& transfer, uint64_t) {
-    const bool render =
-        command == TU_RENDER_CREATE || command == TU_RENDER_IMPORT || command == TU_RENDER_RESERVE;
+    const bool render = command == TU_RENDER_CREATE || command == TU_RENDER_IMPORT ||
+                        command == TU_RENDER_CREATE_IMAGE || command == TU_RENDER_IMPORT_IMAGE ||
+                        command == TU_RENDER_RESERVE;
     if (!render && command != TUNIX_DEVICE_IOCTL && command != TUNIX_DEVICE_CATALOG_IOCTL &&
-        command != TU_DISPLAY_SURFACE_IOCTL) {
+        command != TU_DISPLAY_SURFACE_IOCTL && command != TU_RENDER_WINDOW_IOCTL) {
         return -TU_ENOTTY;
     }
     tunix_device_request request{};
@@ -1725,7 +1794,7 @@ long ioctl(vfs::File& file, uint64_t command, vfs::Transfer& transfer, uint64_t)
     if (dying(p) || file.closing()) {
         return -TU_EPERM;
     }
-    if (render || command == TU_DISPLAY_SURFACE_IOCTL) {
+    if (render || command == TU_DISPLAY_SURFACE_IOCTL || command == TU_RENDER_WINDOW_IOCTL) {
         if (h.kind != Kind::operating || !h.grant)
             return -TU_EPERM;
         auto& g = *h.grant;
@@ -1733,33 +1802,70 @@ long ioctl(vfs::File& file, uint64_t command, vfs::Transfer& transfer, uint64_t)
         auto& d = devices[g.device];
         {
             LockedIrq guard(catalog_lock);
-            if (!d.queues.surfaces.bootstrap_bytes || !admission(g) || !owner_is(g, p) ||
-                g.lifecycle.phase() != Phase::active)
+            if (!admission(g) || !owner_is(g, p) || g.lifecycle.phase() != Phase::active)
                 return -TU_EPERM;
         }
         if (render) {
-            if (!d.queues.surfaces.render_allocations)
+            if (!d.queues.render.allocations)
                 return -TU_ENOTSUP;
             if (command == TU_RENDER_RESERVE)
                 return render_allocation::reserve(g.render_objects, p, transfer);
-            return command == TU_RENDER_CREATE
-                       ? render_allocation::create(g.render_objects, p, g.generation, transfer)
-                       : render_allocation::import(p, g.generation, transfer);
+            if (command == TU_RENDER_CREATE || command == TU_RENDER_CREATE_IMAGE)
+                return render_allocation::create(g.render_objects, p, g.generation, transfer,
+                                                 command == TU_RENDER_CREATE_IMAGE);
+            return render_allocation::import(p, g.generation, transfer,
+                                             command == TU_RENDER_IMPORT_IMAGE);
         }
         tunix_display_surface surface{};
         if (!transfer.in(transfer.context, 0, &surface, sizeof(surface)))
             return -TU_EFAULT;
         if (surface.version != 1 || surface.size != sizeof(surface))
             return -TU_EINVAL;
-        if (surface.operation == TU_DISPLAY_WITHDRAW && surface.peer == -1 && surface.identity &&
-            !surface.offset && !surface.bytes && !surface.address)
-            return withdraw_display(g, d, surface.identity);
-        if (surface.operation == TU_DISPLAY_PRIVATE_RELEASE && surface.peer == -1 &&
-            surface.offset && !surface.identity && !surface.bytes && !surface.address)
-            return withdraw_display(g, d, surface.offset, true);
-        if (surface.operation == TU_DISPLAY_ALLOCATE ||
-            surface.operation == TU_DISPLAY_PRIVATE_ALLOCATE)
-            return allocate_display(g, d, p, transfer, surface);
+        const bool release = surface.peer == -1 && !surface.bytes && !surface.address;
+        if (command == TU_RENDER_WINDOW_IOCTL) {
+            const auto& resources = d.queues.render;
+            switch (surface.operation) {
+            case TU_RENDER_WINDOW_TRANSFER:
+            case TU_RENDER_PRIVATE:
+                if (!resources.dma)
+                    return -TU_ENOTSUP;
+                return allocate_gpu(g, d, p, transfer, surface,
+                                    surface.operation == TU_RENDER_PRIVATE ? GpuUse::staging
+                                                                           : GpuUse::transfer);
+            case TU_RENDER_RELEASE_TRANSFER:
+                if (!resources.dma || !release || !surface.identity || surface.offset)
+                    return -TU_EINVAL;
+                return withdraw_gpu(g, d, surface.identity, GpuUse::transfer);
+            case TU_RENDER_RELEASE_PRIVATE:
+                if (!resources.dma || !release || !surface.offset || surface.identity)
+                    return -TU_EINVAL;
+                return withdraw_gpu(g, d, surface.offset, GpuUse::staging);
+            default:
+                const auto& aperture = resources.aperture;
+                if (!aperture.bytes || !aperture.permits(surface.operation))
+                    return -TU_ENOTSUP;
+                return display_surface::window(g.windows, p, aperture.base, aperture.bytes,
+                                               transfer, surface);
+            }
+        }
+        if (!d.queues.surfaces.bootstrap_bytes)
+            return -TU_ENOTSUP;
+        // GPU SDK 7 used the surface ioctl for private staging. Honor that
+        // encoding only when the grant also permits bidirectional render DMA.
+        if ((surface.operation == TU_DISPLAY_PRIVATE_ALLOCATE ||
+             surface.operation == TU_DISPLAY_PRIVATE_RELEASE) &&
+            !d.queues.render.dma)
+            return -TU_ENOTSUP;
+        if (surface.operation == TU_DISPLAY_WITHDRAW && release && surface.identity &&
+            !surface.offset)
+            return withdraw_gpu(g, d, surface.identity, GpuUse::scanout);
+        if (surface.operation == TU_DISPLAY_PRIVATE_RELEASE && release && surface.offset &&
+            !surface.identity)
+            return withdraw_gpu(g, d, surface.offset, GpuUse::staging);
+        if (surface.operation == TU_DISPLAY_ALLOCATE)
+            return allocate_gpu(g, d, p, transfer, surface, GpuUse::scanout);
+        if (surface.operation == TU_DISPLAY_PRIVATE_ALLOCATE)
+            return allocate_gpu(g, d, p, transfer, surface, GpuUse::staging);
         if (surface.operation != TU_DISPLAY_OFFER)
             return -TU_EINVAL;
         const auto queue = d.queues.surfaces.protected_prefix;
@@ -1963,6 +2069,10 @@ bool initialize(iommu::Engine* const* units, iommu::Domain* domains, const acpi:
         const auto* ecam =
             pci::ecam_for_bus(io.ecam, io.ecam_count, f.address.segment, f.address.bus);
         uint64_t address;
+        // Retained firmware displays and queue grants have incompatible
+        // reset rules. A physical record can have exactly one owner.
+        if (retained_displays.find({pci::platform_catalog().epoch, d.record}))
+            return false;
         d.provider = reviewed_provider(f);
         if (const auto* acquired =
                 pci::retained_acquisition(pci::platform_catalog().epoch, d.record))
@@ -2003,7 +2113,8 @@ bool initialize(iommu::Engine* const* units, iommu::Domain* domains, const acpi:
                 if (extent.index >= 6 || bars[extent.index].bytes ||
                     extent.range.end <= extent.range.begin)
                     return false;
-                bars[extent.index] = {extent.range.end - extent.range.begin, !extent.io};
+                bars[extent.index] = {extent.range.end - extent.range.begin, !extent.io,
+                                      extent.range.begin};
             }
             const auto* volatile_config = reinterpret_cast<volatile uint8_t*>(config);
             for (size_t n = 0; n < sizeof(snapshot); ++n)
@@ -2019,8 +2130,8 @@ bool initialize(iommu::Engine* const* units, iommu::Domain* domains, const acpi:
             !d.provider->validate_transport(snapshot, bars, cap, policy, d.queues.transport))
             return false;
 
+        pci::message_table::Region table{}, pending{};
         if (d.provider->message_msix) {
-            pci::message_table::Region table, pending;
             uint16_t vectors;
             if (!pci::message_table::decode(snapshot, cap, bars, vectors, table, pending))
                 return false;
@@ -2062,6 +2173,22 @@ bool initialize(iommu::Engine* const* units, iommu::Domain* domains, const acpi:
             // Snapshot geometry before any grant, so all charges and mappings agree.
             if (!d.provider->discover_queues(regs(d), d.queues))
                 return false;
+            // A backend can narrow a retained resource, never invent a new
+            // aperture or loan a control register or interrupt-table page.
+            const auto& render = d.queues.render;
+            const auto& window = render.aperture;
+            if (!render.valid(bars, memory::page_size,
+                              d.provider->driver_class == DriverClass::graphics,
+                              d.limits.dma_access == (device_read | device_write)) ||
+                window.overlaps(bars, d.provider->register_bar, 0, d.provider->register_bytes) ||
+                window.overlaps(bars, table.bar, table.offset, table.bytes) ||
+                window.overlaps(bars, pending.bar, pending.offset, pending.bytes))
+                return false;
+            for (size_t i = 0; i < policy.region_count; ++i) {
+                const auto& region = policy.regions[i];
+                if (window.overlaps(bars, region.bar, region.offset, region.bytes))
+                    return false;
+            }
             if (d.queues.surfaces.bootstrap_bytes) {
                 const auto& surface = d.queues.surfaces;
                 if (d.provider->driver_class != DriverClass::graphics ||
@@ -2085,7 +2212,7 @@ bool initialize(iommu::Engine* const* units, iommu::Domain* domains, const acpi:
     }
     const auto& catalog = pci::platform_catalog();
     if (!user::prepare_service_devices(catalog.epoch, catalog.count, nics,
-                                       gpus + intel_display::count()))
+                                       gpus + retained_displays.count()))
         return false;
     for (unsigned i = 0; i < controller_count; ++i) {
         auto& c = controllers[i];
@@ -2145,6 +2272,19 @@ bool bootstrap(user::Process& p) {
     return fd == 3;
 }
 
+bool may_publish_render(const user::Process& owner) {
+    // Cold listener setup. The public endpoint introduces the driver to
+    // ordinary applications. A display or seat role alone cannot do so.
+    LockedIrq guard(catalog_lock);
+    for (const auto& device : devices) {
+        const auto* grant = device.grant;
+        if (device.queues.render.allocations && grant && admission(*grant) &&
+            owner_is(*grant, owner) && grant->lifecycle.phase() == Phase::active)
+            return true;
+    }
+    return false;
+}
+
 static bool eligible_for_service(const Device& device, const service_policy::Profile& profile) {
     for (size_t i = 0; i < profile.device_count; ++i)
         if (profile.devices[i].policy == device.provider->policy)
@@ -2153,27 +2293,37 @@ static bool eligible_for_service(const Device& device, const service_policy::Pro
 }
 
 long service_device_count(const service_policy::Profile& profile) {
-    size_t count = profile.role == service_image::Role::gpu_driver ? intel_display::count() : 0;
+    size_t count = retained_displays.count(&profile);
     for (const auto& device : devices)
         count += eligible_for_service(device, profile);
     return count <= INT32_MAX ? long(count) : -TU_EOVERFLOW;
 }
 
 // Snapshot a candidate for image selection. Grant installation rechecks this
-// exact identity under the same lock if another launch wins the race.
+// exact identity under its owner's lock if another launch wins the race.
 long select_driver(const service_policy::Profile& profile, service_instance::DeviceIdentity& exact,
                    service_policy::Launch& launch, unsigned ordinal) {
-    const bool graphics = profile.role == service_image::Role::gpu_driver;
-    const auto retained = graphics ? intel_display::count() : 0;
-    // Enumerate the retained firmware display first. Exact restarts use its
-    // original record. The ordinary queue/IRQ grants keep their own registry.
-    if (graphics && (intel_display::contains(exact) || (ordinal && ordinal <= retained)))
-        return intel_display::select(exact, launch, ordinal);
-    if (ordinal)
+    // A retained display has its own ownership lock. Check it first, in the
+    // same order for indexed and unindexed launch. Never nest that lock under
+    // the queue/IRQ catalog lock or move a restart to another controller.
+    long refusal = -TU_ENODEV;
+    if (!exact.empty()) {
+        if (ordinal)
+            return -TU_EINVAL;
+        if (retained_displays.find(exact, &profile))
+            return retained_displays.select(profile, exact, launch, 0);
+    } else if (ordinal) {
+        const auto retained = retained_displays.count(&profile);
+        if (ordinal <= retained)
+            return retained_displays.select(profile, exact, launch, ordinal);
         ordinal -= retained;
+    } else if (profile.role == service_image::Role::gpu_driver) {
+        refusal = retained_displays.select(profile, exact, launch, 0);
+        if (!refusal)
+            return 0;
+    }
     if (!initialized)
-        return graphics && exact.empty() ? intel_display::select(exact, launch, ordinal)
-                                         : -TU_ENODEV;
+        return refusal;
     const auto epoch = pci::platform_catalog().epoch;
     LockedIrq guard(catalog_lock);
     if (!exact.empty() && exact.epoch != epoch)
@@ -2205,9 +2355,7 @@ long select_driver(const service_policy::Profile& profile, service_instance::Dev
             return 0;
         }
     }
-    if (!indexed && !eligible && graphics && exact.empty())
-        return intel_display::select(exact, launch, 0);
-    return eligible ? -TU_EAGAIN : -TU_ENODEV;
+    return eligible ? -TU_EAGAIN : refusal;
 }
 
 long service_grant(user::Process& p, const service_policy::Profile& profile,
@@ -2217,8 +2365,8 @@ long service_grant(user::Process& p, const service_policy::Profile& profile,
     const auto epoch = pci::platform_catalog().epoch;
     if (exact.valid() && exact.epoch != epoch)
         return -TU_ENODEV;
-    if (profile.role == service_image::Role::gpu_driver && intel_display::contains(exact)) {
-        const auto result = intel_display::grant(p, exact);
+    if (auto* display = retained_displays.find(exact, &profile)) {
+        const auto result = display->grant(p);
         if (!result)
             kernel::devtree::bind(exact.record, executable);
         return result;
@@ -2376,6 +2524,6 @@ void exec_detach(user::Process& p) {
 
 bool may_fork(const user::Process& p) {
     return !__atomic_load_n(&p.device_claims, __ATOMIC_ACQUIRE) &&
-           !__atomic_load_n(&p.intel_display_claim, __ATOMIC_ACQUIRE);
+           !__atomic_load_n(&p.retained_display_claim, __ATOMIC_ACQUIRE);
 }
 } // namespace kernel::device

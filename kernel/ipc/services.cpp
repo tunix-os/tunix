@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Tunix contributors
 
 #include <kernel/ipc.hpp>
+#include <kernel/device_runtime.hpp>
 #include <tunix/display_inventory.h>
 #include <kernel/object_index.hpp>
 #include <tunix/render_allocation.h>
@@ -669,7 +670,8 @@ long service_listen(int descriptor, uintptr_t address, unsigned type, unsigned b
     auto& scope = *static_cast<Scope*>(scope_file->context);
     const bool render = scope.role == service_image::Role::gpu_driver && matches(name, "render") &&
                         type == TU_SOCK_SEQPACKET;
-    if (scope.publisher && !render && !matches(name, scope.endpoint)) {
+    if ((render && !device::may_publish_render(process)) ||
+        (scope.publisher && !render && !matches(name, scope.endpoint))) {
         vfs::put(scope_file);
         return -TU_EPERM; // The compiled private launch endpoint, not a global name grant.
     }
@@ -816,9 +818,13 @@ void retire_account_scope(user::Process& p) {
 static long render_scope_for(const char* name, size_t length, vfs::File*& file) {
     if (length < 6 || __builtin_memcmp(name, "render", 6))
         return -TU_ENOENT;
+    // Exact lookup never moves a stale request to a replacement. The
+    // exclusive cursor is for standalone discovery only, including skipping
+    // an unsupported command protocol without repeating a previous open.
+    const bool next = length > 6 && name[6] == '+';
     uint64_t id = 0;
     if (length != 6) {
-        if (length < 8 || name[6] != '.')
+        if (length < 8 || (!next && name[6] != '.'))
             return -TU_ENOENT;
         for (size_t i = 7; i < length; ++i) {
             unsigned digit = unsigned(name[i] - '0');
@@ -829,9 +835,11 @@ static long render_scope_for(const char* name, size_t length, vfs::File*& file) 
         if (!id)
             return -TU_EINVAL;
     }
+    if (next && id == UINT64_MAX)
+        return -TU_ENODEV;
     LockedIrq guard(render_lock);
-    auto* node = render_providers.lower_bound(id);
-    if (!node || (id && node->key != id))
+    auto* node = render_providers.lower_bound(id + next);
+    if (!node || (id && !next && node->key != id))
         return -TU_ENODEV;
     file = static_cast<Listener*>(node->object)->render_scope;
     __atomic_add_fetch(&file->references, 1u, __ATOMIC_RELAXED);

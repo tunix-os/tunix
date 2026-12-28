@@ -1,0 +1,3 @@
+// Include the dEQP reference checks that the shader suites use.
+deqp/data/gles3/shaders/00_test_list.txt
+deqp/framework/opengl/simplereference/00_test_list.txt

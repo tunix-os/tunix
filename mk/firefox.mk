@@ -31,7 +31,7 @@ FIREFOX_VENDOR ?= $(IOMMU_TEST_VENDOR)
 FIREFOX_TEST_PORTS = firefox-esr-tests libpng-dev libssl-dev
 FIREFOX_QUALIFY = $(PYTHON) -B tools/firefox/qualify.py "$(FIREFOX_DIR)"
 
-.PHONY: test-firefox test-firefox-uefi test-firefox-desktop benchmark-firefox
+.PHONY: test-firefox test-firefox-uefi test-firefox-desktop test-firefox-webgl benchmark-firefox
 test-firefox test-firefox-uefi benchmark-firefox: check-qemu
 	+$(FIREFOX_ENV) $(MAKE) firefox-vm
 	+$(FIREFOX_ENV) $(MAKE) ports-stage BUILD_DIR="$(FIREFOX_DIR)/vm" \
@@ -40,8 +40,10 @@ test-firefox test-firefox-uefi benchmark-firefox: check-qemu
 	  $(if $(FIREFOX_SOURCE),--source "$(FIREFOX_SOURCE)") \
 	  --vendor "$(FIREFOX_VENDOR)" --cpus "$(FIREFOX_CPUS)" $(if $(filter %-uefi,$@),--uefi)
 
-test-firefox-desktop: check-qemu
+test-firefox-webgl: FIREFOX_RENDERER = egl
+test-firefox-desktop test-firefox-webgl: check-qemu
 	+$(FIREFOX_ENV) $(MAKE) tvvt-native-images LTO_DEFAULT=1 TVVT_NATIVE_PANEL=quickshell TVVT_NATIVE_ROOT_SIZE_MB=2048 \
 	  TVVT_NATIVE_DIR="$(FIREFOX_DIR)/$(FIREFOX_RENDERER)" TVVT_NATIVE_RENDERER="$(FIREFOX_RENDERER)" \
 	  TVVT_NATIVE_EXTRA_PORTS="$(FIREFOX_TEST_PORTS)"
-	$(FIREFOX_QUALIFY) desktop --vendor "$(FIREFOX_VENDOR)" --renderer "$(FIREFOX_RENDERER)"
+	$(FIREFOX_QUALIFY) $(if $(filter test-firefox-webgl,$@),webgl $(if $(FIREFOX_SOURCE),--source "$(FIREFOX_SOURCE)"),desktop) \
+	  --vendor "$(FIREFOX_VENDOR)" --renderer "$(FIREFOX_RENDERER)"

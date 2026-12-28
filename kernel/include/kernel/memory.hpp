@@ -128,6 +128,10 @@ public:
     /// Claim 2^order aligned ordinary frames or return zero without waiting
     /// for reclaim or draining CPU caches. Each frame can retire independently.
     uint64_t try_folio(unsigned order);
+    /// Claim exactly one free, aligned span at a physical byte address.
+    /// Called in allocation context. Check one index under one shard lock,
+    /// without reclaim or searching elsewhere. False leaves ownership unchanged.
+    bool try_span_at(uint64_t address);
     /// Snapshot of unfragmented PMD-size extents. Does not drain caches.
     size_t free_spans() const;
 
@@ -213,6 +217,7 @@ private:
     void refresh(size_t word);
     void refresh_range(size_t first, size_t count);
     uint64_t take_order(size_t id, unsigned order);
+    uint64_t claim_order(size_t id, size_t index, unsigned order);
     size_t managed_ = 0;
     size_t words_ = 0;
     uint64_t limit_ = 0;

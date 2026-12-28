@@ -2416,9 +2416,11 @@ $(BUILD_DIR)/tests/device_message_test: tests/device_message_test.cpp kernel/inc
 test: test-device-provider-bar
 test-device-provider-bar: $(BUILD_DIR)/tests/device_provider_bar_test
 	$<
-$(BUILD_DIR)/tests/device_provider_bar_test: tests/device_provider_bar_test.cpp kernel/include/kernel/device_provider.hpp
+$(BUILD_DIR)/tests/device_provider_bar_test: tests/device_provider_bar_test.cpp \
+    kernel/include/kernel/device_provider.hpp kernel/include/kernel/render_resources.hpp \
+    kernel/include/kernel/pci_msix.hpp include/tunix/render_memory.h include/tunix/display_surface.h
 	@mkdir -p "$(@D)"
-	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include -Iinclude -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
 
 .PHONY: test-segmented-slots
 test: test-segmented-slots
@@ -3286,6 +3288,24 @@ $(BUILD_DIR)/tests/display_contract_test: tests/display_contract_test.cpp usersp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -Wall -Wextra -Werror -I. -Iinclude "$<" -o "$@"
 
+.PHONY: test-render-portability
+test: test-render-portability
+test-render-portability: $(BUILD_DIR)/tests/render_portability_test
+	$<
+
+$(BUILD_DIR)/tests/render_client.o: userspace/libc/render_client.c $(wildcard include/tunix/render*.h) userspace/include/tunix/ipc.h
+	@mkdir -p "$(@D)"
+	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -Iinclude -idirafter userspace/include \
+	  -Dgetsockopt=render_test_stamp -Dsendmsg=render_test_send -Drecvmsg=render_test_receive -c "$<" -o "$@"
+
+$(BUILD_DIR)/tests/render_portability_test: tests/render_portability_test.cpp $(BUILD_DIR)/tests/render_client.o \
+    kernel/include/kernel/render_resources.hpp kernel/include/kernel/retained_display.hpp \
+    kernel/include/kernel/service_policy.hpp kernel/include/kernel/pci_msix.hpp \
+    include/tunix/display_surface.h $(wildcard include/tunix/render*.h) \
+    data/driver-sdk/include/tunix/driver/render_contract.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -Wall -Wextra -Werror -Iinclude -Ikernel/include -Idata/driver-sdk/include "$<" $(filter %.o,$^) -o "$@"
+
 .PHONY: test-display-portability
 test: test-display-portability
 test-display-portability: $(BUILD_DIR)/tests/display_portability_test $(BUILD_DIR)/tests/pitched-display-drv
@@ -3311,7 +3331,7 @@ $(BUILD_DIR)/tests/display_policy_handoff_test: tests/display_policy_handoff_tes
 test: test-virtio-gpu-control
 test-virtio-gpu-control: $(BUILD_DIR)/tests/virtio_gpu_control_test
 	$<
-$(BUILD_DIR)/tests/virtio_gpu_control_test: tests/virtio_gpu_control_test.cpp userspace/services/display/virtio/virgl_batch.hpp userspace/services/display/virtio/render_commands.hpp userspace/services/display/virtio/surface_arena.hpp userspace/services/display/virtio/presentation.hpp data/driver-sdk/include/tunix/driver/display_pixels.hpp userspace/services/display/virtio/resource.hpp userspace/services/display/virtio/control.hpp data/driver-sdk/include/tunix/driver/display_state.hpp
+$(BUILD_DIR)/tests/virtio_gpu_control_test: tests/virtio_gpu_control_test.cpp userspace/services/display/virtio/virgl_batch.hpp userspace/services/display/virtio/virgl_layout.hpp userspace/services/display/virtio/virgl_flights.hpp userspace/services/display/virtio/virgl_transfers.hpp userspace/services/display/virtio/virgl_state.hpp third_party/virgl/virgl_hw.h third_party/virgl/virgl_protocol.h third_party/virgl/formats.inc $(wildcard include/tunix/render*.h) include/tunix/virgl.h userspace/services/display/virtio/render_commands.hpp userspace/services/display/virtio/surface_arena.hpp userspace/services/display/virtio/presentation.hpp data/driver-sdk/include/tunix/driver/display_pixels.hpp userspace/services/display/virtio/resource.hpp userspace/services/display/virtio/control.hpp data/driver-sdk/include/tunix/driver/display_state.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -Wall -Wextra -Werror -I. -Iinclude "$<" -o "$@"
 
@@ -3397,14 +3417,44 @@ test-demo-gpu-modes: check-qemu
 	  --image "$(DEMO_BUILD_DIR)/images/console-720p.img" --boot-size 1280x720
 
 # Check the installed graphics packages against a writable native root.
-.PHONY: test-mesa-egl
+.PHONY: test-mesa-egl test-render-provider test-virgl-cts test-virgl-pressure benchmark-virgl
 MESA_TEST_VIRGL ?= 1
-test-mesa-egl: check-qemu
-	+GNU_PRODUCTS="$(GNU_CROSS_DIR)/products" $(MAKE) disk root-reset BUILD_DIR="$(BUILD_DIR)/mesa-test" ROOT_IMAGE="$(abspath $(BUILD_DIR)/mesa-test/root.img)" ROOT_DISK=1 ROOT_TRANSPORT=ahci ROOT_SIZE_MB=512 ROOT_LOGIN_POLICY=autologin ROOT_BOOT_TEST=1 BUSYBOX=1 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0 MESA_VIRGL=$(MESA_TEST_VIRGL) MESA_PRESENT_TEST=$(MESA_TEST_VIRGL) GPU_SESSION_TEST=$(MESA_TEST_VIRGL) PORTS=mesa-smoke
-ifeq ($(MESA_TEST_VIRGL),1)
-	$(PYTHON) tools/make_uefi.py --kernel "$(BUILD_DIR)/mesa-test/kernel/tunix.elf" --output "$(BUILD_DIR)/mesa-test/images/tunix-uefi.img" --virtio-gpu
-endif
-	$(PYTHON) tools/ahci_test.py --profile root --shell --shell-kind busybox --one-disk --sdk-smoke --native-product mesa $(if $(filter 1,$(MESA_TEST_VIRGL)),--uefi --mesa-virgl) --vendor "$(IOMMU_TEST_VENDOR)" --root-source "$(BUILD_DIR)/mesa-test/root.img" --disk "$(BUILD_DIR)/mesa-test/images/$(if $(filter 1,$(MESA_TEST_VIRGL)),tunix-uefi.img,tunix.img)" --executables "$(BUILD_DIR)/mesa-test/userspace" --output "$(BUILD_DIR)/mesa-test/results"
+VIRGL_CTS_JOBS = $(or $(patsubst -j%,%,$(filter -j%,$(MAKEFLAGS))),1)
+VIRGL_CTS_GROUPS ?= tests/virgl-cts/groups.txt
+VIRGL_CTS_CACHE ?= $(BUILD_DIR)/virgl-cts-archives
+MESA_TEST_DIR = $(BUILD_DIR)/mesa-test
+test-render-provider: MESA_TEST_DIR = $(BUILD_DIR)/render-provider
+test-render-provider: override MESA_TEST_VIRGL = 0
+# Exercise a Mesa link with no device backend. The same endpoint also works
+# with the shipping registry (override with PORTS_FEATURES=mesa.devices=on).
+test-render-provider: PORTS_FEATURES ?= mesa.devices=off
+mesa_uefi = $(or $(filter test-render-provider,$@),$(filter 1,$(MESA_TEST_VIRGL)))
+# Exhaust one small test aperture without putting the host under memory pressure.
+test-virgl-pressure: override QEMU_GPU_HOSTMEM = 8M
+test-virgl-cts test-virgl-pressure benchmark-virgl: override MESA_TEST_VIRGL = 1
+test-mesa-egl test-render-provider test-virgl-cts test-virgl-pressure benchmark-virgl: check-qemu
+	+GNU_PRODUCTS="$(GNU_CROSS_DIR)/products" $(MAKE) disk $(if $(filter test-virgl-cts,$@),root-programs ports-stage,root-reset) \
+	  BUILD_DIR="$(MESA_TEST_DIR)" ROOT_IMAGE="$(abspath $(MESA_TEST_DIR)/root.img)" ROOT_DISK=1 \
+	  ROOT_TRANSPORT=ahci ROOT_SIZE_MB=512 ROOT_LOGIN_POLICY=autologin ROOT_BOOT_TEST=1 \
+	  BUSYBOX=1 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0 \
+	  MESA_PRESENT_TEST=$(MESA_TEST_VIRGL) GPU_SESSION_TEST=$(MESA_TEST_VIRGL) \
+	  $(if $(filter test-render-provider,$@),RENDER_REFERENCE_TEST=1 PORTS_FEATURES="$(PORTS_FEATURES)") \
+	  PORTS="mesa-smoke$(if $(filter test-virgl-cts,$@), mesa-dev libstdc++-15-dev libm-dev zlib1g-dev)" \
+	  $(if $(filter benchmark-virgl,$@),USER_LTO=1 KERNEL_LTO=1)
+	$(if $(filter test-virgl-cts,$@),$(PYTHON) -B tools/virgl/cts.py "$(MESA_TEST_DIR)" \
+	  --cache "$(VIRGL_CTS_CACHE)" --groups "$(VIRGL_CTS_GROUPS)" \
+	  --gnu-prefix "$(GNU_PREFIX)" --jobs "$(VIRGL_CTS_JOBS)")
+	$(if $(mesa_uefi),$(PYTHON) tools/make_uefi.py --kernel "$(MESA_TEST_DIR)/kernel/tunix.elf" \
+	  --output "$(MESA_TEST_DIR)/images/tunix-uefi.img" --virtio-gpu)
+	$(PYTHON) tools/ahci_test.py --profile root --shell --shell-kind busybox --one-disk \
+	  $(if $(filter benchmark-virgl,$@),--sdk-benchmark --vcpu-pins "$(SERVICE_BENCH_VCPU_CPUS)" --helper-cpus "$(SERVICE_BENCH_HELPER_CPUS)",$(if $(filter test-virgl-pressure,$@),--sdk-pressure,--sdk-smoke)) \
+	  --native-product $(if $(filter test-virgl-cts,$@),virgl-cts,mesa) \
+	  $(if $(mesa_uefi),--uefi $(if $(filter test-render-provider,$@),--mesa-linear,--mesa-virgl)) --vendor "$(IOMMU_TEST_VENDOR)" \
+	  --root-source "$(MESA_TEST_DIR)/root.img" --executables "$(MESA_TEST_DIR)/userspace" \
+	  --disk "$(MESA_TEST_DIR)/images/$(if $(mesa_uefi),tunix-uefi.img,tunix.img)" \
+	  --output "$(MESA_TEST_DIR)/$@-results"
+	$(if $(filter benchmark-virgl,$@),$(PYTHON) -B tools/virgl/stats.py \
+	  "$(MESA_TEST_DIR)/$@-results/uefi-$(IOMMU_TEST_VENDOR)-root-shell-one-disk.mesa.txt" $(VIRGL_REFERENCE))
 
 # Boot the packaged Wire/Wayland event API tests on a disposable ext2 root.
 .PHONY: test-wayland-wire
@@ -3589,7 +3639,7 @@ tvvt-native-images: check-qemu
 	  BUILD_DIR="$(TVVT_NATIVE_DIR)" ROOT_IMAGE="$(abspath $(TVVT_NATIVE_DIR)/root.img)" \
 	  ROOT_DISK=1 ROOT_TRANSPORT=ahci ROOT_SIZE_MB=$(TVVT_NATIVE_ROOT_SIZE_MB) ROOT_LOGIN_POLICY=$(TVVT_NATIVE_LOGIN) ROOT_BOOT_TEST=1 \
 	  ROOT_TVVT_PANEL="$(filter waybar,$(TVVT_NATIVE_PANEL))" \
-	  BUSYBOX=1 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0 USB_BOOT=1 MESA_VIRGL=$(if $(filter egl,$(TVVT_NATIVE_RENDERER)),1,0) \
+	  BUSYBOX=1 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0 USB_BOOT=1 \
 	  $(if $(strip $(TVVT_KEY_PATTERN)$(TVVT_GAME)$(TVVT_DOOM)$(filter 1,$(TVVT_PROFILE_TRACE))),SCHED_WAKE_PROFILE=1 KEY_LATENCY_PROFILE=1 KASLR=0) \
 	  PORTS="tvvt-desktop-probe $(if $(TVVT_GEANY),geany-benchmark) $(if $(TVVT_DOOM),chocolate-doom) \
 	    $(if $(filter glmark,$(TVVT_GEANY) $(TVVT_W9_LOADS)),glmark2) \
@@ -3687,11 +3737,27 @@ test-dbus-desktop:
 # Gallium can create shader workers during the first overlay and widen
 # their host affinity after QEMU placement. Reuse the desktop benchmark
 # guard in QEMU only. Both placement snapshots must still match exactly.
-ifeq ($(TVVT_NATIVE_RENDERER),egl)
 $(BUILD_DIR)/tests/mesa-affinity-guard.so: tools/mesa_affinity_guard.c
 	@mkdir -p "$(@D)"
 	$(HOST_CC) -O2 -shared -fPIC "$<" -ldl -o "$@"
 
+benchmark-virgl benchmark-virgl-linux: $(BUILD_DIR)/tests/mesa-affinity-guard.so
+benchmark-virgl benchmark-virgl-linux: export TUNIX_TEST_MESA_AFFINITY_GUARD ?= $(abspath $(BUILD_DIR)/tests/mesa-affinity-guard.so)
+.PHONY: virgl-linux-mesa benchmark-virgl-linux
+# The two clients include the same workload and use the same CPU and LTO
+# settings. Keep the guest OS and its native Mesa winsys as the variables.
+VIRGL_REFERENCE_FLAGS = $(USER_ISA_FLAGS) -mtune=$(KERNEL_TUNE) -fcf-protection=return -fstack-clash-protection
+virgl-linux-mesa:
+	@$(PYTHON) -B tools/virgl/linux_mesa.py virgl --cflags="$(VIRGL_REFERENCE_FLAGS)" -j "$(VIRGL_CTS_JOBS)"
+
+benchmark-virgl-linux: check-qemu
+	@test -n "$(VIRGL_LINUX_KERNEL)" -a -n "$(VIRGL_LINUX_MODULES)" || { echo "Set VIRGL_LINUX_KERNEL and VIRGL_LINUX_MODULES"; exit 1; }
+	BUILD_DIR="$(BUILD_DIR)" SERVICE_BENCH_VCPU_CPUS="$(SERVICE_BENCH_VCPU_CPUS)" \
+	  SERVICE_BENCH_HELPER_CPUS="$(SERVICE_BENCH_HELPER_CPUS)" VIRGL_BENCHMARK=1 \
+	  VIRGL_CLIENT_FLAGS="$(VIRGL_REFERENCE_FLAGS) $(LTO_FLAGS)" CC="$(HOST_CC)" \
+	  bash tools/virgl_linux_reference.sh "$(VIRGL_LINUX_KERNEL)" "$(VIRGL_LINUX_MODULES)" "$(IOMMU_TEST_VENDOR)"
+
+ifeq ($(TVVT_NATIVE_RENDERER),egl)
 benchmark-file-manager benchmark-launcher benchmark-platform-tvvt: $(BUILD_DIR)/tests/mesa-affinity-guard.so
 benchmark-file-manager benchmark-launcher benchmark-platform-tvvt: export TUNIX_TEST_MESA_AFFINITY_GUARD ?= $(abspath $(BUILD_DIR)/tests/mesa-affinity-guard.so)
 endif
@@ -3764,7 +3830,7 @@ endif
 endif
 
 test-wayland-egl: check-qemu
-	+GNU_PRODUCTS="$(abspath $(GNU_CROSS_DIR)/products)" $(MAKE) disk root-reset BUILD_DIR="$(BUILD_DIR)/wayland-egl" ROOT_IMAGE="$(abspath $(BUILD_DIR)/wayland-egl/root.img)" ROOT_DISK=1 ROOT_TRANSPORT=ahci ROOT_SIZE_MB=512 ROOT_LOGIN_POLICY=autologin ROOT_BOOT_TEST=1 BUSYBOX=1 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0 MESA_VIRGL=1 WAYLAND_OUTPUT_TEST=2 PORTS="wayland-scene-test wayland-smoke weston-simple-egl glfw-interop"
+	+GNU_PRODUCTS="$(abspath $(GNU_CROSS_DIR)/products)" $(MAKE) disk root-reset BUILD_DIR="$(BUILD_DIR)/wayland-egl" ROOT_IMAGE="$(abspath $(BUILD_DIR)/wayland-egl/root.img)" ROOT_DISK=1 ROOT_TRANSPORT=ahci ROOT_SIZE_MB=512 ROOT_LOGIN_POLICY=autologin ROOT_BOOT_TEST=1 BUSYBOX=1 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0 WAYLAND_OUTPUT_TEST=2 PORTS="wayland-scene-test wayland-smoke weston-simple-egl glfw-interop"
 	$(PYTHON) tools/make_uefi.py --kernel "$(BUILD_DIR)/wayland-egl/kernel/tunix.elf" --output "$(BUILD_DIR)/wayland-egl/images/wayland-egl.img" --virtio-gpu
 	$(PYTHON) tools/ahci_test.py --profile root --shell --shell-kind busybox --one-disk --sdk-smoke --native-product wayland-wire --wayland-egl --uefi --vendor "$(IOMMU_TEST_VENDOR)" --root-source "$(BUILD_DIR)/wayland-egl/root.img" --disk "$(BUILD_DIR)/wayland-egl/images/wayland-egl.img" --executables "$(BUILD_DIR)/wayland-egl/userspace" --output "$(BUILD_DIR)/wayland-egl/output-results"
 
@@ -3784,7 +3850,7 @@ benchmark-wayland-interactive: check-qemu
 	  BUILD_DIR="$(WAYLAND_LATENCY_DIR)" ROOT_IMAGE="$(abspath $(WAYLAND_LATENCY_DIR)/root.img)" \
 	  ROOT_DISK=1 ROOT_TRANSPORT=ahci ROOT_SIZE_MB=512 ROOT_LOGIN_POLICY=autologin \
 	  ROOT_BOOT_TEST=1 BUSYBOX=1 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0 \
-	  SCHED_WAKE_PROFILE=$(WAYLAND_LATENCY_TRACE) KASLR=$(if $(filter 1,$(WAYLAND_LATENCY_TRACE)),0,$(KASLR)) LTO_DEFAULT=1 MESA_VIRGL=1 WAYLAND_OUTPUT_TEST=4 \
+	  SCHED_WAKE_PROFILE=$(WAYLAND_LATENCY_TRACE) KASLR=$(if $(filter 1,$(WAYLAND_LATENCY_TRACE)),0,$(KASLR)) LTO_DEFAULT=1 WAYLAND_OUTPUT_TEST=4 \
 	  PORTS="wayland-scene-test wayland-smoke $(if $(filter 1,$(WAYLAND_LATENCY_TRACE)),tunix-compositor-trace)"
 	$(PYTHON) tools/make_uefi.py --kernel "$(WAYLAND_LATENCY_DIR)/kernel/tunix.elf" \
 	  --output "$(WAYLAND_LATENCY_DIR)/images/wayland-latency.img" --virtio-gpu

@@ -1,0 +1,17 @@
+Subject: vrend: emit geometry shader cull distances at each vertex
+
+--- a/src/vrend/vrend_shader.c
++++ b/src/vrend/vrend_shader.c
+@@ -5972,7 +5972,11 @@
+          struct immed *imd = &ctx->imm[inst->Src[0].Register.Index];
+          if (ctx->so && ctx->key->gs_present)
+             emit_so_movs(ctx, &ctx->glsl_strbufs, &ctx->has_clipvertex_so);
+-         if (ctx->cfg->has_cull_distance && ctx->key->gs.emit_clip_distance)
++         /* User cull distances have no clip-plane enable bit. Emit the
++          * declared distance outputs for every vertex even when all of
++          * the fixed-function clip planes are disabled. */
++         if (ctx->cfg->has_cull_distance &&
++             (ctx->num_out_clip_dist || ctx->key->gs.emit_clip_distance))
+             emit_clip_dist_movs(ctx, &ctx->glsl_strbufs);
+          emit_prescale(&ctx->glsl_strbufs);
+          if (imd->val[inst->Src[0].Register.SwizzleX].ui > 0) {

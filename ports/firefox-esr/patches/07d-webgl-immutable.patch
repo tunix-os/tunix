@@ -1,0 +1,44 @@
+Subject: Validate WebGL framebuffer mip ranges before attaching images in GL
+
+--- a/dom/canvas/WebGLFramebuffer.cpp
++++ b/dom/canvas/WebGLFramebuffer.cpp
+@@ -120,6 +120,9 @@
+       if (!texCompleteness->levels) return false;
+ 
+       const auto baseLevel = tex->Es3_level_base();
++      // ES 3.0 section 4.4.4 also requires the base image itself to be
++      // in [level_base, q]. A mutable texture can have an empty range.
++      if (baseLevel > tex->Es3_level_max()) return false;
+       if (attachedMipLevel == baseLevel) return true;
+ 
+       // If not base level, must be mip-complete and within mips.
+@@ -219,10 +222,15 @@
+     return;
+   }
+ 
+-  if (!Texture()) {
++  // WebGL tracks the attachment and reports an incomplete framebuffer
++  // for an absent immutable level. Desktop GL 4.6 section 9.2.8 rejects
++  // the attachment itself with INVALID_VALUE. Detach any previous image
++  // in GL, retaining the WebGL reference for queries and IsComplete().
++  if (!Texture() ||
++      (Texture()->Immutable() && MipLevel() >= Texture()->ImmutableLevelCount())) {
+     MOZ_ASSERT(attachmentPoint != LOCAL_GL_DEPTH_STENCIL_ATTACHMENT);
+-    // WebGL 2 doesn't have a real attachment for this, and WebGL 1 is defered
+-    // and only DoAttachment if HasAttachment.
++    // WebGL 2 tracks separate depth and stencil points. WebGL 1 calls
++    // DoAttachment on the combined point only for an attached object.
+ 
+     gl->fFramebufferRenderbuffer(LOCAL_GL_FRAMEBUFFER, attachmentPoint,
+                                  LOCAL_GL_RENDERBUFFER, 0);
+--- a/dom/canvas/WebGLTexture.h
++++ b/dom/canvas/WebGLTexture.h
+@@ -169,7 +169,7 @@
+     const auto level_immut = mImmutableLevelCount;
+ 
+     if (!mImmutable) return level_prime_max;
+-    return std::clamp(level_base, level_prime_max, level_immut - 1u);
++    return std::clamp(level_prime_max, level_base, level_immut - 1u);
+   }
+ 
+   // GLES 3.0.5 p158: `q`

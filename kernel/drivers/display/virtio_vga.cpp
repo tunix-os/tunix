@@ -30,12 +30,10 @@ bool acquire(ConfigWriter io, const Inventory& inventory, size_t index, Acquisit
     };
     const auto& fb = memory::boot_information().framebuffer();
     const auto* provider = reviewed_provider(f);
-    uint64_t registers, table;
-    if (!provider || !provider->register_address(f, registers) ||
-        !assigned_memory_bar(f, 4, table) || (f.bars[0] & 15) != 8 || f.bars[1] || f.bars[5] ||
-        (f.bars[4] & 15) ||
-        !exclusive_bar_start(inventory, index, 2, registers, provider->register_bytes) ||
-        !exclusive_bar_start(inventory, index, 4, table, 4096))
+    uint64_t registers;
+    if (!provider || !provider->register_address(f, registers) || (f.bars[0] & 15) != 8 ||
+        !exclusive_bar_start(inventory, index, provider->register_bar, registers,
+                             provider->register_bytes))
         return false;
     uint8_t snapshot[256];
     for (unsigned i = 0; i < sizeof(snapshot); i += 4) {
@@ -46,8 +44,16 @@ bool acquire(ConfigWriter io, const Inventory& inventory, size_t index, Acquisit
             snapshot[i + j] = uint8_t(word >> (8 * j));
     }
     virtio::Bar bars[6]{};
-    bars[2] = {provider->register_bytes, true};
-    bars[4] = {4096, true};
+    // A sizing write would turn off GOP decoding. First bound capability
+    // decoding by each assigned BAR's maximum possible alignment. This pass
+    // grants no access. Below we claim only the extents proved by the live
+    // capabilities and the runtime reparses against the retained claims.
+    for (unsigned i = 1; i < 6; ++i) {
+        uint64_t base;
+        if (assigned_memory_bar(f, i, base))
+            bars[i] = {base & -base, true, base};
+    }
+    bars[provider->register_bar] = {provider->register_bytes, true, registers};
     virtio::Layout layout;
     if (!virtio::parse(snapshot, bars, layout, virtio::Function::gpu) ||
         !virtio::reviewed_gpu_layout(layout) || f.capabilities[msix] != layout.msix_capability ||
@@ -80,9 +86,36 @@ bool acquire(ConfigWriter io, const Inventory& inventory, size_t index, Acquisit
     out.record = index + 1;
     out.owner = index + 2;
     out.state = AcquisitionState::retained;
-    out.extents[0] = {{registers, registers + provider->register_bytes}, 2, false, true, true};
-    out.extents[1] = {{table, table + 4096}, 4, false, false, false};
-    out.count = 2;
+    out.extents[0] = {{registers, registers + provider->register_bytes},
+                      provider->register_bar,
+                      false,
+                      true,
+                      true};
+    out.count = 1;
+    for (unsigned i = 1; i < 6; ++i) {
+        const auto base = bars[i].base;
+        if (!base || i == provider->register_bar)
+            continue;
+        uint64_t end = 0;
+        if (i == layout.msix_table.bar)
+            end = uint64_t(layout.msix_table.offset) + layout.msix_table.bytes;
+        if (i == layout.msix_pending.bar) {
+            const auto pba = uint64_t(layout.msix_pending.offset) + layout.msix_pending.bytes;
+            if (end < pba)
+                end = pba;
+        }
+        if (i == layout.host_bar)
+            end = layout.host_base - base + layout.host_bytes;
+        if (!end || end > bars[i].bytes)
+            return false;
+        uint64_t extent = memory::page_size;
+        while (extent < end)
+            extent <<= 1;
+        if (!exclusive_bar_start(inventory, index, i, base, extent))
+            return false;
+        out.extents[out.count++] = {
+            {base, base + extent}, uint8_t(i), false, bool(f.bars[i] & 4), bool(f.bars[i] & 8)};
+    }
     // The active GOP already reserves its pixels. A secondary GPU has no
     // firmware-console claim, so reserve its complete independently proven BAR.
     if (!out.firmware_display)

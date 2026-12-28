@@ -25,7 +25,7 @@ VERSIONS = {
     'linux-run': '1',
     'linux-runtime': '2.43+lx1',
     'linux-utils': '1',
-    'linux-desktop': '1',
+    'linux-desktop': '2',
     'linux-python3': '3.13',
     'linux-python3-pip': '25.1.1',
     'linux-python3-markupsafe': '3.0.4',

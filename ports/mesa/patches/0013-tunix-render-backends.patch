@@ -1,0 +1,658 @@
+Subject: tunix: select a Gallium backend from the identified render connection
+
+--- a/src/gallium/auxiliary/target-helpers/inline_sw_helper.h
++++ b/src/gallium/auxiliary/target-helpers/inline_sw_helper.h
+@@ -6,6 +6,9 @@
+ #include "pipe/p_screen.h"
+ #include "util/u_debug.h"
+ #include "frontend/sw_winsys.h"
++#ifdef __tunix__
++#include "target-helpers/tunix_helper.h"
++#endif
+ #include "target-helpers/inline_debug_helper.h"
+ 
+ /* Helper function to choose and instantiate one of the software rasterizers:
+@@ -39,7 +42,7 @@
+       screen = llvmpipe_create_screen(winsys);
+ #endif
+ 
+-#if defined(GALLIUM_VIRGL)
++#if defined(GALLIUM_VIRGL) && !defined(__tunix__)
+    if (screen == NULL && strcmp(driver, "virpipe") == 0) {
+       struct virgl_winsys *vws;
+       vws = virgl_vtest_winsys_wrap(winsys);
+@@ -70,6 +73,14 @@
+ sw_screen_create_vk(struct sw_winsys *winsys, bool sw_vk)
+ {
+    UNUSED bool only_sw = debug_get_bool_option("LIBGL_ALWAYS_SOFTWARE", false);
++#ifdef __tunix__
++   if (!sw_vk) {
++      struct pipe_screen *screen = tunix_screen_create(
++         winsys, debug_get_option("GALLIUM_DRIVER", ""), only_sw);
++      if (screen || tunix_render_selected())
++         return screen ? debug_screen_wrap(screen) : NULL;
++   }
++#endif
+    const char *drivers[] = {
+       (sw_vk ? "" : debug_get_option("GALLIUM_DRIVER", "")),
+ #if defined(GALLIUM_D3D12)
+--- a/src/gallium/auxiliary/target-helpers/sw_helper.h
++++ b/src/gallium/auxiliary/target-helpers/sw_helper.h
+@@ -6,6 +6,9 @@
+ #include "util/u_debug.h"
+ #include "target-helpers/sw_helper_public.h"
+ #include "frontend/sw_winsys.h"
++#ifdef __tunix__
++#include "target-helpers/tunix_helper.h"
++#endif
+ 
+ 
+ /* Helper function to choose and instantiate one of the software rasterizers:
+@@ -43,7 +46,7 @@
+       screen = llvmpipe_create_screen(winsys);
+ #endif
+ 
+-#if defined(GALLIUM_VIRGL)
++#if defined(GALLIUM_VIRGL) && !defined(__tunix__)
+    if (screen == NULL && strcmp(driver, "virpipe") == 0) {
+       struct virgl_winsys *vws;
+       vws = virgl_vtest_winsys_wrap(winsys);
+@@ -74,11 +77,16 @@
+ sw_screen_create_vk(struct sw_winsys *winsys, const struct pipe_screen_config *config, bool sw_vk)
+ {
+    UNUSED bool only_sw = debug_get_bool_option("LIBGL_ALWAYS_SOFTWARE", false);
++#ifdef __tunix__
++   if (!sw_vk) {
++      struct pipe_screen *screen = tunix_screen_create(
++         winsys, debug_get_option("GALLIUM_DRIVER", ""), only_sw);
++      if (screen || tunix_render_selected())
++         return screen;
++   }
++#endif
+    const char *drivers[] = {
+       (sw_vk ? "" : debug_get_option("GALLIUM_DRIVER", "")),
+-#if defined(__tunix__) && defined(GALLIUM_VIRGL)
+-      (sw_vk || only_sw) ? "" : "virpipe",
+-#endif
+ #if defined(GALLIUM_D3D12)
+       (sw_vk || only_sw) ? "" : "d3d12",
+ #endif
+--- /dev/null
++++ b/src/gallium/auxiliary/target-helpers/tunix_helper.h
+@@ -0,0 +1,91 @@
++/* SPDX-License-Identifier: MIT
++ *
++ * The list records backends built into this Mesa. Selection uses the wire
++ * identity of a live connection, never a device name, PCI ID or renderer
++ * string. The factory consumes the identified connection on every path.
++ */
++#ifndef TUNIX_HELPER_H
++#define TUNIX_HELPER_H
++
++#include "pipe/p_screen.h"
++#include "frontend/tunix_backend.h"
++#include <tunix/render_selection.h>
++#include <unistd.h>
++
++#ifdef GALLIUM_VIRGL
++extern const struct tunix_backend virgl_tunix_backend;
++#endif
++
++static inline const struct tunix_backend *
++tunix_match(const struct tunix_render_provider *info, const char *name)
++{
++   static const struct tunix_backend *const backends[] = {
++#ifdef GALLIUM_VIRGL
++      &virgl_tunix_backend,
++#endif
++      NULL
++   };
++   for (unsigned i = 0; backends[i]; ++i) {
++      const struct tunix_backend *b = backends[i];
++      if (info->protocol == b->protocol && info->revision == b->revision &&
++          (info->flags & b->required) == b->required &&
++          (!*name || !strcmp(b->name, name)))
++         return b;
++   }
++   return NULL;
++}
++
++static inline struct pipe_screen *
++tunix_open(struct sw_winsys *sws, const struct tunix_backend *backend,
++           int fd, const struct tunix_render_provider *info)
++{
++   struct pipe_screen *screen = backend->create(sws, fd, info);
++   if (screen) {
++      screen->tunix = *info;
++      screen->tunix.imports &= backend->imports;
++      screen->tunix.exports &= backend->exports;
++   }
++   return screen;
++}
++
++static inline struct pipe_screen *
++tunix_screen_create(struct sw_winsys *sws, const char *driver, bool software)
++{
++   const uint64_t exact = tunix_render_selected();
++   if (software || !strcmp(driver, "softpipe"))
++      return NULL;
++
++   /* Prefer device execution for an unbound screen. Keep at most one CPU
++    * candidate open while enumerating. An exact output never falls through
++    * to another incarnation, even if the same driver has restarted. */
++   uint64_t after = 0;
++   int alternate = -1;
++   const struct tunix_backend *fallback = NULL;
++   struct tunix_render_provider saved;
++   do {
++      struct tunix_render_provider info;
++      int fd = tunix_render_connect(exact, after, &info);
++      if (fd < 0)
++         break;
++      after = info.provider;
++      const struct tunix_backend *backend = tunix_match(&info, driver);
++      if (!backend) {
++         close(fd);
++      } else if (exact || *driver || (info.flags & TU_RENDER_ACCELERATED)) {
++         struct pipe_screen *screen = tunix_open(sws, backend, fd, &info);
++         if (screen) {
++            if (alternate >= 0)
++               close(alternate);
++            return screen;
++         }
++      } else if (alternate < 0) {
++         alternate = fd;
++         fallback = backend;
++         saved = info;
++      } else {
++         close(fd);
++      }
++   } while (!exact);
++   return alternate < 0 ? NULL : tunix_open(sws, fallback, alternate, &saved);
++}
++#endif
+--- a/src/gallium/drivers/virgl/virgl_screen.c
++++ b/src/gallium/drivers/virgl/virgl_screen.c
+@@ -1165,7 +1165,14 @@
+ 
+    virgl_init_screen_resource_functions(&screen->base);
+ 
++#ifdef __tunix__
++   if (vws->get_caps(vws, &screen->caps)) {
++      FREE(screen);
++      return NULL;
++   }
++#else
+    vws->get_caps(vws, &screen->caps);
++#endif
+    fixup_formats(&screen->caps.caps,
+                  &screen->caps.caps.v2.supported_readback_formats);
+    fixup_formats(&screen->caps.caps, &screen->caps.caps.v2.scanout);
+@@ -1178,9 +1185,6 @@
+    virgl_init_shader_caps(screen);
+    virgl_init_compute_caps(screen);
+    virgl_init_screen_caps(screen);
+-#ifdef __tunix__
+-   ((struct pipe_caps *)&screen->base.caps)->tunix_render = true;
+-#endif
+ 
+    /* Set up the NIR shader compiler options now that we've figured out the caps. */
+    screen->compiler_options = nir_to_tgsi_compiler_options;
+--- /dev/null
++++ b/src/gallium/include/frontend/tunix_backend.h
+@@ -0,0 +1,20 @@
++/* SPDX-License-Identifier: MIT */
++#ifndef TUNIX_BACKEND_H
++#define TUNIX_BACKEND_H
++
++#include <tunix/render_provider.h>
++struct pipe_screen;
++struct sw_winsys;
++
++/* A backend is registered by protocol, independently of the transport used by
++ * the driver. A factory receives request 1 completed on fd and takes ownership
++ * even if initialization fails. No second lookup may replace this device. */
++struct tunix_backend {
++   const char *name;
++   uint64_t protocol;
++   uint32_t revision, required;
++   uint64_t imports, exports;
++   struct pipe_screen *(*create)(struct sw_winsys *, int fd,
++                                 const struct tunix_render_provider *);
++};
++#endif
+--- a/src/gallium/include/pipe/p_defines.h
++++ b/src/gallium/include/pipe/p_defines.h
+@@ -892,10 +892,6 @@
+ };
+ 
+ struct pipe_caps {
+-#ifdef __tunix__
+-   /* Winsys supports Tunix sample-only allocation leaves. */
+-   bool tunix_render;
+-#endif
+    bool graphics;
+    bool npot_textures;
+    bool anisotropic_filter;
+--- a/src/gallium/include/pipe/p_screen.h
++++ b/src/gallium/include/pipe/p_screen.h
+@@ -42,6 +42,9 @@
+ #include "util/format/u_formats.h"
+ #include "pipe/p_defines.h"
+ #include "pipe/p_video_enums.h"
++#ifdef __tunix__
++#include <tunix/render_provider.h>
++#endif
+ 
+ 
+ 
+@@ -92,6 +95,11 @@
+ struct pipe_screen {
+    int refcnt;
+    void *winsys_priv;
++#ifdef __tunix__
++   /* Immutable connection identity and supported exchange layouts. All
++    * zeros on an ordinary software screen without a render provider. */
++   struct tunix_render_provider tunix;
++#endif
+ 
+    const struct pipe_caps caps;
+    const struct pipe_shader_caps shader_caps[MESA_SHADER_MESH_STAGES];
+--- a/src/gallium/winsys/virgl/vtest/virgl_tunix_wire.c
++++ b/src/gallium/winsys/virgl/vtest/virgl_tunix_wire.c
+@@ -10,31 +10,17 @@
+ 
+ #include <errno.h>
+ #include <immintrin.h>
+-#include <poll.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
+ #include <sys/mman.h>
+-#include <sys/socket.h>
+-#include <tunix/ipc.h>
+ #include <tunix/display_surface.h>
+ #include <tunix/render_selection.h>
+-#include <tunix/render.h>
++#include <tunix/virgl.h>
+ #include <unistd.h>
+ 
+ _Static_assert(VIRGL_MAX_CMDBUF_DWORDS * sizeof(uint32_t) ==
+                TU_RENDER_VIRGL_COMMAND_BYTES, "Tunix VirGL submit quantum");
+-
+-static bool
+-ready(int fd, short events)
+-{
+-   struct pollfd p = {fd, events, 0};
+-   int result;
+-   do {
+-      result = poll(&p, 1, 5000);
+-   } while (result < 0 && errno == EINTR);
+-   return result == 1 && (p.revents & events);
+-}
+ 
+ /* No ioctl or socket poll per reset query. Terminal submission errors and
+  * lost exchanges are sticky even if an older fence later finishes. The
+@@ -49,63 +35,14 @@
+ }
+ 
+ static int
+-exchange(struct virgl_vtest_winsys *ws, struct tunix_render_request *req,
++exchange(struct virgl_vtest_winsys *ws, struct tunix_virgl_request *req,
+         unsigned *result, int *fd, int input)
+ {
+    if (ws->sock_fd < 0 || connection_lost(&ws->base))
+       return -EIO;
+    req->sequence = ++ws->sequence;
+-   union {
+-      struct cmsghdr align;
+-      char raw[CMSG_SPACE(sizeof(int))];
+-   } control = {0};
+-   struct iovec data = {req, sizeof(*req)};
+-   struct msghdr message = {.msg_iov = &data, .msg_iovlen = 1};
+-   if (input >= 0) {
+-      message.msg_control = control.raw;
+-      message.msg_controllen = sizeof(control.raw);
+-      struct cmsghdr *cmsg = CMSG_FIRSTHDR(&message);
+-      cmsg->cmsg_level = SOL_SOCKET;
+-      cmsg->cmsg_type = SCM_RIGHTS;
+-      cmsg->cmsg_len = CMSG_LEN(sizeof(input));
+-      memcpy(CMSG_DATA(cmsg), &input, sizeof(input));
+-   }
+-
+-   /* The single outstanding request almost always fits. Avoid polling
+-    * writability on every command. Never retry an accepted mutation. */
+-   ssize_t sent;
+-   do {
+-      sent = sendmsg(ws->sock_fd, &message, MSG_NOSIGNAL);
+-   } while (sent < 0 && (errno == EINTR ||
+-            (errno == EAGAIN && ready(ws->sock_fd, POLLOUT))));
+-   if (sent != sizeof(*req) || !ready(ws->sock_fd, POLLIN))
+-      goto lost;
+    struct tunix_render_completion reply;
+-   data = (struct iovec){&reply, sizeof(reply)};
+-   message.msg_control = control.raw;
+-   message.msg_controllen = sizeof(control.raw);
+-   ssize_t received;
+-   do {
+-      received = recvmsg(ws->sock_fd, &message, MSG_CMSG_CLOEXEC | MSG_TRUNC);
+-   } while (received < 0 && errno == EINTR);
+-   if (received < 0)
+-      goto lost;
+-   bool valid = received == sizeof(reply) && reply.sequence == req->sequence &&
+-                !(message.msg_flags & (MSG_TRUNC | MSG_CTRUNC));
+-   struct cmsghdr *cmsg = CMSG_FIRSTHDR(&message);
+-   if (cmsg) {
+-      int returned;
+-      if (cmsg->cmsg_level != SOL_SOCKET || cmsg->cmsg_type != SCM_RIGHTS ||
+-          cmsg->cmsg_len != CMSG_LEN(sizeof(returned)))
+-         goto lost;
+-      memcpy(&returned, CMSG_DATA(cmsg), sizeof(returned));
+-      if (!valid || reply.error || !fd) {
+-         close(returned);
+-         goto lost;
+-      }
+-      *fd = returned;
+-   }
+-   if (!valid)
++   if (tunix_render_exchange(ws->sock_fd, req, sizeof(*req), input, &reply, fd))
+       goto lost;
+    if (reply.error == EAGAIN && req->operation == TU_RENDER_VIRGL_WAIT)
+       return -EAGAIN;
+@@ -140,7 +77,7 @@
+ }
+ 
+ static int
+-request(struct virgl_vtest_winsys *ws, struct tunix_render_request *req,
++request(struct virgl_vtest_winsys *ws, struct tunix_virgl_request *req,
+         unsigned *result, int *fd)
+ {
+    mtx_lock(&ws->wire_mutex);
+@@ -152,7 +89,7 @@
+ int
+ virgl_tunix_export(struct virgl_vtest_winsys *ws, uint32_t name)
+ {
+-   struct tunix_render_request req = {.operation = TU_RENDER_VIRGL_EXPORT};
++   struct tunix_virgl_request req = {.operation = TU_RENDER_VIRGL_EXPORT};
+    req.arguments.name = name;
+    int leaf = -1;
+    return request(ws, &req, NULL, &leaf) ? -1 : leaf;
+@@ -161,7 +98,7 @@
+ uint32_t
+ virgl_tunix_import(struct virgl_vtest_winsys *ws, int leaf)
+ {
+-   struct tunix_render_request req = {.operation = TU_RENDER_VIRGL_IMPORT};
++   struct tunix_virgl_request req = {.operation = TU_RENDER_VIRGL_IMPORT};
+    unsigned name = 0;
+    mtx_lock(&ws->wire_mutex);
+    int error = exchange(ws, &req, &name, NULL, leaf);
+@@ -172,23 +109,16 @@
+ int
+ virgl_vtest_connect(struct virgl_vtest_winsys *ws)
+ {
+-   if (mtx_init(&ws->wire_mutex, mtx_plain) != thrd_success) return -ENOMEM;
++   if (mtx_init(&ws->wire_mutex, mtx_plain) != thrd_success) {
++      close(ws->sock_fd);
++      return -ENOMEM;
++   }
+    ws->base.is_lost = connection_lost;
+-   const uint64_t selected = tunix_render_selected();
+-   char endpoint[sizeof("render.18446744073709551615")] = "render";
+-   if (selected)
+-      snprintf(endpoint, sizeof(endpoint), "render.%llu", (unsigned long long)selected);
+-   ws->sock_fd = tunix_service_connect(TU_RENDER_SCOPE, endpoint, SOCK_NONBLOCK | SOCK_CLOEXEC);
+-   struct tunix_render_opened opened;
+-   if (ws->sock_fd < 0 || !ready(ws->sock_fd, POLLIN) ||
+-       recv(ws->sock_fd, &opened, sizeof(opened), MSG_TRUNC) != sizeof(opened) ||
+-       !opened.provider || (selected && opened.provider != selected))
+-      goto failed;
+    // Mesa's advertised command-buffer size initially determines the lane.
+    // It can also carry tiled transfers of larger textures.
+    const size_t page = getpagesize();
+    ws->lane_bytes = ((VIRGL_MAX_CMDBUF_DWORDS * 4 + sizeof(*ws->timeline) + page - 1) / page) * page;
+-   struct tunix_render_request lane = {.operation = TU_RENDER_LANE};
++   struct tunix_virgl_request lane = {.operation = TU_RENDER_LANE};
+    lane.arguments.lane.bytes = ws->lane_bytes;
+    int fd = -1;
+    if (request(ws, &lane, NULL, &fd) || fd < 0)
+@@ -197,20 +127,26 @@
+    close(fd);
+    if (ws->lane == MAP_FAILED)
+       goto failed;
+-   struct tunix_render_request features = {.operation = TU_RENDER_VIRGL_FEATURES};
++   struct tunix_virgl_request features = {.operation = TU_RENDER_VIRGL_FEATURES};
+    if (request(ws, &features, &ws->features, NULL) ||
+        !(ws->features & TU_VIRGL_SUBRESOURCES)) {
+       munmap(ws->lane, ws->lane_bytes);
+       goto failed;
+    }
++   if (!(ws->transport & TU_RENDER_TIMELINE))
++      ws->features &= ~TU_VIRGL_ASYNC;
++   if (!(ws->transport & TU_RENDER_DMA) || !(ws->features & TU_VIRGL_ASYNC))
++      ws->features &= ~(TU_VIRGL_TRANSFER_LANE | TU_VIRGL_QUEUE_UPLOAD);
++   if (!(ws->transport & TU_RENDER_APERTURE))
++      ws->features &= ~TU_VIRGL_COHERENT_STORAGE;
+    if (ws->features & TU_VIRGL_ASYNC) {
+-      struct tunix_render_request req = {.operation = TU_RENDER_VIRGL_STREAM};
++      struct tunix_virgl_request req = {.operation = TU_RENDER_VIRGL_STREAM};
+       if (request(ws, &req, NULL, NULL)) {
+          munmap(ws->lane, ws->lane_bytes);
+          goto failed;
+       }
+       ws->lane_bytes -= sizeof(*ws->timeline);
+-      ws->timeline = (struct tunix_virgl_status *)((char *)ws->lane + ws->lane_bytes);
++      ws->timeline = (struct tunix_render_status *)((char *)ws->lane + ws->lane_bytes);
+    }
+    return 0;
+ 
+@@ -225,8 +161,8 @@
+ int
+ virgl_vtest_send_get_caps(struct virgl_vtest_winsys *ws, struct virgl_drm_caps *caps)
+ {
+-   struct tunix_render_request req = {.operation = TU_RENDER_VIRGL_CAPS};
+-   unsigned bytes;
++   struct tunix_virgl_request req = {.operation = TU_RENDER_VIRGL_CAPS};
++   unsigned bytes = 0;
+    mtx_lock(&ws->wire_mutex);
+    int error = exchange(ws, &req, &bytes, NULL, -1);
+    if (!error && (bytes < sizeof(caps->caps.v1) || bytes > ws->lane_bytes))
+@@ -260,8 +196,8 @@
+                                 uint32_t height, uint32_t depth, uint32_t layers,
+                                 uint32_t last_level, uint32_t samples, uint32_t size, int *fd)
+ {
+-   struct tunix_render_request req = {.operation = TU_RENDER_VIRGL_IMAGE};
+-   unsigned name;
++   struct tunix_virgl_request req = {.operation = TU_RENDER_VIRGL_IMAGE};
++   unsigned name = 0;
+    req.arguments.image = (struct tunix_virgl_image){
+       target, format, bind, width, height, depth, MAX2(layers, 1), last_level, samples, 0,
+    };
+@@ -271,7 +207,7 @@
+ int
+ virgl_vtest_send_resource_unref(struct virgl_vtest_winsys *ws, uint32_t name)
+ {
+-   struct tunix_render_request req = {.operation = TU_RENDER_VIRGL_RELEASE};
++   struct tunix_virgl_request req = {.operation = TU_RENDER_VIRGL_RELEASE};
+    req.arguments.name = name;
+    return request(ws, &req, NULL, NULL);
+ }
+@@ -281,7 +217,7 @@
+ {
+    if (count > ws->lane_bytes / sizeof(*words))
+       return -E2BIG;
+-   struct tunix_render_request req = {.operation = TU_RENDER_VIRGL_COMMAND};
++   struct tunix_virgl_request req = {.operation = TU_RENDER_VIRGL_COMMAND};
+    req.arguments.batch.count = count * sizeof(*words);
+    mtx_lock(&ws->wire_mutex);
+    memcpy(ws->lane, words, req.arguments.batch.count);
+@@ -318,7 +254,7 @@
+    uint64_t done = __atomic_load_n(&ws->timeline->completed, __ATOMIC_ACQUIRE);
+    if (done >= sequence)
+       return done == UINT64_MAX ? -EIO : 0;
+-   struct tunix_render_request req = {.operation = TU_RENDER_VIRGL_WAIT};
++   struct tunix_virgl_request req = {.operation = TU_RENDER_VIRGL_WAIT};
+    req.arguments.wait.sequence = sequence;
+    req.arguments.wait.block = true;
+    return exchange(ws, &req, NULL, NULL, -1);
+@@ -362,7 +298,7 @@
+    ws->pixel_target[upload] = want;
+    want = MIN2(capacity, total);
+    virgl_tunix_release_pixels(ws);
+-   struct tunix_render_request req = {.operation = TU_RENDER_VIRGL_TRANSFER_LANE};
++   struct tunix_virgl_request req = {.operation = TU_RENDER_VIRGL_TRANSFER_LANE};
+    while (want > ws->lane_bytes) {
+       req.arguments.lane.bytes = want;
+       int error = exchange(ws, &req, NULL, NULL, -1);
+@@ -423,7 +359,7 @@
+    int error = prepare_pixels(ws, bytes, false);
+    unsigned start = upload_prefix(ws);
+    if (!error && ws->pixels && !ws->read_mapped && bytes <= ws->pixel_bytes - start) {
+-      struct tunix_render_request req = {.operation = TU_RENDER_VIRGL_READ_DIRECT};
++      struct tunix_virgl_request req = {.operation = TU_RENDER_VIRGL_READ_DIRECT};
+       req.arguments.box = (struct tunix_virgl_box) {
+          {res->res_handle, box->x, box->y, box->width, box->height},
+          xfer->stride, start, xfer->level, box->z,
+@@ -556,7 +492,7 @@
+             count = 1;
+             n = column + bytes == row;
+          }
+-         struct tunix_render_request req = {
++         struct tunix_virgl_request req = {
+             .operation = upload ? TU_RENDER_VIRGL_WRITE_BOX : TU_RENDER_VIRGL_READ_BOX,
+          };
+          req.arguments.box = (struct tunix_virgl_box) {
+@@ -618,7 +554,7 @@
+    int error = 0;
+    mtx_lock(&ws->wire_mutex);
+    if (words) {
+-      struct tunix_render_request req = {.operation = TU_RENDER_VIRGL_COMMAND};
++      struct tunix_virgl_request req = {.operation = TU_RENDER_VIRGL_COMMAND};
+       req.arguments.batch.count = words * sizeof(uint32_t);
+       /* Order preceding WC writes to persistent buffers before the
+        * driver can publish a virtqueue descriptor for this batch. */
+@@ -649,7 +585,7 @@
+       return completed != UINT64_MAX;
+    if (!block)
+       return false;
+-   struct tunix_render_request req = {.operation = TU_RENDER_VIRGL_WAIT};
++   struct tunix_virgl_request req = {.operation = TU_RENDER_VIRGL_WAIT};
+    req.arguments.wait.sequence = sequence;
+    req.arguments.wait.block = block;
+    return request(ws, &req, NULL, NULL) == 0;
+@@ -673,11 +609,11 @@
+ {
+    if (!(ws->features & TU_VIRGL_COHERENT_STORAGE))
+       return 0;
+-   struct tunix_render_request req = {.operation = TU_RENDER_VIRGL_STORAGE};
++   struct tunix_virgl_request req = {.operation = TU_RENDER_VIRGL_STORAGE};
+    req.arguments.image = (struct tunix_virgl_image){
+       PIPE_BUFFER, format, bind, width, 1, 1, 1, 0, 0, flags
+    };
+-   unsigned name;
++   unsigned name = 0;
+    mtx_lock(&ws->wire_mutex);
+    int error = exchange(ws, &req, &name, NULL, -1);
+    if (!error)
+--- a/src/gallium/winsys/virgl/vtest/virgl_vtest_winsys.c
++++ b/src/gallium/winsys/virgl/vtest/virgl_vtest_winsys.c
+@@ -32,7 +32,10 @@
+ 
+ #include "virgl_vtest_winsys.h"
+ #ifdef __tunix__
+-#include <tunix/render.h>
++#include <tunix/virgl.h>
++#include <tunix/render_image.h>
++#include "frontend/tunix_backend.h"
++#include "virgl/virgl_public.h"
+ #include <sys/ioctl.h>
+ #endif
+ #include "frontend/winsys_handle.h"
+@@ -925,12 +928,13 @@
+                         uint32_t *stride, uint32_t *offset, uint64_t *modifier,
+                         uint32_t *blob)
+ {
+-   struct tunix_render_allocation allocation;
++   struct tunix_render_single view = {
++      .image = {.version = TU_RENDER_IMAGE_VERSION, .size = sizeof(view)}
++   };
+    if (handle->type != WINSYS_HANDLE_TYPE_TUNIX_LEAF || !image ||
+-       ioctl(handle->handle, TU_RENDER_DESCRIBE, &allocation) ||
+-       allocation.layout.rights != TU_RENDER_SAMPLE ||
+-       allocation.layout.width != image->width0 ||
+-       allocation.layout.height != image->height0 ||
++       ioctl(handle->handle, TU_RENDER_DESCRIBE_IMAGE, &view) ||
++       tunix_render_snapshot_layout(&view) != TU_RENDER_BGRA8_V1 ||
++       view.image.width != image->width0 || view.image.height != image->height0 ||
+        image->format != PIPE_FORMAT_B8G8R8A8_UNORM)
+       return NULL;
+ 
+@@ -977,15 +981,29 @@
+ }
+ #endif
+ 
++#ifdef __tunix__
++static struct virgl_winsys *
++virgl_tunix_wrap(struct sw_winsys *sws, int fd, const struct tunix_render_provider *info)
++#else
+ struct virgl_winsys *
+ virgl_vtest_winsys_wrap(struct sw_winsys *sws)
++#endif
+ {
+    static const unsigned CACHE_TIMEOUT_USEC = 1000000;
+    struct virgl_vtest_winsys *vtws;
+ 
+    vtws = CALLOC_STRUCT(virgl_vtest_winsys);
+-   if (!vtws)
+-      return NULL;
++   if (!vtws) {
++#ifdef __tunix__
++      close(fd);
++#endif
++      return NULL;
++   }
++#ifdef __tunix__
++   vtws->sock_fd = fd;
++   vtws->sequence = info->result.sequence;
++   vtws->transport = info->flags;
++#endif
+ 
+    if (virgl_vtest_connect(vtws)) {
+       FREE(vtws);
+@@ -1040,3 +1058,22 @@
+ 
+    return &vtws->base;
+ }
++
++#ifdef __tunix__
++static struct pipe_screen *
++virgl_tunix_create(struct sw_winsys *sws, int fd, const struct tunix_render_provider *info)
++{
++   struct virgl_winsys *vws = virgl_tunix_wrap(sws, fd, info);
++   if (!vws)
++      return NULL;
++   struct pipe_screen *screen = virgl_create_screen(vws, NULL);
++   if (!screen)
++      vws->destroy(vws);
++   return screen;
++}
++
++const struct tunix_backend virgl_tunix_backend = {
++   "virpipe", TU_VIRGL_PROTOCOL, TU_VIRGL_REVISION, TU_RENDER_SHARED_LANE,
++   TU_RENDER_BGRA8_V1, TU_RENDER_BGRA8_V1, virgl_tunix_create
++};
++#endif
+--- a/src/gallium/winsys/virgl/vtest/virgl_vtest_winsys.h
++++ b/src/gallium/winsys/virgl/vtest/virgl_vtest_winsys.h
+@@ -48,10 +48,10 @@
+ #ifdef __tunix__
+    mtx_t wire_mutex;
+    bool lost;
+-   unsigned features;
++   unsigned features, transport;
+    uint64_t sequence;
+    uint64_t submitted;
+-   struct tunix_virgl_status *timeline;
++   struct tunix_render_status *timeline;
+    void *lane;
+    size_t lane_bytes;
+    void *pixels;

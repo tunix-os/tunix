@@ -1,0 +1,24 @@
+// Selected Khronos suites from Firefox's pinned WebGL checkout.
+conformance/attribs/00_test_list.txt
+conformance/buffers/00_test_list.txt
+conformance/canvas/00_test_list.txt
+conformance/context/00_test_list.txt
+conformance/extensions/00_test_list.txt
+conformance/glsl/00_test_list.txt
+conformance/limits/00_test_list.txt
+conformance/misc/00_test_list.txt
+conformance/offscreencanvas/00_test_list.txt
+conformance/programs/00_test_list.txt
+conformance/reading/00_test_list.txt
+conformance/renderbuffers/00_test_list.txt
+conformance/rendering/00_test_list.txt
+conformance/state/00_test_list.txt
+conformance/textures/canvas/00_test_list.txt
+conformance/textures/image/00_test_list.txt
+conformance/textures/image_bitmap_from_canvas/00_test_list.txt
+conformance/textures/image_data/00_test_list.txt
+conformance/textures/misc/00_test_list.txt
+conformance/textures/video/00_test_list.txt
+conformance/textures/webgl_canvas/00_test_list.txt
+conformance/typedarrays/00_test_list.txt
+conformance/uniforms/00_test_list.txt

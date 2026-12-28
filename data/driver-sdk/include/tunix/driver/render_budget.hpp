@@ -6,17 +6,17 @@
 #include <errno.h>
 #include <stdint.h>
 #include <sys/ioctl.h>
-#include <tunix/render.h>
+#include <tunix/render_allocation.h>
 #include <unistd.h>
 
-namespace tunix::display::virtio {
+namespace tunix::render {
 /** One driver reservation for private render resources and state. The
  * render registry lock serializes demand and retirement. Amounts belong to
  * the object through its last confirmed hardware use, including tentative
  * state edits until the batch outcome is known. */
 class RenderBudget {
 public:
-    RenderBudget() = default;
+    explicit RenderBudget(int operating = 0) : operating_(operating) {}
     RenderBudget(const RenderBudget&) = delete;
     RenderBudget& operator=(const RenderBudget&) = delete;
 
@@ -57,7 +57,7 @@ public:
 private:
     int resize(uint64_t bytes) {
         if (fd_ < 0) {
-            const int fd = ioctl(0, TU_RENDER_RESERVE, &bytes);
+            const int fd = ioctl(operating_, TU_RENDER_RESERVE, &bytes);
             if (fd < 0)
                 return errno;
             fd_ = fd;
@@ -68,6 +68,7 @@ private:
         return 0;
     }
 
+    int operating_;
     int fd_ = -1;
     uint64_t used_ = 0, capacity_ = 0;
 };

@@ -282,17 +282,18 @@ $(BUILD_DIR)/kernel/arch/x86_64/linux_vdso.o: $(LX_VDSO)
 $(BUILD_DIR)/kernel/arch/x86_64/linux_vdso.o: private CPPFLAGS += -DTUNIX_LINUX_VDSO='"$(abspath $(LX_VDSO))"'
 
 LX_GL_DIR := $(LX_DIR)/linux-render
-$(LX_GL_DIR)/built: tools/lx/render.py tools/lx/archives.py userspace/linux/render.c \
+$(LX_GL_DIR)/built: tools/lx/render.py tools/lx/archives.py userspace/linux/render.c userspace/libc/render_client.c \
              ports/wayland/package.json ports/mesa/package.json $(wildcard ports/mesa/patches/*) \
              ports/tunix-wayland-protocols/data/tunix-buffer-v1.xml userspace/include/tunix/ipc.h \
-             include/tunix/abi.h include/tunix/render.h include/tunix/render_allocation.h \
-             include/tunix/render_selection.h include/tunix/linux_loader.h $(LX_DIR)/client.flags
+             include/tunix/abi.h include/tunix/display_surface.h include/tunix/virgl.h \
+             $(wildcard include/tunix/render*.h) include/tunix/linux_loader.h $(LX_DIR)/client.flags
 	$(PYTHON) -B tools/lx/render.py "$(LX_DIR)" "$(LX_JOBS)" $(LX_CLIENT_FLAGS)
 	@touch "$@"
 
-$(LX_DIR)/lx-egl: tests/lx/egl.c tests/virgl/draw.h $(LX_GL_DIR)/built mk/lx.mk
-	$(HOST_CC) $(LX_GUI_FLAGS) -I"$(LX_GL_DIR)/include" "$<" -L"$(LX_GL_DIR)/lib" \
-	    -Wl,-rpath-link,"$(LX_GL_DIR)/lib" -lEGL -lGLESv2 -o "$@"
+$(LX_DIR)/lx-egl: tests/lx/egl.c tests/mesa/desktop.c tests/mesa/draw.h \
+        tests/mesa/features.h tests/mesa/profile.h $(LX_GL_DIR)/built mk/lx.mk
+	$(HOST_CC) $(LX_GUI_FLAGS) -DLX_RENDER -I"$(LX_GL_DIR)/include" $(filter %.c,$^) \
+	    -L"$(LX_GL_DIR)/lib" -Wl,-rpath-link,"$(LX_GL_DIR)/lib" -lEGL -lGLESv2 -lOpenGL -ldl -o "$@"
 $(LX_DIR)/lx-window-egl: tests/lx/wayland.c $(LX_DIR)/xdg-shell.c $(LX_DIR)/xdg-shell-client.h $(LX_GL_DIR)/built mk/lx.mk
 	$(HOST_CC) $(LX_GUI_FLAGS) -DLX_WINDOW_EGL -I"$(LX_DIR)" -I"$(LX_GL_DIR)/include" \
 	    $(filter %.c,$^) -L"$(LX_GL_DIR)/lib" -Wl,-rpath-link,"$(LX_GL_DIR)/lib" \

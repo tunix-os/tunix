@@ -1,4 +1,4 @@
-# VirGL, EGL and Wayland {#graphics_render_plan}
+# Rendering, EGL and Wayland {#graphics_render_plan}
 
 Test the layers independently. An offscreen Mesa draw checks render
 submission. A Wayland shared-memory client checks the compositor without
@@ -30,26 +30,163 @@ image. Init, user-srv and display-srv stay out of the per-frame path.
 
 For cross-user switches and logout, revoke old input delivery first and confirm a clear or replacement frame before enabling input for the next session. Offscreen rendering can continue independently of seat and presentation authority.
 
-## Performance evidence
+## Accelerated graphics with VirGL {#virgl-qualification}
 
-GPU-bound batches are the first candidate for a matched Linux-guest throughput comparison. Small draws, synchronous readback, first-frame wakeup and a compositor competing with a bulk renderer exercise different costs. The R4 timing below measures fenced presentation of a retained frame. The comparative benchmarks remain future work.
+The [render protocol](render-contract.md) supports multiple backend families.
+These QEMU instructions exercise the [virtio GPU's VirGL path](virgl.md).
 
-| Sequential comparison | Record |
+On a KVM development host, install the [normal build tools](../README.md)
+plus the EGL, OpenGL, GBM, libdrm, X11 and libepoxy development packages.
+Make sure the current user can access the host GPU's render node.
+
+```sh
+make -j32 qemu-build QEMU_BUILD_JOBS=32 QEMU_VIRGL=1
+make -j32 demo QEMU_VIRGL=1
+```
+
+The QEMU build installs a private virglrenderer 1.3.0 under `build/tools`.
+The patches in `tools/virgl/` cover shader image unbinding, multisample
+indexing, sampler anisotropy, geometry shader outputs, fragment output
+locations, layered blits and texture transfers. For scattered backing the
+renderer can copy tightly packed rows in one pass even when the attachment
+is larger than the image. Rebuild QEMU after updating the patches. An
+existing emulator keeps its own renderer.
+
+Mesa and the renderer negotiate byte-accurate buffer texture ranges. Older
+renderers use whole texels, so Mesa requests stricter alignment there. Set
+`QEMU_VIRGL_RENDERER=system` at QEMU build time to compare with the host package.
+
+| Configuration | Result |
 | --- | --- |
-| Offscreen GPU-heavy and small-draw CPU-heavy scenes | Matched Linux/Tunix guests, same QEMU, VirGL caps, Mesa revision where practical, GPU, resolution and vCPU placement. Record throughput, CPU per frame, submissions, kicks, validation/staging bytes and host renderer CPU. |
-| Fullscreen versus composited 1080p | Frame-time p50/p95/p99, missed refreshes, blits, uploads, readbacks and total bytes. At 1080p60 one full XRGB readback and re-upload per frame costs about 1 GB/s of pixel traffic. |
-| Idle desktop, bulk renderer and parallel build | Idle-to-first-visible and input-to-visible latency, compositor runnable delay, queue depth and fence waits. Characterize capture overhead and keep it outside throughput tests. |
+| `QEMU_VIRGL=1` | The accelerated guest uses `virtio-vga-gl`. The default `QEMU_GPU_HOSTMEM=1G` reserves a PCI address window. Host-visible buffer memory is allocated on demand. |
+| `QEMU_GPU_HOSTMEM=256M` | Select a smaller power-of-two window, specified in MiB (`M`) or GiB (`G`). Apply the same choice to comparison guests. |
+| `QEMU_GPU_HOSTMEM=0` | Exercise hardware rendering without persistent coherent storage. A capable host can still offer GL 4.3 and GLES 3.2. |
+| `QEMU_VIRGL=0` | Use the software desktop. Surfaceless applications can use Mesa softpipe. |
 
-Allow multiple batches in flight and explicit low-latency flush. Wake on readiness transitions and drain available batches per turn. Workers remain migratable. Require recovery gates and measurements before enabling accelerated demo by default.
+With a suitable host and a usable blob window, Mesa can expose **OpenGL 4.6
+core, GLSL 4.60 and OpenGL ES 3.2**. Always query the actual context.
+Neither a particular host GPU nor a window size guarantees these versions.
+Use the [Mesa packages](ports.md) and EGL on Wayland or a surfaceless display.
+The accelerated path does not require GLX, guest DRM device nodes or a
+Linux ABI process.
 
-Upstream references: [QEMU virtio-gpu](https://www.qemu.org/docs/master/system/devices/virtio/virtio-gpu.html), [Mesa EGL](https://docs.mesa3d.org/egl.html), [VirGL](https://docs.mesa3d.org/drivers/virgl.html), [Wayland architecture](https://wayland.freedesktop.org/docs/book/Architecture.html) and [libweston](https://wayland.pages.freedesktop.org/weston/toc/libweston.html).
+### Verification
 
-## Wayland software-window implementation
+Run guests sequentially. Select the virtual IOMMU with
+`IOMMU_TEST_VENDOR=amd` or `intel`.
 
-The ports pin Wayland 1.25.0, wayland-protocols 1.45, Pixman 0.46.4 and
+| Command | Checks |
+| --- | --- |
+| `make -j32 test-render-provider` | Independent CPU render service, pitched ABGR images, producer exit, real Mesa clients and Wayland swaps without a VirGL device. |
+| `make -j32 test-mesa-egl` | VirGL renderer, visible EGL scanout, export across client death, transfer layout, multithreaded contexts and features appropriate to each reported version. GL 4.6 exercises SPIR-V specialization, direct state access and both desktop GL libraries. |
+| `make -j32 test-mesa-egl MESA_TEST_VIRGL=0` | Surfaceless software contexts and verified pixel readback. |
+| `make -j32 test-virtio-gpu-guest QEMU_VIRGL=1` | Kill the driver with scanout and a client's pixel lane and coherent buffer still mapped. Check old addresses and identities after the replacement takes over. Repeat with `QEMU_GPU_HOSTMEM=0` for the transfer-only path. |
+| `make -j32 test-virgl-pressure` | Fill the aperture, verify staged vertex uploads and check client death and reuse. Exercise connection loss, reset notification and a fresh EGL context. Restrict new guest mappings and read back maximum-width integer texture rows. |
+| `make -j32 test-virgl-cts` | Builds pinned Khronos GL CTS sources with the Tunix cross toolchain. Runs selected GL and GLES groups in a disposable guest. Requires CMake and Ninja. |
+| `make -j32 test-wayland-egl` | The window-system path, including resizing, compositor sampling, fullscreen and native display. |
+| `make -j32 test-firefox-webgl` | [Firefox WebRender and WebGL](firefox.md) in a real TVVT login. |
+
+Set `VIRGL_CTS_GROUPS` to one of these files or supply a file with one
+case pattern per line. Reuse source archives via `VIRGL_CTS_CACHE`.
+
+| File under `tests/virgl-cts/` | Selection |
+| --- | --- |
+| `groups.txt` (default) | Targeted dEQP and Khronos GL and GLES regression tests |
+| `transitions.txt` | Shadow samplers, depth and stencil copies and FP64 varyings |
+| `gl46.txt` | OpenGL 4.6 core main list |
+| `gles.txt` | Khronos GLES 2.0, 3.0, 3.1 and 3.2 main lists and the 3.2 extensions list |
+
+These runs do not constitute certification. The guest checks passes,
+failures, waivers and incomplete executions. Inspect warnings and
+unsupported counts in `build/mesa-test/test-virgl-cts-results/*.serial`.
+The GL and GLES profiles use the main lists from the pinned CTS source. The report
+groups unsupported cases by feature and reason. Other test programs,
+including GTF, have separate lists.
+
+### Isolate host driver failures
+
+Reproduce a failing case on the host and in a Linux guest before changing
+the Tunix transport. The optional RadeonSI build below uses the same Mesa
+version and varying optimization fix as the guest, plus a targeted GFX11
+cache invalidation. It needs the host LLVM development files and Mesa build
+prerequisites. The environment applies to the command shown and leaves the
+system driver and normal desktop unchanged.
+
+| GL 4.6 case | What to check |
+| --- | --- |
+| `texture.shadow`, `texture_repeat_mode` | On affected GFX11 hosts, sampling after a depth clear and upload can return stale Z16 values. The VirGL driver initializes the base level of mipmapped Z16 textures with a zero upload. Other levels retain the GPU clear. |
+| `texture_cube_map_array.sampling` | A shader can see stale stencil values after a framebuffer write to a mipmapped array. Check the host driver’s depth/stencil cache transitions. |
+| `gpu_shader_fp64.fp64.varyings` | When Mesa merges identical outputs, a transform-feedback-only store that gains a shader consumer must export its value again. |
+
+```sh
+prefix=$(python3 -B tools/virgl/linux_mesa.py radeonsi -j32)
+LD_LIBRARY_PATH="$prefix/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
+__EGL_VENDOR_LIBRARY_FILENAMES="$prefix/share/glvnd/egl_vendor.d/50_mesa.json" \
+make -j32 test-virgl-cts VIRGL_CTS_GROUPS=tests/virgl-cts/transitions.txt
+```
+
+For a **GTK window on a Wayland host**, include the Wayland EGL platform.
+This needs host Wayland development files including `wayland-egl-backend`
+and a scanner. The helper installs the pinned protocol XML into the private
+prefix. Select the host driver only on machines using RadeonSI.
+
+```sh
+prefix=$(python3 -B tools/virgl/linux_mesa.py radeonsi --wayland -j32)
+GDK_BACKEND=wayland LD_LIBRARY_PATH="$prefix/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
+__EGL_VENDOR_LIBRARY_FILENAMES="$prefix/share/glvnd/egl_vendor.d/50_mesa.json" \
+make -j32 demo QEMU_VIRGL=1 FIREFOX=1 DEMO_LOGIN_POLICY=graphical
+```
+
+### Compare offscreen throughput
+
+`benchmark-virgl-linux` builds a temporary Linux initramfs using a readable
+kernel with serial and virtio PCI support. Supply its installed module version
+or a directory containing matching `virtio_dma_buf.ko` and `virtio-gpu.ko`.
+Install static BusyBox, cpio, kmod, zstd and the host GBM, GL and EGL headers.
+It uses host Mesa by default. For a matched comparison, build a Linux guest
+prefix using the same release and VirGL fixes as the Tunix port. This keeps
+Linux's DRM interface and its ordinary Mesa window-system driver.
+
+```sh
+prefix=$(make -sj32 virgl-linux-mesa)
+make -j32 benchmark-virgl-linux IOMMU_TEST_VENDOR=amd VIRGL_MESA_PREFIX="$prefix" \
+  VIRGL_LINUX_KERNEL=/path/to/vmlinuz VIRGL_LINUX_MODULES=/path/to/modules
+make -j32 benchmark-virgl IOMMU_TEST_VENDOR=amd \
+  VIRGL_REFERENCE=build/virgl-linux/amd.log
+```
+
+The matched build passes the Tunix userspace CPU flags to Linux Mesa.
+Both benchmark clients use the same optimization level and LTO. Use the
+same KVM host, QEMU, host renderer, guest memory, CPU topology and worker
+placement. Set `SERVICE_BENCH_VCPU_CPUS` for the host. Both fixtures
+prefer a separate last-level cache domain for QEMU and renderer workers.
+`SERVICE_BENCH_HELPER_CPUS` supplies the fallback when no separate domain is
+available. Check the recorded affinity at both ends of each run alongside
+the renderer identity and raw timings. Keep other builds and guests idle.
+
+| Metric | Timed interval |
+| --- | --- |
+| `finish` | Small draw with a GPU completion round trip per draw |
+| `flush` | Small draw flushed per draw, with a final drain |
+| `draw`, `fill` | Batched small or full-texture draws through final GPU completion |
+| `upload`, `readback` | 1024 × 1024 RGBA8 transfers through final completion, reported as time and MiB/s |
+| `mixed` | Upload a texture, draw it and read back the result each frame. Check the changed pixel before starting the next frame. |
+
+Each workload runs a warm-up, then eleven timed batches. Full-image
+comparisons are outside the measured interval. App CPU time excludes the separate Tunix driver
+and host renderer. These measurements exclude presentation. Use the
+[desktop latency tests](#wayland-w9) for input, frame pacing and contention.
+
+Upstream references include [QEMU virtio-gpu](https://www.qemu.org/docs/master/system/devices/virtio/virtio-gpu.html),
+[Mesa EGL](https://docs.mesa3d.org/egl.html), [VirGL](https://docs.mesa3d.org/drivers/virgl.html)
+and [Khronos CTS](https://github.com/KhronosGroup/VK-GL-CTS).
+
+## Base compositor and software windows {#wayland-software-window-implementation}
+
+The ports pin Wayland 1.25.0, wayland-protocols 1.50, Pixman 0.46.4 and
 Weston's 14.0.2 software test client. The host scanner generates bindings
-from the pinned XML and the native scanner ships in libwayland-bin. The
-Wayland packages are opt-in.
+from the pinned XML and the native scanner ships in libwayland-bin. The desktop uses the same libraries. This section describes the smaller
+`twc` compositor. See [TVVT](tvvt.md) for the full desktop.
 
 | Layer | Tunix implementation |
 | --- | --- |
@@ -111,7 +248,7 @@ have different output and input policies.
 | `startwayland` | Opens the TVVT desktop with the selected panel. The default is [Quickshell](tvvt-shell.md). |
 | `startwayland --terminal-only` | Starts the standalone fullscreen TVVT terminal. |
 | `startwayland -- program args...` | Starts the named client after the first compositor frame. The client inherits the login environment, private runtime directory and display name. Session exit returns its status to the shell. |
-| `startwayland --gpu -- program` | Selects accelerated composition on a VirGL-capable GPU. |
+| `startwayland --gpu -- program` | Selects accelerated composition on an output with a compatible render provider. |
 | Ctrl+Alt+F12 | Switches between graphics and the retained text console. Switching back requires the original login to hold the foreground VT. |
 | Ctrl+Alt+Backspace | Ends the visible graphical session and returns to text. Exiting the session client also returns to text. |
 
@@ -161,19 +298,23 @@ The fullscreen terminal and its PTY latency checks are described in the
 
 ## Accelerated EGL windows
 
-Mesa 26.3.1 implements `EGL_PLATFORM_WAYLAND_KHR` using `wl_egl_window` and the
-qualified native VirGL transport. Tunix advertises `tunix_buffer_manager_v1`
-from `tunix-wayland-protocols`. It receives an immutable sample-only allocation
-descriptor and creates a normal `wl_buffer`. The descriptor must match the
-compositor's render provider. This protocol exposes Tunix allocation and
-lifetime semantics. A compositor must implement it to accept these EGL buffers.
+Mesa implements `EGL_PLATFORM_WAYLAND_KHR` using `wl_egl_window`.
+The compositor exposes `tunix_buffer_manager_v1` from
+`tunix-wayland-protocols`. Version 2 sends its render incarnation and
+accepted image layouts before the first client buffer. Mesa binds the
+corresponding backend, checks compatibility and exports an immutable
+sample-only FD. The compositor turns the validated FD into a `wl_buffer`.
+
+A provider mismatch or empty layout intersection precludes this exchange.
+A software compositor can still accept ordinary Wayland SHM. See
+[image exchange](render-contract.md) for layout and lifetime rules.
 
 | Stage | Ownership and cost |
 | --- | --- |
-| Client swap | Mesa makes a fenced GPU snapshot from the writable drawable. A client can have one submitted snapshot per window pending release. Frame callbacks pace swap interval 1. Interval 0 skips callback pacing and still respects buffer release. |
+| Client swap | Mesa completes a snapshot of the writable drawable in a negotiated layout. A client can have one submitted snapshot per window pending release. Frame callbacks pace swap interval 1. Interval 0 skips callback pacing and still respects buffer release. |
 | Compositor import | The compositor imports a sample-only texture. Each committed surface retains its immutable sample independently of the Wayland buffer object. The provider checks device incarnation and import rights. |
-| Composition | GLES blends premultiplied XRGB8888 and ARGB8888 windows. Damage limits repaint. Software buffers upload changed rectangles. Native EGL windows need no CPU pixel copies. |
-| Output | The compositor exports a fenced snapshot of its composition target. The output lease selects the snapshot for scanout. This first path uses two GPU snapshots per composited EGL frame. Completion tracks device command retirement. It supplies no vblank timestamp. |
+| Composition | GLES blends premultiplied XRGB8888 and ARGB8888 windows. Damage limits repaint. Software buffers upload changed rectangles. VirGL texture imports avoid a CPU pixel copy. |
+| Output | The compositor exports a fenced snapshot of its composition target. The output lease accepts the negotiated layout. VirGL uses two GPU snapshots per composited EGL frame. Completion tracks device command retirement. It supplies no vblank timestamp. |
 
 `test-wayland-egl` checks compositor crash and replacement, then captures a
 mixed 1920×1080 scene with independently colored client, overlap and exposed
@@ -182,8 +323,8 @@ dimensions and verifies that other clients continue. It also runs Weston's
 SHM and EGL examples together and renders microui through EGL. The host trace
 checks GPU submissions and zero guest pixel readback.
 Run it sequentially with virtual AMD-Vi and VT-d on a VirGL-enabled QEMU build.
-The fixture qualifies one GPU and one output. Multi-GPU buffer negotiation,
-additional formats and a matched Linux frame-time comparison are future work.
+The fixture qualifies one GPU and one output. See the
+[portability checks](display-portability-audit.md) for other topologies.
 
 ### Recovery and restart
 
@@ -245,7 +386,7 @@ scanouts, see [TVVT output management](tvvt-session.md#frames-and-output-changes
 ## Desktop latency and frame pacing {#wayland-w9}
 
 Run `make -j32 benchmark-wayland-w9 IOMMU_TEST_VENDOR=amd` on the Ryzen
-host. It boots the production wlroots desktop with TVVT, Waybar, Mesa and
+host. It boots the production wlroots desktop with TVVT, Quickshell, Mesa and
 VirGL. The observer injects one key at a time and waits for the resulting
 test-window or terminal pixel change. Save the raw RFB observations and
 affinity reports under `TVVT_NATIVE_RESULTS`.
@@ -257,7 +398,9 @@ affinity reports under `TVVT_NATIVE_RESULTS`.
 | `TVVT_W9_ANIMATION=240` | Record visible GLFW EGL swap intervals and application CPU time at windowed and fullscreen sizes. |
 | `TVVT_W9_TUNING="kern.sched.request_ns=1000000"` | Apply runtime tuning to the disposable guest before timing. Use distinct result directories for each trial. |
 
-The GPU load checks a real framebuffer pixel and requires VirGL before timing.
+The GPU load checks an actual framebuffer pixel and verifies accelerated
+execution on its own EGL display before timing. The Linux comparison guest
+checks the renderer requested by its harness.
 Each worker reports useful progress and consumed CPU time. The Linux reference
 uses the same SHM GUI probe and background loads on Weston through
 `tools/wayland_linux_initrd.sh` and `tools/wayland_linux_latency.py --load`.
@@ -298,7 +441,7 @@ The Tunix build enables diagnostic scheduler/input tracing. Add
 `TVVT_W9_TRACE=1` to record when wlroots forwards each press. The fixture
 checks the focused probe's key order, timestamps and sample count. Times
 from both guests measure their native desktop stacks. Weston kiosk and TVVT
-with Waybar can do different amounts of background work. The earlier W4
+with Quickshell can do different amounts of background work. The earlier W4
 trace starts at Tunix's normalized report, after its PS/2 worker has decoded
 the byte. [Linux i8042 driver](https://codebrowser.dev/linux/linux/drivers/input/serio/i8042.c.html#i8042_handle_data)
 

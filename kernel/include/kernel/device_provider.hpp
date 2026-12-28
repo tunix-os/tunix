@@ -4,6 +4,7 @@
 #pragma once
 #include <kernel/service_policy.hpp>
 #include "pci_msix.hpp"
+#include "render_resources.hpp"
 #include <kernel/pci_acquisition.hpp>
 
 namespace kernel::iommu {
@@ -28,8 +29,8 @@ struct QueueGeometry {
     // verifying the device layout while bus mastering is disabled.
     struct {
         size_t bootstrap_bytes{}, protected_prefix{};
-        bool render_allocations{};
     } surfaces;
+    RenderResources render;
 
     size_t queue_bytes = 0; ///< Shared queue DMA bytes, excluding kernel-only tail pages.
 };

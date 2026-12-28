@@ -288,6 +288,8 @@ long architecture(x86::InterruptFrame& frame) {
         return translated(TU_SERVICE_CONTROL, TU_SERVICE_BINDING, frame.rsi, frame.rdx);
     case TU_LX_RENDER_V1:
         return translated(TU_SERVICE_CONNECT, TU_RENDER_SCOPE, frame.rsi, frame.rdx);
+    case TU_LX_RENDER_MAPPING_V1:
+        return translated(TU_SERVICE_CONTROL, TU_SERVICE_DISPLAY_ATTACH, 0, frame.rsi);
     case TU_LX_RESOLVE_V1:
         return translated(TU_SERVICE_CONTROL, TU_SERVICE_NETWORK_SOCKET,
                           unsigned(::network::socket::Control::resolver_start), frame.rsi);

@@ -4,6 +4,7 @@
 #include "kernel/include/kernel/virtio_pci.hpp"
 #include <assert.h>
 #include <stdio.h>
+#include <initializer_list>
 #include <string.h>
 using namespace kernel::device::virtio;
 
@@ -58,6 +59,38 @@ static void qemu_gpu_layout() {
     gpu.notify_multiplier = 8;
     uint32_t doorbell;
     assert(reviewed_gpu_layout(gpu) && notify_offset(gpu, 3, doorbell) && doorbell == 24);
+    // With host memory the device moves MSI-X to a different BAR. Exercise
+    // both high offset and high length. Never truncate a large shared BAR.
+    config[0x9c] = config[0xa0] = 1;
+    bars[1] = bars[4];
+    bars[4] = {1ull << 33, true, 1ull << 36};
+    auto* cap = config + 0xa4;
+    config[0x99] = 0xa4;
+    cap[0] = 9;
+    cap[1] = 0x84;
+    cap[2] = 24;
+    cap[3] = 8;
+    cap[4] = 4;
+    cap[5] = 1;
+    cap[16] = cap[20] = 1;
+    assert(parse(config, bars, gpu, Function::gpu) && reviewed_gpu_layout(gpu));
+    assert(gpu.host_base == bars[4].base + (1ull << 32) && gpu.host_bytes == (1ull << 32));
+    // Valid generic SHM locations must still respect the backend's VGA ownership.
+    bars[0] = bars[4];
+    cap[4] = 0;
+    Layout non_vga{};
+    assert(parse(config, bars, non_vga, Function::gpu) && !reviewed_gpu_layout(non_vga));
+    bars[0] = {};
+    cap[4] = 4;
+    cap[12] = 1;
+    assert(!parse(config, bars, gpu, Function::gpu));
+    cap[16] = cap[20] = cap[12] = 0;
+    cap[13] = 16;
+    bars[1].base = bars[2].base = 1ull << 32;
+    for (auto bar : {1, 2}) {
+        cap[4] = bar;
+        assert(!parse(config, bars, gpu, Function::gpu));
+    }
     gpu.common.offset = 0; // VGA registers at the start of BAR2 must remain private.
     assert(!reviewed_gpu_layout(gpu));
 }

@@ -5,64 +5,43 @@ An engine scanning the source directly can keep reading it for many refreshes.
 Use the [display contract](display-contract.md) to decide when an application
 can reuse storage. Exercise both lifetimes before changing the shared API.
 
-## Implementation and qualification
+## What each fixture demonstrates
 
-| Path | Implementation | Qualification |
-| --- | --- | --- |
-| Acquisition and launch | Boot publishes retained PCI records. The resource owner checks register windows against the acquired extent. NIC providers own MAC and queue geometry. Device policy selects the driver image and SDK contract. VT-d preservation tracks every reserved range for each requester. The Alder Lake-N graphics adapter owns its contiguous-range requirement and GGTT observation. Driver restart checks the previous incarnation. | Two GPU instances boot from the signed disk driver with its recovery executable and catalog entry omitted. The independent SDK driver exercises the wire in a native guest. |
-| Output negotiation | The terminal, greeter and graphical clients can skip disconnected connectors. New drivers can advertise pixel offset, format, byte pitch, revisioned metadata and checked enrollment. Display-srv receives the authorized candidates in bootstrap-preference order when the driver supports policy selection. Older drivers retain the single-scope handoff. | The terminal guest test selects a distinct timing with identical dimensions, checks the active timing, rejects the stale request and restores the original. The SDK fixture exercises disconnect/reconnect during enumeration. |
-| Buffer ownership | Libc separates software submission and reclaim. Native wlroots submits from the scene thread and waits for release on its presenter. Virtio releases after its final source read. Immutable EGL scanout holds the allocation leaf through displacement. An independent display-only SDK fixture exercises padded rows, equal-size timings, hotplug during enumeration, and stale enrollment on both Linux and Tunix sockets. | Production wlroots and terminal-srv support demand-allocated source pools. AMD-Vi and VT-d Pixman/Waybar guests exercised delayed release through VT switches and compositor death. Qualify independent hardware scanout separately. |
-| Render routing | Output metadata identifies the accepted render incarnation and immutable import layouts. Native EGL setup and compositor feedback use that incarnation. The software path can use a display-only provider. | Two independently accelerated providers passed exact endpoint lookup, selected-driver replacement and terminal failover in both PCI orders under VT-d. |
+A second instance of a driver exercises routing. A different implementation
+exercises the shared interface. Use both kinds of tests.
 
-### Which multi-device cases run today?
+| Fixture | Boundary exercised |
+| --- | --- |
+| `test-display-portability` | Display discovery, checked output enrollment and buffer lifetime. Include equal dimensions with different timings and a previously valid timing becoming stale. |
+| `test-render-portability` | Disjoint provider, memory and protocol capabilities, connection selection, exact restart identity and image layouts. |
+| `test-render-provider` | A [render-only driver](render-contract.md) exchanges sealed, pitched color images with Mesa softpipe. Exercises independent request, import and export code with VirGL compiled out of Mesa. |
+| `pitched-display-drv` in the native SDK test | An independent display-only driver built from the installed SDK. Verify pixel offsets, untouched row padding, equal-size modes, disconnect during enumeration and a pending read after peer exit. |
+| `test-tvvt-native DISPLAY_TEST_RETAIN_FRONT=1` | Padded, pool-only scanout. Retain a source until confirmed replacement or disable while terminal-srv and wlroots use the ordinary wire. The underlying device still uploads pixels. |
+| `test-wayland-login DISPLAY_TEST_SECOND_GPU=1` | Display policy recovery during active and suspended graphical sessions. Add `DISPLAY_DISK_ONLY_TEST=1` to require the signed disk driver. |
 
-`test-display-multiple-uefi QEMU_VIRGL=1` places one accelerated and one
-display-only GPU on separate PCIe root ports. It runs twice, reversing their
-PCI port addresses. An unprivileged process connects by exact render-provider
-incarnation, opens a context on the accelerated device and receives `ENODEV`
-on the display-only device. Init then replaces the selected driver and the
-terminal repaints. A second driver exit transfers the VT to the surviving
-GPU. Terminal-srv prepares grids for all physical VTs, paints the retained
-cells at the new geometry and publishes the resize to applications. This
-qualification caught a refusal to recover on a smaller screen. Both topologies
-passed with VT-d and AMD-Vi. These are two
-instances of the virtio backend. QEMU's `virtio_gpu_gl_device_realize` permits
-only one in-process VirGL device per VM. The bundled out-of-process
-`vhost-user-gpu` advertises EDID and optionally VirGL. Its libvhost-user
-transport does not offer `VIRTIO_F_ACCESS_PLATFORM`, which Tunix requires for
-the protected DMA path. The mixed-device run therefore proves render selection
-and refusal on a display-only peer.
+## Multiple devices
 
-The dual-accelerator variant runs a second VirGL instance out of process
-and exposes it as a separate PCI function through VFIO-user. With VT-d, both
-PCI orders passed exact context lookup on both devices, selected-driver restart
-and failover. An unprivileged client kept both contexts open and received
-`ESTALE` when importing a live texture from the other GPU. Host VFIO-user requires MSI-X eventfd delivery and range-granular
-DMA unmapping for this topology. The fixes live in an isolated test library.
-See the [fixture build and invocation](../tests/display/README.md).
+Run `make -j32 test-display-multiple-uefi QEMU_VIRGL=1` under both virtual
+IOMMUs. It reverses PCI addresses for one accelerated and one display-only
+virtio device. Check exact render selection, refusal on the display-only
+peer, replacement and terminal failover. The VT should repaint the retained
+cells even if the surviving monitor is smaller.
 
-The native SDK test compiles and endorses `pitched-display-drv` from installed
-headers on the AHCI disk root. It runs a separate client against that driver.
-The host and guest fixtures check a nonzero pixel offset, untouched padding,
-equal-size modes, disconnect and reconnect during enumeration, and a pending
-read after peer exit. This exercises the wire and the SDK.
+QEMU permits only one in-process VirGL device. The bundled vhost-user
+transport lacks the protected DMA feature required by Tunix. The optional
+[dual-accelerator fixture](../tests/display/README.md) uses a separate
+VFIO-user process with MSI-X eventfd delivery and range-granular DMA
+unmapping. Verify the two devices can hold contexts concurrently and
+reject each other's allocations with `ESTALE`.
 
-A separate protected virtio qualification profile feeds the real guest output
-through terminal-srv and wlroots. Set `DISPLAY_TEST_RETAIN_FRONT=1` on
-`test-tvvt-native` to expose pool-only scanout, a nonzero pixel offset and
-padded rows, and to retain the displayed source until a replacement or disable
-completes. The underlying QEMU device still uses uploads.
+## Hardware ownership
 
-The two-GPU graphical login fixture (`test-wayland-login DISPLAY_TEST_SECOND_GPU=1`)
-passed on VT-d, including display policy death while active and suspended.
-With `DISPLAY_DISK_ONLY_TEST=1`, the kernel contained no embedded
-virtio GPU ELF. It authenticated the disk driver for both devices, completed
-graphical login, and restored text after display policy restart.
-The AMD-Vi native Pixman/Waybar fixture passed with split submission and
-reclaim, including VT switching and recovery after compositor death. Both
-use virtio uploads. The SDK direct-scanout fixture separately checks that
-only a confirmed replacement retires the former front and that disconnect
-alone does not release the new one.
+A device backend validates hardware resources against retained PCI records.
+The boot display registry calls the port's availability and grant operations
+for the exact device and incarnation. Only a provider that has established
+its own firmware handoff can publish a candidate. For example, the
+[Intel display adapter](intel-display-reference.md) owns the contiguous
+reserved-range requirement and live graphics translations.
 
 ## Reviewing a new display backend {#display_portability_gates}
 

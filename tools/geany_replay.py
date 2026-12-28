@@ -103,7 +103,7 @@ def replay(fixture):
              page_down_ns=scrolled - start_scroll, selected=True, returned_to_start=True), indent=2))
 
 
-def collect(text, output, load):
+def collect(text, output, load, expected_renderer):
     result = re.search(rf'^P1GEANY {load} (\d+) verified$', text, re.M)
     if not result:
         raise RuntimeError('Geany did not save the expected document')
@@ -115,7 +115,7 @@ def collect(text, output, load):
         raise RuntimeError('missing parallel compilation progress')
     if load == 'glmark':
         from glmark_report import collect_glmark
-        collect_glmark(text, output)
+        collect_glmark(text, output, expected_renderer)
     groups = {}
     for name, fields in re.findall(r'^P6GEANY (editor|build|pipeline) (id=.*)$', text, re.M):
         groups[name] = dict(item.split('=', 1) for item in fields.split())

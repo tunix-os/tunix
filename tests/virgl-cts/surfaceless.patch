@@ -1,0 +1,121 @@
+diff --git a/framework/delibs/dethread/unix/deThreadUnix.c b/framework/delibs/dethread/unix/deThreadUnix.c
+index d045bb3..519a91d 100644
+--- a/framework/delibs/dethread/unix/deThreadUnix.c
++++ b/framework/delibs/dethread/unix/deThreadUnix.c
+@@ -37,5 +37,5 @@
+ #include <pthread.h>
+ #include <sched.h>
+-#if (DE_OS == DE_OS_UNIX) || (DE_OS == DE_OS_ANDROID)
++#if !defined(__tunix__) && ((DE_OS == DE_OS_UNIX) || (DE_OS == DE_OS_ANDROID))
+ #include <sys/syscall.h>
+ #endif
+@@ -166,5 +166,5 @@ void deYield(void)
+ uint32_t deGetNumAvailableLogicalCores(void)
+ {
+-#if !defined(__FreeBSD__)
++#if !defined(__FreeBSD__) && !defined(__tunix__)
+     unsigned long mask          = 0;
+     const unsigned int maskSize = sizeof(mask);
+@@ -193,5 +193,5 @@ uint32_t deGetNumAvailableLogicalCores(void)
+ #endif
+ 
+-#if !defined(__FreeBSD__)
++#if !defined(__FreeBSD__) && !defined(__tunix__)
+     }
+ #endif
+diff --git a/framework/delibs/deutil/CMakeLists.txt b/framework/delibs/deutil/CMakeLists.txt
+index d47b8ed..69cc1d1 100644
+--- a/framework/delibs/deutil/CMakeLists.txt
++++ b/framework/delibs/deutil/CMakeLists.txt
+@@ -34,5 +34,5 @@ include_directories(
+ 
+ if (DE_OS_IS_UNIX)
+-	set(DEUTIL_LIBS ${DEUTIL_LIBS} rt dl)
++	set(DEUTIL_LIBS ${DEUTIL_LIBS} dl)
+ endif ()
+ 
+diff --git a/framework/platform/surfaceless/tcuSurfacelessPlatform.cpp b/framework/platform/surfaceless/tcuSurfacelessPlatform.cpp
+index 2224f41..cf42fa5 100644
+--- a/framework/platform/surfaceless/tcuSurfacelessPlatform.cpp
++++ b/framework/platform/surfaceless/tcuSurfacelessPlatform.cpp
+@@ -70,5 +70,5 @@ using std::vector;
+ // Default library names
+ #if !defined(DEQP_GLES2_LIBRARY_PATH)
+-#define DEQP_GLES2_LIBRARY_PATH "libGLESv2.so"
++#define DEQP_GLES2_LIBRARY_PATH "libGLESv2.so.2"
+ #endif
+ 
+@@ -78,5 +78,5 @@ using std::vector;
+ 
+ #if !defined(DEQP_OPENGL_LIBRARY_PATH)
+-#define DEQP_OPENGL_LIBRARY_PATH "libGL.so"
++#define DEQP_OPENGL_LIBRARY_PATH "libGL.so.1"
+ #endif
+ 
+@@ -266,5 +266,5 @@ glu::RenderContext *ContextFactory::createContext(const glu::RenderConfig &confi
+ EglRenderContext::EglRenderContext(const glu::RenderConfig &config, const tcu::CommandLine &cmdLine,
+                                    const glu::RenderContext *sharedContext)
+-    : m_egl("libEGL.so")
++    : m_egl("libEGL.so.1")
+     , m_contextType(config.type)
+     , m_eglDisplay(EGL_NO_DISPLAY)
+@@ -296,15 +296,12 @@ EglRenderContext::EglRenderContext(const glu::RenderConfig &config, const tcu::C
+ 
+     frame_buffer_attribs.push_back(EGL_RENDERABLE_TYPE);
+-    switch (contextType.getMajorVersion())
+-    {
+-    case 3:
++    if (contextType.getProfile() != glu::PROFILE_ES)
++        frame_buffer_attribs.push_back(EGL_OPENGL_BIT);
++    else if (contextType.getMajorVersion() >= 3)
+         frame_buffer_attribs.push_back(EGL_OPENGL_ES3_BIT);
+-        break;
+-    case 2:
++    else if (contextType.getMajorVersion() == 2)
+         frame_buffer_attribs.push_back(EGL_OPENGL_ES2_BIT);
+-        break;
+-    default:
++    else
+         frame_buffer_attribs.push_back(EGL_OPENGL_ES_BIT);
+-    }
+ 
+     frame_buffer_attribs.push_back(EGL_SURFACE_TYPE);
+@@ -353,10 +350,10 @@ EglRenderContext::EglRenderContext(const glu::RenderConfig &config, const tcu::C
+     frame_buffer_attribs.push_back(EGL_NONE);
+ 
+-    if (!eglChooseConfig(m_eglDisplay, &frame_buffer_attribs[0], NULL, 0, &num_configs))
++    if (!m_egl.chooseConfig(m_eglDisplay, &frame_buffer_attribs[0], NULL, 0, &num_configs))
+         throw tcu::ResourceError("surfaceless couldn't find any config");
+ 
+     eglw::EGLConfig all_configs[num_configs];
+ 
+-    if (!eglChooseConfig(m_eglDisplay, &frame_buffer_attribs[0], all_configs, num_configs, &num_configs))
++    if (!m_egl.chooseConfig(m_eglDisplay, &frame_buffer_attribs[0], all_configs, num_configs, &num_configs))
+         throw tcu::ResourceError("surfaceless couldn't find any config");
+ 
+@@ -364,11 +361,11 @@ EglRenderContext::EglRenderContext(const glu::RenderConfig &config, const tcu::C
+     {
+         EGLint red, green, blue, alpha, depth, stencil, samples;
+-        eglGetConfigAttrib(m_eglDisplay, all_configs[i], EGL_RED_SIZE, &red);
+-        eglGetConfigAttrib(m_eglDisplay, all_configs[i], EGL_GREEN_SIZE, &green);
+-        eglGetConfigAttrib(m_eglDisplay, all_configs[i], EGL_BLUE_SIZE, &blue);
+-        eglGetConfigAttrib(m_eglDisplay, all_configs[i], EGL_ALPHA_SIZE, &alpha);
+-        eglGetConfigAttrib(m_eglDisplay, all_configs[i], EGL_DEPTH_SIZE, &depth);
+-        eglGetConfigAttrib(m_eglDisplay, all_configs[i], EGL_STENCIL_SIZE, &stencil);
+-        eglGetConfigAttrib(m_eglDisplay, all_configs[i], EGL_SAMPLES, &samples);
++        m_egl.getConfigAttrib(m_eglDisplay, all_configs[i], EGL_RED_SIZE, &red);
++        m_egl.getConfigAttrib(m_eglDisplay, all_configs[i], EGL_GREEN_SIZE, &green);
++        m_egl.getConfigAttrib(m_eglDisplay, all_configs[i], EGL_BLUE_SIZE, &blue);
++        m_egl.getConfigAttrib(m_eglDisplay, all_configs[i], EGL_ALPHA_SIZE, &alpha);
++        m_egl.getConfigAttrib(m_eglDisplay, all_configs[i], EGL_DEPTH_SIZE, &depth);
++        m_egl.getConfigAttrib(m_eglDisplay, all_configs[i], EGL_STENCIL_SIZE, &stencil);
++        m_egl.getConfigAttrib(m_eglDisplay, all_configs[i], EGL_SAMPLES, &samples);
+ 
+         if ((glu::RenderConfig::DONT_CARE == config.redBits || red == config.redBits) &&
+@@ -395,5 +392,5 @@ EglRenderContext::EglRenderContext(const glu::RenderConfig &config, const tcu::C
+     case glu::RenderConfig::SURFACETYPE_OFFSCREEN_NATIVE:
+     case glu::RenderConfig::SURFACETYPE_OFFSCREEN_GENERIC:
+-        m_eglSurface = eglCreatePbufferSurface(m_eglDisplay, egl_config, &surface_attribs[0]);
++        m_eglSurface = m_egl.createPbufferSurface(m_eglDisplay, egl_config, &surface_attribs[0]);
+         break;
+     case glu::RenderConfig::SURFACETYPE_WINDOW:

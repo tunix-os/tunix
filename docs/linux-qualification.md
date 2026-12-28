@@ -100,7 +100,7 @@ Selected binaries run in guests only.
 | `test-lx-qualification[-uefi]` | Runs the Linux reference, then Tunix wheel tests, then checks that their evidence agrees and stale reports fail. |
 | `test-lx-packages[-uefi]` | Installs packages through native tpkg. Exercises versioned dependencies, invalid metadata, installed programs and removal. Add `LX_WHEELS=1` to test the installed candidate group. |
 | `test-lx-desktop[-uefi]` | Exercises Wayland buffers, native session D-Bus, GTK and Qt windows through the actual Tunix compositor. |
-| `test-lx-render` | Adds UEFI VirGL, Linux EGL, OpenGL and GLES readback and a resized Wayland surface checked at scanout. |
+| `test-lx-render` | Checks render permission, UEFI VirGL, the native suite's GL and GLES feature probes through Linux EGL, pixel readback and a resized Wayland surface checked at scanout. |
 | `benchmark-lx[-uefi]` | Measures vDSO and syscall clocks and compares transport paths under LTO. Check the hardware wait and affinity reports before interpreting timings. |
 
 Disk-exec reports default to `build/lx/tunix/disk-exec/results/`. Check the

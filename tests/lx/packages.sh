@@ -85,6 +85,11 @@ if [ -f linux-desktop.tpkg ]; then
 import ctypes, errno
 lib = ctypes.CDLL(None, use_errno=True)
 assert lib.syscall(158, 0x54550005, b"render", 0) == -1
+assert ctypes.get_errno() == errno.EPERM
+# A worker without --render may not attach, even with a render peer in
+# another process. The permission check precedes the request copy.
+ctypes.set_errno(0)
+assert lib.syscall(158, 0x54550006, None) == -1
 assert ctypes.get_errno() == errno.EPERM'
         linux-run --render -- /usr/bin/lx-egl
         twc --local-session --socket "$WAYLAND_DISPLAY" --gpu -- \

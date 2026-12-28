@@ -1,0 +1,315 @@
+Subject: tunix: support immutable CPU images on a negotiated softpipe screen
+
+--- a/src/gallium/auxiliary/target-helpers/tunix_helper.h
++++ b/src/gallium/auxiliary/target-helpers/tunix_helper.h
+@@ -12,6 +12,9 @@
+ #include <tunix/render_selection.h>
+ #include <unistd.h>
+ 
++#ifdef GALLIUM_SOFTPIPE
++extern const struct tunix_backend softpipe_tunix_backend;
++#endif
+ #ifdef GALLIUM_VIRGL
+ extern const struct tunix_backend virgl_tunix_backend;
+ #endif
+@@ -22,6 +25,9 @@
+    static const struct tunix_backend *const backends[] = {
+ #ifdef GALLIUM_VIRGL
+       &virgl_tunix_backend,
++#endif
++#ifdef GALLIUM_SOFTPIPE
++      &softpipe_tunix_backend,
+ #endif
+       NULL
+    };
+--- a/src/gallium/drivers/softpipe/meson.build
++++ b/src/gallium/drivers/softpipe/meson.build
+@@ -58,6 +58,10 @@
+   'sp_tile_cache.h',
+ )
+ 
++if host_machine.system() == 'tunix'
++  files_softpipe += files('sp_tunix.c')
++endif
++
+ libsoftpipe = static_library(
+   'softpipe',
+   files_softpipe,
+--- a/src/gallium/drivers/softpipe/sp_screen.c
++++ b/src/gallium/drivers/softpipe/sp_screen.c
+@@ -44,6 +44,9 @@
+ 
+ #include "sp_texture.h"
+ #include "sp_screen.h"
++#ifdef __tunix__
++#include "sp_tunix.h"
++#endif
+ #include "sp_context.h"
+ #include "sp_fence.h"
+ #include "sp_public.h"
+@@ -398,6 +401,9 @@
+ static void
+ softpipe_destroy_screen( struct pipe_screen *screen )
+ {
++#ifdef __tunix__
++   sp_tunix_close(softpipe_screen(screen)->linear);
++#endif
+    FREE(screen);
+ }
+ 
+--- a/src/gallium/drivers/softpipe/sp_screen.h
++++ b/src/gallium/drivers/softpipe/sp_screen.h
+@@ -41,6 +41,9 @@
+    struct pipe_screen base;
+ 
+    struct sw_winsys *winsys;
++#ifdef __tunix__
++   struct sp_tunix *linear;
++#endif
+ 
+    /* Increments whenever textures are modified.  Contexts can track
+     * this.
+--- a/src/gallium/drivers/softpipe/sp_texture.c
++++ b/src/gallium/drivers/softpipe/sp_texture.c
+@@ -43,6 +43,10 @@
+ #include "sp_flush.h"
+ #include "sp_texture.h"
+ #include "sp_screen.h"
++#ifdef __tunix__
++#include "frontend/winsys_handle.h"
++#include "sp_tunix.h"
++#endif
+ 
+ #include "frontend/sw_winsys.h"
+ 
+@@ -222,6 +226,10 @@
+                               struct winsys_handle *whandle,
+                               unsigned usage)
+ {
++#ifdef __tunix__
++   if (whandle->type == WINSYS_HANDLE_TYPE_TUNIX_LEAF)
++      return sp_tunix_import(screen, templat, whandle);
++#endif
+    struct sw_winsys *winsys = softpipe_screen(screen)->winsys;
+    struct softpipe_resource *spr = CALLOC_STRUCT(softpipe_resource);
+    if (!spr)
+@@ -257,6 +265,10 @@
+                              struct winsys_handle *whandle,
+                              unsigned usage)
+ {
++#ifdef __tunix__
++   if (whandle->type == WINSYS_HANDLE_TYPE_TUNIX_LEAF)
++      return sp_tunix_export(screen, pt, whandle);
++#endif
+    struct sw_winsys *winsys = softpipe_screen(screen)->winsys;
+    struct softpipe_resource *spr = softpipe_resource(pt);
+ 
+--- /dev/null
++++ b/src/gallium/drivers/softpipe/sp_tunix.c
+@@ -0,0 +1,192 @@
++/* SPDX-License-Identifier: MIT
++ *
++ * Optional linear snapshot exchange for softpipe. A provider-backed CPU
++ * screen supports EGL image exchange without a GPU command language. An
++ * ordinary software screen has neither a connection nor these capabilities.
++ */
++#include "sp_public.h"
++#include "sp_screen.h"
++#include "sp_texture.h"
++#include "sp_tunix.h"
++#include "c11/threads.h"
++#include "frontend/sw_winsys.h"
++#include "frontend/tunix_backend.h"
++#include "frontend/winsys_handle.h"
++#include "util/u_inlines.h"
++
++#include <fcntl.h>
++#include <sys/mman.h>
++#include <sys/stat.h>
++#include <tunix/render_linear.h>
++#include <tunix/render_selection.h>
++#include <unistd.h>
++
++struct sp_tunix {
++   mtx_t mutex;
++   int fd;
++   uint64_t sequence;
++};
++
++static const int required_seals = F_SEAL_WRITE | F_SEAL_GROW | F_SEAL_SHRINK | F_SEAL_SEAL;
++
++void
++sp_tunix_close(struct sp_tunix *state)
++{
++   if (state) {
++      if (state->fd >= 0)
++         close(state->fd);
++      mtx_destroy(&state->mutex);
++      free(state);
++   }
++}
++
++static struct pipe_screen *
++open_linear(struct sw_winsys *sws, int fd, const struct tunix_render_provider *info)
++{
++   struct sp_tunix *state = calloc(1, sizeof(*state));
++   if (!state || mtx_init(&state->mutex, mtx_plain) != thrd_success) {
++      free(state);
++      close(fd);
++      return NULL;
++   }
++   state->fd = fd;
++   state->sequence = info->result.sequence;
++   struct pipe_screen *pipe = softpipe_create_screen(sws);
++   if (!pipe) {
++      sp_tunix_close(state);
++      return NULL;
++   }
++   softpipe_screen(pipe)->linear = state;
++   return pipe;
++}
++
++const struct tunix_backend softpipe_tunix_backend = {
++   "linear", TU_LINEAR_PROTOCOL, TU_LINEAR_REVISION, 0,
++   TU_RENDER_LINEAR_V2, TU_RENDER_LINEAR_V2, open_linear
++};
++
++static int
++exchange(struct sp_tunix *state, struct tunix_linear_request *req, int input)
++{
++   int result = -1;
++   struct tunix_render_completion reply;
++   mtx_lock(&state->mutex);
++   if (state->fd >= 0) {
++      req->sequence = ++state->sequence;
++      if (tunix_render_exchange(state->fd, req, sizeof(*req), input, &reply, &result)) {
++         close(state->fd);
++         state->fd = -1;
++      }
++   }
++   mtx_unlock(&state->mutex);
++   return result;
++}
++
++static uint32_t
++linear_format(enum pipe_format format)
++{
++   switch (format) {
++   case PIPE_FORMAT_B8G8R8A8_UNORM: return TU_RENDER_ARGB8888;
++   case PIPE_FORMAT_B8G8R8X8_UNORM: return TU_RENDER_XRGB8888;
++   case PIPE_FORMAT_R8G8B8A8_UNORM: return TU_RENDER_ABGR8888;
++   case PIPE_FORMAT_R8G8B8X8_UNORM: return TU_RENDER_XBGR8888;
++   default: return 0;
++   }
++}
++
++bool
++sp_tunix_export(struct pipe_screen *pipe, struct pipe_resource *pt,
++                struct winsys_handle *handle)
++{
++   struct softpipe_screen *screen = softpipe_screen(pipe);
++   struct softpipe_resource *res = softpipe_resource(pt);
++   const uint32_t format = linear_format(pt->format);
++   if (!screen->linear || !(handle->tunix_layouts & TU_RENDER_LINEAR_V2) ||
++       !format || pt->target != PIPE_TEXTURE_2D || pt->nr_samples > 1 ||
++       !pt->width0 || !pt->height0)
++      return false;
++
++   /* Always publish a fresh object. Copy just the live texels, leaving
++    * cache-line padding zero even if the source texture was recycled. */
++   const uint64_t row = (uint64_t)pt->width0 * 4;
++   const uint64_t pitch = (row + 63) & ~UINT64_C(63);
++   if (row > res->stride[0] || pitch > INT64_MAX / pt->height0)
++      return false;
++   const size_t bytes = pitch * pt->height0;
++   int fd = memfd_create("mesa-linear", MFD_CLOEXEC | MFD_ALLOW_SEALING);
++   if (fd < 0)
++      return false;
++   bool ok = false;
++   if (ftruncate(fd, bytes))
++      goto out;
++   char *dst = mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
++   if (dst == MAP_FAILED)
++      goto out;
++   struct sw_winsys *sws = screen->winsys;
++   const char *src = res->dt ? sws->displaytarget_map(sws, res->dt, PIPE_MAP_READ) : res->data;
++   if (src) {
++      for (size_t y = 0; y < pt->height0; ++y)
++         memcpy(dst + pitch * y, src + res->stride[0] * y, row);
++      if (res->dt)
++         sws->displaytarget_unmap(sws, res->dt);
++   }
++   if (munmap(dst, bytes) || !src || fcntl(fd, F_ADD_SEALS, required_seals))
++      goto out;
++   struct tunix_linear_request req = {
++      .operation = TU_LINEAR_EXPORT,
++      .width = pt->width0, .height = pt->height0, .format = format,
++      .plane = {0, pitch, bytes}, .bytes = bytes
++   };
++   const int leaf = exchange(screen->linear, &req, fd);
++   if (leaf >= 0) {
++      handle->handle = leaf;
++      handle->stride = pitch;
++      ok = true;
++   }
++out:
++   close(fd);
++   return ok;
++}
++
++struct pipe_resource *
++sp_tunix_import(struct pipe_screen *pipe, const struct pipe_resource *image,
++                const struct winsys_handle *handle)
++{
++   struct sp_tunix *state = softpipe_screen(pipe)->linear;
++   const struct tunix_render_single *view = handle->tunix_image;
++   if (!state || !view || tunix_render_snapshot_layout(view) != TU_RENDER_LINEAR_V2 ||
++       view->image.provider != pipe->tunix.provider || view->image.bytes > PTRDIFF_MAX ||
++       view->image.width != image->width0 || view->image.height != image->height0 ||
++       view->image.format != linear_format(image->format))
++      return NULL;
++   struct tunix_linear_request req = {.operation = TU_LINEAR_IMPORT};
++   const int fd = exchange(state, &req, handle->handle);
++   if (fd < 0)
++      return NULL;
++
++   /* Keep ownership local even if the resulting EGLImage is rebound as a
++    * render target. Mutating it must never modify another reader's snapshot. */
++   const int seals = fcntl(fd, F_GET_SEALS);
++   const size_t bytes = view->image.bytes;
++   struct stat st;
++   bool valid = seals >= 0 && (seals & required_seals) == required_seals &&
++                !fstat(fd, &st) && st.st_size == (off_t)bytes;
++   const char *src = valid ? mmap(NULL, bytes, PROT_READ, MAP_SHARED, fd, 0) : MAP_FAILED;
++   close(fd);
++   if (src == MAP_FAILED)
++      return NULL;
++   struct pipe_resource *pt = pipe->resource_create(pipe, image);
++   if (pt) {
++      struct softpipe_resource *res = softpipe_resource(pt);
++      const size_t row = (size_t)image->width0 * 4;
++      if (!res->data || res->stride[0] < row) {
++         pipe_resource_reference(&pt, NULL);
++      } else {
++         for (size_t y = 0; y < image->height0; ++y)
++            memcpy((char *)res->data + y * res->stride[0],
++                   src + view->plane.offset + y * view->plane.stride, row);
++      }
++   }
++   munmap((void *)src, bytes);
++   return pt;
++}
+--- /dev/null
++++ b/src/gallium/drivers/softpipe/sp_tunix.h
+@@ -0,0 +1,11 @@
++/* SPDX-License-Identifier: MIT */
++#pragma once
++struct sp_tunix;
++struct pipe_screen;
++struct pipe_resource;
++struct winsys_handle;
++
++void sp_tunix_close(struct sp_tunix *);
++struct pipe_resource *sp_tunix_import(struct pipe_screen *, const struct pipe_resource *,
++                                      const struct winsys_handle *);
++bool sp_tunix_export(struct pipe_screen *, struct pipe_resource *, struct winsys_handle *);

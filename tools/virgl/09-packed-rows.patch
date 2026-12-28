@@ -1,0 +1,45 @@
+Subject: vrend: transfer packed rows in one iovec walk even for shared backing
+
+A pixel window can be larger than one tightly packed mip slice. Comparing
+the row pitch instead of the total allocation avoids rescanning the
+scatterlist for each row when a contiguous run is unavailable.
+
+--- a/src/vrend/vrend_renderer.c
++++ b/src/vrend/vrend_renderer.c
+@@ -8977,14 +8977,15 @@
+                                bool invert)
+ {
+    int blsize = util_format_get_blocksize(format);
+-   uint32_t size = vrend_get_iovec_size(iov, num_iovs);
+    uint32_t send_size = util_format_get_nblocks(format, box->width,
+                                               box->height) * blsize * box->depth;
+    uint32_t bwx = util_format_get_nblocksx(format, box->width) * blsize;
+    int32_t bh = util_format_get_nblocksy(format, box->height);
+    int d, h;
+ 
+-   if ((send_size == size || bh == 1) && !invert && box->depth == 1)
++   /* A packed slice can occupy a subrange of a larger attachment.
++    * Walk its iovs once, preserving padding for strided transfers. */
++   if ((src_stride == bwx || bh == 1) && !invert && box->depth == 1)
+       vrend_read_from_iovec(iov, num_iovs, offset, data, send_size);
+    else {
+       if (invert) {
+@@ -9020,7 +9021,6 @@
+                                 bool invert)
+ {
+    int blsize = util_format_get_blocksize(res->format);
+-   uint32_t size = vrend_get_iovec_size(iov, num_iovs);
+    uint32_t send_size = util_format_get_nblocks(res->format, box->width,
+                                                 box->height) * blsize * box->depth;
+    uint32_t bwx = util_format_get_nblocksx(res->format, box->width) * blsize;
+@@ -9028,7 +9028,9 @@
+    int d, h;
+    uint32_t stride = dst_stride ? dst_stride : util_format_get_nblocksx(res->format, u_minify(res->width0, level)) * blsize;
+ 
+-   if ((send_size == size || bh == 1) && !invert && box->depth == 1) {
++   /* A packed slice can occupy a subrange of a larger attachment.
++    * Walk its iovs once, preserving padding for strided transfers. */
++   if ((stride == bwx || bh == 1) && !invert && box->depth == 1) {
+       vrend_write_to_iovec(iov, num_iovs, offset, data, send_size);
+    } else if (invert) {
+       for (d = 0; d < box->depth; d++) {

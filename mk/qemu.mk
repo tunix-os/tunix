@@ -73,7 +73,10 @@ endif
 
 QEMU_GPU ?= $(if $(and $(filter demo,$(MAKECMDGOALS)),$(filter-out none,$(QEMU_IOMMU_PROFILE))),1,0)
 QEMU_VIRGL ?= 0
-MESA_VIRGL ?= $(QEMU_VIRGL)
+# A PCI address range, populated only for live persistent buffers. Use 0
+# to qualify the plain VirGL transport without host-visible storage.
+QEMU_GPU_HOSTMEM ?= 1G
+export QEMU_GPU_HOSTMEM
 QEMU_GPU_MODEL := $(if $(filter 1,$(QEMU_VIRGL)),virtio-vga-gl,virtio-vga)
 ifeq ($(QEMU_VIRGL),1)
 QEMU_GPU_DISPLAY ?= gtk,zoom-to-fit=off,gl=on
@@ -89,7 +92,7 @@ QEMU_GPU_FLAGS := -vga none -device pcie-root-port,id=gpurp,bus=pcie.0,addr=2,ch
 ifneq ($(strip $(QEMU_GPU_OUTPUTS)),)
 QEMU_GPU_LAYOUT := --gpu-outputs "$(QEMU_GPU_MODEL)" "$(QEMU_GPU_OUTPUTS)"
 else
-QEMU_GPU_FLAGS += -device $(QEMU_GPU_MODEL),bus=gpurp,iommu_platform=on,max_outputs=1,xres=$(QEMU_GPU_WIDTH),yres=$(QEMU_GPU_HEIGHT)
+QEMU_GPU_LAYOUT := --single-output --gpu-outputs "$(QEMU_GPU_MODEL)" "$(QEMU_GPU_WIDTH)x$(QEMU_GPU_HEIGHT)"
 endif
 endif
 
@@ -238,7 +241,7 @@ demo:
 	$(MAKE) run-uefi BUILD_DIR="$(DEMO_BUILD_DIR)" ROOT_IMAGE="$(DEMO_ROOT_IMAGE)" \
 	  QEMU_USB_POINTER="$(QEMU_USB_POINTER)" \
 	  PORTS="$(PORTS)" TPKG_LOCK="$(TPKG_LOCK)" GNU_PRODUCTS="$(or $(GNU_PRODUCTS),$(GNU_CROSS_DIR)/products)" \
-	  QEMU_GPU="$(QEMU_GPU)" QEMU_VIRGL="$(QEMU_VIRGL)" MESA_VIRGL="$(MESA_VIRGL)" QEMU_NETWORK="$(QEMU_NETWORK)" ROOT_NETWORK_DHCP="$(DEMO_DHCP)" \
+	  QEMU_GPU="$(QEMU_GPU)" QEMU_VIRGL="$(QEMU_VIRGL)" QEMU_NETWORK="$(QEMU_NETWORK)" ROOT_NETWORK_DHCP="$(DEMO_DHCP)" \
 	  QEMU_SSH_PORT="$(if $(filter 1,$(DEMO_SSH)),$(DEMO_SSH_PORT))" ROOT_DEMO_SSH="$(DEMO_SSH)" \
 	  ROOT_TVVT_PANEL="$(DEMO_PANEL)" ROOT_TVVT_GPU="$(QEMU_VIRGL)" \
 	  ROOT_IMAGE_ACTION=reset ROOT_LOGIN_POLICY="$(DEMO_LOGIN_POLICY)" $(DEMO_BUILD_OPTIONS)

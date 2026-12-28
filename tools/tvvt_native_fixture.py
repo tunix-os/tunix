@@ -21,12 +21,13 @@ class NativeDesktopFixture(GraphicalLoginFixture):
                  tuning=(), results=None, animation=0, key_latency=False, key_flush=False,
                  game=None, game_delay=False, geany=None, doom=None, profile_trace=False,
                  sync_present=False, force_compose=False, extended=False, guard=False, capture=False, hotplug=False,
-                 suite=None):
+                 suite=None, expected_renderer=None):
         super().__init__(qmp, serial, uefi)
         self.settings_demo = suite == 'settings-demo'
         self.suite = 'settings' if self.settings_demo else suite
         self.work = work
         self.renderer = renderer
+        self.expected_renderer = expected_renderer
         self.guard = guard
         self.capture = capture
         self.failures = []
@@ -1337,7 +1338,7 @@ class NativeDesktopFixture(GraphicalLoginFixture):
                 collect(observed, self)
             elif self.geany:
                 from geany_replay import collect
-                collect(observed, self.results, self.geany)
+                collect(observed, self.results, self.geany, self.expected_renderer)
             elif self.game is not None:
                 from desktop_game_latency import collect
                 collect(observed, self.results, self.game, self.interactive_samples, self.game_delay)
@@ -1349,7 +1350,7 @@ class NativeDesktopFixture(GraphicalLoginFixture):
                 collect_tunix(observed, self.results, self.loads, self.workers, self.w9_trace)
                 if 'glmark' in self.loads:
                     from glmark_report import collect_glmark
-                    collect_glmark(observed, self.results)
+                    collect_glmark(observed, self.results, self.expected_renderer)
             elif self.loads:
                 from wayland_w9 import collect
                 collect(observed, self.results, self.loads, self.interactive_samples,

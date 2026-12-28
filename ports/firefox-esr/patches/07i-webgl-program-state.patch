@@ -1,0 +1,58 @@
+Subject: WebGL: stabilize shader queries and initialize transform feedback state
+
+The initial transform feedback mode is visible before the first link.
+The client and the host must report the same default. Enumerate attached
+shaders in pipeline order on all C++ library implementations.
+
+--- a/dom/canvas/ClientWebGLContext.cpp
++++ b/dom/canvas/ClientWebGLContext.cpp
+@@ -6089,6 +6089,11 @@
+   Run<RPROC(DetachShader)>(prog.mId, shader.mId);
+ }
+ 
++// Keep the stage order observable by getAttachedShaders independent of
++// the C++ library's hash iteration order. Use the same list for creation.
++static constexpr GLenum kWebGLShaderStages[] = {LOCAL_GL_VERTEX_SHADER,
++                                                LOCAL_GL_FRAGMENT_SHADER};
++
+ void ClientWebGLContext::GetAttachedShaders(
+     const WebGLProgramJS& prog,
+     dom::Nullable<nsTArray<RefPtr<WebGLShaderJS>>>& retval) const {
+@@ -6097,10 +6102,9 @@
+   if (!prog.ValidateUsable(*this, "program")) return;
+ 
+   auto& arr = retval.SetValue();
+-  for (const auto& pair : prog.mNextLink_Shaders) {
+-    const auto& attachment = pair.second;
+-    if (!attachment.shader) continue;
+-    arr.AppendElement(attachment.shader);
++  for (const auto stage : kWebGLShaderStages) {
++    const auto* slot = MaybeFind(prog.mNextLink_Shaders, stage);
++    if (slot && slot->shader) arr.AppendElement(slot->shader);
+   }
+ }
+ 
+@@ -6844,8 +6848,9 @@
+     : webgl::ObjectJS(&webgl),
+       mKeepAlive(std::make_shared<webgl::ProgramKeepAlive>(*this)),
+       mKeepAliveWeak(mKeepAlive) {
+-  (void)mNextLink_Shaders[LOCAL_GL_VERTEX_SHADER];
+-  (void)mNextLink_Shaders[LOCAL_GL_FRAGMENT_SHADER];
++  for (const auto stage : kWebGLShaderStages) {
++    (void)mNextLink_Shaders[stage];
++  }
+ 
+   mResult = std::make_shared<webgl::LinkResult>();
+ }
+--- a/dom/canvas/WebGLTypes.h
++++ b/dom/canvas/WebGLTypes.h
+@@ -890,7 +890,8 @@
+   nsCString log;
+   bool success = false;
+   LinkActiveInfo active;
+-  GLenum tfBufferMode = 0;
++  // Match WebGLProgram before it has a linked executable.
++  GLenum tfBufferMode = LOCAL_GL_INTERLEAVED_ATTRIBS;
+ };
+ 
+ // -

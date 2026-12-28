@@ -1,0 +1,1065 @@
+Subject: Wire Gallium resources, synchronization and transfers to the native VirGL transport
+
+--- a/src/gallium/drivers/virgl/virgl_winsys.h
++++ b/src/gallium/drivers/virgl/virgl_winsys.h
+@@ -55,6 +55,12 @@
+ 
+    int (*get_fd)(struct virgl_winsys *vws);
+ 
++   /* Optional synchronous consumption of client pixels. A false return
++    * declines before side effects. The GPU may finish asynchronously. */
++   bool (*upload_texture)(struct virgl_winsys *vws, struct virgl_hw_res *res,
++                          const struct pipe_box *box, const void *data,
++                          unsigned stride, unsigned level);
++
+    int (*transfer_put)(struct virgl_winsys *vws,
+                        struct virgl_hw_res *res,
+                        const struct pipe_box *box,
+--- a/src/gallium/drivers/virgl/virgl_resource.c
++++ b/src/gallium/drivers/virgl/virgl_resource.c
+@@ -1033,6 +1033,29 @@
+    u_default_buffer_subdata(pipe, resource, usage, offset, size, data);
+ }
+ 
++/* For simple subdata the caller already supplied pixels. A winsys with its
++ * own transfer storage can copy them directly there. Never let a transfer
++ * overtake a pending draw or an overlapping deferred CPU write. */
++static void
++virgl_texture_subdata(struct pipe_context *ctx, struct pipe_resource *resource,
++                      unsigned level, unsigned usage, const struct pipe_box *box,
++                      const void *data, unsigned stride, uintptr_t layer_stride)
++{
++   struct virgl_context *vctx = virgl_context(ctx);
++   struct virgl_winsys *vws = virgl_screen(ctx->screen)->vws;
++   struct virgl_resource *res = virgl_resource(resource);
++
++   if (!usage && box->depth == 1 && resource->nr_samples <= 1 &&
++       !res->use_staging && !vctx->queue.num_dwords &&
++       !vws->res_is_referenced(vws, vctx->cbuf, res->hw_res) &&
++       vws->upload_texture(vws, res->hw_res, box, data, stride, level)) {
++      /* A future mapped read must fetch the new host contents. */
++      virgl_resource_dirty(res, level);
++      return;
++   }
++   u_default_texture_subdata(ctx, resource, level, usage, box, data, stride, layer_stride);
++}
++
+ void virgl_init_context_resource_functions(struct pipe_context *ctx)
+ {
+     ctx->buffer_map = virgl_resource_transfer_map;
+@@ -1041,7 +1064,8 @@
+     ctx->buffer_unmap = virgl_buffer_transfer_unmap;
+     ctx->texture_unmap = virgl_texture_transfer_unmap;
+     ctx->buffer_subdata = virgl_buffer_subdata;
+-    ctx->texture_subdata = u_default_texture_subdata;
++    ctx->texture_subdata = virgl_screen(ctx->screen)->vws->upload_texture ?
++                          virgl_texture_subdata : u_default_texture_subdata;
+ }
+ 
+ 
+--- a/src/gallium/winsys/virgl/vtest/virgl_vtest_winsys.c
++++ b/src/gallium/winsys/virgl/vtest/virgl_vtest_winsys.c
+@@ -81,6 +81,41 @@
+    return valid_layer_stride * box->depth;
+ }
+ 
++#ifdef __tunix__
++static bool
++virgl_tunix_upload_texture(struct virgl_winsys *vws, struct virgl_hw_res *res,
++                           const struct pipe_box *box, const void *data,
++                           unsigned stride, unsigned level)
++{
++   struct virgl_vtest_winsys *ws = virgl_vtest_winsys(vws);
++   if (!data || !(ws->features & TU_VIRGL_TRANSFER_LANE) ||
++       box->width <= 0 || box->height <= 0 || res->dt || res->window)
++      return false;
++
++   /* Keep small transfers on Gallium's deferred path, which can batch
++    * them alongside other work. Only offload complete tightly packed rows. */
++   unsigned row = util_format_get_stride(res->format, box->width);
++   uint64_t bytes = (uint64_t)row * util_format_get_nblocksy(res->format, box->height);
++   if (stride != row || bytes <= ws->lane_bytes || bytes > res->size)
++      return false;
++
++   /* A previous upload still owns its source tile, not the next tile.
++    * The driver submits both writes in order on the same context. Wait
++    * before reusing a tile in acquire_pixels(), and preserve the normal
++    * resource wait for other uses (draws, copies and shader access). */
++   mtx_lock(&ws->wire_mutex);
++   uint64_t prior = __atomic_load_n(&res->submitted, __ATOMIC_ACQUIRE);
++   bool pending_upload = prior == ws->pixel_busy[0] || prior == ws->pixel_busy[1];
++   mtx_unlock(&ws->wire_mutex);
++   if (!pending_upload && !virgl_tunix_idle(ws, prior, true))
++      return true; /* Lost stream: do not replay through the mapped path. */
++
++   /* As with transfer_put, do not replay an upload after a transport failure. */
++   virgl_tunix_transfer(ws, res, box, row, 0, 0, level, (void *)data, true);
++   return true;
++}
++#endif
++
+ static int
+ virgl_vtest_transfer_put(struct virgl_winsys *vws,
+                          struct virgl_hw_res *res,
+@@ -89,9 +124,11 @@
+                          uint32_t buf_offset, uint32_t level)
+ {
+ #ifdef __tunix__
++   if (res->window)
++      return 0; /* The CPU and GPU already share the same backing. */
+    void *ptr = virgl_vtest_resource_map(vws, res);
+    int error = virgl_tunix_transfer(virgl_vtest_winsys(vws), res, box,
+-                                   stride, buf_offset, level, ptr, true);
++                                   stride, layer_stride, buf_offset, level, ptr, true);
+    virgl_vtest_resource_unmap(vws, res);
+    return error;
+ #else
+@@ -126,9 +163,11 @@
+                                   bool flush_front_buffer)
+ {
+ #ifdef __tunix__
++   if (res->window)
++      return 0; /* The CPU and GPU already share the same backing. */
+    void *ptr = virgl_vtest_resource_map(vws, res);
+    int error = virgl_tunix_transfer(virgl_vtest_winsys(vws), res, box,
+-                                   stride, buf_offset, level, ptr, false);
++                                   stride, layer_stride, buf_offset, level, ptr, false);
+    virgl_vtest_resource_unmap(vws, res);
+    return error;
+ #else
+@@ -197,6 +236,10 @@
+ static void virgl_hw_res_destroy(struct virgl_vtest_winsys *vtws,
+                                  struct virgl_hw_res *res)
+ {
++#ifdef __tunix__
++   if (res->window)
++      virgl_tunix_detach(res);
++#endif
+    virgl_vtest_send_resource_unref(vtws, res->res_handle);
+    if (res->dt)
+       vtws->sws->displaytarget_destroy(vtws->sws, res->dt);
+@@ -215,6 +258,9 @@
+ {
+    struct virgl_vtest_winsys *vtws = virgl_vtest_winsys(vws);
+ 
++#ifdef __tunix__
++   return !virgl_tunix_idle(vtws, __atomic_load_n(&res->submitted, __ATOMIC_ACQUIRE), false);
++#else
+    /* implement busy check */
+    int ret;
+    ret = virgl_vtest_busy_wait(vtws, res->res_handle, 0);
+@@ -223,6 +269,7 @@
+       return false;
+ 
+    return ret == 1 ? true : false;
++#endif
+ }
+ 
+ static void virgl_vtest_resource_reference(struct virgl_winsys *vws,
+@@ -234,7 +281,7 @@
+ 
+    if (pipe_reference(old ? &old->reference : NULL, sres ? &sres->reference : NULL)) {
+ #ifdef __tunix__
+-      if (old->imported)
++      if (old->imported || old->window)
+          virgl_hw_res_destroy(vtws, old);
+       else
+ #endif
+@@ -249,6 +296,7 @@
+    *dres = sres;
+ }
+ 
++#ifndef __tunix__
+ static uint32_t
+ virgl_vtest_winsys_resource_create_blob(struct virgl_winsys *vws,
+                                         enum pipe_texture_target target,
+@@ -284,6 +332,7 @@
+    virgl_vtest_submit_cmd(vvws, cmd, VIRGL_PIPE_RES_CREATE_SIZE + 1);
+    return virgl_vtest_send_create_blob(vvws, size, blob_id, fd);
+ }
++#endif
+ 
+ 
+ static struct virgl_hw_res *
+@@ -332,7 +381,11 @@
+                                                 width, height, 64, map_front_private,
+                                                 &res->stride);
+ 
+-   } else if (vtws->protocol_version < 2) {
++   } else if (vtws->protocol_version < 2
++#ifdef __tunix__
++              && !(flags & (VIRGL_RESOURCE_FLAG_MAP_PERSISTENT | VIRGL_RESOURCE_FLAG_MAP_COHERENT))
++#endif
++             ) {
+       res->ptr = align_malloc(size, 64);
+       if (!res->ptr) {
+          FREE(res);
+@@ -342,12 +395,20 @@
+ 
+    if ((flags & (VIRGL_RESOURCE_FLAG_MAP_PERSISTENT |
+                  VIRGL_RESOURCE_FLAG_MAP_COHERENT))) {
++#ifdef __tunix__
++      /* The provider rounds the allocation, never the GL-visible width.
++       * Its revocable mapping replaces the normal staging allocation. */
++      if (target == PIPE_BUFFER && !res->dt && size == width)
++         new_handle = virgl_tunix_storage(vtws, res, pipe_to_virgl_format(format),
++                                         bind, width, flags);
++#else
+       width = align(width, getpagesize());
+       size = align(size, getpagesize());
+       new_handle = virgl_vtest_winsys_resource_create_blob(vws, target, format, bind,
+                                                            width, height, depth,
+                                                            array_size, last_level, nr_samples,
+                                                            flags, size, &fd);
++#endif
+    } else {
+       new_handle = virgl_vtest_send_resource_create(vtws, new_handle, target, pipe_to_virgl_format(format), bind,
+                                                     width, height, depth, array_size,
+@@ -365,6 +426,9 @@
+ #ifndef __tunix__
+    handle = new_handle;
+ #endif
++#ifdef __tunix__
++   res->target = target;
++#endif
+    res->bind = bind;
+    res->format = format;
+    res->height = height;
+@@ -458,7 +522,11 @@
+ {
+    struct virgl_vtest_winsys *vtws = virgl_vtest_winsys(vws);
+ 
++#ifdef __tunix__
++   virgl_tunix_idle(vtws, __atomic_load_n(&res->submitted, __ATOMIC_ACQUIRE), true);
++#else
+    virgl_vtest_busy_wait(vtws, res->res_handle, VCMD_BUSY_WAIT_FLAG_WAIT);
++#endif
+ }
+ 
+ static struct virgl_hw_res *
+@@ -491,6 +559,10 @@
+                                            .last_level = last_level,
+                                            .target = target };
+ 
++#ifdef __tunix__
++   if (flags & (VIRGL_RESOURCE_FLAG_MAP_PERSISTENT | VIRGL_RESOURCE_FLAG_MAP_COHERENT))
++      goto alloc;
++#endif
+    if (!can_cache_resource_with_bind(bind))
+       goto alloc;
+ 
+@@ -603,6 +675,23 @@
+    FREE(cbuf);
+ }
+ 
++#ifdef __tunix__
++struct tunix_fence {
++   struct pipe_reference reference;
++   uint64_t sequence;
++};
++
++static struct pipe_fence_handle *
++tunix_fence_create(uint64_t sequence)
++{
++   struct tunix_fence *f = CALLOC_STRUCT(tunix_fence);
++   if (f) {
++      pipe_reference_init(&f->reference, 1);
++      f->sequence = sequence;
++   }
++   return (struct pipe_fence_handle *)f;
++}
++#else
+ static struct pipe_fence_handle *
+ virgl_vtest_fence_create(struct virgl_winsys *vws)
+ {
+@@ -621,6 +710,8 @@
+    return (struct pipe_fence_handle *)res;
+ }
+ 
++#endif
++
+ static int virgl_vtest_winsys_submit_cmd(struct virgl_winsys *vws,
+                                          struct virgl_cmd_buf *_cbuf,
+                                          struct pipe_fence_handle **fence)
+@@ -629,6 +720,12 @@
+    struct virgl_vtest_cmd_buf *cbuf = virgl_vtest_cmd_buf(_cbuf);
+    int ret;
+ 
++#ifdef __tunix__
++   uint64_t sequence;
++   ret = virgl_tunix_submit(vtws, cbuf, &sequence);
++   if (fence && !ret)
++      *fence = tunix_fence_create(sequence);
++#else
+    if (cbuf->base.cdw == 0)
+       return 0;
+ 
+@@ -636,6 +733,7 @@
+    if (fence && ret == 0)
+       *fence = virgl_vtest_fence_create(vws);
+ 
++#endif
+    virgl_vtest_release_all_res(vtws, cbuf);
+    cbuf->base.cdw = 0;
+    return ret;
+@@ -680,13 +778,34 @@
+ static struct pipe_fence_handle *
+ virgl_cs_create_fence(struct virgl_winsys *vws, int fd)
+ {
++#ifdef __tunix__
++   if (fd >= 0)
++      return NULL;
++   struct virgl_vtest_winsys *ws = virgl_vtest_winsys(vws);
++   return tunix_fence_create(__atomic_load_n(&ws->submitted, __ATOMIC_ACQUIRE));
++#else
+    return virgl_vtest_fence_create(vws);
++#endif
+ }
+ 
+ static bool virgl_fence_wait(struct virgl_winsys *vws,
+                              struct pipe_fence_handle *fence,
+                              uint64_t timeout)
+ {
++#ifdef __tunix__
++   const uint64_t sequence = ((struct tunix_fence *)fence)->sequence;
++   struct virgl_vtest_winsys *ws = virgl_vtest_winsys(vws);
++   if (timeout == OS_TIMEOUT_INFINITE || !timeout)
++      return virgl_tunix_idle(ws, sequence, timeout != 0);
++   const uint64_t start = os_time_get_nano();
++   while (!virgl_tunix_idle(ws, sequence, false)) {
++      if ((uint64_t)os_time_get_nano() - start >= timeout ||
++          (ws->timeline && __atomic_load_n(&ws->timeline->completed, __ATOMIC_ACQUIRE) == UINT64_MAX))
++         return false;
++      os_time_sleep(10);
++   }
++   return true;
++#else
+    struct virgl_hw_res *res = virgl_hw_res(fence);
+ 
+    if (timeout == 0)
+@@ -704,15 +823,24 @@
+    }
+    virgl_vtest_resource_wait(vws, res);
+    return true;
++#endif
+ }
+ 
+ static void virgl_fence_reference(struct virgl_winsys *vws,
+                                   struct pipe_fence_handle **dst,
+                                   struct pipe_fence_handle *src)
+ {
++#ifdef __tunix__
++   struct tunix_fence *old = (struct tunix_fence *)*dst;
++   struct tunix_fence *next = (struct tunix_fence *)src;
++   if (pipe_reference(old ? &old->reference : NULL, next ? &next->reference : NULL))
++      FREE(old);
++   *dst = src;
++#else
+    struct virgl_vtest_winsys *vdws = virgl_vtest_winsys(vws);
+    virgl_vtest_resource_reference(&vdws->base, (struct virgl_hw_res **)dst,
+                                   virgl_hw_res(src));
++#endif
+ }
+ 
+ static void virgl_vtest_flush_frontbuffer(struct virgl_winsys *vws,
+@@ -758,8 +886,9 @@
+ 
+    mtx_destroy(&vtws->mutex);
+ #ifdef __tunix__
++   virgl_tunix_release_pixels(vtws);
+    mtx_destroy(&vtws->wire_mutex);
+-   munmap(vtws->lane, vtws->lane_bytes);
++   munmap(vtws->lane, vtws->lane_bytes + (vtws->timeline ? sizeof(*vtws->timeline) : 0));
+    close(vtws->sock_fd);
+ #endif
+    FREE(vtws);
+@@ -868,6 +997,9 @@
+ 
+    vtws->base.destroy = virgl_vtest_winsys_destroy;
+ 
++#ifdef __tunix__
++   vtws->base.upload_texture = virgl_tunix_upload_texture;
++#endif
+    vtws->base.transfer_put = virgl_vtest_transfer_put;
+    vtws->base.transfer_get = virgl_vtest_transfer_get;
+ 
+@@ -890,7 +1022,7 @@
+    vtws->base.supports_fences =  0;
+    vtws->base.supports_encoded_transfers = (vtws->protocol_version >= 2);
+ #ifdef __tunix__
+-   vtws->base.supports_coherent = 0;
++   vtws->base.supports_coherent = !!(vtws->features & TU_VIRGL_COHERENT_STORAGE);
+    vtws->base.resource_get_handle = virgl_tunix_get_handle;
+    vtws->base.resource_create_from_handle = virgl_tunix_from_handle;
+    vtws->base.resource_get_storage_size = virgl_tunix_storage_size;
+--- a/src/gallium/winsys/virgl/vtest/virgl_vtest_winsys.h
++++ b/src/gallium/winsys/virgl/vtest/virgl_vtest_winsys.h
+@@ -47,9 +47,21 @@
+    int sock_fd;
+ #ifdef __tunix__
+    mtx_t wire_mutex;
++   unsigned features;
+    uint64_t sequence;
++   uint64_t submitted;
++   struct tunix_virgl_status *timeline;
+    void *lane;
+    size_t lane_bytes;
++   void *pixels;
++   size_t pixel_bytes;
++   /* High-water byte requirements of readback and upload, respectively. */
++   uint32_t pixel_target[2];
++   uint64_t pixel_id;
++   /* Alternate host consumption and CPU copies. Device queue depth and
++    * texture capacity are independent of the two pipeline stages. */
++   unsigned pixel_turn;
++   uint64_t pixel_busy[2];
+ #endif
+ 
+    struct virgl_resource_cache cache;
+@@ -63,12 +73,15 @@
+    struct pipe_reference reference;
+ #ifdef __tunix__
+    bool imported;
++   uint64_t window;
++   uint64_t submitted;
++   unsigned target;
+ #endif
+    uint32_t res_handle;
+    int num_cs_references;
+ 
+    void *ptr;
+-   int size;
++   uint32_t size;
+ 
+    uint32_t format;
+    uint32_t stride;
+@@ -111,10 +124,17 @@
+ 
+ 
+ #ifdef __tunix__
++int virgl_tunix_submit(struct virgl_vtest_winsys *, struct virgl_vtest_cmd_buf *, uint64_t *);
++bool virgl_tunix_idle(struct virgl_vtest_winsys *, uint64_t, bool);
++uint32_t virgl_tunix_storage(struct virgl_vtest_winsys *, struct virgl_hw_res *,
++                              uint32_t, uint32_t, uint32_t, uint32_t);
++void virgl_tunix_release_pixels(struct virgl_vtest_winsys *);
++void virgl_tunix_detach(struct virgl_hw_res *);
+ int virgl_tunix_export(struct virgl_vtest_winsys *, uint32_t name);
+ uint32_t virgl_tunix_import(struct virgl_vtest_winsys *, int leaf);
+ int virgl_tunix_transfer(struct virgl_vtest_winsys *, struct virgl_hw_res *,
+-                        const struct pipe_box *, uint32_t, uint32_t, uint32_t, void *, bool);
++                        const struct pipe_box *, uint32_t, uint32_t, uint32_t,
++                        uint32_t, void *, bool);
+ #endif
+ 
+ int virgl_vtest_connect(struct virgl_vtest_winsys *vws);
+--- /dev/null
++++ b/src/gallium/winsys/virgl/vtest/virgl_tunix_wire.c
+@@ -0,0 +1,608 @@
++/*
++ * SPDX-License-Identifier: MIT
++ *
++ * Tunix transport for Gallium's virpipe winsys. The native driver owns the
++ * virtqueue and translates the client names in each command snapshot.
++ */
++#include "virgl_vtest_winsys.h"
++#include "pipe/p_state.h"
++#include "util/format/u_format.h"
++
++#include <errno.h>
++#include <poll.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/mman.h>
++#include <sys/socket.h>
++#include <tunix/ipc.h>
++#include <tunix/display_surface.h>
++#include <tunix/render_selection.h>
++#include <tunix/render.h>
++#include <unistd.h>
++
++_Static_assert(VIRGL_MAX_CMDBUF_DWORDS * sizeof(uint32_t) ==
++               TU_RENDER_VIRGL_COMMAND_BYTES, "Tunix VirGL submit quantum");
++
++static bool
++ready(int fd, short events)
++{
++   struct pollfd p = {fd, events, 0};
++   int result;
++   do {
++      result = poll(&p, 1, 5000);
++   } while (result < 0 && errno == EINTR);
++   return result == 1 && (p.revents & events);
++}
++
++static int
++exchange(struct virgl_vtest_winsys *ws, struct tunix_render_request *req,
++        unsigned *result, int *fd, int input)
++{
++   if (ws->sock_fd < 0)
++      return -EIO;
++   req->sequence = ++ws->sequence;
++   union {
++      struct cmsghdr align;
++      char raw[CMSG_SPACE(sizeof(int))];
++   } control = {0};
++   struct iovec data = {req, sizeof(*req)};
++   struct msghdr message = {.msg_iov = &data, .msg_iovlen = 1};
++   if (input >= 0) {
++      message.msg_control = control.raw;
++      message.msg_controllen = sizeof(control.raw);
++      struct cmsghdr *cmsg = CMSG_FIRSTHDR(&message);
++      cmsg->cmsg_level = SOL_SOCKET;
++      cmsg->cmsg_type = SCM_RIGHTS;
++      cmsg->cmsg_len = CMSG_LEN(sizeof(input));
++      memcpy(CMSG_DATA(cmsg), &input, sizeof(input));
++   }
++
++   /* The single outstanding request almost always fits. Avoid polling
++    * writability on every command. Never retry an accepted mutation. */
++   ssize_t sent;
++   do {
++      sent = sendmsg(ws->sock_fd, &message, MSG_NOSIGNAL);
++   } while (sent < 0 && (errno == EINTR ||
++            (errno == EAGAIN && ready(ws->sock_fd, POLLOUT))));
++   if (sent != sizeof(*req) || !ready(ws->sock_fd, POLLIN))
++      goto lost;
++   struct tunix_render_completion reply;
++   data = (struct iovec){&reply, sizeof(reply)};
++   message.msg_control = control.raw;
++   message.msg_controllen = sizeof(control.raw);
++   ssize_t received;
++   do {
++      received = recvmsg(ws->sock_fd, &message, MSG_CMSG_CLOEXEC | MSG_TRUNC);
++   } while (received < 0 && errno == EINTR);
++   if (received < 0)
++      goto lost;
++   bool valid = received == sizeof(reply) && reply.sequence == req->sequence &&
++                !(message.msg_flags & (MSG_TRUNC | MSG_CTRUNC));
++   struct cmsghdr *cmsg = CMSG_FIRSTHDR(&message);
++   if (cmsg) {
++      int returned;
++      if (cmsg->cmsg_level != SOL_SOCKET || cmsg->cmsg_type != SCM_RIGHTS ||
++          cmsg->cmsg_len != CMSG_LEN(sizeof(returned)))
++         goto lost;
++      memcpy(&returned, CMSG_DATA(cmsg), sizeof(returned));
++      if (!valid || reply.error || !fd) {
++         close(returned);
++         goto lost;
++      }
++      *fd = returned;
++   }
++   if (!valid)
++      goto lost;
++   if (reply.error == EAGAIN && req->operation == TU_RENDER_VIRGL_WAIT)
++      return -EAGAIN;
++   /* Let Gallium retry smaller, stage uploads or report GL_OUT_OF_MEMORY. */
++   if (reply.error == ENOMEM &&
++       (req->operation == TU_RENDER_VIRGL_IMAGE ||
++        req->operation == TU_RENDER_VIRGL_TRANSFER_LANE ||
++        req->operation == TU_RENDER_VIRGL_STORAGE))
++      return -ENOMEM;
++   if (reply.error) {
++      fprintf(stderr, "tunix virgl: operation %u: %u (%u, %u, %u, %u, %u)\n",
++              req->operation, reply.error, req->arguments.virgl_resource.target,
++              req->arguments.virgl_resource.format, req->arguments.virgl_resource.bind,
++              req->arguments.virgl_resource.width, req->arguments.virgl_resource.height);
++      return -reply.error;
++   }
++   if (result)
++      *result = reply.name;
++   return 0;
++
++lost:
++   /* An interrupted receive can be resumed, but a timeout leaves the
++    * outcome unknown. Never pair a late reply with the next operation. */
++   close(ws->sock_fd);
++   ws->sock_fd = -1;
++   if (ws->timeline)
++      __atomic_store_n(&ws->timeline->completed, UINT64_MAX, __ATOMIC_RELEASE);
++   return -EIO;
++}
++
++static int
++request(struct virgl_vtest_winsys *ws, struct tunix_render_request *req,
++        unsigned *result, int *fd)
++{
++   mtx_lock(&ws->wire_mutex);
++   int error = exchange(ws, req, result, fd, -1);
++   mtx_unlock(&ws->wire_mutex);
++   return error;
++}
++
++int
++virgl_tunix_export(struct virgl_vtest_winsys *ws, uint32_t name)
++{
++   struct tunix_render_request req = {.operation = TU_RENDER_VIRGL_EXPORT};
++   req.arguments.name = name;
++   int leaf = -1;
++   return request(ws, &req, NULL, &leaf) ? -1 : leaf;
++}
++
++uint32_t
++virgl_tunix_import(struct virgl_vtest_winsys *ws, int leaf)
++{
++   struct tunix_render_request req = {.operation = TU_RENDER_VIRGL_IMPORT};
++   unsigned name = 0;
++   mtx_lock(&ws->wire_mutex);
++   int error = exchange(ws, &req, &name, NULL, leaf);
++   mtx_unlock(&ws->wire_mutex);
++   return error ? 0 : name;
++}
++
++int
++virgl_vtest_connect(struct virgl_vtest_winsys *ws)
++{
++   if (mtx_init(&ws->wire_mutex, mtx_plain) != thrd_success) return -ENOMEM;
++   const uint64_t selected = tunix_render_selected();
++   char endpoint[sizeof("render.18446744073709551615")] = "render";
++   if (selected)
++      snprintf(endpoint, sizeof(endpoint), "render.%llu", (unsigned long long)selected);
++   ws->sock_fd = tunix_service_connect(TU_RENDER_SCOPE, endpoint, SOCK_NONBLOCK | SOCK_CLOEXEC);
++   struct tunix_render_opened opened;
++   if (ws->sock_fd < 0 || !ready(ws->sock_fd, POLLIN) ||
++       recv(ws->sock_fd, &opened, sizeof(opened), MSG_TRUNC) != sizeof(opened) ||
++       !opened.provider || (selected && opened.provider != selected))
++      goto failed;
++   // Mesa's advertised command-buffer size initially determines the lane.
++   // It can also carry tiled transfers of larger textures.
++   const size_t page = getpagesize();
++   ws->lane_bytes = ((VIRGL_MAX_CMDBUF_DWORDS * 4 + sizeof(*ws->timeline) + page - 1) / page) * page;
++   struct tunix_render_request lane = {.operation = TU_RENDER_LANE};
++   lane.arguments.lane.bytes = ws->lane_bytes;
++   int fd = -1;
++   if (request(ws, &lane, NULL, &fd) || fd < 0)
++      goto failed;
++   ws->lane = mmap(NULL, ws->lane_bytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
++   close(fd);
++   if (ws->lane == MAP_FAILED)
++      goto failed;
++   struct tunix_render_request features = {.operation = TU_RENDER_VIRGL_FEATURES};
++   if (request(ws, &features, &ws->features, NULL) ||
++       !(ws->features & TU_VIRGL_SUBRESOURCES)) {
++      munmap(ws->lane, ws->lane_bytes);
++      goto failed;
++   }
++   if (ws->features & TU_VIRGL_ASYNC) {
++      struct tunix_render_request req = {.operation = TU_RENDER_VIRGL_STREAM};
++      if (request(ws, &req, NULL, NULL)) {
++         munmap(ws->lane, ws->lane_bytes);
++         goto failed;
++      }
++      ws->lane_bytes -= sizeof(*ws->timeline);
++      ws->timeline = (struct tunix_virgl_status *)((char *)ws->lane + ws->lane_bytes);
++   }
++   return 0;
++
++failed:
++   if (ws->sock_fd >= 0)
++      close(ws->sock_fd);
++   ws->sock_fd = -1;
++   mtx_destroy(&ws->wire_mutex);
++   return -ENODEV;
++}
++
++int
++virgl_vtest_send_get_caps(struct virgl_vtest_winsys *ws, struct virgl_drm_caps *caps)
++{
++   struct tunix_render_request req = {.operation = TU_RENDER_VIRGL_CAPS};
++   unsigned bytes;
++   mtx_lock(&ws->wire_mutex);
++   int error = exchange(ws, &req, &bytes, NULL, -1);
++   if (!error && (bytes < sizeof(caps->caps.v1) || bytes > ws->lane_bytes))
++      error = -EINVAL;
++   if (!error)
++      memcpy(caps, ws->lane, MIN2(bytes, sizeof(*caps)));
++   mtx_unlock(&ws->wire_mutex);
++   if (error)
++      return error;
++
++   struct virgl_caps_v2 *v2 = &caps->caps.v2;
++   /* The host describes the GPU, the endpoint describes transport. Never
++    * advertise encoded DMA transfers, GBM or video to a private box lane. */
++   if (!(ws->features & TU_VIRGL_COMMANDS_3D))
++      return -ENOTSUP;
++   v2->capability_bits &= ~(VIRGL_CAP_GUEST_MAY_INIT_LOG | VIRGL_CAP_TRANSFER |
++                            VIRGL_CAP_COPY_TRANSFER | VIRGL_CAP_APP_TWEAK_SUPPORT);
++   v2->capability_bits_v2 &= ~(VIRGL_CAP_V2_UNTYPED_RESOURCE | VIRGL_CAP_V2_MEMINFO |
++                               VIRGL_CAP_V2_STRING_MARKER | VIRGL_CAP_V2_SCANOUT_USES_GBM |
++                               VIRGL_CAP_V2_COPY_TRANSFER_BOTH_DIRECTIONS |
++                               VIRGL_CAP_V2_RESOURCE_LAYOUT | VIRGL_CAP_V2_QUERY_FORMAT_MODIFIER);
++   if (!(ws->features & TU_VIRGL_COHERENT_STORAGE))
++      v2->capability_bits &= ~VIRGL_CAP_ARB_BUFFER_STORAGE;
++   return 0;
++}
++
++uint32_t
++virgl_vtest_send_resource_create(struct virgl_vtest_winsys *ws,
++                                uint32_t hint, enum pipe_texture_target target,
++                                uint32_t format, uint32_t bind, uint32_t width,
++                                uint32_t height, uint32_t depth, uint32_t layers,
++                                uint32_t last_level, uint32_t samples, uint32_t size, int *fd)
++{
++   struct tunix_render_request req = {.operation = TU_RENDER_VIRGL_IMAGE};
++   unsigned name;
++   req.arguments.image = (struct tunix_virgl_image){
++      target, format, bind, width, height, depth, MAX2(layers, 1), last_level, samples, 0,
++   };
++   return request(ws, &req, &name, NULL) ? 0 : name;
++}
++
++int
++virgl_vtest_send_resource_unref(struct virgl_vtest_winsys *ws, uint32_t name)
++{
++   struct tunix_render_request req = {.operation = TU_RENDER_VIRGL_RELEASE};
++   req.arguments.name = name;
++   return request(ws, &req, NULL, NULL);
++}
++
++int
++virgl_vtest_submit_cmd(struct virgl_vtest_winsys *ws, uint32_t *words, uint32_t count)
++{
++   if (count > ws->lane_bytes / sizeof(*words))
++      return -E2BIG;
++   struct tunix_render_request req = {.operation = TU_RENDER_VIRGL_COMMAND};
++   req.arguments.batch.count = count * sizeof(*words);
++   mtx_lock(&ws->wire_mutex);
++   memcpy(ws->lane, words, req.arguments.batch.count);
++   int result = exchange(ws, &req, NULL, NULL, -1);
++   mtx_unlock(&ws->wire_mutex);
++   return result;
++}
++
++/* Only pixel bytes use the directly mapped DMA pages. A stream may have
++ * several GL contexts. The wire mutex serializes access to all ranges.
++ * The driver drains pending transfers before replacing the IOVA. */
++void
++virgl_tunix_release_pixels(struct virgl_vtest_winsys *ws)
++{
++   if (!ws->pixel_id)
++      return;
++   struct tunix_display_surface detach = {
++      1, sizeof(detach), TU_DISPLAY_DETACH, -1, 0, 0, ws->pixel_id, 0
++   };
++   tunix_display_mapping(&detach);
++   ws->pixels = NULL;
++   ws->pixel_bytes = 0;
++   ws->pixel_id = 0;
++   ws->pixel_busy[0] = ws->pixel_busy[1] = 0;
++}
++
++/* Called under the transport lock, before writing over a previously queued
++ * range. No wait request is needed for already observed completions. */
++static int
++acquire_pixels(struct virgl_vtest_winsys *ws, uint64_t sequence)
++{
++   if (!sequence)
++      return 0;
++   uint64_t done = __atomic_load_n(&ws->timeline->completed, __ATOMIC_ACQUIRE);
++   if (done >= sequence)
++      return done == UINT64_MAX ? -EIO : 0;
++   struct tunix_render_request req = {.operation = TU_RENDER_VIRGL_WAIT};
++   req.arguments.wait.sequence = sequence;
++   req.arguments.wait.block = true;
++   return exchange(ws, &req, NULL, NULL, -1);
++}
++
++/* Allocate on the first multi-tile transfer, never on texture creation.
++ * If pressure prevents a full slice, try smaller extents and retain the
++ * ordinary command lane as the guaranteed small-transfer fallback. */
++static int
++prepare_pixels(struct virgl_vtest_winsys *ws, uint64_t slice, bool upload)
++{
++   if (slice <= ws->lane_bytes || !ws->timeline ||
++       !(ws->features & TU_VIRGL_TRANSFER_LANE))
++      return 0;
++   const uint64_t page = getpagesize();
++   const uint64_t capacity = UINT32_MAX / page * page;
++   uint64_t want = MIN2(capacity, DIV_ROUND_UP(slice, page) * page);
++   if (upload && (ws->features & TU_VIRGL_QUEUE_UPLOAD))
++      want = MIN2(capacity, 2 * want);
++   /* Fund a separate readback range only after both directions are used.
++    * A smaller grant still works with overlapping, serialized transfers.
++    * Remember pressure so repeated frames don't retry the same allocation.
++    */
++   if (want <= ws->pixel_target[upload])
++      return 0;
++   uint64_t total = want + ws->pixel_target[!upload];
++   if (total <= ws->pixel_bytes) {
++      /* Changing the split in existing storage moves the second upload
++       * slot. Hold both old ranges until the last device read completes.
++       */
++      int error = acquire_pixels(ws, MAX2(ws->pixel_busy[0], ws->pixel_busy[1]));
++      if (error)
++         return error;
++      ws->pixel_target[upload] = want;
++      return 0;
++   }
++   /* A newly used direction needs only its requested slots. Subsequent
++    * growth is geometric to amortize withdrawal and reattachment. */
++   if (ws->pixel_target[upload])
++      total = MAX2(total, ws->pixel_bytes * 2);
++   ws->pixel_target[upload] = want;
++   want = MIN2(capacity, total);
++   virgl_tunix_release_pixels(ws);
++   struct tunix_render_request req = {.operation = TU_RENDER_VIRGL_TRANSFER_LANE};
++   while (want > ws->lane_bytes) {
++      req.arguments.lane.bytes = want;
++      int error = exchange(ws, &req, NULL, NULL, -1);
++      if (error == -ENOMEM) {
++         want = want / 2 / page * page;
++         continue;
++      }
++      if (error)
++         return error;
++      struct tunix_display_surface attach = {
++         1, sizeof(attach), TU_DISPLAY_ATTACH, -1, 0, 0, 0, 0
++      };
++      memcpy(&attach.identity, ws->lane, sizeof(attach.identity));
++      if (!tunix_display_mapping(&attach)) {
++         if (!attach.address || attach.bytes != want)
++            return -EIO;
++         ws->pixel_id = attach.identity;
++         ws->pixels = (void *)(uintptr_t)attach.address;
++         ws->pixel_bytes = attach.bytes;
++         return 0;
++      }
++      req.arguments.lane.bytes = 0;
++      return exchange(ws, &req, NULL, NULL, -1);
++   }
++   return 0;
++}
++
++int
++virgl_tunix_transfer(struct virgl_vtest_winsys *ws, struct virgl_hw_res *res,
++                     const struct pipe_box *box, uint32_t stride,
++                     uint32_t layer_stride, uint32_t offset, uint32_t level,
++                     void *mapping, bool upload)
++{
++   if (!mapping || box->width <= 0 || box->height <= 0 || box->depth <= 0 ||
++       box->x < 0 || box->y < 0 || box->z < 0)
++      return -EINVAL;
++
++   const bool buffer = res->target == PIPE_BUFFER;
++   unsigned bh = buffer ? 1 : util_format_get_blockheight(res->format);
++   unsigned row = buffer ? box->width : util_format_get_stride(res->format, box->width);
++   unsigned rows = DIV_ROUND_UP(box->height, bh);
++   if (!stride)
++      stride = row;
++   if (!layer_stride)
++      layer_stride = rows * stride;
++   uint64_t end = offset + (uint64_t)(box->depth - 1) * layer_stride +
++                  (uint64_t)(rows - 1) * stride + row;
++   if (!row || stride < row || end > res->size)
++      return -EINVAL;
++
++   mtx_lock(&ws->wire_mutex);
++   int error = prepare_pixels(ws, (uint64_t)row * rows, upload);
++   mtx_unlock(&ws->wire_mutex);
++   if (error)
++      return error;
++
++   /* Offsets already include the origin of the box in Gallium storage. The
++    * transport repacks rows, never the client's padding or adjacent mips.
++    * Split large buffers along X and images along block rows and slices. */
++   for (unsigned z = 0; z < box->depth; ++z) {
++      char *memory = (char *)mapping + offset + (size_t)z * layer_stride;
++      unsigned remaining = buffer ? row : rows;
++      unsigned pos = 0, column = 0;
++      while (remaining) {
++         mtx_lock(&ws->wire_mutex);
++         unsigned length = ws->pixels ? ws->pixel_bytes : ws->lane_bytes;
++         char *lane = ws->pixels ? ws->pixels : ws->lane;
++         /* Preserve both resource translations across e.g. texture
++          * upload and framebuffer readback without aliasing DMA ranges.
++          * The split is stable under the wire mutex until the next grow.
++          */
++         unsigned start = 0;
++         if (ws->pixels && ws->pixel_target[0] && ws->pixel_target[1] &&
++             ws->pixel_bytes >= (uint64_t)ws->pixel_target[0] + ws->pixel_target[1]) {
++            if (upload) {
++               length = ws->pixel_target[1];
++            } else {
++               start = ws->pixel_target[1];
++               length -= start;
++               lane += start;
++            }
++         }
++         bool queued = ws->pixels && upload && (ws->features & TU_VIRGL_QUEUE_UPLOAD) &&
++                       (buffer || row <= length / 2);
++         unsigned turn = ws->pixel_turn;
++         if (ws->pixels && upload) {
++            uint64_t busy = MAX2(ws->pixel_busy[0], ws->pixel_busy[1]);
++            if (queued) {
++               length /= 2;
++               start = turn * length;
++               lane += start;
++               busy = ws->pixel_busy[turn];
++            }
++            error = acquire_pixels(ws, busy);
++            if (error) {
++               mtx_unlock(&ws->wire_mutex);
++               return error;
++            }
++         }
++         unsigned n = MIN2(remaining, buffer ? length : length / row);
++         unsigned count = buffer ? 1 : n;
++         unsigned bytes = buffer ? n : row;
++         unsigned x = buffer ? pos : 0;
++         unsigned width = buffer ? n : box->width;
++         unsigned y = buffer ? 0 : pos * bh;
++         if (unlikely(!n || column)) {
++            /* A full row may exceed the ordinary lane after the process
++             * declines a DMA mapping. Finish that row in horizontal tiles
++             * even if another context grows the lane between exchanges.
++             * Only the rightmost format block can end at a partial texel.
++             */
++            unsigned unit = util_format_get_blocksize(res->format);
++            unsigned bw = util_format_get_blockwidth(res->format);
++            if (buffer || !unit || !bw || unit > length) {
++               mtx_unlock(&ws->wire_mutex);
++               return -E2BIG;
++            }
++            x = (column / unit) * bw;
++            bytes = MIN2(row - column, length / unit * unit);
++            width = MIN2(box->width - x, bytes / unit * bw);
++            count = 1;
++            n = column + bytes == row;
++         }
++         struct tunix_render_request req = {
++            .operation = upload ? TU_RENDER_VIRGL_WRITE_BOX : TU_RENDER_VIRGL_READ_BOX,
++         };
++         req.arguments.box = (struct tunix_virgl_box) {
++            {res->res_handle, box->x + x, box->y + y, width,
++             buffer ? 1 : MIN2(count * bh, box->height - y)},
++            buffer ? 0 : bytes, start, level, box->z + z,
++         };
++         if (queued)
++            req.operation = TU_RENDER_VIRGL_QUEUE_UPLOAD;
++         else if (ws->pixels)
++            req.operation = upload ? TU_RENDER_VIRGL_WRITE_DIRECT : TU_RENDER_VIRGL_READ_DIRECT;
++         if (upload) {
++            if (bytes == stride || count == 1)
++               memcpy(lane, memory + column, (size_t)count * bytes);
++            else
++               for (unsigned i = 0; i < count; ++i)
++                  memcpy(lane + i * bytes, memory + (size_t)i * stride, bytes);
++         }
++         error = exchange(ws, &req, NULL, NULL, -1);
++         if (!error && queued) {
++            ws->pixel_busy[turn] = req.sequence;
++            ws->pixel_turn ^= 1;
++            /* A fence and a resource busy query must cover the same
++             * work. The CPU copy is independent of the DMA range, but
++             * the destination cannot return to Gallium's idle cache. */
++            __atomic_store_n(&ws->submitted, req.sequence, __ATOMIC_RELEASE);
++            __atomic_store_n(&res->submitted, req.sequence, __ATOMIC_RELEASE);
++         }
++         if (!error && !upload) {
++            if (bytes == stride || count == 1)
++               memcpy(memory + column, lane, (size_t)count * bytes);
++            else
++               for (unsigned i = 0; i < count; ++i)
++                  memcpy(memory + (size_t)i * stride, lane + i * bytes, bytes);
++         }
++         mtx_unlock(&ws->wire_mutex);
++         if (error)
++            return error;
++         column = n ? 0 : column + bytes;
++         remaining -= n;
++         pos += n;
++         if (remaining)
++            memory += buffer ? n : (size_t)n * stride;
++      }
++   }
++   return 0;
++}
++
++/* Submitted buffers carry a wire sequence until the device retires them.
++ * The mutex orders all contexts sharing a winsys, including empty flushes. */
++int
++virgl_tunix_submit(struct virgl_vtest_winsys *ws, struct virgl_vtest_cmd_buf *cbuf,
++                   uint64_t *sequence)
++{
++   const unsigned words = cbuf->base.cdw;
++   if (words > ws->lane_bytes / sizeof(uint32_t))
++      return -E2BIG;
++   int error = 0;
++   mtx_lock(&ws->wire_mutex);
++   if (words) {
++      struct tunix_render_request req = {.operation = TU_RENDER_VIRGL_COMMAND};
++      req.arguments.batch.count = words * sizeof(uint32_t);
++      /* Order preceding WC writes to persistent buffers before the
++       * driver can publish a virtqueue descriptor for this batch. */
++      if (ws->features & TU_VIRGL_COHERENT_STORAGE)
++         __asm__ volatile("sfence" ::: "memory");
++      memcpy(ws->lane, cbuf->base.buf, req.arguments.batch.count);
++      error = exchange(ws, &req, NULL, NULL, -1);
++      if (!error) {
++         __atomic_store_n(&ws->submitted, req.sequence, __ATOMIC_RELEASE);
++         for (unsigned i = 0; i < cbuf->cres; i++)
++            __atomic_store_n(&cbuf->res_bo[i]->submitted, req.sequence, __ATOMIC_RELEASE);
++      }
++   }
++   *sequence = __atomic_load_n(&ws->submitted, __ATOMIC_RELAXED);
++   mtx_unlock(&ws->wire_mutex);
++   return error;
++}
++
++bool
++virgl_tunix_idle(struct virgl_vtest_winsys *ws, uint64_t sequence, bool block)
++{
++   if (!sequence || !ws->timeline)
++      return true;
++   uint64_t completed = __atomic_load_n(&ws->timeline->completed, __ATOMIC_ACQUIRE);
++   if (completed >= sequence)
++      return completed != UINT64_MAX;
++   if (!block)
++      return false;
++   struct tunix_render_request req = {.operation = TU_RENDER_VIRGL_WAIT};
++   req.arguments.wait.sequence = sequence;
++   req.arguments.wait.block = block;
++   return request(ws, &req, NULL, NULL) == 0;
++}
++
++/* Release the CPU alias before dropping the GPU object. A revoked
++ * connection may already have converted this address to an inert sink. */
++void
++virgl_tunix_detach(struct virgl_hw_res *res)
++{
++   struct tunix_display_surface detach = {
++      1, sizeof(detach), TU_DISPLAY_DETACH, -1, 0, 0, res->window, 0
++   };
++   tunix_display_mapping(&detach);
++   res->ptr = NULL;
++}
++
++uint32_t
++virgl_tunix_storage(struct virgl_vtest_winsys *ws, struct virgl_hw_res *res,
++                    uint32_t format, uint32_t bind, uint32_t width, uint32_t flags)
++{
++   if (!(ws->features & TU_VIRGL_COHERENT_STORAGE))
++      return 0;
++   struct tunix_render_request req = {.operation = TU_RENDER_VIRGL_STORAGE};
++   req.arguments.image = (struct tunix_virgl_image){
++      PIPE_BUFFER, format, bind, width, 1, 1, 1, 0, 0, flags
++   };
++   unsigned name;
++   mtx_lock(&ws->wire_mutex);
++   int error = exchange(ws, &req, &name, NULL, -1);
++   if (!error)
++      memcpy(&res->window, ws->lane, sizeof(res->window));
++   mtx_unlock(&ws->wire_mutex);
++   if (error)
++      return 0;
++
++   struct tunix_display_surface attach = {
++      1, sizeof(attach), TU_DISPLAY_ATTACH, -1, 0, 0, res->window, 0
++   };
++   if (tunix_display_mapping(&attach) || !attach.address || attach.bytes < width) {
++      virgl_vtest_send_resource_unref(ws, name);
++      return 0;
++   }
++   res->ptr = (void *)(uintptr_t)attach.address;
++   return name;
++}

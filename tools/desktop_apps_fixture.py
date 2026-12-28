@@ -3,6 +3,7 @@
 
 """Drive desktop applications from a real seat and inspect their session report on the VT."""
 import json
+import os
 import re
 import subprocess
 import time
@@ -282,7 +283,14 @@ def exercise(desktop):
 
 
 def collect(desktop):
-    report = guest_command(desktop.qmp, desktop.serial, 'cat ~/.apps', timeout=12).replace('\r', '')
+    # Negative WebGL tests deliberately trigger very large shader diagnostics.
+    # Keep them in the guest log and send the verdicts over the serial link.
+    cts = desktop.suite == 'firefox' and os.getenv('FIREFOX_WEBGL_SOURCE')
+    command = ("grep -E '^Firefox |^SpiderMonkey |^browser:|tunix [^:]+: operation|GFX1-|"
+               "Driver error unexpected|^SEGV$|^ABRT$' ~/.apps" if cts
+               else 'cat ~/.apps')
+    report = guest_command(desktop.qmp, desktop.serial, command, timeout=60 if cts else 12)
+    report = report.replace('\r', '')
     (desktop.results / f'{desktop.suite}.log').write_text(report)
     if desktop.suite == 'firefox':
         from firefox import desktop as browser

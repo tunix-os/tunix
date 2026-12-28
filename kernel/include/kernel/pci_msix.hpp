@@ -9,6 +9,7 @@ namespace kernel::pci::message_table {
 struct Bar {
     uint64_t bytes{};
     bool memory{};
+    uint64_t base{}; ///< Address of the retained claim. Never decoded from a client request.
 };
 
 struct Region {

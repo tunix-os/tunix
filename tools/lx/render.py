@@ -22,6 +22,15 @@ def recipe(name):
     return json.loads((PORTS / name / 'package.json').read_text())
 
 
+def configure_args(name):
+    """Use the same default backends as the native port, including recipe features."""
+    port = recipe(name)
+    yield from port['configure_args']
+    for _, feature in sorted(port.get('features', {}).items()):
+        choice = feature.get('on' if feature['default'] else 'off', {})
+        yield from choice.get('configure_args', ())
+
+
 def source(name, base, cache):
     pin = recipe(name)['source']
     archive = cache / Path(pin['url']).name
@@ -53,7 +62,7 @@ def prepare(build, jobs, flags):
                 '--prefix',
                 output,
                 *common,
-                *recipe('wayland')['configure_args'],
+                *configure_args('wayland'),
             ],
             env=env,
             check=True,
@@ -99,6 +108,7 @@ def prepare(build, jobs, flags):
                 '-Werror',
                 '-Wl,-z,now,-z,relro,-z,defs,-soname,libtunix-render.so.1',
                 ROOT / 'userspace/linux/render.c',
+                ROOT / 'userspace/libc/render_client.c',
                 '-o',
                 lib / 'libtunix-render.so.1',
             ],
@@ -125,7 +135,7 @@ def prepare(build, jobs, flags):
                 *common,
                 '-Dgallium-va=disabled',
                 '-Dglvnd=disabled',
-                *recipe('mesa')['configure_args'],
+                *configure_args('mesa'),
             ],
             check=True,
             env=env,

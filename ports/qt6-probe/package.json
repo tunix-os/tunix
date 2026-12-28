@@ -2,6 +2,7 @@
   "version": 1,
   "name": "qt6-probe",
   "package_version": "1",
+  "package_revision": 2,
   "source": {
     "kind": "local",
     "path": "tests/qt6"

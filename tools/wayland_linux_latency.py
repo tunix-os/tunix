@@ -13,7 +13,7 @@ from pathlib import Path
 
 from interactive_fixture import configure_topology
 from qemu_affinity import Qmp, host_topology, pin_helpers, pin_vcpus, validate_pins, verify_affinity
-from qemu_platform import native_wait_args, native_wait_profile
+from qemu_platform import gpu_aperture_options, native_wait_args, native_wait_profile
 from wayland_latency import observe, renderer_environment, renderer_helpers
 
 
@@ -54,7 +54,8 @@ def main():
                *native_wait_args("host,migratable=off", native_wait_profile()),
                "-smp", str(len(pins)), "-m", "8192", "-vga", "none", "-nic", "none",
                "-device", "pcie-root-port,id=gpurp,bus=pcie.0,addr=2,chassis=1",
-               "-device", "virtio-vga-gl,bus=gpurp,iommu_platform=on,xres=1920,yres=1080",
+               "-device", "virtio-vga-gl,bus=gpurp,iommu_platform=on,xres=1920,yres=1080"
+               + gpu_aperture_options("virtio-vga-gl"),
                "-device", ("amd-iommu,intremap=on,dma-remap=on,xtsup=on,device-iotlb=off"
                            if args.vendor == "amd" else "intel-iommu,intremap=on,device-iotlb=off"),
                "-display", "egl-headless", "-vnc", f"unix:{rfb}", "-serial", f"file:{serial}",

@@ -541,6 +541,19 @@ bool borrowed_allowed(uint64_t pa, Access access, Cache cache) {
 
 namespace kernel::x86 {
 
+void initialize_page_attributes() {
+    // Application processors start with their own IA32_PAT. At this point
+    // Tunix tables use only indices 0 (WB) and 3 (UC). Install WC at the
+    // as-yet-unused index 1 (PWT alone) before admitting any user mappings.
+    // No live alias or translation has its type changed.
+    constexpr uint32_t ia32_pat = 0x277;
+    const auto pat = read_msr(ia32_pat);
+    if ((pat & 0xff) != 6 || ((pat >> 24) & 0xff) != 0)
+        debug::panic("paging", "incompatible CPU page attribute table");
+    if (((pat >> 8) & 0xff) != 1)
+        write_msr(ia32_pat, (pat & ~0xff00ull) | 0x100);
+}
+
 // Build a fresh CR3 while the bootstrap identity map is still available.
 // Activate it only after kernel aliases, guards, and the direct map are ready.
 bool initialize_paging(const memory::BootInfo& boot, memory::Range info) {
@@ -662,6 +675,7 @@ bool initialize_paging(const memory::BootInfo& boot, memory::Range info) {
     asm volatile("mov %0, %%cr0" : : "r"(cr0 | (1ull << 16)) : "memory");
     flush();
     active = true;
+    initialize_page_attributes();
     initialize_pcid();
     return true;
 }

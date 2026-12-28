@@ -1,0 +1,126 @@
+Subject: vrend: preserve a lone fragment output at a nonzero attachment
+
+--- a/src/vrend/vrend_renderer.c
++++ b/src/vrend/vrend_renderer.c
+@@ -1890,6 +1890,48 @@
+    return true;
+ }
+ 
++/* A single fragment color can address *any* draw buffer. Bind according
++ * to its TGSI semantic index, even when the FS declares no other outputs.
++ * Otherwise the GL linker can assign the only color to location zero.
++ * Keep the same location policy for separable and monolithic programs.
++ */
++static bool
++bind_fragment_outputs(struct vrend_sub_context *sub_ctx, GLuint program,
++                      const struct vrend_shader_info *info)
++{
++   if (info->num_outputs > 1 && util_blend_state_is_dual(&sub_ctx->blend_state, 0)) {
++      if (!has_feature(feat_dual_src_blend)) {
++         vrend_report_context_error(sub_ctx->parent, VIRGL_ERROR_CTX_ILLEGAL_DUAL_SRC_BLEND, 0);
++      } else if (vrend_state.use_gles) {
++         glBindFragDataLocationIndexedEXT(program, 0, 0, "fsout_c0");
++         glBindFragDataLocationIndexedEXT(program, 0, 1, "fsout_c1");
++      } else {
++         glBindFragDataLocationIndexed(program, 0, 0, "fsout_c0");
++         glBindFragDataLocationIndexed(program, 0, 1, "fsout_c1");
++      }
++      return true;
++   }
++
++   /* Without EXT_blend_func_extended, vrend_shader emits explicit ES
++    * locations. We can also leave a sole location zero implicit. */
++   if ((vrend_state.use_gles && !has_feature(feat_dual_src_blend)) ||
++       (info->num_outputs == 1 && info->fs_output_layout[0] == 0))
++      return false;
++
++   for (int i = 0; i < info->num_outputs; ++i) {
++      int location = info->fs_output_layout[i];
++      if (location < 0)
++         continue;
++      char name[64];
++      snprintf(name, sizeof(name), "fsout_c%d", location);
++      if (vrend_state.use_gles)
++         glBindFragDataLocationIndexedEXT(program, location, 0, name);
++      else
++         glBindFragDataLocation(program, location, name);
++   }
++   return false;
++}
++
+ static bool vrend_link_separable_shader(struct vrend_sub_context *sub_ctx,
+                                         struct vrend_shader *shader, int type)
+ {
+@@ -1900,35 +1942,8 @@
+        type == PIPE_SHADER_TESS_EVAL)
+        set_stream_out_varyings(sub_ctx, shader->program_id, &shader->sel->sinfo);
+ 
+-   if (type == PIPE_SHADER_FRAGMENT && shader->sel->sinfo.num_outputs > 1) {
+-      bool dual_src_linked = util_blend_state_is_dual(&sub_ctx->blend_state, 0);
+-      if (dual_src_linked) {
+-         if (has_feature(feat_dual_src_blend)) {
+-            if (!vrend_state.use_gles) {
+-               glBindFragDataLocationIndexed(shader->program_id, 0, 0, "fsout_c0");
+-               glBindFragDataLocationIndexed(shader->program_id, 0, 1, "fsout_c1");
+-            } else {
+-               glBindFragDataLocationIndexedEXT(shader->program_id, 0, 0, "fsout_c0");
+-               glBindFragDataLocationIndexedEXT(shader->program_id, 0, 1, "fsout_c1");
+-            }
+-         } else {
+-            vrend_report_context_error(sub_ctx->parent, VIRGL_ERROR_CTX_ILLEGAL_DUAL_SRC_BLEND, 0);
+-         }
+-      } else if (!vrend_state.use_gles && has_feature(feat_dual_src_blend)) {
+-         /* On GLES without dual source blending we emit the layout directly in the shader
+-          * so there is no need to define the binding here */
+-         for (int i = 0; i < shader->sel->sinfo.num_outputs; ++i) {
+-            if (shader->sel->sinfo.fs_output_layout[i] >= 0) {
+-               char buf[64];
+-               snprintf(buf, sizeof(buf), "fsout_c%d",
+-                        shader->sel->sinfo.fs_output_layout[i]);
+-               glBindFragDataLocationIndexed(shader->program_id,
+-                                             shader->sel->sinfo.fs_output_layout[i],
+-                                             0, buf);
+-            }
+-         }
+-      }
+-   }
++   if (type == PIPE_SHADER_FRAGMENT)
++      bind_fragment_outputs(sub_ctx, shader->program_id, &shader->sel->sinfo);
+ 
+    if (type == PIPE_SHADER_VERTEX && has_feature(feat_gles31_vertex_attrib_binding)) {
+       uint32_t mask = shader->sel->sinfo.attrib_input_mask;
+@@ -2043,33 +2058,7 @@
+    else
+       set_stream_out_varyings(sub_ctx, vs_id, &vs->sel->sinfo);
+ 
+-   if (fs->sel->sinfo.num_outputs > 1) {
+-      sprog->dual_src_linked = util_blend_state_is_dual(&sub_ctx->blend_state, 0);
+-      if (sprog->dual_src_linked) {
+-         if (has_feature(feat_dual_src_blend)) {
+-            if (!vrend_state.use_gles) {
+-               glBindFragDataLocationIndexed(fs_id, 0, 0, "fsout_c0");
+-               glBindFragDataLocationIndexed(fs_id, 0, 1, "fsout_c1");
+-            } else {
+-               glBindFragDataLocationIndexedEXT(fs_id, 0, 0, "fsout_c0");
+-               glBindFragDataLocationIndexedEXT(fs_id, 0, 1, "fsout_c1");
+-            }
+-         } else {
+-            vrend_report_context_error(sub_ctx->parent, VIRGL_ERROR_CTX_ILLEGAL_DUAL_SRC_BLEND, 0);
+-         }
+-      } else if (!vrend_state.use_gles && has_feature(feat_dual_src_blend)) {
+-         /* On GLES without dual source blending we emit the layout directly in the shader
+-          * so there is no need to define the binding here */
+-         for (int i = 0; i < fs->sel->sinfo.num_outputs; ++i) {
+-            if (fs->sel->sinfo.fs_output_layout[i] >= 0) {
+-               char buf[64];
+-               snprintf(buf, sizeof(buf), "fsout_c%d", fs->sel->sinfo.fs_output_layout[i]);
+-               glBindFragDataLocationIndexed(fs_id, fs->sel->sinfo.fs_output_layout[i], 0, buf);
+-            }
+-         }
+-      }
+-   } else
+-      sprog->dual_src_linked = false;
++   sprog->dual_src_linked = bind_fragment_outputs(sub_ctx, fs_id, &fs->sel->sinfo);
+ 
+    if (has_feature(feat_gles31_vertex_attrib_binding)) {
+       uint32_t mask = vs->sel->sinfo.attrib_input_mask;

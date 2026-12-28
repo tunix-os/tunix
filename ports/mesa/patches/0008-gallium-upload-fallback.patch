@@ -1,0 +1,63 @@
+Subject: gallium: recover private uploads when persistent mapping is exhausted
+
+--- a/src/gallium/auxiliary/util/u_upload_mgr.c
++++ b/src/gallium/auxiliary/util/u_upload_mgr.c
+@@ -149,12 +149,13 @@
+ static void
+ upload_unmap_internal(struct u_upload_mgr *upload, bool destroying)
+ {
+-   if ((!destroying && upload->map_persistent) || !upload->transfer)
++   const bool persistent = upload->map_flags & PIPE_MAP_PERSISTENT;
++   if ((!destroying && persistent) || !upload->transfer)
+       return;
+ 
+    struct pipe_box *box = &upload->transfer->box;
+ 
+-   if (!upload->map_persistent && (int) upload->offset > box->x) {
++   if (!persistent && (int) upload->offset > box->x) {
+       pipe_buffer_flush_mapped_range(upload->pipe, upload->transfer,
+                                      box->x, upload->offset - box->x);
+    }
+@@ -226,6 +227,25 @@
+    }
+ 
+    upload->buffer = screen->resource_create(screen, &buffer);
++   /* A persistent mapping is an optimization for private upload buffers.
++    * A host aperture or a process mapping budget can fill while ordinary
++    * staging still works. Keep the policy for the next buffer and use the
++    * actual map flags of this one until it is fully unmapped.
++    */
++   if (upload->map_persistent) {
++      const unsigned flags = PIPE_RESOURCE_FLAG_MAP_PERSISTENT |
++                             PIPE_RESOURCE_FLAG_MAP_COHERENT;
++      if (unlikely(!upload->buffer) &&
++          !(upload->flags & (flags | PIPE_RESOURCE_FLAG_MAP_CLIENT_POINTER))) {
++         buffer.flags &= ~flags;
++         upload->buffer = screen->resource_create(screen, &buffer);
++         upload->map_flags &= ~(PIPE_MAP_PERSISTENT | PIPE_MAP_COHERENT);
++         upload->map_flags |= PIPE_MAP_FLUSH_EXPLICIT;
++      } else {
++         upload->map_flags &= ~PIPE_MAP_FLUSH_EXPLICIT;
++         upload->map_flags |= PIPE_MAP_PERSISTENT | PIPE_MAP_COHERENT;
++      }
++   }
+    if (upload->buffer == NULL)
+       return 0;
+ 
+@@ -236,6 +256,7 @@
+    if (upload->map == NULL) {
+       u_upload_release_buffer(upload);
+       pipe_resource_release(upload->pipe, upload->buffer);
++      upload->buffer = NULL;
+       return 0;
+    }
+ 
+@@ -284,7 +305,7 @@
+       if (unlikely(!buffer_size)) {
+          *out_offset = ~0;
+          *ptr = NULL;
+-         *releasebuf = NULL;
++         /* The caller must still retire the previous buffer. */
+          return;
+       }
+    } else {

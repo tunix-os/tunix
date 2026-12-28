@@ -2920,7 +2920,8 @@ static uintptr_t reserve_borrowed(Space& space, uint64_t physical, size_t bytes,
                                   bool resident_ram = true, const uint64_t* frames = nullptr,
                                   bool stream_sink = false) {
     if (!owner || !bytes || (bytes & 4095) ||
-        (cache != memory::Cache::write_back && cache != memory::Cache::uncached))
+        (cache != memory::Cache::write_back && cache != memory::Cache::uncached &&
+         (cache != memory::Cache::write_combining || resident_ram)))
         return 0;
     if (frames) {
         for (size_t i = 0; i < bytes / memory::page_size; ++i)
@@ -2988,7 +2989,11 @@ static bool activate_borrowed(Space& space, uintptr_t address, void* owner, Regi
             return false;
         b.service_buffer = true;
     }
-    const auto cache = region->backing->device_cache == memory::Cache::uncached ? 0x18u : 0;
+    // IA32_PAT indices 0, 1, 3 are installed before each CPU goes online.
+    const auto type = region->backing->device_cache;
+    const auto cache = type == memory::Cache::uncached          ? 0x18u
+                       : type == memory::Cache::write_combining ? 0x08u
+                                                                : 0;
     for (auto cursor = address; cursor < region->end; cursor += 4096) {
         auto* entry = leaf(space, cursor);
         if (!entry || *entry) {
@@ -3188,6 +3193,12 @@ uintptr_t reserve_stream_pages(Space& space, const uint64_t* frames, size_t coun
                             RegionKind::service, true, frames, true);
 }
 
+uintptr_t reserve_stream_window(Space& space, uint64_t physical, size_t bytes, memory::Cache cache,
+                                void* owner) {
+    return reserve_borrowed(space, physical, bytes, cache, owner, RegionKind::service, false,
+                            nullptr, true);
+}
+
 bool close_stream_mappings(Space& space, const uintptr_t* bases, size_t count, void* owner) {
     Guard guard(space);
     if (!owner || !space.stream_sink[0] || !space.stream_sink[1])
@@ -3219,7 +3230,13 @@ bool close_stream_mappings(Space& space, const uintptr_t* bases, size_t count, v
         region->backing->device_physical = 0;
         region->backing->service_retired = true;
         --space.live_service_mappings;
-        space.stream_aliases[writes] += (region->end - region->begin) / memory::page_size;
+        const auto pages = (region->end - region->begin) / memory::page_size;
+        if (!region->backing->device_ram) {
+            space.mmio_pages -= pages;
+            region->backing->device_ram = true;
+            region->backing->device_cache = memory::Cache::write_back;
+        }
+        space.stream_aliases[writes] += pages;
         prepaid += region->end - region->begin;
         compact_stream(space, *region);
     }

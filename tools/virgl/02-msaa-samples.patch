@@ -1,0 +1,55 @@
+From: Tunix contributors
+Subject: vrend: interpret image sample indices in the same representation as coordinates
+
+diff --git a/src/vrend/vrend_shader.c b/src/vrend/vrend_shader.c
+index 6a26fdf..f6f1e09 100644
+--- a/src/vrend/vrend_shader.c
++++ b/src/vrend/vrend_shader.c
+@@ -3782,6 +3782,17 @@ static void make_ssbo_varstring(const struct dump_ctx *ctx, char result[128],
+    }
+ }
+ 
++/* TGSI stores the sample number in the same register representation as
++ * XYZ. Cast it exactly like the coordinates, before selecting W. Emit the
++ * expression directly into the growable shader instead of truncating it
++ * to the size of the temporary uniform argument. */
++static void
++emit_sample_index(struct vrend_glsl_strbufs *buf, unsigned instno,
++                  const char *conversion, const char *coords)
++{
++   emit_buff(buf, "int ms_sample%u = int(%s(%s).w);\n", instno, conversion, coords);
++}
++
+ static void
+ translate_store(const struct dump_ctx *ctx,
+                 struct vrend_glsl_strbufs *glsl_strbufs,
+@@ -3815,7 +3826,8 @@ translate_store(const struct dump_ctx *ctx,
+       const char *conversion = sinfo->override_no_cast[0] ? "" : get_string(FLOAT_BITS_TO_INT);
+       get_internalformat_string(inst->Memory.Format, &itype);
+       if (is_ms) {
+-         snprintf(ms_str, 32, "int(%s.w),", srcs[0]);
++         emit_sample_index(glsl_strbufs, ctx->instno, conversion, srcs[0]);
++         snprintf(ms_str, sizeof(ms_str), "ms_sample%u,", ctx->instno);
+       }
+       switch (itype) {
+       case TGSI_RETURN_TYPE_UINT:
+@@ -3931,7 +3943,8 @@ translate_load(const struct dump_ctx *ctx,
+       char ms_str[32] = "";
+       const char *wm = dinfo->dst_override_no_wm[0] ? "" : writemask;
+       if (is_ms) {
+-         snprintf(ms_str, 32, ", int(%s.w)", srcs[1]);
++         emit_sample_index(glsl_strbufs, ctx->instno, conversion, srcs[1]);
++         snprintf(ms_str, sizeof(ms_str), ", ms_sample%u", ctx->instno);
+       }
+       switch (itype) {
+       case TGSI_RETURN_TYPE_UINT:
+@@ -4164,7 +4177,8 @@ translate_atomic(struct dump_ctx *ctx,
+       const char *conversion = sinfo->override_no_cast[1] ? "" : get_string(FLOAT_BITS_TO_INT);
+       char ms_str[32] = "";
+       if (is_ms) {
+-         snprintf(ms_str, 32, ", int(%s.w)", srcs[1]);
++         emit_sample_index(&ctx->glsl_strbufs, ctx->instno, conversion, srcs[1]);
++         snprintf(ms_str, sizeof(ms_str), ", ms_sample%u", ctx->instno);
+       }
+ 
+       set_image_qualifier(ctx->images, ctx->images_used_mask, inst,

@@ -94,7 +94,24 @@ bool discover(volatile uint32_t* bar, QueueGeometry& geometry) {
 #endif
     transport.display = {control.depth,    control.doorbell, scanouts,
                          control.has_edid, queue + fixtures, capsets};
-    geometry.surfaces = {queue + fixtures, queue, capsets != 0};
+#ifdef TUNIX_RENDER_REFERENCE_TEST
+    // A separate test image reuses only PCI bootstrap and reset. Exercise
+    // renderer admission with no scanout, DMA loans, or aperture to rely on.
+    if (capsets)
+        return false;
+    geometry.queue_bytes = queue + fixtures;
+    geometry.render.allocations = true;
+#else
+    geometry.surfaces = {queue + fixtures, queue};
+    geometry.render.allocations = geometry.render.dma = capsets != 0;
+    if (control.has_blobs && capsets) {
+        // RESOURCE_MAP_BLOB reports one cache type per resource. These are
+        // the mappings supported by this virtio transport.
+        geometry.render.aperture = {
+            layout.host_base, layout.host_bytes, layout.host_bar,
+            RenderAperture::write_back | RenderAperture::write_combining | RenderAperture::uncached};
+    }
+#endif
     return drain(bar);
 }
 
@@ -112,6 +129,7 @@ bool sanitize(volatile uint32_t* bar, uint64_t frame, const QueueGeometry& geome
            (control.has_virgl ? bar[(layout.device.offset + 12) / 4] : 0) == d.capsets &&
            control.depth == d.depth && control.doorbell == d.doorbell &&
            control.has_edid == d.edid &&
+           (control.has_blobs && d.capsets) == bool(geometry.render.aperture.bytes) &&
            virtio::gpu::bind(r, layout, control, gpu::virtio_policy.limits.iova.begin,
                              d.arena_bytes, 0);
 }

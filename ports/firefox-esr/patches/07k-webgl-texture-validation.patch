@@ -1,0 +1,255 @@
+Subject: WebGL: keep texture errors and sample counts within the ES 3.0 contract
+
+An ES 3.1+ backend can expose integer multisampling that WebGL 2 cannot
+use. Keep the query and storage validation consistent. Separate the
+subimage sentinel from the format supplied by script and classify
+invalid texture units as enum errors per ES sections 3.7 and 3.8.
+
+--- a/dom/canvas/ClientWebGLContext.h
++++ b/dom/canvas/ClientWebGLContext.h
+@@ -1643,7 +1643,7 @@
+ 
+   // Primitive tex upload functions
+   void TexImage(uint8_t funcDims, GLenum target, GLint level,
+-                GLenum respecFormat, const ivec3& offset,
++                Maybe<GLenum> internalFormat, const ivec3& offset,
+                 const Maybe<ivec3>& size, GLint border,
+                 const webgl::PackingInfo& pi, const TexImageSource& src) const;
+   void CompressedTexImage(bool sub, uint8_t funcDims, GLenum target,
+@@ -1652,7 +1652,7 @@
+                           const TexImageSource& src,
+                           GLsizei pboImageSize) const;
+   void CopyTexImage(uint8_t funcDims, GLenum target, GLint level,
+-                    GLenum respecFormat, const ivec3& dstOffset,
++                    Maybe<GLenum> respecFormat, const ivec3& dstOffset,
+                     const ivec2& srcOffset, const ivec2& size,
+                     GLint border) const;
+ 
+@@ -1675,7 +1675,7 @@
+                   GLenum unpackFormat, GLenum unpackType, const T& anySrc,
+                   ErrorResult& out_error) const {
+     const TexImageSourceAdapter src(&anySrc, &out_error);
+-    TexImage(2, target, level, internalFormat, {0, 0, 0},
++    TexImage(2, target, level, Some(internalFormat), {0, 0, 0},
+              Some(ivec3{width, height, 1}), border, {unpackFormat, unpackType},
+              src);
+   }
+@@ -1686,7 +1686,7 @@
+                   const dom::ArrayBufferView& view, GLuint viewElemOffset,
+                   ErrorResult&) const {
+     const TexImageSourceAdapter src(&view, viewElemOffset);
+-    TexImage(2, target, level, internalFormat, {0, 0, 0},
++    TexImage(2, target, level, Some(internalFormat), {0, 0, 0},
+              Some(ivec3{width, height, 1}), border, {unpackFormat, unpackType},
+              src);
+   }
+@@ -1699,7 +1699,7 @@
+                      GLenum unpackType, const T& anySrc,
+                      ErrorResult& out_error) const {
+     const TexImageSourceAdapter src(&anySrc, &out_error);
+-    TexImage(2, target, level, 0, {xOffset, yOffset, 0},
++    TexImage(2, target, level, Nothing(), {xOffset, yOffset, 0},
+              Some(ivec3{width, height, 1}), 0, {unpackFormat, unpackType}, src);
+   }
+ 
+@@ -1708,7 +1708,7 @@
+                      GLenum unpackType, const dom::ArrayBufferView& view,
+                      GLuint viewElemOffset, ErrorResult&) const {
+     const TexImageSourceAdapter src(&view, viewElemOffset);
+-    TexImage(2, target, level, 0, {xOffset, yOffset, 0},
++    TexImage(2, target, level, Nothing(), {xOffset, yOffset, 0},
+              Some(ivec3{width, height, 1}), 0, {unpackFormat, unpackType}, src);
+   }
+ 
+@@ -1720,7 +1720,7 @@
+                   GLenum unpackFormat, GLenum unpackType, const T& anySrc,
+                   ErrorResult& out_error) const {
+     const TexImageSourceAdapter src(&anySrc, &out_error);
+-    TexImage(3, target, level, internalFormat, {0, 0, 0},
++    TexImage(3, target, level, Some(internalFormat), {0, 0, 0},
+              Some(ivec3{width, height, depth}), border,
+              {unpackFormat, unpackType}, src);
+   }
+@@ -1731,7 +1731,7 @@
+                   const dom::ArrayBufferView& view, GLuint viewElemOffset,
+                   ErrorResult&) const {
+     const TexImageSourceAdapter src(&view, viewElemOffset);
+-    TexImage(3, target, level, internalFormat, {0, 0, 0},
++    TexImage(3, target, level, Some(internalFormat), {0, 0, 0},
+              Some(ivec3{width, height, depth}), border,
+              {unpackFormat, unpackType}, src);
+   }
+@@ -1744,7 +1744,7 @@
+                      GLsizei depth, GLenum unpackFormat, GLenum unpackType,
+                      const T& anySrc, ErrorResult& out_error) const {
+     const TexImageSourceAdapter src(&anySrc, &out_error);
+-    TexImage(3, target, level, 0, {xOffset, yOffset, zOffset},
++    TexImage(3, target, level, Nothing(), {xOffset, yOffset, zOffset},
+              Some(ivec3{width, height, depth}), 0, {unpackFormat, unpackType},
+              src);
+   }
+@@ -1755,7 +1755,7 @@
+                      const dom::Nullable<dom::ArrayBufferView>& maybeSrcView,
+                      GLuint srcElemOffset, ErrorResult&) const {
+     const TexImageSourceAdapter src(&maybeSrcView, srcElemOffset);
+-    TexImage(3, target, level, 0, {xOffset, yOffset, zOffset},
++    TexImage(3, target, level, Nothing(), {xOffset, yOffset, zOffset},
+              Some(ivec3{width, height, depth}), 0, {unpackFormat, unpackType},
+              src);
+   }
+@@ -1860,22 +1860,22 @@
+   void CopyTexImage2D(GLenum target, GLint level, GLenum internalFormat,
+                       GLint x, GLint y, GLsizei width, GLsizei height,
+                       GLint border) const {
+-    CopyTexImage(2, target, level, internalFormat, {0, 0, 0}, {x, y},
++    CopyTexImage(2, target, level, Some(internalFormat), {0, 0, 0}, {x, y},
+                  {width, height}, border);
+   }
+ 
+   void CopyTexSubImage2D(GLenum target, GLint level, GLint xOffset,
+                          GLint yOffset, GLint x, GLint y, GLsizei width,
+                          GLsizei height) const {
+-    CopyTexImage(2, target, level, 0, {xOffset, yOffset, 0}, {x, y},
++    CopyTexImage(2, target, level, Nothing(), {xOffset, yOffset, 0}, {x, y},
+                  {width, height}, 0);
+   }
+ 
+   void CopyTexSubImage3D(GLenum target, GLint level, GLint xOffset,
+                          GLint yOffset, GLint zOffset, GLint x, GLint y,
+                          GLsizei width, GLsizei height) const {
+-    CopyTexImage(3, target, level, 0, {xOffset, yOffset, zOffset}, {x, y},
+-                 {width, height}, 0);
++    CopyTexImage(3, target, level, Nothing(), {xOffset, yOffset, zOffset},
++                 {x, y}, {width, height}, 0);
+   }
+ 
+   // -------------------
+@@ -1888,7 +1888,7 @@
+                   GLenum unpackFormat, GLenum unpackType,
+                   const TexImageSourceT& anySrc, ErrorResult& out_error) const {
+     const TexImageSourceAdapter src(&anySrc, &out_error);
+-    TexImage(2, target, level, internalFormat, {}, {}, 0,
++    TexImage(2, target, level, Some(internalFormat), {}, {}, 0,
+              {unpackFormat, unpackType}, src);
+   }
+ 
+@@ -1898,7 +1898,7 @@
+                      const TexImageSourceT& anySrc,
+                      ErrorResult& out_error) const {
+     const TexImageSourceAdapter src(&anySrc, &out_error);
+-    TexImage(2, target, level, 0, {xOffset, yOffset, 0}, {}, 0,
++    TexImage(2, target, level, Nothing(), {xOffset, yOffset, 0}, {}, 0,
+              {unpackFormat, unpackType}, src);
+   }
+ 
+--- a/dom/canvas/ClientWebGLContext.cpp
++++ b/dom/canvas/ClientWebGLContext.cpp
+@@ -4017,7 +4017,7 @@
+   if (IsContextLost()) return;
+ 
+   if (texUnitEnum < LOCAL_GL_TEXTURE0) {
+-    EnqueueError(LOCAL_GL_INVALID_VALUE,
++    EnqueueError(LOCAL_GL_INVALID_ENUM,
+                  "`texture` (0x%04x) must be >= TEXTURE0 (0x%04x).",
+                  texUnitEnum, LOCAL_GL_TEXTURE0);
+     return;
+@@ -4027,7 +4027,7 @@
+ 
+   auto& state = State();
+   if (texUnit >= state.mTexUnits.size()) {
+-    EnqueueError(LOCAL_GL_INVALID_VALUE,
++    EnqueueError(LOCAL_GL_INVALID_ENUM,
+                  "TEXTURE%u must be < MAX_COMBINED_TEXTURE_IMAGE_UNITS (%zu).",
+                  texUnit, state.mTexUnits.size());
+     return;
+@@ -4289,7 +4289,7 @@
+ // -
+ 
+ void ClientWebGLContext::TexImage(uint8_t funcDims, GLenum imageTarget,
+-                                  GLint level, GLenum respecFormat,
++                                  GLint level, Maybe<GLenum> internalFormat,
+                                   const ivec3& offset,
+                                   const Maybe<ivec3>& isize, GLint border,
+                                   const webgl::PackingInfo& pi,
+@@ -4304,6 +4304,13 @@
+     EnqueueError_ArgEnum("imageTarget", imageTarget);
+     return;
+   }
++  // Subimage updates alone encode an absent format as zero. A caller
++  // passing zero to texImage must never modify the existing image.
++  if (internalFormat && !*internalFormat) {
++    EnqueueError(LOCAL_GL_INVALID_VALUE, "Invalid internalformat: 0");
++    return;
++  }
++  const GLenum respecFormat = internalFormat.valueOr(0);
+   if (border != 0) {
+     EnqueueError(LOCAL_GL_INVALID_VALUE, "`border` must be 0.");
+     return;
+@@ -4736,7 +4743,7 @@
+ }
+ 
+ void ClientWebGLContext::CopyTexImage(uint8_t funcDims, GLenum imageTarget,
+-                                      GLint level, GLenum respecFormat,
++                                      GLint level, Maybe<GLenum> respecFormat,
+                                       const ivec3& dstOffset,
+                                       const ivec2& srcOffset, const ivec2& size,
+                                       GLint border) const {
+@@ -4746,13 +4753,19 @@
+     EnqueueError_ArgEnum("imageTarget", imageTarget);
+     return;
+   }
++  // Zero encodes copyTexSubImage on the wire. Never treat an invalid
++  // copyTexImage format as a request to update existing storage.
++  if (respecFormat && !*respecFormat) {
++    EnqueueError_ArgEnum("internalformat", 0);
++    return;
++  }
+   if (border != 0) {
+     EnqueueError(LOCAL_GL_INVALID_VALUE, "`border` must be 0.");
+     return;
+   }
+   Run<RPROC(CopyTexImage)>(imageTarget, static_cast<uint32_t>(level),
+-                           respecFormat, CastUvec3(dstOffset), srcOffset,
+-                           CastUvec2(size));
++                           respecFormat.valueOr(0), CastUvec3(dstOffset),
++                           srcOffset, CastUvec2(size));
+ }
+ 
+ // ------------------- Programs and shaders --------------------------------
+--- a/dom/canvas/WebGLFormats.cpp
++++ b/dom/canvas/WebGLFormats.cpp
+@@ -627,6 +627,7 @@
+   MOZ_ASSERT(!this->maxSamplesKnown);
+   MOZ_ASSERT(!this->maxSamples);
+   this->maxSamplesKnown = true;
++  if (format->IsIntegerColor()) return;
+ 
+   const GLenum internalFormat = this->format->sizedFormat;
+   if (!internalFormat) return;
+--- a/dom/canvas/WebGLFormats.h
++++ b/dom/canvas/WebGLFormats.h
+@@ -276,6 +276,13 @@
+ 
+   const FormatInfo* GetCopyDecayFormat(UnsizedFormat) const;
+ 
++  // ES 3.0 section 4.4.2.1 disallows multisampling integer colors.
++  // STENCIL_INDEX8 also has an integer component type, but is exempt.
++  bool IsIntegerColor() const {
++    return IsColorFormat() && (componentType == ComponentType::Int ||
++                               componentType == ComponentType::UInt);
++  }
++
+   bool IsColorFormat() const {
+     // Alpha is a 'color format' since it's 'color-attachable'.
+     return bool(compression) || bool(r | g | b | a);
+--- a/dom/canvas/WebGL2ContextRenderbuffers.cpp
++++ b/dom/canvas/WebGL2ContextRenderbuffers.cpp
+@@ -56,6 +56,8 @@
+   }
+ 
+   std::vector<int32_t> ret;
++  if (usage->format->IsIntegerColor()) return Some(std::move(ret));
++
+   GLint sampleCount = 0;
+   gl->fGetInternalformativ(LOCAL_GL_RENDERBUFFER, internalformat,
+                            LOCAL_GL_NUM_SAMPLE_COUNTS, 1, &sampleCount);

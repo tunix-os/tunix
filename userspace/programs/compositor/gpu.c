@@ -5,11 +5,9 @@
 #include "gpu.h"
 #include "pointer.h"
 #include "scene.h"
+#include "renderer.h"
 #include "tunix-buffer-v1-server.h"
 
-#include <EGL/egl.h>
-#include <EGL/eglext.h>
-#include <EGL/egltunix.h>
 #include <GLES2/gl2.h>
 #include <GLES2/gl2ext.h>
 #include <errno.h>
@@ -17,16 +15,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/ioctl.h>
 #include <tunix/display_inventory.h>
-#include <tunix/render_allocation.h>
-#include <tunix/render_selection.h>
 #include <unistd.h>
 #include <wayland-server.h>
 
 struct Graphics {
     struct tunix_gpu_output scanout;
-    uint64_t provider;
+    struct tunix_render_provider renderer_info;
     EGLDisplay display;
     EGLContext context;
     EGLImage frame;
@@ -145,14 +140,8 @@ bool graphics_start(struct Output* output, int scope, unsigned connector) {
     output->gpu = gpu;
     if (tunix_display_begin_gpu_output(scope, connector, &gpu->scanout, &output->metadata))
         goto fail;
-    gpu->provider = gpu->scanout.provider;
-
-    const uint64_t previous = tunix_render_select(gpu->provider);
-    gpu->display = eglGetPlatformDisplay(EGL_PLATFORM_SURFACELESS_MESA, EGL_DEFAULT_DISPLAY, NULL);
-    const EGLBoolean initialized =
-        gpu->display != EGL_NO_DISPLAY && eglInitialize(gpu->display, NULL, NULL);
-    tunix_render_select(previous);
-    if (!initialized || !eglBindAPI(EGL_OPENGL_ES_API))
+    if (!renderer_open(&gpu->display, gpu->scanout.provider, &gpu->renderer_info) ||
+        !(gpu->renderer_info.exports & output->metadata.import_layouts))
         goto egl_error;
     const EGLint attrs[] = {EGL_SURFACE_TYPE, EGL_PBUFFER_BIT, EGL_RENDERABLE_TYPE,
                             EGL_OPENGL_ES2_BIT, EGL_NONE};
@@ -218,7 +207,9 @@ bool graphics_resume(struct Output* output, int scope, unsigned connector) {
     if (gpu->scanout.fd >= 0 ||
         tunix_display_begin_gpu_output(scope, connector, &gpu->scanout, &output->metadata))
         return false;
-    if (gpu->scanout.provider != gpu->provider || gpu->scanout.width != output->width ||
+    if (gpu->scanout.provider != gpu->renderer_info.provider ||
+        !(gpu->renderer_info.exports & output->metadata.import_layouts) ||
+        gpu->scanout.width != output->width ||
         gpu->scanout.height != output->height) {
         tunix_display_end_gpu(&gpu->scanout);
         errno = ESTALE;
@@ -248,17 +239,9 @@ static const struct wl_buffer_interface buffer_api = {.destroy = destroy_resourc
 static void allocate_buffer(struct wl_client* client, struct wl_resource* manager, uint32_t id,
                             int fd) {
     struct Graphics* gpu = wl_resource_get_user_data(manager);
-    struct tunix_render_allocation allocation;
-    if (ioctl(fd, TU_RENDER_DESCRIBE, &allocation) || allocation.provider != gpu->provider ||
-        allocation.layout.rights != TU_RENDER_SAMPLE || !allocation.layout.width ||
-        !allocation.layout.height || allocation.layout.width > INT_MAX ||
-        allocation.layout.height > INT_MAX) {
-        close(fd);
-        wl_resource_post_error(manager, TUNIX_BUFFER_MANAGER_V1_ERROR_INVALID_ALLOCATION,
-                               "expected a sample-only allocation from this render provider");
-        return;
-    }
-    EGLImage image = eglImportTunixImageTUNIX(gpu->display, fd);
+    struct tunix_render_single view;
+    EGLImage image =
+        renderer_import(gpu->display, &gpu->renderer_info, fd, gpu->texture_limit, &view);
     close(fd);
     if (image == EGL_NO_IMAGE) {
         wl_resource_post_error(manager, TUNIX_BUFFER_MANAGER_V1_ERROR_INVALID_ALLOCATION,
@@ -273,8 +256,8 @@ static void allocate_buffer(struct wl_client* client, struct wl_resource* manage
     }
     *buffer = (struct GraphicsBuffer){
         .graphics = gpu,
-        .width = allocation.layout.width,
-        .height = allocation.layout.height,
+        .width = view.image.width,
+        .height = view.image.height,
         .refs = 1,
     };
     glGenTextures(1, &buffer->texture);
@@ -324,12 +307,15 @@ static void bind_manager(struct wl_client* client, void* gpu, uint32_t version, 
     }
     wl_resource_set_implementation(resource, &manager_api, gpu, NULL);
     if (version >= 2) {
-        const uint64_t provider = ((struct Graphics*)gpu)->provider;
-        tunix_buffer_manager_v1_send_device(resource, provider >> 32, (uint32_t)provider, 1);
+        const struct tunix_render_provider* info = &((struct Graphics*)gpu)->renderer_info;
+        tunix_buffer_manager_v1_send_device(resource, info->provider >> 32,
+                                            (uint32_t)info->provider, renderer_imports(info));
     }
 }
 
 bool graphics_protocol(struct wl_display* display, struct Graphics* gpu) {
+    if (!renderer_imports(&gpu->renderer_info))
+        return true;
     return wl_global_create(display, &tunix_buffer_manager_v1_interface, 2, gpu, bind_manager);
 }
 
@@ -406,7 +392,8 @@ int graphics_present(struct Output* output, const pixman_region32_t* damage) {
         errno = EIO;
         return -1;
     }
-    const int fd = eglExportTunixImageTUNIX(gpu->display, gpu->frame);
+    const int fd = eglExportTunixImageForLayoutsTUNIX(
+        gpu->display, gpu->frame, output->metadata.import_layouts);
     if (fd < 0) {
         errno = EIO;
         return -1;

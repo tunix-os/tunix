@@ -13,5 +13,16 @@
 05-ipc.patch
 06-third-party.patch
 07-display.patch
+07a-webgl-budget.patch
+07b-webgl-framebuffers.patch
+07c-webgl-unpack.patch
+07d-webgl-immutable.patch
+07e-webgl-video.patch
+07f-webgl-rgb10.patch
+07g-webgl-video-rotation.patch
+07h-webgl-png.patch
+07i-webgl-program-state.patch
+07j-webgl-shader-lifetime.patch
+07k-webgl-texture-validation.patch
 08-runtime.patch
 09-process-info.patch

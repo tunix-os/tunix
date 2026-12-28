@@ -4,5 +4,8 @@ ports/**/crates/*.patch -whitespace
 ports/qt6-base/host/*.patch -whitespace
 toolchain/patches/*.patch -whitespace
 tools/lx/glibc/*.patch -whitespace
+tools/virgl/*.patch -whitespace
+tools/virgl/mesa/*.patch -whitespace
+tests/virgl-cts/*.patch -whitespace
 # Preserve the upstream license text verbatim.
 ports/ca-certificates/files/LICENSE -whitespace

@@ -13,14 +13,14 @@
 <p>Click anywhere, then press T.</p>
 <script>
   const canvas = document.querySelector("canvas").getContext("2d");
-  // Presentation and document APIs have distinct device requirements.
-  // If the browser exposes WebGL, insist on a working drawing buffer.
-  const probe = document.createElement("canvas");
-  probe.width = probe.height = 120;
-  document.querySelector("div").append(probe);
-  const gl = probe.getContext("webgl2") || probe.getContext("webgl");
   const label = document.getElementById("graphics");
-  if (gl) {
+  function context(name) {
+    const node = document.createElement("canvas");
+    node.width = node.height = 120;
+    document.querySelector("div").append(node);
+    return node.getContext(name);
+  }
+  function draw(gl, v2) {
     const program = gl.createProgram();
     function compile(kind, source) {
       const shader = gl.createShader(kind);
@@ -32,9 +32,12 @@
       gl.deleteShader(shader);
     }
     compile(gl.VERTEX_SHADER,
-      "attribute vec2 pos; void main() { gl_Position = vec4(pos, 0., 1.); }");
+      (v2 ? "#version 300 es\nin" : "attribute") +
+      " vec2 pos; void main() { gl_Position = vec4(pos, 0., 1.); }");
     compile(gl.FRAGMENT_SHADER,
-      "precision mediump float; void main() { gl_FragColor = vec4(1., .8, .2, 1.); }");
+      v2 ? "#version 300 es\nprecision highp float; out vec4 c; " +
+           "void main() { c = vec4(1., .8, .2, 1.); }" :
+           "precision mediump float; void main() { gl_FragColor = vec4(.8, .4, 1., 1.); }");
     gl.linkProgram(program);
     if (!gl.getProgramParameter(program, gl.LINK_STATUS))
       throw new Error(gl.getProgramInfoLog(program));
@@ -46,18 +49,76 @@
     gl.vertexAttribPointer(pos, 2, gl.FLOAT, false, 0, 0);
     gl.clearColor(0, 0, 0, 0);
     gl.clear(gl.COLOR_BUFFER_BIT);
-    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    if (v2)
+      gl.drawArraysInstanced(gl.TRIANGLES, 0, 3, 1);
+    else
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
     const rgb = new Uint8Array(4);
     gl.readPixels(60, 60, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, rgb);
-    if (gl.getError() || rgb.join() !== "255,204,51,255")
+    if (gl.getError() || rgb.join() !== (v2 ? "255,204,51,255" : "204,102,255,255"))
       throw new Error("WebGL draw/readback failed");
-    label.textContent = gl.getParameter(gl.VERSION);
-  } else {
+  }
+
+  // Test the packed format independently of the image decoder. Eight-bit
+  // conversion anywhere along this path would lose the low bits of red.
+  function packedPixels(gl) {
+    const tex = gl.createTexture();
+    const fb = gl.createFramebuffer();
+    const type = gl.UNSIGNED_INT_2_10_10_10_REV;
+    const input = Uint32Array.from({length: 1024}, (_, red) => 0xc0000000 + red);
+    const output = new Uint32Array(input.length);
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB10_A2, input.length, 1, 0, gl.RGBA, type, input);
+    // Zero is not a valid internal format. Neither rejected call may turn
+    // into a subimage update of the allocated texture. Check every pixel below.
+    gl.texImage2D(gl.TEXTURE_2D, 0, 0, 1, 1, 0, gl.RGBA, type, new Uint32Array(1));
+    if (gl.getError() !== gl.INVALID_VALUE)
+      throw new Error("texImage2D accepted an invalid format");
+    gl.copyTexImage2D(gl.TEXTURE_2D, 0, 0, 60, 60, 1, 1, 0);
+    if (![gl.INVALID_VALUE, gl.INVALID_ENUM].includes(gl.getError()))
+      throw new Error("copyTexImage2D accepted an invalid format");
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+    gl.readPixels(0, 0, output.length, 1, gl.RGBA, type, output);
+    if (gl.getError() || !input.every((pixel, i) => output[i] === pixel))
+      throw new Error("WebGL 2 packed pixel round trip failed");
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.deleteFramebuffer(fb);
+    gl.deleteTexture(tex);
+  }
+
+  // Exercise independent contexts. Losing one must leave the other's drawing
+  // buffer and the compositor usable. The green marker signifies completion.
+  function complete() {
+    canvas.fillStyle = "#60c280";
+    canvas.fillRect(0, 0, 120, 120);
+  }
+  const one = context("webgl");
+  const two = context("webgl2");
+  if (one && two) {
+    draw(one, false);
+    draw(two, true);
+    packedPixels(two);
+    const lose = one.getExtension("WEBGL_lose_context");
+    one.canvas.addEventListener("webglcontextlost", event => {
+      event.preventDefault();
+      if (two.isContextLost()) throw new Error("Sibling context lost");
+      setTimeout(() => lose.restoreContext(), 0);
+    }, {once: true});
+    one.canvas.addEventListener("webglcontextrestored", () => {
+      draw(one, false);
+      draw(two, true);
+      label.textContent = "WebGL 1 and 2 · context restored";
+      complete();
+    }, {once: true});
+    lose.loseContext();
+  } else if (!one && !two) {
     label.textContent = "WebGL unavailable";
     label.style.background = "#594e61";
+    complete();
+  } else {
+    throw new Error("Incomplete WebGL support");
   }
-  canvas.fillStyle = "#60c280";
-  canvas.fillRect(0, 0, 120, 120);
   window.onclick = () => {
     document.body.style.background = "#763777";
     window.onkeydown = e => {

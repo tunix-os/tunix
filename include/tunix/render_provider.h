@@ -1,0 +1,44 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Tunix contributors
+
+/** @file
+ * Endpoint identification and negotiated image exchange capabilities.
+ * @see @ref render_contract
+ */
+#pragma once
+#include <tunix/render_completion.h>
+
+/** SOL_SOCKET, read-only uint64_t. The connecting endpoint can read its
+ * kernel-selected render incarnation. Zero on unrelated transports. */
+#define TUNIX_SO_RENDER_PROVIDER 0x54550003
+
+/** IDENTIFY is the first optional request after tunix_render_opened. The
+ * client supplies the description version and available bytes. Success is
+ * one record with no descriptors. Failure is an ordinary completion.
+ * Registration and lookup use the authenticated render scope. None of
+ * these descriptive fields convey authority to open or map an object. */
+#define TU_RENDER_PROVIDER_VERSION 1u
+
+enum {
+    TU_RENDER_ACCELERATED = 1u << 0, ///< Device execution, independent of scanout.
+    TU_RENDER_SHARED_LANE = 1u << 1, ///< Supports the common LANE operation.
+    TU_RENDER_BLITS = 1u << 2,       ///< Common 2D texture operations and blit batches.
+    TU_RENDER_TIMELINE = 1u << 3,    ///< Optional release/acquire completion word.
+    TU_RENDER_DMA = 1u << 4,         ///< Can lend revocable transfer memory.
+    TU_RENDER_APERTURE = 1u << 5,    ///< Can lend ranges of a device memory window.
+};
+
+/** Intersection with the layout mask advertised by the display consumer.
+ * New bits describe interoperable exchange contracts, never internal formats. */
+#define TU_RENDER_BGRA8_V1 UINT64_C(1)
+#define TU_RENDER_LINEAR_V2 (UINT64_C(1) << 1)
+
+struct tunix_render_provider {
+    struct tunix_render_completion result; ///< name is zero. Sequence matches IDENTIFY.
+    uint32_t version, size;                ///< Description version and complete size in bytes.
+    uint64_t provider, context;            ///< Must match the opening record.
+    uint64_t protocol;                     ///< Nonzero wire family tag from the backend header.
+    uint32_t revision;                     ///< Exact protocol revision, independent of the SDK.
+    uint32_t flags;                        ///< Optional capabilities. Ignore unknown bits.
+    uint64_t imports, exports;             ///< Supported immutable allocation layouts.
+};

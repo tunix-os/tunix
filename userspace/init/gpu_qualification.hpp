@@ -5,11 +5,17 @@
 #include <tunix/display_layout.h>
 #include <tunix/display_pool.h>
 #include "../services/control_packet.hpp"
+#include <poll.h>
+#include "render_qualification.hpp"
+#if TUNIX_SELF_TESTS
+#include "../tests/virgl_restart.hpp"
+#endif
 #include "../services/display/lane_event.hpp"
 #include "../../data/driver-sdk/include/tunix/driver/display_pixels.hpp"
 #include "../services/supervisor.hpp"
 #include <tunix.h>
 #include <tunix/display_inventory.h>
+#include <tunix/display_metadata.h>
 #include <tunix/display_surface.h>
 #include <tunix/render.h>
 #include <tunix/capability.h>
@@ -73,25 +79,8 @@ void check(bool, const char*);
                 recv(fd, &ack, sizeof(ack), MSG_TRUNC) != sizeof(ack) || ack.sequence != 1 ||
                 ack.error)
                 _exit(3);
-            uint64_t seq = 1;
-            auto submit = [&](tunix_render_request request, int leaf, int* exported, int expected) {
-                request.sequence = ++seq;
-                service::control::Received reply;
-                if (service::control::send(fd, &request, sizeof(request), leaf) !=
-                        sizeof(request) ||
-                    poll(&pending, 1, 3000) != 1 ||
-                    service::control::receive(fd, &ack, sizeof(ack), reply) != sizeof(ack) ||
-                    ack.sequence != seq || ack.error != unsigned(expected) ||
-                    reply.count != unsigned(exported != nullptr)) {
-                    dprintf(2, "GPU render op %u seq %llu error %u expected %d fds %u errno %d\n",
-                            request.operation, (unsigned long long)seq, ack.error, expected,
-                            reply.count, errno);
-                    _exit(8);
-                }
-                if (exported)
-                    *exported = reply.take();
-                return ack.name;
-            };
+            RenderProbe submit{fd, 1};
+            auto& seq = submit.sequence;
             tunix_render_request req{};
             if (stale >= 0) {
                 req.operation = TU_RENDER_BIND_TEXTURE;
@@ -309,34 +298,47 @@ void check(bool, const char*);
 }
 
 #if TUNIX_SELF_TESTS
+struct RenderWatcher {
+    int pid{-1}, restart{-1};
+    unsigned mappings{};
+};
+
 // Keep an ordinary connection live across forced device retirement. EOF
 // must arrive on the original channel without depending on rediscovery.
-int watch_render_loss(uint64_t provider) {
+RenderWatcher watch_render_loss(uint64_t provider) {
     int ready[2];
-    check(!pipe(ready), "GPU loss rendezvous");
+    check(!socketpair(AF_UNIX, SOCK_SEQPACKET, 0, ready), "GPU loss rendezvous");
     int child = fork();
     check(child >= 0, "GPU loss watcher fork");
     if (!child) {
         close(ready[0]);
         if (setgid(65534) || setuid(65534))
             _exit(1);
-        char name[48];
-        snprintf(name, sizeof(name), "render.%llu", (unsigned long long)provider);
-        int fd = tunix_service_connect(TU_RENDER_SCOPE, name, SOCK_NONBLOCK);
-        pollfd pending{fd, POLLIN, 0};
-        tunix_render_opened opened{};
-        if (fd < 0 || poll(&pending, 1, 3000) != 1 ||
-            recv(fd, &opened, sizeof(opened), 0) != sizeof(opened) || opened.provider != provider ||
-            write(ready[1], "r", 1) != 1)
+        tunix_render_provider info{};
+        const int fd = tunix_render_connect(provider, 0, &info);
+        if (fd < 0 || !(info.flags & TU_RENDER_BLITS))
             _exit(2);
+        pollfd pending{fd, POLLIN, 0};
+        VirglRestartProbe probe;
+        probe.prepare(fd, info);
         char byte;
-        _exit(poll(&pending, 1, 10000) == 1 && recv(fd, &byte, 1, 0) == 0 ? 0 : 3);
+        const auto count = probe.mapping_count();
+        if (write(ready[1], &count, sizeof(count)) != sizeof(count) ||
+            poll(&pending, 1, 10000) != 1 || recv(fd, &byte, 1, 0) != 0)
+            _exit(3);
+        // EOF wakes clients but does not prove DMA retirement. Wait until
+        // the supervisor has actually admitted the replacement driver.
+        if (read(ready[1], &byte, 1) != 1)
+            _exit(10);
+        probe.verify();
+        if (tunix_render_connect(provider, 0, &info) >= 0 || errno != ENODEV)
+            _exit(11);
+        _exit(0);
     }
     close(ready[1]);
-    char byte;
-    check(read(ready[0], &byte, 1) == 1, "GPU loss watcher enrolled");
-    close(ready[0]);
-    return child;
+    unsigned count;
+    check(read(ready[0], &count, sizeof(count)) == sizeof(count), "GPU loss watcher enrolled");
+    return {child, ready[0], count};
 }
 
 volatile uint32_t* render_guest_surface(int fd, uint64_t provider, bool relinquish) {
@@ -523,24 +525,14 @@ void qualify_live_session(int fd, int scope, uint64_t provider,
           "GPU live session retirement");
 }
 
-void qualify_accelerated_scanout(int scope, uint64_t provider,
-                                 const tunix_display_connector& connector, int source,
-                                 int full_size) {
-    const int fd = tunix_service_connect(scope, "display", SOCK_NONBLOCK);
+void qualify_accelerated_scanout(tunix_gpu_output& output, int source, int full_size) {
+    const int fd = output.fd;
     pollfd pending{fd, POLLIN, 0};
-    tunix_display_inventory inventory;
-    check(fd >= 0 && poll(&pending, 1, 3000) == 1 &&
-              recv(fd, &inventory, sizeof(inventory), MSG_TRUNC) > ssize_t(sizeof(inventory)),
-          "accelerated scanout discovery");
-    const tunix_display_open open{TU_DISPLAY_GPU_SESSION, 0,        connector.width,
-                                  connector.height,       provider, 0};
     uint32_t error;
     auto reply = [&](uint32_t expected) {
         return poll(&pending, 1, 5000) == 1 &&
                recv(fd, &error, sizeof(error), MSG_TRUNC) == sizeof(error) && error == expected;
     };
-    check(send(fd, &open, sizeof(open), MSG_NOSIGNAL) == sizeof(open) && reply(0),
-          "accelerated scanout reservation");
     const tunix_display_gpu_frame stale{UINT64_MAX, 1}, frame{};
     check(service::control::send(fd, &stale, sizeof(stale), source) == sizeof(stale) &&
               reply(ESTALE),
@@ -570,18 +562,19 @@ void qualify_accelerated_scanout(int scope, uint64_t provider,
     clock_gettime(CLOCK_MONOTONIC, &after);
     const auto elapsed =
         (after.tv_sec - before.tv_sec) * 1000000000ll + after.tv_nsec - before.tv_nsec;
-    dprintf(1, "init: accelerated GPU resized %ux%u: %u frames in %lld ns\n", connector.width,
-            connector.height, frames, elapsed);
+    dprintf(1, "init: accelerated GPU resized %ux%u: %u frames in %lld ns\n", output.width,
+            output.height, frames, elapsed);
     nanosleep(&exposure, nullptr);
-    char stop = 0;
-    check(send(fd, &stop, sizeof(stop), MSG_NOSIGNAL) == sizeof(stop) &&
-              poll(&pending, 1, 5000) == 1 && recv(fd, &stop, sizeof(stop), 0) == 0,
-          "accelerated front retirement");
-    close(fd);
+    check(!tunix_display_end_gpu(&output), "accelerated front retirement");
 }
 
 #if TUNIX_MESA_PRESENT_TEST
-void qualify_egl_scanout(int scope, uint64_t provider, const tunix_display_connector& connector) {
+void qualify_egl_scanout(int scope) {
+    // An output can name a different render service. Take both the incarnation
+    // and acceptable layouts from the lease kept alive across client death.
+    tunix_gpu_output output{};
+    tunix_display_metadata meta{};
+    check(!tunix_display_begin_gpu_output(scope, 0, &output, &meta), "EGL scanout lease");
     int channel[2];
     check(!socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, channel), "EGL handoff socket");
     const auto child = fork();
@@ -596,11 +589,14 @@ void qualify_egl_scanout(int scope, uint64_t provider, const tunix_display_conne
             dprintf(2, "init: EGL test credentials errno=%d\n", errno);
             _exit(3);
         }
-        char width[16], height[16], descriptor[16];
-        snprintf(width, sizeof(width), "%u", connector.width);
-        snprintf(height, sizeof(height), "%u", connector.height);
+        char width[16], height[16], descriptor[16], provider[24], layouts[24];
+        snprintf(width, sizeof(width), "%u", output.width);
+        snprintf(height, sizeof(height), "%u", output.height);
+        snprintf(provider, sizeof(provider), "%llu", (unsigned long long)output.provider);
+        snprintf(layouts, sizeof(layouts), "%llu", (unsigned long long)meta.import_layouts);
         snprintf(descriptor, sizeof(descriptor), "%d", channel[1]);
-        execl("/usr/bin/mesa-smoke", "mesa-smoke", "--present", width, height, descriptor, nullptr);
+        execl("/usr/bin/mesa-smoke", "mesa-smoke", "--present", width, height, descriptor,
+              provider, layouts, nullptr);
         dprintf(2, "init: EGL test exec errno=%d\n", errno);
         _exit(4);
     }
@@ -627,7 +623,7 @@ void qualify_egl_scanout(int scope, uint64_t provider, const tunix_display_conne
               WTERMSIG(status) == SIGKILL,
           "EGL application retirement");
     dprintf(1, "init: EGL export retained after renderer exit\n");
-    qualify_accelerated_scanout(scope, provider, connector, frames[0], frames[1]);
+    qualify_accelerated_scanout(output, frames[0], frames[1]);
     close(frames[0]);
     close(frames[1]);
 }
@@ -669,7 +665,7 @@ void qualify_gpu_driver(service::Supervisor& driver) {
     qualify_live_session(fd, driver.scope(), endpoint.instance, inventory.first);
     close(fd);
 #if TUNIX_MESA_PRESENT_TEST
-    qualify_egl_scanout(driver.scope(), endpoint.instance, inventory.first);
+    qualify_egl_scanout(driver.scope());
     fd = tunix_service_connect(driver.scope(), "display", SOCK_NONBLOCK);
     readable = {fd, POLLIN, 0};
     check(fd >= 0 && poll(&readable, 1, 3000) == 1 &&
@@ -679,8 +675,9 @@ void qualify_gpu_driver(service::Supervisor& driver) {
     int full_size = -1;
     int retained = qualify_app_contexts(endpoint.instance, -1, &inventory.first, &full_size);
     if (retained >= 0) {
-        qualify_accelerated_scanout(driver.scope(), endpoint.instance, inventory.first, retained,
-                                    full_size);
+        tunix_gpu_output output{};
+        check(!tunix_display_begin_gpu(driver.scope(), 0, &output), "GPU scanout lease");
+        qualify_accelerated_scanout(output, retained, full_size);
         close(full_size);
         fd = tunix_service_connect(driver.scope(), "display", SOCK_NONBLOCK);
         readable = {fd, POLLIN, 0};
@@ -706,7 +703,7 @@ void qualify_gpu_driver(service::Supervisor& driver) {
     check(fd >= 0 && poll(&readable, 1, 3000) == 1 &&
               recv(fd, &inventory, sizeof(inventory), MSG_TRUNC) == n,
           "GPU subsequent discovery");
-    int watcher = retained >= 0 ? watch_render_loss(endpoint.instance) : -1;
+    const auto watcher = retained >= 0 ? watch_render_loss(endpoint.instance) : RenderWatcher{};
     auto* old_pixels = render_guest_surface(fd, endpoint.instance, false);
     close(fd);
     // A fork inherits the lookup descriptor but cannot impersonate
@@ -724,10 +721,20 @@ void qualify_gpu_driver(service::Supervisor& driver) {
           "GPU supervisor identity is process bound");
     // Kill an active scanout owner. Only a freshly admitted driver
     // may reuse the controller after the old DMA domain retires.
-    check(!kill(driver.pid(), SIGKILL) && !driver.stop(0) && !driver.start(5000),
-          "GPU controller retirement and restart");
-    if (watcher >= 0)
-        check(waitpid(watcher, &status, 0) == watcher && !status, "GPU provider loss wakes client");
+    check(!kill(driver.pid(), SIGKILL), "GPU driver stop request");
+    check(!driver.stop(0), "GPU controller retirement");
+    if (driver.start(5000)) {
+        dprintf(1, "init: GPU restart errno=%d status=%d mappings=%u\n", errno, driver.status(),
+                watcher.mappings);
+        check(false, "GPU controller restart");
+    }
+    if (watcher.pid >= 0) {
+        check(write(watcher.restart, "r", 1) == 1, "GPU provider restarted");
+        close(watcher.restart);
+        check(waitpid(watcher.pid, &status, 0) == watcher.pid && !status,
+              "GPU render mappings retired");
+        dprintf(1, "init: GPU restart retired render mappings=%u\n", watcher.mappings);
+    }
     check(!old_pixels[0], "GPU owner loss withdraws old pixel mapping");
     check(!tunix_service_query(driver.scope(), &endpoint), "fresh GPU instance");
     fd = tunix_service_connect(driver.scope(), "display", SOCK_NONBLOCK);

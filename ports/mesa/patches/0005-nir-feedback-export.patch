@@ -1,0 +1,26 @@
+Subject: nir: restore varyings when redirecting input loads to a feedback-only store
+
+--- a/src/compiler/nir/nir_opt_varyings.c
++++ b/src/compiler/nir/nir_opt_varyings.c
+@@ -3427,6 +3427,21 @@
+          }
+ 
+          if (has_progress) {
++            /* An XFB-only store can win the hash lookup for a flat
++             * varying. When it gains a consumer, restore the export on
++             * every producer path, including each GS emission. Otherwise
++             * transform feedback works but the next stage reads zeros. */
++            if (!list_index && list_is_empty(slot_loads)) {
++               list_for_each_entry(struct list_node, n, &found_slot->producer.stores, head) {
++                  nir_io_semantics io = nir_intrinsic_io_semantics(n->instr);
++                  if (io.no_varying) {
++                     io.no_varying = false;
++                     nir_intrinsic_set_io_semantics(n->instr, io);
++                     *progress |= nir_progress_producer;
++                  }
++               }
++            }
++
+             /* Move the redirected loads to the found slot, so that compaction
+              * can find them.
+              */

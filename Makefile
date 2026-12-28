@@ -44,6 +44,7 @@ help:
 	  'make test-firefox     Check ESR, SpiderMonkey, NSS and confined workers in KVM' \
 	  'make test-firefox-uefi  Repeat the headless suite with UEFI' \
 	  'make test-firefox-desktop  Exercise TVVT, GTK Wayland and uBlock Origin' \
+	  'make test-firefox-webgl   Exercise WebGL 1 and 2 and GPU WebRender in Firefox ESR' \
 	  'make benchmark-firefox  Measure JS, Wasm calls and browser process lifetimes' \
 	  'make lxqualify        Build the offline Linux ELF and wheel checker' \
 	  'make test-lxqualify   Test ELF, CET and dependency checks without running inputs' \
@@ -58,6 +59,11 @@ help:
 	  'make test-lx-qualification[-uefi]  Compare extension evidence from Linux and Tunix guests' \
 	  'make test-lx-desktop[-uefi]   Exercise Linux Wayland, D-Bus, GTK and Qt clients' \
 	  'make test-lx-render    Check Linux EGL, VirGL and Wayland presentation under UEFI' \
+	  'make qemu-build QEMU_VIRGL=1  Enable the private VirGL renderer for graphics tests' \
+	  'make test-mesa-egl    Check EGL, OpenGL and GLES with the negotiated capabilities' \
+	  'make test-virgl-pressure  Exhaust and reclaim host-visible GPU memory' \
+	  'make test-virgl-cts   Run selected Khronos GL and GLES cases in Tunix' \
+	  'make benchmark-virgl[-linux]  Measure command submission, drawing and pixel transfers' \
 	  'make benchmark-lx[-uefi]  Compare Linux ABI, native Tunix and Linux KVM costs' \
 	  'make ports-list       List native package recipes' \
 	  'make ports-plan       Explain demo package reuse and rebuilds without compiling' \

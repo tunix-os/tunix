@@ -7,7 +7,50 @@
 #include <stdint.h>
 
 namespace tunix::display::virtio {
-// Virtio GPU 2D controlq, little endian on Tunix's x86-64 target.
+// Virtio GPU controlq, little endian on Tunix's x86-64 target. These IDs
+// belong to virtio_gpu_ctrl_type, separate from VirGL commands carried in
+// SUBMIT_3D. All devices use the same wire IDs regardless of feature set.
+namespace gpu_cmd {
+enum : uint32_t {
+    get_display_info = 0x0100,
+    create_2d = 0x0101,
+    unref = 0x0102,
+    set_scanout = 0x0103,
+    flush = 0x0104,
+    transfer_to_host_2d = 0x0105,
+    attach_backing = 0x0106,
+    detach_backing = 0x0107,
+    get_capset_info = 0x0108,
+    get_capset = 0x0109,
+    get_edid = 0x010a,
+    create_blob = 0x010c,
+    create_context = 0x0200,
+    destroy_context = 0x0201,
+    attach_resource = 0x0202,
+    detach_resource = 0x0203,
+    create_3d = 0x0204,
+    transfer_to_host_3d = 0x0205,
+    transfer_from_host_3d = 0x0206,
+    submit_3d = 0x0207,
+    map_blob = 0x0208,
+    unmap_blob = 0x0209,
+};
+}
+
+namespace gpu_reply {
+enum : uint32_t {
+    ok = 0x1100,
+    display_info = 0x1101,
+    capset_info = 0x1102,
+    capset = 0x1103,
+    edid = 0x1104,
+    map_info = 0x1106,
+    error = 0x1200,
+    out_of_memory = 0x1201,
+    invalid_parameter = 0x1205,
+};
+}
+
 struct Header {
     uint32_t type, flags;
     uint64_t fence;
@@ -36,7 +79,7 @@ inline bool completed(const Header& header, uint32_t type, uint64_t fence) {
 }
 
 inline Header get_display_info(uint64_t fence) {
-    return request(0x0100, fence);
+    return request(gpu_cmd::get_display_info, fence);
 }
 
 /// Inspect a private completion snapshot only after the used-ring acquire.
@@ -44,7 +87,7 @@ inline Header get_display_info(uint64_t fence) {
 inline bool valid_display_info(const DisplayInfo& info, size_t written, unsigned advertised,
                                uint64_t fence) {
     if (written != sizeof(info) || !advertised || advertised > 16 ||
-        !completed(info.header, 0x1101, fence))
+        !completed(info.header, gpu_reply::display_info, fence))
         return false;
     for (unsigned i = 0; i < advertised; ++i) {
         const auto& output = info.outputs[i];
@@ -80,14 +123,14 @@ struct Edid {
 static_assert(sizeof(GetEdid) == 32 && sizeof(Edid) == 1056);
 
 inline GetEdid get_edid(unsigned scanout, uint64_t fence) {
-    return {request(0x010a, fence), scanout, 0};
+    return {request(gpu_cmd::get_edid, fence), scanout, 0};
 }
 
 /// QEMU advertises its entire EDID allocation, including unused padding.
 /// Publish only complete, checksummed blocks named by the base block.
 inline size_t edid_bytes(const Edid& response, size_t written, uint64_t fence) {
     constexpr uint8_t signature[]{0, 255, 255, 255, 255, 255, 255, 0};
-    if (!completed(response.header, 0x1104, fence) || written > sizeof(response) ||
+    if (!completed(response.header, gpu_reply::edid, fence) || written > sizeof(response) ||
         response.bytes < 128 || response.bytes > sizeof(response.data) ||
         written < offsetof(Edid, data) + response.bytes)
         return 0;
@@ -152,29 +195,30 @@ inline bool prepare_resource(Mode mode, uint64_t stride, uint64_t available, uin
     if (iova > UINT64_MAX - (bytes - 1))
         return false;
     // Virtio B8G8R8X8_UNORM stores XRGB8888 as B,G,R,X on little endian.
-    create = {request(0x0101, create_fence), resource, 2, mode.width, mode.height};
-    attach = {request(0x0106, attach_fence), resource, 1, iova, bytes, 0};
+    create = {request(gpu_cmd::create_2d, create_fence), resource, 2, mode.width, mode.height};
+    attach = {request(gpu_cmd::attach_backing, attach_fence), resource, 1, iova, bytes, 0};
     return true;
 }
 
 inline SetScanout set_scanout(unsigned scanout, Mode mode, uint32_t resource, uint64_t fence) {
-    return {request(0x0103, fence), {0, 0, mode.width, mode.height}, scanout, resource};
+    return {
+        request(gpu_cmd::set_scanout, fence), {0, 0, mode.width, mode.height}, scanout, resource};
 }
 
 inline Flush flush(uint32_t resource, Damage rectangle, uint64_t fence) {
-    return {request(0x0104, fence), rectangle, resource, 0};
+    return {request(gpu_cmd::flush, fence), rectangle, resource, 0};
 }
 
 inline Resource detach(uint32_t resource, uint64_t fence) {
-    return {request(0x0107, fence), resource, 0};
+    return {request(gpu_cmd::detach_backing, fence), resource, 0};
 }
 
 inline Resource unref(uint32_t resource, uint64_t fence) {
-    return {request(0x0102, fence), resource, 0};
+    return {request(gpu_cmd::unref, fence), resource, 0};
 }
 
 inline bool ok(const Header& response, size_t written, uint64_t fence) {
-    return written == sizeof(response) && completed(response, 0x1100, fence);
+    return written == sizeof(response) && completed(response, gpu_reply::ok, fence);
 }
 
 struct Transfer {
@@ -194,8 +238,8 @@ inline bool transfer(Mode mode, uint64_t stride, uint64_t bytes, uint32_t resour
     if (!resource || !fits(mode, stride, bytes) || stride != uint64_t(mode.width) * 4 ||
         mode.height > UINT32_MAX / stride || !inside(mode, rectangle))
         return false;
-    out = {request(0x0105, fence), rectangle, stride * rectangle.y + uint64_t(rectangle.x) * 4,
-           resource, 0};
+    out = {request(gpu_cmd::transfer_to_host_2d, fence), rectangle,
+           stride * rectangle.y + uint64_t(rectangle.x) * 4, resource, 0};
     return true;
 }
 }

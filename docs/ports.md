@@ -29,6 +29,13 @@ Select parallelism for the build host. Use `BUILD_DIR` to isolate a build
 profile and `SDK_DIR` to override the SDK output. Demo recreates its selected
 root image. Refresh an existing persistent root explicitly to install a new layout.
 
+Use `PORTS_FEATURES` to pass space-separated `port.feature=on` or
+`port.feature=off` choices to the planner and builder. For example,
+`make -j32 ports-plan PORT=mesa PORTS_FEATURES=mesa.devices=off` selects the
+software-only build used by the [render fixture](render-contract.md).
+Feature choices are part of the package cache key. A lock already fixes
+them, and the recovery image selects its own checker features.
+
 | Demo disk contents | Packages and behavior |
 | --- | --- |
 | Shell and utilities | GNU coreutils, [archive and text tools](archive-tools.md), [terminal libraries, bc and zsh](terminal-userland.md), [Vim](vim-port.md), [OpenSSL and HTTPS clients](https-ports.md), [pager, editor and disk tools](wave7-tools.md), and [tpkg](tpkg.md). Disk startup prefers zsh. BusyBox provides `/bin/sh` and the embedded recovery shell. |
@@ -345,10 +352,21 @@ Mesa 26.3.1 builds with host Meson, Ninja 1.13 or newer, Bison, Flex, and
 Python with Mako, packaging and PyYAML. The Meson adapter uses the same isolated
 target dependency view as other ports. Seed the Tunix cross compiler
 and C++ runtime packages first. `make -j32 port-build PORT=mesa-dev`
-produces the runtime libraries and development headers in tpkg. These
-packages are opt-in. `make -j32 test-mesa-egl MESA_TEST_VIRGL=0` exercises
-the software surfaceless EGL baseline. The experimental acceleration
-test enables the native VirGL adapter and requires the VirGL renderer.
+produces the following packages. Demo includes `mesa-dev` and its runtimes.
+
+| Package | Interface |
+| --- | --- |
+| `mesa-libgallium` | Shared dispatch and the softpipe and VirGL backends |
+| `libegl-mesa0` | EGL 1.5 with Wayland and surfaceless displays |
+| `libgles2` | OpenGL ES entry points in `libGLESv2.so.2` |
+| `libgl1`, `libopengl0` | Desktop GL in `libGL.so.1` and `libOpenGL.so.0`. Create contexts with EGL. GLX is unavailable. |
+| `mesa-dev` | Headers, linker symlinks and pkg-config files for `egl`, `glesv2`, `gl` and `opengl` |
+
+The native `EGL/egltunix_render.h` header exposes [provider selection and
+image exchange](render-contract.md). See [VirGL setup and testing](graphics-render-plan.md#virgl-qualification)
+for accelerated QEMU guests.
+The application should request a profile and query the current context for
+its actual version, supported formats and limits.
 
 If a version manager or virtual environment takes precedence over the distro
 Python, check the build interpreter with `python3 -c 'import mako, packaging, yaml'`.

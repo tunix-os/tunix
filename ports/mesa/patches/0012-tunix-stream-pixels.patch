@@ -1,0 +1,53 @@
+Subject: tunix: stream large packed DMA writes without evicting the CPU cache
+
+--- a/src/gallium/winsys/virgl/vtest/virgl_tunix_wire.c
++++ b/src/gallium/winsys/virgl/vtest/virgl_tunix_wire.c
+@@ -9,6 +9,7 @@
+ #include "util/format/u_format.h"
+ 
+ #include <errno.h>
++#include <immintrin.h>
+ #include <poll.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+@@ -445,6 +446,26 @@
+    assert(ws->read_mapped);
+    ws->read_mapped = false;
+    mtx_unlock(&ws->wire_mutex);
++}
++
++/* The next reader of a large DMA write is the device. Distribute
++ * complete cache lines with baseline AVX2 streaming stores. Leave the
++ * command lane, unaligned tiles and small transfers on libc's path. */
++static void
++write_pixels(char *dst, const char *src, size_t bytes, bool streaming)
++{
++   if (streaming && !((uintptr_t)dst & 63)) {
++      for (; bytes >= 64; bytes -= 64, dst += 64, src += 64) {
++         __m256i lo = _mm256_loadu_si256((const __m256i *)src);
++         __m256i hi = _mm256_loadu_si256((const __m256i *)(src + 32));
++         _mm256_stream_si256((__m256i *)dst, lo);
++         _mm256_stream_si256((__m256i *)(dst + 32), hi);
++      }
++      /* Order non-temporal stores before publishing the request. */
++      _mm_sfence();
++   }
++   if (bytes)
++      memcpy(dst, src, bytes);
+ }
+ 
+ int
+@@ -548,9 +569,10 @@
+          else if (direct)
+             req.operation = upload ? TU_RENDER_VIRGL_WRITE_DIRECT : TU_RENDER_VIRGL_READ_DIRECT;
+          if (upload) {
+-            if (bytes == stride || count == 1)
+-               memcpy(lane, memory + column, (size_t)count * bytes);
+-            else
++            if (bytes == stride || count == 1) {
++               size_t total = (size_t)count * bytes;
++               write_pixels(lane, memory + column, total, direct && total > ws->lane_bytes);
++            } else
+                for (unsigned i = 0; i < count; ++i)
+                   memcpy(lane + i * bytes, memory + (size_t)i * stride, bytes);
+          }

@@ -58,7 +58,7 @@ policy and the independent capability mode apply. Both must permit a request.
 | `NETWORK` | Create network sockets on the selected provider. |
 | `RESOLVE` | Resolve names with that provider. Neither client permission allows changing providers or administering the network. |
 | `SERVICES` | Use private service scopes and discovery. |
-| `RENDER` | Request a render connection from the current provider. Seat control stays separate. |
+| `RENDER` | Connect to a render provider and map the transfer or coherent buffers it offers to this process image. Seat and scanout control stay separate. |
 | `CHILDREN` | Fork or create a distinct process with private memory and descriptors. Pthreads inherit the same ceiling. |
 | `SIGNAL_CHILDREN` | Use `kill` or `sigqueue` on one direct confined child by positive PID. Ordinary signal permissions still apply. |
 | `DOMAIN_INFO` | List processes in this worker domain. Without a private domain, queries remain self-only. |

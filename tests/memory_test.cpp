@@ -603,6 +603,13 @@ void aligned_extent_tests() {
     const auto before = allocator.free_pages();
     assert(before == 1535 && allocator.free_spans() == 2);
     assert(!allocator.try_folio(10));
+    // An exact neighbor claim must never substitute another free extent.
+    assert(!allocator.try_span_at(0) && !allocator.try_span_at(base + page_size));
+    assert(!allocator.try_span_at(base * 3) && !allocator.try_span_at(UINT64_MAX - base + 1));
+    assert(allocator.try_span_at(base * 2) && !allocator.try_span_at(base * 2));
+    assert(allocator.free_pages() == before - 512 && allocator.free_spans() == 1);
+    assert(allocator.try_span_at(base) && !allocator.try_folio(9));
+    assert(allocator.release(base, 1024) && allocator.free_pages() == before);
     uint64_t prefix;
     {
         Folio reservation(9, allocator);
@@ -649,6 +656,7 @@ void aligned_extent_tests() {
     assert(!allocator.reopen(source) && allocator.free_pages() == before - 1);
     assert(allocator.isolate(source, SIZE_MAX, 1));
     assert(allocator.release(base) && allocator.free_pages() == before - 512);
+    assert(!allocator.try_span_at(base));
     assert(allocator.reopen(source) && allocator.free_pages() == before);
     assert(allocator.free_spans() == 2 && !allocator.reopen(source));
 }
@@ -669,10 +677,21 @@ void sharded_concurrency_tests() {
     for (unsigned cpu = 0; cpu < 8; ++cpu)
         workers.emplace_back([&, cpu] {
             for (unsigned round = 0; round < 1000; ++round) {
-                uint64_t frames[32];
+                constexpr size_t span = size_t{1} << PageAllocator::span_order;
+                uint64_t frames[span];
                 size_t count;
                 bool contiguous = round % 11 == 0;
-                if (contiguous) {
+                if (round % 17 == 0) {
+                    // Race exact claims against scattered and ordinary
+                    // folio allocations, outside CPU-local test ranges.
+                    const auto start = (16 + round % 2) * span * page_size;
+                    if (!allocator.try_span_at(start))
+                        continue;
+                    contiguous = true;
+                    count = span;
+                    for (size_t i = 0; i < count; ++i)
+                        frames[i] = start + i * page_size;
+                } else if (contiguous) {
                     // This exact run straddles a 2-MiB shard boundary.
                     const auto begin = ((uint64_t(cpu) + 1) * (2ull << 20)) - 3 * page_size;
                     const auto base = allocator.allocate(7, 1, begin, begin + 7 * page_size);

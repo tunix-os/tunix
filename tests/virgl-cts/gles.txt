@@ -1,0 +1,6 @@
+# Upstream Khronos GL CTS main lists. dEQP and GTF lists are separate.
+@gles2-main
+@gles3-main
+@gles31-main
+@gles32-main
+@gles32-ext

@@ -1,1 +1,15 @@
 0001-tunix-offscreen.patch
+0002-tunix-virgl.patch
+0003-tunix-desktop-gl.patch
+0004-virgl-range-units.patch
+0005-nir-feedback-export.patch
+0006-virgl-shader-vote.patch
+0007-tunix-reset-status.patch
+0008-gallium-upload-fallback.patch
+0009-mesa-vertex-oom.patch
+0010-mesa-private-vbo.patch
+0011-virgl-map-readback.patch
+0012-tunix-stream-pixels.patch
+0013-tunix-render-backends.patch
+0014-tunix-egl-layouts.patch
+0015-tunix-linear-exchange.patch

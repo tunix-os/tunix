@@ -7,6 +7,7 @@ DEMO_PORTS := coreutils zlib1g-dev bzip2 libbz2-dev xz-utils liblzma-dev gzip ta
 	less ed util-linux libblkid-dev libfdisk-dev libsmartcols-dev uuid-dev \
 	tpkg gcc make htop cmake dosfstools e2fsprogs grub runit cronie
 DEMO_PORTS += tzdata openssh tunix-compositor tunix-desktop waybar tvvt-shell tunix-appearance libpng-dev libfreetype-dev
+DEMO_PORTS += mesa-dev
 DEMO_PORTS += autoconf automake bison libbison-dev flex libfl-dev libtool libltdl-dev m4 patch perl pkgconf texinfo
 DEMO_PORTS += libgmp-dev libarchive-dev libsolv-dev libmpc-dev libmpfr-dev sqlite3 libsqlite3-dev zstd libcrypt-dev
 DEMO_PORTS += coreutils-doc gawk-doc m4-doc patch-doc binutils-doc sqlite-doc pkgconf-doc e2fsprogs-doc

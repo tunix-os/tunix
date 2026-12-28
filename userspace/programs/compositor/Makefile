@@ -15,7 +15,7 @@ tunix-greeter: greeter.c tvvt_config.h appearance_config.h
 	$(CC) $(CPPFLAGS) $(CFLAGS) -Wall -Wextra -Werror $(LDFLAGS) -o $@ $< $(shell $(PKG_CONFIG) --libs xkbcommon)
 
 SOURCES = main.c output.c scene.c seat.c gpu.c xdg-shell-protocol.c tunix-buffer-v1-protocol.c
-HEADERS = latency_trace.h scene.h output.h seat.h gpu.h pointer.h xdg-shell-server.h tunix-buffer-v1-server.h
+HEADERS = renderer.h latency_trace.h scene.h output.h seat.h gpu.h pointer.h xdg-shell-server.h tunix-buffer-v1-server.h
 
 twc: $(SOURCES) $(HEADERS)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -Wall -Wextra -Werror $(LDFLAGS) -o $@ $(SOURCES) $(LDLIBS)

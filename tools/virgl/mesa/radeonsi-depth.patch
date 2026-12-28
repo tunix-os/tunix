@@ -1,0 +1,21 @@
+Subject: radeonsi: invalidate L2 on TC-compatible Z16 and stencil array transitions on GFX11
+
+--- a/src/gallium/drivers/radeonsi/gfx/si_blit.c
++++ b/src/gallium/drivers/radeonsi/gfx/si_blit.c
+@@ -389,6 +389,16 @@
+       /* Only in-place decompression needs to flush DB caches, or
+        * when we don't decompress but TC-compatible planes are dirty.
+        */
++      /* HTILE metadata invalidation alone can leave stale texels at the
++       * first sampler access on GFX11 after a depth or stencil write.
++       * Cover only the TC-compatible transitions reproduced with Z16
++       * (texture_repeat_mode) and mipmapped stencil arrays (cube array
++       * sampling). Keep unrelated color and depth paths untouched. */
++      if (sctx->gfx_level == GFX11 && tc_compat_htile &&
++          (((inplace_planes & PIPE_MASK_Z) && tex->buffer.b.b.format == PIPE_FORMAT_Z16_UNORM) ||
++           ((inplace_planes & PIPE_MASK_S) && tex->buffer.b.b.last_level &&
++            tex->buffer.b.b.array_size > 1)))
++         si_set_barrier_flags(sctx, AC_BARRIER_INV_L2);
+       si_make_DB_shader_coherent(sctx, tex->buffer.b.b.nr_samples, inplace_planes & PIPE_MASK_S,
+                                  tc_compat_htile, tex->htile_pipe_misaligned);
+    }

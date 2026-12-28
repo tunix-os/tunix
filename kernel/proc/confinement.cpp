@@ -10,7 +10,7 @@
 #include <tunix/jit.h>
 #include <tunix/memfd.h>
 #include <tunix/network_socket.hpp>
-#include <tunix/render_allocation.h>
+#include <tunix/render_image.h>
 #include <tunix/service.h>
 #include <tunix/vm.h>
 #include <tunix/xattr.h>
@@ -24,6 +24,10 @@ bool service(const Process& p, uint64_t operation, uint64_t command) {
         return true;
     if (operation == TU_SERVICE_QUERY)
         return allows(p, TU_ALLOW_SERVICES);
+    // Only the offered render storage can attach. The display registry
+    // checks the offer kind and the receiving process and image.
+    if (operation == TU_SERVICE_DISPLAY_ATTACH)
+        return allows(p, TU_ALLOW_RENDER);
     if (operation != TU_SERVICE_NETWORK_SOCKET)
         return false;
     using Control = ::network::socket::Control;
@@ -130,7 +134,8 @@ bool admit(const Process& p, const x86::InterruptFrame& frame) {
         // Limit generic ioctls to observation and already-delegated rendering.
         return b == TU_FIONREAD || b == TU_TCGETS || b == TU_TIOCGWINSZ ||
                b == TU_FS_IOC_GETFLAGS || b == TU_FS_IOC_GETVERSION ||
-               ((b == TU_RENDER_DERIVE || b == TU_RENDER_DESCRIBE) && allows(p, TU_ALLOW_RENDER));
+               ((b == TU_RENDER_DERIVE || b == TU_RENDER_DESCRIBE ||
+                 b == TU_RENDER_DESCRIBE_IMAGE) && allows(p, TU_ALLOW_RENDER));
 
     // Process-local state, threads and VM. JIT policy also lives on the
     // address space, so dropping the bit blocks publication of old drafts.

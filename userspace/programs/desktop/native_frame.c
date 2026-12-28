@@ -118,8 +118,7 @@ static int scanout_leaf(struct NativeDesktop* native, const struct wlr_output_st
     const struct tunix_display_metadata* meta = &native->metadata;
     if (!native->accelerated || !native->accel || native->gpu.fd < 0 || !meta->revision ||
         !(meta->flags & TU_DISPLAY_RENDER_IMPORT) ||
-        !(meta->import_layouts & TU_DISPLAY_IMPORT_BGRA8_V1) ||
-        meta->render_provider != native->provider ||
+        meta->render_provider != native->gpu.provider ||
         native->output.transform != WL_OUTPUT_TRANSFORM_NORMAL ||
         (state->committed & (WLR_OUTPUT_STATE_MODE | WLR_OUTPUT_STATE_TRANSFORM)) ||
         !state->buffer || (uint32_t)state->buffer->width != native->width ||
@@ -128,7 +127,7 @@ static int scanout_leaf(struct NativeDesktop* native, const struct wlr_output_st
          (src->width != native->width || src->height != native->height)) ||
         (uint32_t)dst->width != native->width || (uint32_t)dst->height != native->height)
         return -1;
-    return accel_scanout_leaf(native->accel, state->buffer);
+    return accel_scanout_leaf(native->accel, state->buffer, meta->import_layouts);
 }
 
 static bool output_test(struct wlr_output* output, const struct wlr_output_state* state) {
@@ -225,7 +224,7 @@ static void present_job(struct NativeDesktop* native) {
         // or lease retirement. Acknowledgement releases our submission pin.
         job->success = tunix_display_present_gpu(&native->gpu, job->scanout_leaf) == 0;
     } else if (native->accelerated) {
-        job->success = accel_present(job->target, &native->gpu,
+        job->success = accel_present(job->target, &native->gpu, job->layouts,
                                      job->timing.paint ? &job->timing.exported : NULL);
     } else if (native->pool) {
         job->success = tunix_display_pool_accept(native->pool) == 0;
@@ -350,6 +349,7 @@ static bool output_commit(struct wlr_output* output, const struct wlr_output_sta
     native->job = (struct PresentJob){
         .target = target,
         .scanout_leaf = leaf,
+        .layouts = native->metadata.import_layouts,
         .started = native->frame_started_at,
         .timing = native->timing,
         .commit = output->commit_seq + 1,

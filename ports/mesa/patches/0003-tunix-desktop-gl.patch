@@ -1,0 +1,114 @@
+Subject: Generate native desktop GL entry libraries with EGL and no GLX
+
+--- a/src/meson.build
++++ b/src/meson.build
+@@ -132,6 +132,9 @@
+ endif
+ # These require libgallium (shared_glapi_lib)
+ if with_gallium and (with_glx != 'disabled' or with_egl)
++  if with_opengl and with_egl and host_machine.system() == 'tunix'
++    subdir('mesa/glapi/tunix')
++  endif
+   if with_gles1 and not with_glvnd
+     subdir('mesa/glapi/es1api')
+   endif
+--- /dev/null
++++ b/src/mesa/glapi/tunix/desktop.c
+@@ -0,0 +1,17 @@
++/* SPDX-License-Identifier: MIT
++ * Copyright (c) 2026 Tunix contributors
++ *
++ * Use the same MAPI entry selection as Mesa's GLES library. Each generated
++ * entry jumps straight through this thread's active context.
++ */
++#include "glapi/glapi_priv.h"
++
++#ifdef _GLAPI_ENTRY_ARCH_TLS_H
++#include _GLAPI_ENTRY_ARCH_TLS_H
++#define MAPI_TMP_STUB_ASM_GCC_NO_HIDDEN
++#else
++#define MAPI_TMP_DEFINES
++#define MAPI_TMP_PUBLIC_ENTRIES_NO_HIDDEN
++#endif
++
++#include TUNIX_GL_ENTRIES
+--- /dev/null
++++ b/src/mesa/glapi/tunix/generate.py
+@@ -0,0 +1,37 @@
++# SPDX-License-Identifier: MIT
++# Copyright (c) 2026 Tunix contributors
++
++"""Use Khronos signatures and the exact dispatch slots of Mesa shared-glapi."""
++
++from pathlib import Path
++import sys
++import xml.etree.ElementTree as ET
++
++glapi = Path(__file__).resolve().parents[1]
++sys.path[:0] = [str(glapi), str(glapi / 'new')]
++import mapi_abi
++import genCommon
++import gen_gldispatch_mapi as mapi
++
++api, xml, symbols, registry = sys.argv[1:]
++slots = {'gl' + entry.name: entry.slot
++         for entry in mapi_abi.abi_parse_xml(xml, symbols)}
++root = ET.parse(registry)
++desktop = {cmd.attrib['name'] for cmd in root.findall("feature[@api='gl']/require/command")}
++
++# The registry generator's sequential fallback is unsafe for Mesa aliases
++# (e.g. glTextureBarrierNV). Require a real slot for every desktop symbol,
++# including compatibility functions still named with their ARB suffix.
++for name in desktop.difference(slots):
++    slots[name] = slots[name + 'ARB']
++names = desktop if api == 'opengl' else slots
++functions = [f._replace(slot=slots[f.name]) for f in genCommon.getFunctionsFromRoots([root])
++             if f.name in names]
++missing = desktop.difference(f.name for f in functions)
++if missing:
++    raise ValueError(f'Unavailable desktop entries: {missing}')
++
++print(mapi.generate_defines(functions))
++print(mapi.generate_public_entries(functions))
++print(mapi.generate_undef_public_entries())
++print(mapi.generate_stub_asm_gcc(functions))
+--- /dev/null
++++ b/src/mesa/glapi/tunix/meson.build
+@@ -0,0 +1,37 @@
++# SPDX-License-Identifier: MIT
++# Copyright (c) 2026 Tunix contributors
++
++# No GLX, DRI or second dispatch table. Both desktop entry libraries share
++# Mesa's per-thread dispatch with libEGL and libGLESv2 in libgallium.
++foreach gl : [['GL', '1'], ['OpenGL', '0']]
++  api = gl[0].to_lower()
++  entries = custom_target(
++    api + '_tunix.h',
++    input : ['generate.py', '../glapi/gen/gl_and_es_API.xml', '../../../glx/libgl-symbols.txt', '../glapi/registry/gl.xml'],
++    output : api + '_tunix.h',
++    command : [prog_python, '@INPUT0@', api, '@INPUT1@', '@INPUT2@', '@INPUT3@'],
++    depend_files : glapi_xml_py_deps + files('../mapi_abi.py', '../new/gen_gldispatch_mapi.py'),
++    capture : true,
++  )
++  lib = shared_library(
++    gl[0],
++    ['desktop.c', entries],
++    c_args : [gcc_lto_quirk, '-DTUNIX_GL_ENTRIES="' + api + '_tunix.h"'],
++    gnu_symbol_visibility : 'hidden',
++    link_args : [ld_args_gc_sections],
++    include_directories : [inc_mesa, inc_src, inc_include],
++    link_with : shared_glapi_lib,
++    dependencies : [dep_thread, dep_m, dep_dl, idep_mesautilc11],
++    soversion : gl[1],
++    version : gl[1] + '.0.0',
++    install : true,
++  )
++  pkg.generate(
++    name : api,
++    filebase : api,
++    description : 'Mesa desktop OpenGL for EGL',
++    version : meson.project_version(),
++    libraries : lib,
++    libraries_private : gl_priv_libs,
++  )
++endforeach

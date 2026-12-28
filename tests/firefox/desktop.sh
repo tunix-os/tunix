@@ -19,7 +19,9 @@ mkdir profile
 "$app/certutil" -N -d "sql:$PWD/profile" --empty-password
 "$app/certutil" -A -n 'Tunix fixture' -t C,, -d "sql:$PWD/profile" -i "$fixtures/issuer.crt"
 cp "$fixtures/filter.html" proof.html
-echo 'window.allowed = true;' >allowed.js
+# Host fixture supplies a renderer token for this disposable profile only.
+case "${1:-}" in *[!a-zA-Z0-9_-]*) exit 2;; esac
+printf 'window.allowed = true; window.expectedRenderer = "%s";\n' "${1:-}" >allowed.js
 echo 'window.advert = true;' >adserver.js
 firefox-peer &
 server=$!

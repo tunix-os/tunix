@@ -19,11 +19,11 @@ xdg-shell-client.h: $(XDG)
 xdg-shell-protocol.c: $(XDG)
 	wayland-scanner private-code $< $@
 
-wayland-latency: latency.c latency_load.c latency_load.h window.h seat_events.h xdg-shell-client.h xdg-shell-protocol.c
+wayland-latency: latency.c latency_load.c latency_load.h renderer.h window.h seat_events.h xdg-shell-client.h xdg-shell-protocol.c
 	$(CC) $(CFLAGS) $(LDFLAGS) -Wall -Wextra -o $@ latency.c latency_load.c xdg-shell-protocol.c -lwayland-client -lxkbcommon -lEGL -lGLESv2
 
 wayland-session-test: session.c
 	$(CC) $(CFLAGS) $(LDFLAGS) -Wall -Wextra -Werror -o $@ $<
 
-glfw-interop: glfw-interop.c
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(shell $(PKG_CONFIG) --cflags glfw3 glesv2) -o $@ $< $(LDFLAGS) $(shell $(PKG_CONFIG) --libs glfw3 glesv2)
+glfw-interop: glfw-interop.c renderer.h
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(shell $(PKG_CONFIG) --cflags glfw3 glesv2 egl) -o $@ $< $(LDFLAGS) $(shell $(PKG_CONFIG) --libs glfw3 glesv2 egl)

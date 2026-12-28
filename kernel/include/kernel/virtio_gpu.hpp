@@ -8,11 +8,12 @@
 namespace kernel::device::virtio::gpu {
 constexpr uint64_t virgl = 1;
 constexpr uint64_t edid = 1u << 1;
+constexpr uint64_t blob = 1u << 3;
 
 struct Control {
     unsigned depth{};
     uint32_t doorbell{}; ///< Byte offset within the validated notify capability.
-    bool has_edid{}, has_virgl{};
+    bool has_edid{}, has_virgl{}, has_blobs{};
 };
 
 /** Caller holds the device transition lock, has observed reset complete, and
@@ -32,7 +33,9 @@ bool prepare(Registers& r, const Layout& layout, unsigned budget_depth, Control&
     constexpr auto required = modern | platform;
     if ((offered & required) != required)
         return false;
-    const auto accepted = required | (offered & (edid | (render_fixture ? virgl : 0)));
+    const auto rendering =
+        render_fixture && (offered & virgl) ? virgl | (layout.host_bytes ? offered & blob : 0) : 0;
+    const auto accepted = required | (offered & edid) | rendering;
     r.write32(8, 0);
     r.write32(12, uint32_t(accepted));
     r.write32(8, 1);
@@ -47,7 +50,7 @@ bool prepare(Registers& r, const Layout& layout, unsigned budget_depth, Control&
         !notify_offset(layout, r.read16(30), doorbell))
         return false;
     out = {maximum < budget_depth ? maximum : budget_depth, doorbell, bool(accepted & edid),
-           bool(accepted & virgl)};
+           bool(accepted & virgl), bool(accepted & blob)};
     return true;
 }
 

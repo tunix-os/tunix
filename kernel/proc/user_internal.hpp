@@ -263,7 +263,9 @@ struct Process {
     uint32_t observed_args_flags = 0;
 
     service_instance::Lease service; // Never inherited; serialized by service_lock.
-    bool intel_display_claim{};
+    // Released with the firmware lease FD. Queue claims instead wait for
+    // asynchronous CPU retirement during exec_detach.
+    bool retained_display_claim{};
     unsigned device_claims = 0;
     bool registered = false, waitable = false;
     Process* parent_owner = nullptr; // Owning pin, changed under relationship lock.

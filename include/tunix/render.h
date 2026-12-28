@@ -1,11 +1,20 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (c) 2026 Tunix contributors
 
+/** @file
+ * Common render request envelope and optional 2D operations.
+ * @see @ref render_contract
+ */
 #pragma once
 #include <stdint.h>
 
 #include <tunix/render_allocation.h>
+#include <tunix/render_completion.h>
+#include <tunix/render_provider.h>
+#include <tunix/render_sync.h>
 
+/** Common, optional 2D controls. Device command streams have their own
+ * protocol and argument types. New clients identify the provider first. */
 enum {
     TU_RENDER_FENCE = 1,
     TU_RENDER_NEW_TEXTURE,
@@ -17,25 +26,11 @@ enum {
     TU_RENDER_CLEAR,
     TU_RENDER_UPLOAD,
     TU_RENDER_DOWNLOAD,
-    TU_RENDER_VIRGL_CAPS,
-    TU_RENDER_VIRGL_RESOURCE,
-    TU_RENDER_VIRGL_RELEASE,
-    TU_RENDER_VIRGL_COMMAND,
-    TU_RENDER_VIRGL_UPLOAD,
-    TU_RENDER_VIRGL_DOWNLOAD,
-    TU_RENDER_VIRGL_EXPORT,
-    /** Attach a fenced, immutable allocation for sampling with VirGL. The
-     * request carries one sample-only leaf. Release uses the usual VirGL
-     * resource release operation. */
-    TU_RENDER_VIRGL_IMPORT
+    TU_RENDER_IDENTIFY = 0x10000
 };
 
 struct tunix_render_rect {
     uint32_t name, x, y, width, height;
-};
-
-struct tunix_render_point {
-    uint64_t context, sequence;
 };
 
 struct tunix_render_blit {
@@ -45,23 +40,8 @@ struct tunix_render_blit {
     struct tunix_render_point acquire;
 };
 
-/** A submit can contain one full Mesa VirGL command buffer, including its
- * transfer tail. This bounds one turn of validation and submission. */
-#define TU_RENDER_VIRGL_COMMAND_BYTES ((64u * 1024u + 1024u) * 4u)
-
-/** Version 2 Gallium VirGL subset. Device format/target values use the
- * negotiated VirGL capset. This profile accepts private buffers and linear
- * 2D textures with one mip level. Native allocation FDs use their own ABI. */
-struct tunix_virgl_resource {
-    uint32_t target, format, bind, width, height, reserved;
-};
-
-struct tunix_virgl_transfer {
-    struct tunix_render_rect rect;
-    uint32_t stride;
-    uint64_t offset;
-};
-
+/** Common request framing. A LANE is optional. A protocol can use the
+ * same envelope for private messages without extending this union. */
 struct tunix_render_request {
     uint64_t sequence;
     uint32_t operation, reserved;
@@ -80,8 +60,9 @@ struct tunix_render_request {
             uint32_t name, bgra;
         } clear;
         struct tunix_render_blit blit;
-        struct tunix_virgl_resource virgl_resource;
-        struct tunix_virgl_transfer virgl_transfer;
+        struct {
+            uint32_t version, size;
+        } identify;
 
         /** LANE asks for a page-aligned byte extent. SUBMIT authorizes a
          * slice of blits in that extent. Keep it stable through completion. */
@@ -95,5 +76,3 @@ struct tunix_render_request {
         } batch;
     } arguments;
 };
-
-#include <tunix/render_completion.h>

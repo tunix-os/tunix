@@ -1,0 +1,84 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: GPL-2.0-or-later -->
+<!-- Copyright (c) 2026 Tunix contributors -->
+<meta charset="utf-8">
+<title>WebGL conformance on Tunix</title>
+<style>
+body { background: #294c63; color: #fff; font: 18px monospace; }
+#progress { width: 0; height: 6px; background: #22cddd; }
+iframe { width: 90vw; height: 70vh; border: 0; background: white; }
+</style>
+<div id="progress"></div><p></p><iframe></iframe>
+<script src="js/webgl-test-harness.js"></script>
+<script>
+  // Use the unmodified Khronos loader, watchdogs and version filtering. Keep
+  // progress local and send one count per profile plus a short report per failed page.
+  const Harness = WebGLTestHarnessModule.TestHarness;
+  const kind = Harness.reportType;
+  const frame = document.querySelector("iframe");
+  const progress = document.querySelector("#progress");
+  const status = document.querySelector("p");
+
+  async function run(major, version) {
+    let loaded = 0, finished = 0, passed = 0, skipped = 0, failed = 0;
+    const failures = new Map();
+    const done = new Promise(resolve => {
+      function report(type, url, msg, success, skip) {
+        switch (type) {
+          case kind.ADD_PAGE:
+            loaded++;
+            break;
+          case kind.READY:
+            webglTestHarness.runTests();
+            break;
+          case kind.START_PAGE:
+            // Each profile owns half the bar. The host renews its idle
+            // watchdog on progress, independently of how many cases run.
+            progress.style.width = 45 * (major - 1 + finished / loaded) + "vw";
+            status.textContent = "WebGL " + major + " · " + (finished + 1) + "/" + loaded + " · " + url;
+            return true;
+          case kind.TEST_RESULT:
+            if (skip) skipped++;
+            else if (success) passed++;
+            else {
+              failed++;
+              // A dEQP page can contain hundreds of independent cases.
+              // Keep distinct diagnoses within the result peer's URL budget.
+              const first = failures.get(url);
+              const text = String(msg);
+              if (!first) failures.set(url, text.slice(0, 220));
+              else if (first.length < 220 && !first.includes(text))
+                failures.set(url, (first + " | " + text).slice(0, 220));
+            }
+            break;
+          case kind.FINISH_PAGE:
+            if (!success) {
+              failed++;
+              // Some tests report a specific error and then never call
+              // finishTest(). Keep the cause along with the watchdog result.
+              const first = failures.get(url);
+              failures.set(url, first ? "timeout after " + first : "timeout");
+            }
+            finished++;
+            break;
+          case kind.FINISHED_ALL_TESTS:
+            resolve();
+            break;
+        }
+      }
+      window.webglTestHarness = new Harness(frame, "tunix-" + major + ".txt",
+                                             report, {version, quiet: true});
+    });
+    await done;
+    if (!finished || finished !== loaded || !passed) failed++;
+    for (const [name, text] of failures)
+      await fetch("/result/" + major + "/error/" + encodeURIComponent(name + ": " + text.slice(0, 220)));
+    await fetch("/result/" + [major, finished, passed, skipped, failed].join("/"));
+  }
+
+  (async () => {
+    await run(1, "1.0.4");
+    await run(2, "2.0.1");
+    location.replace("/proof.html");
+  })();
+</script>

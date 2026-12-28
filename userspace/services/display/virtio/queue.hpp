@@ -25,6 +25,7 @@ class ControlQueue {
         size_t staging_begin, staging_end;
         uint8_t* snapshot;
         const uint8_t* reply;
+        bool unmapping{};
     };
 
     Queue queue_;
@@ -94,7 +95,10 @@ public:
             return false;
         Header header;
         memcpy(&header, &cmd, sizeof(header));
-        if (header.flags != 1 || header.fence != fence || header.context)
+        const bool unmapping = header.type == gpu_cmd::unmap_blob && !header.flags &&
+                               !header.fence && sizeof(Command) == sizeof(Resource) &&
+                               reply_type == gpu_reply::ok && reply_bytes == sizeof(Header);
+        if (header.context || (!unmapping && (header.flags != 1 || header.fence != fence)))
             return false;
         const auto index = free_;
         const auto addr = slots_iova_ + index * sizeof(Slot);
@@ -106,6 +110,7 @@ public:
         pending_[index].reply_type = reply_type;
         pending_[index].reply = slots_[index].reply;
         pending_[index].context = 0;
+        pending_[index].unmapping = unmapping;
         last_fence_ = fence;
         return true;
     }
@@ -179,9 +184,10 @@ public:
         memcpy(snapshot, record.reply, c.length);
         Header h;
         memcpy(&h, snapshot, sizeof(h));
-        if (h.flags != 1 || h.fence != c.cookie || h.context != record.context)
+        if (h.context != record.context ||
+            (record.unmapping ? h.flags != 0 : h.flags != 1 || h.fence != c.cookie))
             return abandon();
-        const bool rejected = h.type >= 0x1200 && h.type <= 0x1205;
+        const bool rejected = h.type >= gpu_reply::error && h.type <= gpu_reply::invalid_parameter;
         if ((rejected && c.length != sizeof(Header)) ||
             (!rejected && (h.type != pending_[index].reply_type || c.length != c.submitted)))
             return abandon();

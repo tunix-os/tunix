@@ -15,6 +15,7 @@
 #include <kernel/q35_handoff.hpp>
 #include <kernel/device_runtime.hpp>
 #include <kernel/intel_display.hpp>
+#include <kernel/retained_display.hpp>
 #include "../proc/user_internal.hpp"
 #include <kernel/device_provider.hpp>
 #include <kernel/pci_laboratory.hpp>
@@ -297,9 +298,9 @@ void initialize(void*) {
     if (native_dmar)
         device::intel_display::enroll(engines, takeover, inventory, config);
     const auto& catalog = pci::platform_catalog();
-    if (!bindings && device::intel_display::count() &&
+    if (!bindings && device::retained_displays.count() &&
         !user::prepare_service_devices(catalog.epoch, catalog.count, 0,
-                                       device::intel_display::count()))
+                                       device::retained_displays.count()))
         return;
     if (bindings && !device::initialize(owners.data, domains.data, io, functions.data,
                                         device_mmio.data, bindings)) {

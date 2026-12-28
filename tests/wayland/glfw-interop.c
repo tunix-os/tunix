@@ -3,6 +3,7 @@
 
 #define GLFW_INCLUDE_ES2
 #include <GLFW/glfw3.h>
+#include "renderer.h"
 #include <stdbool.h>
 #include <signal.h>
 #include <stdint.h>
@@ -47,11 +48,6 @@ static void require(bool passed, const char* message) {
         fprintf(stderr, "GLFW interoperability: %s\n", message);
         exit(1);
     }
-}
-
-static void require_virgl(void) {
-    const char* renderer = (const char*)glGetString(GL_RENDERER);
-    require(renderer && strstr(renderer, "virgl"), "VirGL renderer");
 }
 
 static void present(struct GLFWwindow* window, int width, int height, float r, float g, float b) {
@@ -103,7 +99,7 @@ static void game_loop(const char* rate, const char* samples, const GLFWvidmode* 
     GLFWwindow* window = glfwCreateWindow(192, 128, "Game input latency", NULL, NULL);
     require(window != NULL, "game Wayland window");
     glfwMakeContextCurrent(window);
-    require_virgl();
+    require(accelerated_context(), "accelerated EGL context");
     glfwSwapInterval(0);
     glfwSetWindowUserPointer(window, &game);
     glfwSetKeyCallback(window, game_key);
@@ -165,7 +161,7 @@ static void redraw(void) {
     GLFWwindow* window = glfwCreateWindow(420, 280, "Background redraw", NULL, NULL);
     require(window != NULL, "background Wayland window");
     glfwMakeContextCurrent(window);
-    require_virgl();
+    require(accelerated_context(), "accelerated EGL context");
     glfwSwapInterval(1);
     const uint64_t start = clock_ns(CLOCK_MONOTONIC);
     unsigned frames = 0;
@@ -208,7 +204,7 @@ static void animate(GLFWmonitor* monitor, const GLFWvidmode* mode, const char* s
                                           full ? monitor : NULL, NULL);
     require(window != NULL, "animation Wayland window");
     glfwMakeContextCurrent(window);
-    require_virgl();
+    require(accelerated_context(), "accelerated EGL context");
     glfwSwapInterval(1);
     int width, height;
     if (full)
@@ -290,7 +286,7 @@ int main(int argc, char** argv) {
     GLFWwindow* window = glfwCreateWindow(128, 96, "Tunix GLFW", NULL, NULL);
     require(window != NULL, "GLES window through EGL");
     glfwMakeContextCurrent(window);
-    require_virgl();
+    require(accelerated_context(), "accelerated EGL context");
     glfwSwapInterval(1);
     glfwGetFramebufferSize(window, &width, &height);
     require(managed_window ? width > 0 && height > 0 : width == 128 && height == 96,

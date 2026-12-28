@@ -1,0 +1,147 @@
+# Render providers and image exchange {#render_contract}
+
+An application can render offscreen without a monitor lease. A terminal
+can use a display without a renderer. A compositor joins the two only
+when the output accepts the renderer's images.
+
+| Owner | Responsibility |
+| --- | --- |
+| Kernel | Admit the device grant, authenticate peers, account allocations, scope mappings and revoke access. |
+| Userspace driver | Own contexts, commands, object names, backing storage and hardware completion. Publish the protocols the device can support. |
+| Mesa | Match a live provider to a compiled backend, compile shaders and translate Gallium operations through that backend. |
+| Compositor | Negotiate image exchange, import snapshots, compose and present under the [output lease](display-contract.md). |
+| Application | Use EGL or a supported native protocol. Keep the control stream serialized per context. Rebuild objects after loss. |
+
+## Selecting a renderer
+
+Include `<tunix/render_selection.h>`. Call `tunix_render_connect(exact, after, &info)`
+in thread context. Setup may block. The returned socket is nonblocking and
+close-on-exec. The connection identifies a single provider incarnation and
+a context scoped to that provider. Both IDs are opaque 64-bit values.
+
+| Intent | Arguments | Behavior |
+| --- | --- | --- |
+| Discover | Both zero | Start with the oldest available render provider. |
+| Continue | Zero, then the last provider returned | Walk forward in incarnation order. Skip endpoints lacking identification. `ENODEV` ends the walk. |
+| Match an output | Its nonzero `render_provider`, then zero | Open only that incarnation. A replacement requires fresh output feedback. |
+
+The kernel records its selection in `TUNIX_SO_RENDER_PROVIDER`. The client checks
+the opening record and the versioned `TU_RENDER_IDENTIFY` result against it.
+New clients spend request 1 on identification, then start their own operations
+at 2. Original clients can still start at 1 on compatible backends.
+
+Three different versions matter when adding a renderer.
+
+| Version | Compared by | Determines |
+| --- | --- | --- |
+| Driver SDK interface revision | Driver admission | Which kernel and SDK interfaces this executable was built against. |
+| Provider description version and size | Client connection helper | How to decode the common record. Unknown optional flag bits can be ignored. |
+| Protocol tag and exact revision | Mesa backend or native client | Which command language to speak on this connection. |
+
+A matching protocol is necessary but insufficient. Match required capabilities
+as well. A context can support shared commands without DMA, or image exchange
+without either. The display's `import_layouts` and the renderer's `exports`
+must intersect for presentation. A published flag grants no mapping rights.
+
+## Command and completion rules
+
+Use `tunix_render_exchange` for synchronous control messages. Supply one borrowed
+input FD or `-1`, and an output pointer only when success returns an owned FD.
+A successful exchange still requires checking `reply.error`. If the exchange
+itself fails, close the connection. The operation may already have taken effect.
+
+| Mechanism | Contract |
+| --- | --- |
+| Shared lane | Allocate only when supported. Keep a submitted slice stable until its corresponding completion. The driver validates a private command snapshot. |
+| Blits | Check `TU_RENDER_BLITS` before using the common 2D operations. The [VirGL backend](virgl.md) implements this optional profile. |
+| Timeline | An opted-in provider can acknowledge queueing before retirement. A release-published completion word permits acquire polling. `UINT64_MAX` signals loss. Only private provider state can authorize reuse. |
+| Content point | A context and sequence identify one version of a resource within its provider. A point never grants access to the resource. |
+| Disconnect | Stop issuing work. Never infer device completion from a timeout, a dead process or a writable shared word. Reconnect and recreate after provider loss. |
+
+## Images, layouts and rights
+
+An allocation FD names a *leaf* carrying a subset of the allocation's rights.
+Use `TU_RENDER_DERIVE` to narrow sample or target permission and `SCM_RIGHTS`
+to send the leaf. The outer FD rights still govern transfer. Deriving sample
+access alone cannot turn mutable storage into an immutable snapshot.
+
+The v2 descriptor in `<tunix/render_image.h>` contains a header followed by
+one record per plane. The total charged size includes gaps and padding.
+Each plane specifies offset, row stride and extent in bytes. The kernel checks
+sample alignment, extent arithmetic, row capacity and non-overlap.
+
+| Operation | Descriptor | Result |
+| --- | --- | --- |
+| `TU_RENDER_CREATE_IMAGE` | Operating grant | Supply the complete layout with zero identity fields. Success creates a leaf with kernel-assigned provider, grant and allocation IDs. |
+| `TU_RENDER_DESCRIBE_IMAGE` | Leaf | Initialize version and byte capacity. A header-sized buffer returns the required size on `ENOSPC`. A description survives provider loss. |
+| `TU_RENDER_IMPORT_IMAGE` | Operating grant | Prefix the output buffer with a source FD record. Its size is excluded from the image size. A leaf from a different grant is stale. |
+| `TU_RENDER_WATCH` | Leaf, issuing driver only | Poll the returned FD for the last leaf to disappear. Also retire outstanding device references before reclaiming backing. |
+
+The descriptor supports ARGB, XRGB, ABGR and XBGR 8888, RGB565, NV12 and P010.
+For two-plane formats the chroma dimensions round up. Linear planes describe
+physical storage within the allocation. Private planes describe logical
+transfers only. Neither form exposes a CPU address or an IOVA.
+
+### Immutable color exchange
+
+A producer completes the write, then exports a sample-only snapshot with its
+exact ready point. The consumer validates the leaf, layout and provider even
+when the sender negotiated a compatible mask. Only the following exchanges
+are defined for the current EGL and Wayland path.
+
+| Bit | Accepted layout |
+| --- | --- |
+| `TU_RENDER_BGRA8_V1` | Provider-private, one tightly packed ARGB8888 plane with zero offset. The original allocation ABI can describe this shape. |
+| `TU_RENDER_LINEAR_V2` | One linear 32-bit color plane, including pitched rows and channel order from the fourcc. |
+
+For Wayland and scanout, row zero contains the top row, with pixels ordered
+left to right. Alpha is premultiplied. Formats with an X channel are opaque.
+A backend translates its native orientation at the exchange boundary. An
+ordinary EGL texture export preserves the texture's own row order.
+
+An image valid for accounting may still be unsuitable for presentation.
+Cross-device import and vendor-specific tiling need explicit contracts.
+An output with no compatible layout can still offer software presentation.
+
+## Adding a backend
+
+1. **Admit the hardware.** In the device backend, discover the resources and
+   prove ownership, interrupt isolation and retirement. Describe only the
+   available allocation ledger, bidirectional DMA and mappable aperture in
+   `RenderResources`. A display-only driver needs none of these. A retained
+   boot display registers its own availability and claim operations.
+2. **Declare the driver interfaces.** Use the [driver SDK](tpkg.md) launch
+   and render interfaces. Add display only for scanout. Give private command
+   types their own header and revision. Keep device limits, register offsets,
+   reset sequences and command validation inside the backend.
+3. **Serve the endpoint.** The SDK's `tunix::render::Channel` and
+   `render_server.hpp` handle identification, message ownership, allocation
+   watches and one pending reply per client. Implement open, submit, disconnect
+   and retirement. Keep asynchronous state outside movable poll slots. Charge
+   private objects with `RenderBudget` through their final device use.
+4. **Integrate the Mesa backend.** Register a `tunix_backend` with protocol,
+   revision, required flags, supported layouts and a factory. The factory takes
+   ownership of the already identified FD even on failure. Provide the Gallium
+   screen and snapshot import and export hooks. Keep transport-specific choices
+   out of EGL, Wayland and applications.
+5. **Verify the boundary.** Test discovery, exact selection, incompatible
+   layouts, padded rows, pressure, producer exit and replacement. Verify the
+   actual rendered pixels. Check software presentation independently.
+
+Unbound Mesa prefers device execution over a compatible CPU provider.
+An output-bound screen must match the requested incarnation. The native
+extensions in `<EGL/egltunix_render.h>` report the selected screen, export for a
+consumer's mask and import a borrowed snapshot FD. Standalone software reports
+a zero provider record.
+
+| Check | What it distinguishes |
+| --- | --- |
+| `make -j32 test-render-portability` | Host checks for identification, descriptor ownership, allocation arithmetic, policy and device-resource boundaries. |
+| `make -j32 test-render-provider` | A test-only driver exchanges sealed CPU images with a softpipe-only Mesa build. It has no display, GPU command stream, transfer DMA or aperture. A disposable PCI grant exercises real enrollment. |
+| `make -j32 test-render-provider PORTS_FEATURES=mesa.devices=on` | Repeat with the shipping Mesa registry. The same protocol and image checks must pass without a hardware renderer. |
+| `make -j32 test-mesa-egl` | Device execution, application EGL and output integration on [VirGL](graphics-render-plan.md#virgl-qualification). |
+| `make -j32 test-mesa-egl MESA_TEST_VIRGL=0` | Standalone software without a render endpoint. |
+
+See [display portability checks](display-portability-audit.md) for output
+lifetimes and [EGL windows](graphics-render-plan.md#accelerated-egl-windows)
+for compositor handoff.

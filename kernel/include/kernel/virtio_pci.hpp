@@ -21,6 +21,9 @@ struct Layout {
     uint16_t vectors{};
     uint8_t msix_capability{};
     uint32_t notify_multiplier{};
+    // VIRTIO_PCI_CAP_SHARED_MEMORY_CFG uses a 64-bit length and offset.
+    uint8_t host_bar{};
+    uint64_t host_base{}, host_bytes{};
 };
 
 enum class Function : uint16_t { network = 0x1041, gpu = 0x1050 };
@@ -66,6 +69,22 @@ inline bool parse(const uint8_t (&config)[256], const Bar (&bars)[6], Layout& ou
                 covered |= bit;
             }
             const unsigned type = c[3];
+            if (type == 8 && function == Function::gpu && c[5] == 1) {
+                // VIRTIO_GPU_SHM_ID_HOST_VISIBLE. Decode the complete 64-bit
+                // range here. The specific display backend owns VGA policy.
+                if (result.host_bytes || c[2] < 24 || c[4] >= 6)
+                    return false;
+                const auto& bar = bars[c[4]];
+                const auto offset = little(c + 8, 4) | (uint64_t(little(c + 16, 4)) << 32);
+                const auto bytes = little(c + 12, 4) | (uint64_t(little(c + 20, 4)) << 32);
+                if (!bar.memory || !bar.base || !bytes || offset >= bar.bytes ||
+                    bytes > bar.bytes - offset || bar.bytes > UINT64_MAX - bar.base ||
+                    ((bar.base + offset) | bytes) & 4095)
+                    return false;
+                result.host_bar = c[4];
+                result.host_base = bar.base + offset;
+                result.host_bytes = bytes;
+            }
             if (type >= 1 && type <= 4) {
                 if (found & (1u << type))
                     return false;
@@ -114,6 +133,8 @@ inline bool parse(const uint8_t (&config)[256], const Bar (&bars)[6], Layout& ou
     if (end > bars[notify.bar].bytes)
         return false;
     for (const auto region : regions) {
+        if (result.host_bytes && result.host_bar == region.bar)
+            return false;
         if (region.bar == notify.bar && region.offset != notify.offset &&
             uint64_t(region.offset) < end && start < uint64_t(region.offset) + region.bytes)
             return false;
@@ -147,15 +168,16 @@ inline bool delegated_notify(const Layout& layout, unsigned msix_cap, const Poli
            layout.notify.offset == region.offset && layout.notify.bytes == region.bytes;
 }
 
-/** QEMU virtio-vga, default software 2D profile. Its VGA registers occupy
- * the start of BAR2. Only the aligned notify page may reach the driver. */
+/** This backend accesses the virtio-vga common registers behind VGA.
+ * BAR0 is the VGA framebuffer. MSI-X tables and the optional host aperture
+ * must be separate from both the framebuffer and the register BAR. */
 inline bool reviewed_gpu_layout(const Layout& l) {
     return l.common.bar == 2 && l.common.offset == 0x1000 && l.common.bytes <= 0x800 &&
            l.isr.bar == 2 && l.isr.offset == 0x1800 && l.isr.bytes <= 0x800 && l.device.bar == 2 &&
            l.device.offset == 0x2000 && l.device.bytes <= 4096 && l.notify.bar == 2 &&
-           l.notify.offset == 0x3000 && l.notify.bytes == 4096 && l.msix_table.bar == 4 &&
-           !l.msix_table.offset && l.msix_table.bytes <= 4096 && l.msix_pending.bar == 4 &&
-           uint64_t(l.msix_pending.offset) + l.msix_pending.bytes <= 4096;
+           l.notify.offset == 0x3000 && l.notify.bytes == 4096 && l.msix_table.bar &&
+           l.msix_pending.bar && l.msix_table.bar != l.common.bar &&
+           l.msix_pending.bar != l.common.bar && (!l.host_bytes || l.host_bar != 0);
 }
 
 inline bool notify_offset(const Layout& layout, uint16_t queue_offset, uint32_t& output) {

@@ -19,7 +19,7 @@ from .archives import digest as digest_file, pinned
 
 
 def capture_scanout(work):
-    """Look for the actual resized Linux client on the native VirGL output."""
+    """Look for the actual resized Linux client on the native EGL output."""
     png = work / "linux-wayland.png"
     subprocess.run(
         ["vncdo", "-t", "10", "--nocursor", "-s", str(work / "graphics.sock"), "capture", str(png)],
@@ -39,8 +39,8 @@ def capture_scanout(work):
         or (position // 3) % width + 224 > width
         or any(not pixels.startswith(row, position + line * width * 3) for line in range(144))
     ):
-        raise RuntimeError("missing 224x144 blue and green window on the VirGL scanout")
-    print("PASS: Linux client EGL resize, Wayland presentation and VirGL scanout")
+        raise RuntimeError("missing 224x144 blue and green window on the EGL scanout")
+    print("PASS: Linux client EGL resize, Wayland presentation and EGL scanout")
 
 
 def cpython_tests(downloads, root):

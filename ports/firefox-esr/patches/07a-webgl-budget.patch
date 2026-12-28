@@ -1,0 +1,31 @@
+Subject: Budget the whole WebGL drawing buffer before reserving render storage
+
+--- a/dom/canvas/WebGLContext.cpp
++++ b/dom/canvas/WebGLContext.cpp
+@@ -458,6 +458,26 @@
+     attemptSize.width = std::max(attemptSize.width, 1);
+     attemptSize.height = std::max(attemptSize.height, 1);
+ 
++#ifdef XP_TUNIX
++    // A canvas is one logical allocation. Its multisample planes, resolve
++    // target and composited front buffer all compete with WebRender for
++    // the same device reservation. Apply the existing WebGL size policy
++    // before creating any of them, so a failed attempt cannot starve the
++    // compositor. Use Gecko's normal drawingBuffer size fallback below.
++    const uint64_t budget =
++        uint64_t(StaticPrefs::webgl_max_size_per_texture_mib()) << 20;
++    const uint64_t samples =
++        mOptions.antialias ? std::max<unsigned>(1, mMsaaSamples) : 1;
++    const uint64_t bytesPerPixel =
++        (depthStencil ? 8 : 4) * samples + (samples > 1 ? 8 : 4);
++    const uint64_t pixels = uint64_t(attemptSize.width) * attemptSize.height;
++    if (pixels > budget / bytesPerPixel) {
++      attemptSize.width /= 2;
++      attemptSize.height /= 2;
++      continue;
++    }
++#endif
++
+     [&]() {
+       if (mOptions.antialias) {
+         MOZ_ASSERT(!mDefaultFB);

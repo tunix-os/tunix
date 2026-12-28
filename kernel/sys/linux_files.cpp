@@ -9,7 +9,7 @@
 #include <kernel/vfs.hpp>
 #include <kernel/user_memory.hpp>
 #include <tunix/fs_info.h>
-#include <tunix/render_allocation.h>
+#include <tunix/render_image.h>
 
 namespace kernel::user {
 namespace {
@@ -139,7 +139,7 @@ long linux_ioctl(Task& task, int fd, unsigned command, uintptr_t argument) {
     request.rsi = command == tcgets2 ? unsigned(TU_TCGETS) : command;
     request.rdx = argument;
     if (command == TU_FIONREAD || command == TU_TIOCGWINSZ || command == TU_RENDER_DESCRIBE ||
-        command == TU_RENDER_DERIVE)
+        command == TU_RENDER_DESCRIBE_IMAGE || command == TU_RENDER_DERIVE)
         return dispatch_native(request);
     const bool setting = command == TU_TIOCSWINSZ || command == TU_TCFLSH || command == TU_TCXONC ||
                          (command >= TU_TCSETS && command <= TU_TCSETSF) ||

@@ -1,0 +1,111 @@
+Subject: vrend: account for 3D mip depth and preserve Z24X8 and RGB9_E5 texels
+
+--- a/src/vrend/vrend_renderer.c
++++ b/src/vrend/vrend_renderer.c
+@@ -8106,9 +8106,14 @@
+          return -1;
+       }
+ 
+-      if (args->last_level > (floor(log2(MAX2(args->width, args->height))) + 1)) {
+-         snprintf(errmsg, 256, "Mipmap levels %d too large for texture size (%d, %d)",
+-                  args->last_level, args->width, args->height);
++      /* A 3D texture also minifies along Z. Array layers never minify.
++       * last_level is an inclusive level number, not a count. */
++      uint32_t longest = MAX2(args->width, args->height);
++      if (args->target == PIPE_TEXTURE_3D)
++         longest = MAX2(longest, args->depth);
++      if (args->last_level >= 32 || !(longest >> args->last_level)) {
++         snprintf(errmsg, 256, "Last mip %u too large for texture size (%u, %u, %u)",
++                  args->last_level, args->width, args->height, args->depth);
+          return -1;
+       }
+    }
+@@ -8956,16 +8961,19 @@
+    glBufferSubData(d->target, d->box->x + doff, len, src);
+ }
+ 
+-static void vrend_scale_depth(void *ptr, int size, float scale_val)
+-{
+-   GLuint *ival = ptr;
+-   const GLfloat myscale = 1.0f / 0xffffff;
+-   int i;
+-   for (i = 0; i < size / 4; i++) {
+-      GLuint value = ival[i];
+-      GLfloat d = ((float)(value >> 8) * myscale) * scale_val;
+-      d = CLAMP(d, 0.0F, 1.0F);
+-      ival[i] = (GLuint)(d / myscale) << 8;
++/* A VirGL Z24X8 texel stores the depth in the low 24 bits. GL treats
++ * GL_UNSIGNED_INT as a full-range UNORM32. Replicate the high byte to
++ * preserve both endpoints and all 24 bits. Shifting before conversion
++ * would discard the least significant eight bits in both directions. */
++static void vrend_convert_z24x8(void *ptr, size_t size, bool to_gl)
++{
++   uint8_t *depth = ptr;
++   for (size_t i = 0; i < size / sizeof(uint32_t); ++i) {
++      uint32_t value;
++      memcpy(&value, depth, sizeof(value));
++      value = to_gl ? (value << 8) | ((value >> 16) & 0xff) : value >> 8;
++      memcpy(depth, &value, sizeof(value));
++      depth += sizeof(value);
+    }
+ }
+ 
+@@ -9515,7 +9523,7 @@
+             if (!vrend_state.use_core_profile)
+                glPixelTransferf(GL_DEPTH_SCALE, depth_scale);
+             else
+-               vrend_scale_depth(data, send_size, depth_scale);
++               vrend_convert_z24x8(data, send_size, true);
+          }
+          if (res->target == GL_TEXTURE_CUBE_MAP) {
+             GLenum ctarget = GL_TEXTURE_CUBE_MAP_POSITIVE_X + info->box->z;
+@@ -9682,6 +9690,18 @@
+                           GLenum format, GLenum type,
+                           GLsizei bufSize, void *data)
+ {
++   /* glReadPixels converts shared-exponent RGB to fixed-point on
++    * some implementations. Read the texture in its native encoding
++    * so values above 1.0 and untouched layers survive a round trip. */
++   if (res->base.format == VIRGL_FORMAT_R9G9B9E5_FLOAT &&
++       !vrend_state.use_gles && res->base.nr_samples <= 1 &&
++       (epoxy_gl_version() >= 45 || epoxy_has_gl_extension("GL_ARB_get_texture_sub_image"))) {
++      const bool row_layers = res->target == GL_TEXTURE_1D_ARRAY;
++      glGetTextureSubImage(res->gl_id, level, x, row_layers ? layer : y, row_layers ? 0 : layer,
++                           width, height, 1, format, type, bufSize, data);
++      return;
++   }
++
+    GLuint fb_id;
+ 
+    glGenFramebuffers(1, &fb_id);
+@@ -9789,7 +9809,10 @@
+    glPixelStorei(GL_PACK_SWAP_BYTES, 1);
+ #endif
+ 
+-   if (num_iovs > 1 || separate_invert)
++   /* Conversion must touch only the returned texels. An iov can
++    * include row padding and unmodified pixels beyond the read box. */
++   if (num_iovs > 1 || separate_invert ||
++       (vrend_state.use_core_profile && res->base.format == VIRGL_FORMAT_Z24X8_UNORM))
+       need_temp = 1;
+ 
+    if (vrend_state.use_gles && vrend_format_is_bgra(res->base.format))
+@@ -9875,7 +9898,7 @@
+       if (!vrend_state.use_core_profile)
+          glPixelTransferf(GL_DEPTH_SCALE, 1.0);
+       else
+-         vrend_scale_depth(data, send_size, depth_scale);
++         vrend_convert_z24x8(data, send_size, false);
+    }
+    if (has_feature(feat_mesa_invert) && actually_invert)
+       glPixelStorei(GL_PACK_INVERT_MESA, 0);
+@@ -10480,8 +10503,7 @@
+          but we give them to the host GL and it interprets them
+          as 32-bit scaled integers, so we need to scale them here */
+       if (dst_res->base.format == VIRGL_FORMAT_Z24X8_UNORM) {
+-         float depth_scale = 256.0;
+-         vrend_scale_depth(tptr, total_size, depth_scale);
++         vrend_convert_z24x8(tptr, total_size, true);
+       }
+ 
+       /* if this is a BGR* resource on GLES, the data needs to be manually swizzled to RGB* before

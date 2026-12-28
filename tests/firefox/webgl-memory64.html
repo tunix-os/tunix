@@ -1,0 +1,72 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: GPL-2.0-or-later -->
+<!-- Copyright (c) 2026 Tunix contributors -->
+<meta charset="utf-8">
+<title>WebGL 2 transfers above the 32-bit address range</title>
+<script src="js/js-test-pre.js"></script>
+<div id="description"></div><div id="console"></div>
+<script>
+"use strict";
+description(document.title);
+
+// The ESR checkout's older 16 GiB tests use the proposed "index" field.
+// Exercise the shipping Memory64 API separately. Only a few pages need
+// backing. The WebGL 2 API accepts a GLuint *element* offset. Use the
+// final word for buffers, and a byte view of the final 4 GiB for textures.
+// Truncating the resulting byte address selects a different valid pixel.
+const size = 16 * 1024 ** 3;
+const memory = new WebAssembly.Memory({address: "i64", initial: BigInt(size / 65536)});
+const view = new Uint8Array(memory.buffer);
+const words = new Uint32Array(memory.buffer);
+const lastWord = words.length - 1;
+const tail = new Uint8Array(memory.buffer, size - 2 ** 32);
+const lastPixel = tail.length - 4;
+const offset = size - 4;
+const alias = offset >>> 0;
+const gl = document.createElement("canvas").getContext("webgl2");
+
+function readBack(name, color, read) {
+  view.fill(0, offset);
+  read();
+  const error = gl.getError();
+  if (!error && color.every((v, i) => view[offset + i] === v) &&
+      view[offset - 1] === 23 && view[alias] === 91) {
+    testPassed(name);
+  } else {
+    testFailed(name + ": pixel " + view.slice(offset) + ", expected " + color +
+               ", guards " + view[offset - 1] + "/" + view[alias] + ", GL error " + error);
+  }
+}
+
+view[offset - 1] = 23;
+view[alias] = 91;
+const first = [42, 84, 128, 255];
+const second = [85, 130, 17, 199];
+gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+for (const color of [first, second]) {
+  view.set(color, offset);
+  if (color === first)
+    gl.bufferData(gl.ARRAY_BUFFER, words, gl.STATIC_DRAW, lastWord, 1);
+  else
+    gl.bufferSubData(gl.ARRAY_BUFFER, 0, words, lastWord, 1);
+  readBack(color === first ? "bufferData" : "bufferSubData", color, () =>
+    gl.getBufferSubData(gl.ARRAY_BUFFER, 0, words, lastWord, 1));
+}
+
+const texture = gl.createTexture();
+gl.bindTexture(gl.TEXTURE_2D, texture);
+gl.bindFramebuffer(gl.FRAMEBUFFER, gl.createFramebuffer());
+for (const color of [first, second]) {
+  view.set(color, offset);
+  if (color === first) {
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, tail, lastPixel);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
+  } else {
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, tail, lastPixel);
+  }
+  readBack(color === first ? "texImage2D" : "texSubImage2D", color, () =>
+    gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, tail, lastPixel));
+}
+var successfullyParsed = true;
+</script>
+<script src="js/js-test-post.js"></script>

@@ -1,0 +1,117 @@
+Subject: vbo: keep the immediate-mode uploader working under mapping pressure
+
+--- a/src/mesa/vbo/vbo_exec_draw.c
++++ b/src/mesa/vbo/vbo_exec_draw.c
+@@ -166,7 +166,7 @@
+    if (exec->vtx.bufferobj) {
+       struct gl_context *ctx = gl_context_from_vbo_exec(exec);
+ 
+-      if (!ctx->Extensions.ARB_buffer_storage) {
++      if (!(exec->vtx.bufferobj->StorageFlags & GL_MAP_PERSISTENT_BIT)) {
+          GLintptr offset = exec->vtx.buffer_used -
+                            exec->vtx.bufferobj->Mappings[MAP_INTERNAL].Offset;
+          GLsizeiptr length = (exec->vtx.buffer_ptr - exec->vtx.buffer_map) *
+@@ -200,6 +200,19 @@
+ }
+ 
+ 
++/* This VBO is internal even when the application is using vertex arrays.
++ * Map and flush according to the buffer we got, including on a later remap.
++ */
++static GLbitfield
++vbo_exec_access(const struct gl_buffer_object *obj)
++{
++   const GLbitfield write = GL_MAP_WRITE_BIT | GL_MAP_UNSYNCHRONIZED_BIT;
++   if (obj->StorageFlags & GL_MAP_PERSISTENT_BIT)
++      return write | GL_MAP_PERSISTENT_BIT | GL_MAP_COHERENT_BIT | GL_MAP_READ_BIT;
++   return write | GL_MAP_INVALIDATE_RANGE_BIT | GL_MAP_FLUSH_EXPLICIT_BIT |
++          MESA_MAP_NOWAIT_BIT;
++}
++
+ /**
+  * Map the vertex buffer to begin storing glVertex, glColor, etc data.
+  */
+@@ -208,23 +221,6 @@
+ {
+    struct gl_context *ctx = gl_context_from_vbo_exec(exec);
+    const GLenum usage = GL_STREAM_DRAW_ARB;
+-   GLenum accessRange = GL_MAP_WRITE_BIT |  /* for MapBufferRange */
+-                        GL_MAP_UNSYNCHRONIZED_BIT;
+-
+-   if (ctx->Extensions.ARB_buffer_storage) {
+-      /* We sometimes read from the buffer, so map it for read too.
+-       * Only the persistent mapping can do that, because the non-persistent
+-       * mapping uses flags that are incompatible with GL_MAP_READ_BIT.
+-       */
+-      accessRange |= GL_MAP_PERSISTENT_BIT |
+-                     GL_MAP_COHERENT_BIT |
+-                     GL_MAP_READ_BIT;
+-   } else {
+-      accessRange |= GL_MAP_INVALIDATE_RANGE_BIT |
+-                     GL_MAP_FLUSH_EXPLICIT_BIT |
+-                     MESA_MAP_NOWAIT_BIT;
+-   }
+-
+    if (!exec->vtx.bufferobj)
+       return;
+ 
+@@ -239,7 +235,7 @@
+                                       exec->vtx.buffer_used,
+                                       ctx->Const.glBeginEndBufferSize
+                                       - exec->vtx.buffer_used,
+-                                      accessRange,
++                                      vbo_exec_access(exec->vtx.bufferobj),
+                                       exec->vtx.bufferobj,
+                                       MAP_INTERNAL);
+          exec->vtx.buffer_ptr = exec->vtx.buffer_map;
+@@ -253,22 +249,24 @@
+       /* Need to allocate a new VBO */
+       exec->vtx.buffer_used = 0;
+ 
+-      if (_mesa_bufferobj_data(ctx, GL_ARRAY_BUFFER_ARB,
+-                               ctx->Const.glBeginEndBufferSize,
+-                               NULL, usage,
+-                               GL_MAP_WRITE_BIT |
+-                               (ctx->Extensions.ARB_buffer_storage ?
+-                                GL_MAP_PERSISTENT_BIT |
+-                                GL_MAP_COHERENT_BIT |
+-                                GL_MAP_READ_BIT : 0) |
+-                               GL_DYNAMIC_STORAGE_BIT |
+-                               GL_CLIENT_STORAGE_BIT,
+-                               exec->vtx.bufferobj)) {
++      const GLbitfield flags = GL_MAP_WRITE_BIT | GL_DYNAMIC_STORAGE_BIT |
++                               GL_CLIENT_STORAGE_BIT;
++      const GLbitfield persistent = GL_MAP_PERSISTENT_BIT |
++                                    GL_MAP_COHERENT_BIT | GL_MAP_READ_BIT;
++      const GLsizeiptr size = ctx->Const.glBeginEndBufferSize;
++      /* Leave application buffer storage untouched. Only this private VBO
++       * may fall back to an explicitly flushed mapping under pressure.
++       */
++      if ((ctx->Extensions.ARB_buffer_storage &&
++           _mesa_bufferobj_data(ctx, GL_ARRAY_BUFFER_ARB, size, NULL, usage,
++                                flags | persistent, exec->vtx.bufferobj)) ||
++          _mesa_bufferobj_data(ctx, GL_ARRAY_BUFFER_ARB, size, NULL, usage,
++                               flags, exec->vtx.bufferobj)) {
+          /* buffer allocation worked, now map the buffer */
+          exec->vtx.buffer_map =
+             (fi_type *)_mesa_bufferobj_map_range(ctx,
+                                                  0, ctx->Const.glBeginEndBufferSize,
+-                                                 accessRange,
++                                                 vbo_exec_access(exec->vtx.bufferobj),
+                                                  exec->vtx.bufferobj,
+                                                  MAP_INTERNAL);
+       }
+@@ -309,10 +307,9 @@
+ {
+    struct gl_context *ctx = gl_context_from_vbo_exec(exec);
+ 
+-   /* Only unmap if persistent mappings are unsupported. */
+-   bool persistent_mapping = ctx->Extensions.ARB_buffer_storage &&
+-                             exec->vtx.bufferobj &&
+-                             exec->vtx.buffer_map;
++   const bool persistent_mapping =
++      exec->vtx.bufferobj && exec->vtx.buffer_map &&
++      (exec->vtx.bufferobj->StorageFlags & GL_MAP_PERSISTENT_BIT);
+ 
+    if (0)
+       vbo_exec_debug_verts(exec);

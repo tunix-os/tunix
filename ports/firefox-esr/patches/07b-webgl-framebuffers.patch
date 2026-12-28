@@ -1,0 +1,104 @@
+Subject: Preserve opaque RGB8 resolves and WebGL2 framebuffer and pixel-pack errors
+
+--- a/dom/canvas/WebGLFramebuffer.cpp
++++ b/dom/canvas/WebGLFramebuffer.cpp
+@@ -1205,8 +1205,12 @@
+   if (!maybeAttach) {
+     const char text[] =
+         "`mode` must be a COLOR_ATTACHMENTi, for 0 <= i <"
+-        " MAX_DRAW_BUFFERS.";
+-    if (attachPoint == LOCAL_GL_BACK) {
++        " MAX_COLOR_ATTACHMENTS.";
++    // GLES 3.0 section 4.3.1. A defined attachment outside the FBO's
++    // supported range is a state error, distinct from an unknown enum.
++    if (attachPoint == LOCAL_GL_BACK ||
++        (attachPoint >= LOCAL_GL_COLOR_ATTACHMENT0 &&
++         attachPoint <= LOCAL_GL_COLOR_ATTACHMENT31)) {
+       mContext->ErrorInvalidOperation(text);
+     } else {
+       mContext->ErrorInvalidEnum(text);
+--- a/dom/canvas/WebGLContextGL.cpp
++++ b/dom/canvas/WebGLContextGL.cpp
+@@ -929,13 +929,10 @@
+   {
+     const auto pii = webgl::PackingInfoInfo::For(desc.pi);
+     if (!pii) {
+-      GLenum err = LOCAL_GL_INVALID_OPERATION;
+-      if (!desc.pi.format || !desc.pi.type) {
+-        err = LOCAL_GL_INVALID_ENUM;
+-      }
+-      GenerateError(err, "`format` (%s) and/or `type` (%s) not acceptable.",
+-                    EnumString(desc.pi.format).c_str(),
+-                    EnumString(desc.pi.type).c_str());
++      // Match ArePossiblePackEnums in the typed-array path. Unknown
++      // packing enums fail before the PBO alignment check. A recognized
++      // pair incompatible with the read buffer is handled in ReadPixelsImpl.
++      ErrorInvalidEnum("Unexpected format or type.");
+       return;
+     }
+ 
+--- a/gfx/gl/MozFramebuffer.h
++++ b/gfx/gl/MozFramebuffer.h
+@@ -58,7 +58,8 @@
+   // Create a new framebuffer with the specified properties.
+   static UniquePtr<MozFramebuffer> Create(GLContext* gl,
+                                           const gfx::IntSize& size,
+-                                          uint32_t samples, bool depthStencil);
++                                          uint32_t samples, bool depthStencil,
++                                          bool opaqueTexture = false);
+ 
+   // Create a new framebuffer backed by an existing texture or buffer.
+   // Assumes that gl is the current context.
+--- a/gfx/gl/MozFramebuffer.cpp
++++ b/gfx/gl/MozFramebuffer.cpp
+@@ -23,7 +23,8 @@
+ UniquePtr<MozFramebuffer> MozFramebuffer::Create(GLContext* const gl,
+                                                  const gfx::IntSize& size,
+                                                  const uint32_t samples,
+-                                                 const bool depthStencil) {
++                                                 const bool depthStencil,
++                                                 const bool opaqueTexture) {
+   if (samples && !gl->IsSupported(GLFeature::framebuffer_multisample))
+     return nullptr;
+ 
+@@ -50,8 +51,9 @@
+     colorName = gl->CreateTexture();
+     const ScopedBindTexture bindTex(gl, colorName, colorTarget);
+     gl->TexParams_SetClampNoMips(colorTarget);
+-    gl->fTexImage2D(colorTarget, 0, LOCAL_GL_RGBA, size.width, size.height, 0,
+-                    LOCAL_GL_RGBA, LOCAL_GL_UNSIGNED_BYTE, nullptr);
++    const GLenum format = opaqueTexture ? LOCAL_GL_RGB : LOCAL_GL_RGBA;
++    gl->fTexImage2D(colorTarget, 0, format, size.width, size.height, 0, format,
++                    LOCAL_GL_UNSIGNED_BYTE, nullptr);
+   }
+ 
+   const auto err = errorScope.GetError();
+--- a/dom/canvas/WebGLContext.cpp
++++ b/dom/canvas/WebGLContext.cpp
+@@ -488,7 +488,14 @@
+       }
+ 
+       MOZ_ASSERT(!mDefaultFB);
+-      mDefaultFB = gl::MozFramebuffer::Create(gl, attemptSize, 0, depthStencil);
++      // GLES requires the exact same color format on both sides of a
++      // multisample resolve. Give opaque WebGL2 contexts a real RGB8
++      // destination. An RGBA8 texture with alpha masked out cannot
++      // receive the legal RGB8 resolve. Keep MSAA storage RGBA for its
++      // internal presentation resolve, which never targets this texture.
++      const bool opaque = IsWebGL2() && gl->IsGLES() && !mOptions.alpha;
++      mDefaultFB = gl::MozFramebuffer::Create(gl, attemptSize, 0, depthStencil,
++                                              opaque);
+     }();
+ 
+     if (mDefaultFB) break;
+@@ -689,8 +696,8 @@
+   mOptions.antialias &= bool(mDefaultFB->mSamples);
+ 
+   if (!mOptions.alpha) {
+-    // We always have alpha.
+-    mNeedsFakeNoAlpha = true;
++    // Single-sample GLES3 drawing buffers can represent opacity directly.
++    mNeedsFakeNoAlpha = mDefaultFB->mSamples || !IsWebGL2() || !gl->IsGLES();
+   }
+ 
+   if (mOptions.depth || mOptions.stencil) {

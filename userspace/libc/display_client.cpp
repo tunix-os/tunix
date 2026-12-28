@@ -12,7 +12,6 @@
 #include <tunix/display_layout.h>
 #include <tunix/display_metadata.h>
 #include <tunix/ipc.h>
-#include <tunix/render_selection.h>
 #include <stdlib.h>
 #include <string.h>
 #include <new>
@@ -26,8 +25,6 @@ using tunix::service::DirectionalState;
 
 constexpr size_t page_bytes = 4096; // Tunix revision 1 display command page.
 constexpr int timeout_ms = 5000;
-
-thread_local uint64_t selected_render_provider;
 
 struct Lease {
     explicit Lease(int descriptor) : fd(descriptor) {}
@@ -97,6 +94,12 @@ int send_open(int scope, int fd, const tunix_display_open& open,
             result->provider = open.provider;
             result->width = open.width;
             result->height = open.height;
+            // An unversioned GPU session explicitly predates format
+            // negotiation. It accepts only local packed BGRA8 snapshots.
+            if (open.version == TU_DISPLAY_GPU_SESSION) {
+                result->render_provider = open.provider;
+                result->import_layouts = TU_DISPLAY_IMPORT_BGRA8_V1;
+            }
         }
         return service::control::send(fd, &open, sizeof(open)) == sizeof(open) ? 0 : -1;
     }
@@ -116,7 +119,8 @@ int send_open(int scope, int fd, const tunix_display_open& open,
     if (meta.width != open.width || meta.height != open.height)
         return fail(ESTALE);
     if (open.version == TU_DISPLAY_GPU_SESSION &&
-        !(meta.import_layouts & TU_DISPLAY_IMPORT_BGRA8_V1))
+        (!(meta.flags & TU_DISPLAY_RENDER_IMPORT) || !meta.render_provider ||
+         !meta.import_layouts))
         return fail(ENOTSUP);
     if (result)
         *result = meta;
@@ -204,16 +208,6 @@ int prepare(Lease& lease, int scope, unsigned connector, tunix_pixel_output& out
               chosen.height, stride, &lease};
     return 0;
 }
-}
-
-extern "C" uint64_t tunix_render_select(uint64_t provider) {
-    const uint64_t old = selected_render_provider;
-    selected_render_provider = provider;
-    return old;
-}
-
-extern "C" uint64_t tunix_render_selected() {
-    return selected_render_provider;
 }
 
 extern "C" tunix_display_inventory* tunix_display_snapshot(int scope) {
@@ -417,8 +411,7 @@ extern "C" int tunix_display_begin_gpu_output(int scope, unsigned connector,
         close(fd);
         return fail(error);
     }
-    // Old GPU sessions only import allocations from their own incarnation.
-    *output = {fd, chosen.width, chosen.height, meta->revision ? meta->render_provider : provider};
+    *output = {fd, chosen.width, chosen.height, meta->render_provider};
     return 0;
 }
 

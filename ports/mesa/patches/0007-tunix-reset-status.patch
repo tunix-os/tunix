@@ -1,0 +1,170 @@
+Subject: Propagate lost VirGL connections through Gallium and the GL reset query
+
+Use the existing Mesa reset dispatch for contexts that requested notification.
+A broken renderer stream invalidates only contexts on that connection. Never
+replay a failed batch or mistake an ordinary allocation refusal for a reset.
+
+--- a/src/gallium/drivers/virgl/virgl_context.c
++++ b/src/gallium/drivers/virgl/virgl_context.c
+@@ -1709,6 +1709,15 @@
+    }
+ }
+ 
++static enum pipe_reset_status
++virgl_reset_status(struct pipe_context *ctx)
++{
++   /* A connection may serve multiple GL contexts. Losing it invalidates
++    * every one of them, but does not establish which context was at fault. */
++   struct virgl_winsys *vws = virgl_screen(ctx->screen)->vws;
++   return vws->is_lost(vws) ? PIPE_UNKNOWN_CONTEXT_RESET : PIPE_NO_RESET;
++}
++
+ struct pipe_context *virgl_context_create(struct pipe_screen *pscreen,
+                                           void *priv,
+                                           unsigned flags)
+@@ -1780,6 +1789,8 @@
+    vctx->base.draw_vbo = virgl_draw_vbo;
+    vctx->base.draw_vbo_buffers = util_draw_vbo_buffers;
+    vctx->base.flush = virgl_flush_from_st;
++   if (rs->vws->is_lost)
++      vctx->base.get_device_reset_status = virgl_reset_status;
+    vctx->base.screen = pscreen;
+    vctx->base.create_sampler_view = virgl_create_sampler_view;
+    vctx->base.sampler_view_destroy = virgl_destroy_sampler_view;
+--- a/src/gallium/drivers/virgl/virgl_screen.c
++++ b/src/gallium/drivers/virgl/virgl_screen.c
+@@ -495,6 +495,7 @@
+    caps->texture_shadow_lod =
+       vscreen->caps.caps.v2.capability_bits_v2 & VIRGL_CAP_V2_TEXTURE_SHADOW_LOD;
+    caps->native_fence_fd = vscreen->vws->supports_fences;
++   caps->device_reset_status_query = vscreen->vws->is_lost != NULL;
+    caps->dest_surface_srgb_control =
+       (vscreen->caps.caps.v2.capability_bits & VIRGL_CAP_SRGB_WRITE_CONTROL) ||
+       (vscreen->caps.caps.v2.host_feature_check_version < 1);
+--- a/src/gallium/drivers/virgl/virgl_winsys.h
++++ b/src/gallium/drivers/virgl/virgl_winsys.h
+@@ -55,6 +55,9 @@
+ 
+    int (*get_fd)(struct virgl_winsys *vws);
+ 
++   /* Optional connection-wide loss indicator, readable from any context. */
++   bool (*is_lost)(struct virgl_winsys *vws);
++
+    /* Optional synchronous consumption of client pixels. A false return
+     * declines before side effects. The GPU may finish asynchronously. */
+    bool (*upload_texture)(struct virgl_winsys *vws, struct virgl_hw_res *res,
+--- a/src/gallium/winsys/virgl/vtest/virgl_tunix_wire.c
++++ b/src/gallium/winsys/virgl/vtest/virgl_tunix_wire.c
+@@ -35,11 +35,23 @@
+    return result == 1 && (p.revents & events);
+ }
+ 
++/* No ioctl or socket poll per reset query. Terminal submission errors and
++ * lost exchanges are sticky even if an older fence later finishes. The
++ * driver can independently report a failed asynchronous GPU completion. */
++static bool
++connection_lost(struct virgl_winsys *vws)
++{
++   struct virgl_vtest_winsys *ws = virgl_vtest_winsys(vws);
++   return __atomic_load_n(&ws->lost, __ATOMIC_ACQUIRE) ||
++          (ws->timeline && __atomic_load_n(&ws->timeline->completed,
++                                           __ATOMIC_ACQUIRE) == UINT64_MAX);
++}
++
+ static int
+ exchange(struct virgl_vtest_winsys *ws, struct tunix_render_request *req,
+         unsigned *result, int *fd, int input)
+ {
+-   if (ws->sock_fd < 0)
++   if (ws->sock_fd < 0 || connection_lost(&ws->base))
+       return -EIO;
+    req->sequence = ++ws->sequence;
+    union {
+@@ -103,6 +115,10 @@
+               req->operation, reply.error, req->arguments.virgl_resource.target,
+               req->arguments.virgl_resource.format, req->arguments.virgl_resource.bind,
+               req->arguments.virgl_resource.width, req->arguments.virgl_resource.height);
++      /* The provider retires a stream after an indeterminate GPU
++       * completion. Report that result on the first reset query. */
++      if (reply.error == EIO)
++         goto lost;
+       return -reply.error;
+    }
+    if (result)
+@@ -114,8 +130,7 @@
+     * outcome unknown. Never pair a late reply with the next operation. */
+    close(ws->sock_fd);
+    ws->sock_fd = -1;
+-   if (ws->timeline)
+-      __atomic_store_n(&ws->timeline->completed, UINT64_MAX, __ATOMIC_RELEASE);
++   __atomic_store_n(&ws->lost, true, __ATOMIC_RELEASE);
+    return -EIO;
+ }
+ 
+@@ -153,6 +168,7 @@
+ virgl_vtest_connect(struct virgl_vtest_winsys *ws)
+ {
+    if (mtx_init(&ws->wire_mutex, mtx_plain) != thrd_success) return -ENOMEM;
++   ws->base.is_lost = connection_lost;
+    const uint64_t selected = tunix_render_selected();
+    char endpoint[sizeof("render.18446744073709551615")] = "render";
+    if (selected)
+@@ -531,6 +547,8 @@
+ bool
+ virgl_tunix_idle(struct virgl_vtest_winsys *ws, uint64_t sequence, bool block)
+ {
++   if (__atomic_load_n(&ws->lost, __ATOMIC_ACQUIRE))
++      return false;
+    if (!sequence || !ws->timeline)
+       return true;
+    uint64_t completed = __atomic_load_n(&ws->timeline->completed, __ATOMIC_ACQUIRE);
+--- a/src/gallium/winsys/virgl/vtest/virgl_vtest_winsys.c
++++ b/src/gallium/winsys/virgl/vtest/virgl_vtest_winsys.c
+@@ -111,7 +111,8 @@
+       return true; /* Lost stream: do not replay through the mapped path. */
+ 
+    /* As with transfer_put, do not replay an upload after a transport failure. */
+-   virgl_tunix_transfer(ws, res, box, row, 0, 0, level, (void *)data, true);
++   if (virgl_tunix_transfer(ws, res, box, row, 0, 0, level, (void *)data, true))
++      __atomic_store_n(&ws->lost, true, __ATOMIC_RELEASE);
+    return true;
+ }
+ #endif
+@@ -723,6 +724,8 @@
+ #ifdef __tunix__
+    uint64_t sequence;
+    ret = virgl_tunix_submit(vtws, cbuf, &sequence);
++   if (ret)
++      __atomic_store_n(&vtws->lost, true, __ATOMIC_RELEASE);
+    if (fence && !ret)
+       *fence = tunix_fence_create(sequence);
+ #else
+@@ -800,7 +803,7 @@
+    const uint64_t start = os_time_get_nano();
+    while (!virgl_tunix_idle(ws, sequence, false)) {
+       if ((uint64_t)os_time_get_nano() - start >= timeout ||
+-          (ws->timeline && __atomic_load_n(&ws->timeline->completed, __ATOMIC_ACQUIRE) == UINT64_MAX))
++          vws->is_lost(vws))
+          return false;
+       os_time_sleep(10);
+    }
+@@ -889,7 +892,8 @@
+    virgl_tunix_release_pixels(vtws);
+    mtx_destroy(&vtws->wire_mutex);
+    munmap(vtws->lane, vtws->lane_bytes + (vtws->timeline ? sizeof(*vtws->timeline) : 0));
+-   close(vtws->sock_fd);
++   if (vtws->sock_fd >= 0)
++      close(vtws->sock_fd);
+ #endif
+    FREE(vtws);
+ }
+--- a/src/gallium/winsys/virgl/vtest/virgl_vtest_winsys.h
++++ b/src/gallium/winsys/virgl/vtest/virgl_vtest_winsys.h
+@@ -47,6 +47,7 @@
+    int sock_fd;
+ #ifdef __tunix__
+    mtx_t wire_mutex;
++   bool lost;
+    unsigned features;
+    uint64_t sequence;
+    uint64_t submitted;

@@ -10,8 +10,8 @@ and the relevant guide and source first. Source and Makefiles govern behavior.
   Describe substantial changes first. Ask about unresolved design decisions.
   Handle routine choices independently.
 - Keep generated objects, images, logs and reports under `BUILD_DIR` (default
-  `build/`). Use separate directories for different build profiles. Avoid
-  wholesale cleanup. Default `make clean` also removes the local QEMU tool.
+  `build/`). Separate build profiles. Avoid wholesale cleanup.
+  Default `make clean` removes the local QEMU tool.
 - Use the root `.clang-format` for C++ (four spaces, 100 columns, preserve
   include order). Separate preparation, publication, rollback and retirement.
   Explain invariants, ownership, ordering and hardware constants. Document
@@ -76,7 +76,7 @@ Measure the cost of extra copies, kernel transitions, locking and flushes.
 
 ## Build and run
 
-Check CPU features, topology and `/dev/kvm` before choosing profiles.
+Check CPU features, topology and `/dev/kvm` first.
 On the Ryzen 9950X use `make -j32` for **all** builds, including tests. Use
 24 vCPUs and 24 jobs for native compilation inside that guest. Adjust parallelism
 on other hosts. See [development](docs/development.md) for setup and images.
@@ -206,14 +206,15 @@ backend. Emulator results cannot qualify physical hardware.
 - **Terminal** — `kernel/tty/`, `terminal-direct.md`, `job-control.md`, `pty.md`,
   `terminal-screen.md`, `tvvtt.md`. Test keyboard, PTY and job control.
 - **Display** — `display-contract.md`, `display-driver-plan.md`,
-  `graphics-render-plan.md`, `intel-display-reference.md`. Verify per-output
-  leases, padded rows, delayed release, hotplug and VT recovery. Run
-  `test-display-portability`, `test-display-multiple-uefi` and `test-wayland-login`.
+  `render-contract.md`, `graphics-render-plan.md`, `intel-display-reference.md`.
+  Verify leases, row pitch, late release, hotplug and VT recovery. Run
+  `test-display-portability`, `test-render-portability`, `test-render-provider`,
+  `test-display-multiple-uefi` and `test-wayland-login`.
 - **TVVT desktop** — `tvvt-wc` in `userspace/programs/desktop/` owns window
   management. `userspace/programs/compositor/` builds the Big Terminal
   (`tvvtt`) and base compositor (`twc`). See `tvvt.md`, `tvvt-controls.md`,
-  `tvvt-session.md` and `tvvt-validation.md`. Keep panel control private and
-  capture grants revocable. `display-srv` guards the seat during lock.
+  `tvvt-session.md` and `tvvt-validation.md`. Keep panel control private
+  and capture grants revocable. `display-srv` guards the seat during lock.
   The trusted greeter authenticates through `user-srv`.
   Run `test-tvvt-desktop` and `test-tvvt-native`.
   For affected paths run `test-tvvt-hotplug`, `test-tvvt-guard TVVT_EXTENDED=1`,

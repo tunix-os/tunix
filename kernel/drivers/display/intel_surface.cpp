@@ -5,6 +5,7 @@
 #include "intel_ddc.hpp"
 #include "intel_tmds.hpp"
 #include <kernel/intel_display.hpp>
+#include <kernel/retained_display.hpp>
 #include <kernel/device_tree.hpp>
 #include <kernel/display_surface.hpp>
 #include <kernel/intel_display_policy.hpp>
@@ -42,10 +43,9 @@ struct FlipMetrics {
 };
 #endif
 
-struct Adapter {
+struct Adapter : RetainedDisplay {
     iommu::Engine* engine{};
     iommu::Scope scope{};
-    service_instance::DeviceIdentity device{};
     thread::Mutex lock, ddc_lock;
     volatile uint64_t* ggtt{};
     volatile uint32_t* registers{};
@@ -88,13 +88,6 @@ struct Unlock {
         mutex.unlock();
     }
 };
-
-Adapter* lookup(service_instance::DeviceIdentity id) {
-    for (size_t i = 0; i < used; ++i)
-        if (adapters[i].device == id)
-            return &adapters[i];
-    return nullptr;
-}
 
 uint64_t find_space(const Adapter& a, size_t pages) {
     // Preserve every nonzero firmware entry, including non-present entries
@@ -633,7 +626,7 @@ void release(vfs::File& file) {
         LockedIrq guard(ownership);
         a.owner = 0;
     }
-    __atomic_store_n(&lease.process->intel_display_claim, false, __ATOMIC_RELEASE);
+    __atomic_store_n(&lease.process->retained_display_claim, false, __ATOMIC_RELEASE);
     user::release_space(*lease.space);
     if (lease.surfaces)
         return;
@@ -650,12 +643,23 @@ const vfs::Operations operations{.read = nullptr,
                                  .mandatory_cloexec = true};
 }
 
+static long available(RetainedDisplay& display) {
+    const auto& a = static_cast<Adapter&>(display);
+    LockedIrq guard(ownership);
+    if (a.owner)
+        return -TU_EBUSY;
+    return a.failed || !a.engine->healthy() ? -TU_EIO : 0;
+}
+
+static long grant(RetainedDisplay&, user::Process&);
+
 static bool enroll_requester(iommu::Engine& engine, const iommu::Scope& scope, size_t index,
                              const intel_gop::Resources& resources, pci::Config config) {
     if (used == adapters.size)
         return false;
     const auto& catalog = pci::platform_catalog();
-    if (!engine.covers(catalog.epoch, scope.segment, scope.requester))
+    if (retained_displays.find({catalog.epoch, index + 1}) ||
+        !engine.covers(catalog.epoch, scope.segment, scope.requester))
         return false;
     const auto& frame = memory::boot_information().framebuffer();
     const auto bytes = uint64_t(resources.table_bytes / sizeof(uint64_t)) * page;
@@ -700,6 +704,8 @@ static bool enroll_requester(iommu::Engine& engine, const iommu::Scope& scope, s
     }
     a.first_firmware_page = (frame.address - resources.aperture) / page;
     a.after_firmware_page = (frame.address - resources.aperture + frame.bytes + page - 1) / page;
+    if (!retained_displays.add(a, policy, driver_path, available, grant))
+        return false;
     kernel::devtree::candidate(a.device.record, driver_path);
     return true;
 }
@@ -730,41 +736,9 @@ void enroll(iommu::Engine* engines, const iommu::TakeoverPlan& plan,
     }
 }
 
-size_t count() {
-    return used;
-}
-
-bool contains(service_instance::DeviceIdentity id) {
-    return lookup(id);
-}
-
-long select(service_instance::DeviceIdentity& exact, service_policy::Launch& launch,
-            unsigned ordinal) {
-    LockedIrq guard(ownership);
-    if (ordinal > used)
-        return -TU_ENODEV;
-    for (size_t i = 0; i < used; ++i) {
-        auto& a = adapters[i];
-        if ((!exact.empty() && exact != a.device) || (ordinal && ordinal != i + 1))
-            continue;
-        if (a.failed || !a.engine->healthy() || a.owner) {
-            if (ordinal || exact.valid())
-                return a.owner ? -TU_EBUSY : -TU_EIO;
-            continue;
-        }
-        exact = a.device;
-        __builtin_memset(launch.executable, 0, sizeof(launch.executable));
-        __builtin_memcpy(launch.executable, driver_path, sizeof(driver_path));
-        launch.device_policy = policy.id;
-        return 0;
-    }
-    return -TU_ENODEV;
-}
-
-long grant(user::Process& p, service_instance::DeviceIdentity id) {
-    auto* adapter = lookup(id);
-    if (!adapter)
-        return -TU_ENODEV;
+static long grant(RetainedDisplay& display, user::Process& p) {
+    auto* adapter = static_cast<Adapter*>(&display);
+    const auto id = display.device;
     auto* storage = memory::allocate(sizeof(vfs::File), alignof(vfs::File));
     auto* context = memory::allocate(sizeof(Lease), alignof(Lease));
     if (!storage || !context) {
@@ -802,7 +776,7 @@ long grant(user::Process& p, service_instance::DeviceIdentity id) {
     lease.process = &p;
     lease.image = p.image_epoch;
     lease.space = p.space;
-    __atomic_store_n(&p.intel_display_claim, true, __ATOMIC_RELEASE);
+    __atomic_store_n(&p.retained_display_claim, true, __ATOMIC_RELEASE);
     user::retain(p);
     user::retain_space(*p.space);
     auto& file = *new (storage) vfs::File;

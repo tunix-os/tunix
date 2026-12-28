@@ -84,7 +84,7 @@ account permissions and the supervisor's own ceiling still apply.
 | `--tty` | Change attributes and window size on the delegated stdin PTY slave. The supervisor saves and restores terminal settings. |
 | `--session-bus` | Connect to the caller's specific D-Bus listener at guest `/run/bus`. Replacing the host listener does not redirect the grant. |
 | `--wayland` | One preconnected Wayland stream on FD 3. The login's runtime directory stays private. |
-| `--render` | Request a render channel from the active Tunix provider. No seat, display lease, device registers or raw hardware handles. |
+| `--render` | Request a render channel and map only the transfer or coherent buffers offered to this process image. No seat, display lease, device registers or raw hardware handles. |
 
 The last three options also permit descriptor passing. They enable real
 desktop interactions, including the operations allowed by the compositor

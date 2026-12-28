@@ -13,7 +13,7 @@ struct VirtualAddress {
     uintptr_t value;
 };
 enum class Access { read_only, read_write }; // Dynamic mappings are always NX.
-enum class Cache { write_back, uncached };
+enum class Cache { write_back, uncached, write_combining };
 
 struct Mapping {
     PhysicalAddress physical;

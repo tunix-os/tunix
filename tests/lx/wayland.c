@@ -73,7 +73,6 @@ static void presented(void* data, struct wl_callback* callback, uint32_t ms) {
 // backend consumes the explicit render grant, never a display/seat grant.
 static int accelerate(struct Window* window, struct wl_display* connection,
                       struct wl_surface* surface) {
-    REQUIRE(!setenv("GALLIUM_DRIVER", "virpipe", 1));
     EGLDisplay display = eglGetPlatformDisplay(EGL_PLATFORM_WAYLAND_KHR, connection, NULL);
     REQUIRE(display && eglInitialize(display, NULL, NULL));
     const EGLint attributes[] = {EGL_SURFACE_TYPE,    EGL_WINDOW_BIT,     EGL_ALPHA_SIZE, 8,

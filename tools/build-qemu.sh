@@ -41,6 +41,17 @@ cd "$output_dir"
 graphics=()
 if [[ ${QEMU_VIRGL:-0} == 1 ]]; then
     graphics+=(--enable-opengl --enable-virglrenderer)
+    case ${QEMU_VIRGL_RENDERER:-local} in
+        local)
+            # Keep the renderer private to this emulator. Guests can change
+            # VirGL hosts without changing Tunix or the desktop's libraries.
+            prefix=$(python3 -B "$repo_dir/tools/virgl/host.py" "$tools_dir" "$jobs")
+            export PKG_CONFIG_PATH="$prefix/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+            graphics+=("--extra-ldflags=-Wl,-rpath,$prefix/lib")
+            ;;
+        system) ;;
+        *) echo "QEMU_VIRGL_RENDERER must be local or system" >&2; exit 1 ;;
+    esac
 fi
 "$source_dir/configure" "${graphics[@]}" --target-list=x86_64-softmmu --enable-kvm --enable-tcg \
     --enable-gtk --disable-sdl --disable-docs --disable-werror

@@ -154,7 +154,7 @@ def main():
     vm = build / 'ports-vm'
     subprocess.run(['make', 'disk', 'disk-uefi', 'root-programs', 'check-gpr', 'BUILD_DIR=' + str(vm),
                     'ROOT_DISK=1', 'ROOT_TRANSPORT=' + args.transport, 'ROOT_BOOT_TEST=1', 'BUSYBOX=1', 'BASH=0',
-                    *(['MESA_VIRGL=1', 'QEMU_GPU=1'] if args.linux_render else []),
+                    *(['QEMU_GPU=1'] if args.linux_render else []),
                     'SELF_TESTS=0', 'SCHED_DEBUG=0'], check=True, close_fds=False)
     if args.vm_benchmark:
         fragment = args.vm_benchmark == 'fragment'

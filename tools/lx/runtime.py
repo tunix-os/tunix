@@ -150,7 +150,11 @@ def stage(root, qualifier, obj, python, desktop, render):
         if render:
             for app in ('lx-egl', 'lx-window-egl'):
                 add('/usr/bin/' + app, work / app, 'exec')
-            search.insert(0, work / 'linux-render/lib')
+            # EGL clients can load the legacy desktop entry points by name.
+            # Use the same dispatch table as the linked libOpenGL.so.0.
+            render_lib = work / 'linux-render/lib'
+            add('/lib/libGL.so.1', render_lib / 'libGL.so.1', 'dso')
+            search.insert(0, render_lib)
         resolve(search)
         for item in origins.keys() - base:
             origins[item]['desktop'] = True

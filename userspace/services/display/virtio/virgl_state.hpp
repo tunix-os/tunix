@@ -2,8 +2,12 @@
 // Copyright (c) 2026 Tunix contributors
 
 #pragma once
-#include "render_budget.hpp"
-#include <tunix/render.h>
+#include "../../../../data/driver-sdk/include/tunix/driver/render_budget.hpp"
+#include "virgl_batch.hpp"
+#include "virgl_flights.hpp"
+#include "virgl_transfers.hpp"
+#include "surface_arena.hpp"
+#include <tunix/virgl.h>
 #include <tunix/internal/object_index.hpp>
 #include <errno.h>
 #include <stdint.h>
@@ -13,7 +17,7 @@
 
 namespace tunix::display::virtio {
 /** Account host-side shader and state objects independently of vertex/pixel
- * storage. The command batch owns its tentative ledger edits until the fence.
+ * storage. The batch owns tentative ledger edits until queue publication.
  * The caller retires this hardware context after any ambiguous device result. */
 class VirglState {
     using Index = internal::ObjectIndex;
@@ -22,6 +26,7 @@ class VirglState {
     struct Object {
         Node node;
         uint64_t bytes;
+        uint32_t shader_bytes, received, stage;
     };
 
     struct Subcontext {
@@ -44,7 +49,7 @@ class VirglState {
         free(&context);
     }
 
-    RenderBudget& budget_;
+    tunix::render::RenderBudget& budget_;
     Index contexts_;
     Index root_;
     Index* selected_ = &root_;
@@ -109,26 +114,57 @@ class VirglState {
 
     int record(const uint32_t* command, unsigned length, Edit*& edits) {
         const unsigned opcode = command[0] & 255;
-        if (opcode == 1 || opcode == 3) {
+        if (opcode == VIRGL_CCMD_CREATE_OBJECT || opcode == VIRGL_CCMD_DESTROY_OBJECT) {
             const unsigned type = (command[0] >> 8) & 255;
             const uint64_t key = (uint64_t(type) << 32) | command[1];
             auto* old = selected_->find(key);
-            if (opcode == 3)
+            if (opcode == VIRGL_CCMD_DESTROY_OBJECT)
                 return old ? insert(*selected_, old, nullptr, nullptr, key, false, edits) : 0;
             // Account one page of host bookkeeping and the submitted state.
             // IDs can be reused once the previous object is replaced/retired.
+            uint64_t charge = 4096 + sizeof(Object) + size_t(length) * 4;
+            uint32_t total = 0, received = 0, stage = 0;
+            if (type == VIRGL_OBJECT_SHADER) {
+                // The first offset is the total byte count. Subsequent
+                // fragments replace the ledger transactionally and must start
+                // at the next byte. Never charge just the last fragment.
+                const unsigned header = shader_header(command);
+                const unsigned payload = (length - header) * 4;
+                stage = command[2];
+                total = command[3];
+                if (total & VIRGL_OBJ_SHADER_OFFSET_CONT) {
+                    auto* part = old ? static_cast<Object*>(old->object) : nullptr;
+                    received = VIRGL_OBJ_SHADER_OFFSET_VAL(total);
+                    if (!part || part->stage != stage || !received || received != part->received ||
+                        received >= part->shader_bytes)
+                        return EINVAL;
+                    total = part->shader_bytes;
+                    charge = part->bytes;
+                } else {
+                    charge += total + uint64_t(command[4]) * 4;
+                }
+                const auto* text = reinterpret_cast<const char*>(command + header + 1);
+                const unsigned left = total - received;
+                if (payload >= left && (payload - left > 3 || text[left - 1]))
+                    return EINVAL;
+                received += payload < left ? payload : left;
+            }
             Object* object{};
-            if (auto error = prepare(object, 4096 + sizeof(Object) + size_t(length) * 4))
+            if (auto error = prepare(object, charge))
                 return error;
+            object->shader_bytes = total;
+            object->received = received;
+            object->stage = stage;
             if (auto error = insert(*selected_, old, &object->node, object, key, false, edits)) {
                 release(*object);
                 return error;
             }
-        } else if (opcode >= 28 && opcode <= 30) {
+        } else if (opcode == VIRGL_CCMD_SET_SUB_CTX || opcode == VIRGL_CCMD_CREATE_SUB_CTX ||
+                   opcode == VIRGL_CCMD_DESTROY_SUB_CTX) {
             const auto key = command[1];
             auto* node = contexts_.find(key);
             auto* selected = node ? static_cast<Subcontext*>(node->object) : nullptr;
-            if (opcode == 29) {
+            if (opcode == VIRGL_CCMD_CREATE_SUB_CTX) {
                 if (node)
                     return EINVAL;
                 if (auto error = prepare(selected, 4096 + sizeof(Subcontext)))
@@ -139,7 +175,7 @@ class VirglState {
                     return error;
                 }
                 selected_ = &selected->objects;
-            } else if (opcode == 28) {
+            } else if (opcode == VIRGL_CCMD_SET_SUB_CTX) {
                 if (!key)
                     selected_ = &root_;
                 else if (selected)
@@ -157,10 +193,21 @@ class VirglState {
     }
 
 public:
-    explicit VirglState(RenderBudget& budget) : budget_(budget) {}
+    RenderTimeline timeline;
+
+    /** Pixel-only DMA. Store the extent here because the arena links it by
+     * address, while poll records move as connections arrive and retire. */
+    struct TransferLane {
+        SurfaceArena::Extent extent;
+        uint64_t identity{};
+        TransferBindings bindings;
+    } transfer;
+
+    explicit VirglState(tunix::render::RenderBudget& budget) : budget_(budget) {}
 
     /** Call only after structural validation. publish receives one prepared
-     * command stream and returns the device completion status. */
+     * command stream and returns the publication status. Rejection after
+     * publication loses this context instead of rolling back executed work. */
     template <class Publish> int submit(const uint32_t* words, size_t count, Publish publish) {
         Edit* edits = nullptr;
         auto* previous = selected_;

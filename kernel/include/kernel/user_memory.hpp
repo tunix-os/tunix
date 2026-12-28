@@ -202,6 +202,12 @@ size_t service_mapping_pages();
 bool prepare_stream_close(Space&);
 /// As for reserve_service_pages, with shared discard frames at fork/retirement.
 uintptr_t reserve_stream_pages(Space&, const uint64_t* frames, size_t count, void* owner);
+/** Reserve non-RAM pages from a validated host-visible device aperture.
+ * Caller holds the provider lease and guarantees exclusive, cache-compatible
+ * use through synchronous detach or close_stream_mappings(). No generic VM
+ * copies, COW or descriptor sharing. Returns zero on failure. */
+uintptr_t reserve_stream_window(Space&, uint64_t physical, size_t bytes, memory::Cache,
+                                void* owner);
 /// Retire one binding's unique stream bases under a single topology lease
 /// and shootdown. An invalid owner or base fails before mutation. No allocation.
 bool close_stream_mappings(Space&, const uintptr_t* bases, size_t count, void* owner);

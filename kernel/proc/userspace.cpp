@@ -1844,7 +1844,7 @@ long confinement::control(unsigned operation, uintptr_t value) {
         return -TU_EINTR;
     if (!allows(p, value) || service_role(p) != service_image::Role::none ||
         p.space->cap_generation || p.space->remote_session || p.account_launch || p.device_claims ||
-        p.intel_display_claim || p.seat_offer)
+        p.retained_display_claim || p.seat_offer)
         return -TU_EPERM;
     if (auto error = require_context_owner(p))
         return error;

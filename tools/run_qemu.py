@@ -14,10 +14,11 @@ import tempfile
 
 import pci_group_fixture
 from qemu_affinity import Qmp
+from qemu_platform import gpu_aperture
 import uefi
 
 
-def display_device(model, modes):
+def display_device(model, modes, single=False):
     """Describe one GPU. QEMU validates its model-specific scanout limit."""
     outputs = []
     for index, mode in enumerate(modes.split(','), 1):
@@ -26,8 +27,15 @@ def display_device(model, modes):
             raise ValueError(f'expected WIDTHxHEIGHT in QEMU_GPU_OUTPUTS, got {mode!r}')
         width, height = map(int, match.groups())
         outputs.append(dict(name=f'Screen {index}', xres=width, yres=height))
-    return json.dumps(dict(driver=model, bus='gpurp', id='display0', iommu_platform=True,
-                           max_outputs=len(outputs), outputs=outputs))
+    device = dict(driver=model, bus='gpurp', id='display0', iommu_platform=True,
+                  max_outputs=len(outputs), **gpu_aperture(model))
+    if single:
+        if len(outputs) != 1:
+            raise ValueError('single-viewer display requires exactly one output')
+        device.update(xres=outputs[0]['xres'], yres=outputs[0]['yres'])
+    else:
+        device['outputs'] = outputs
+    return json.dumps(device)
 
 
 def main():
@@ -36,6 +44,7 @@ def main():
     parser.add_argument('--storage', type=Path, help='exclusive persistent root data image')
     parser.add_argument('--usb-storage', action='store_true', help='root disk is on xHCI')
     parser.add_argument('--gpu', action='store_true')
+    parser.add_argument('--single-output', action='store_true')
     parser.add_argument('--gpu-outputs', nargs=2, metavar=('MODEL', 'MODES'),
                         help='virtio GPU and comma-separated WIDTHxHEIGHT modes')
     parser.add_argument('--usb', action='store_true')
@@ -54,7 +63,7 @@ def main():
         if not args.gpu:
             parser.error('--gpu-outputs requires --gpu')
         try:
-            command += ['-device', display_device(*args.gpu_outputs)]
+            command += ['-device', display_device(*args.gpu_outputs, single=args.single_output)]
         except ValueError as error:
             parser.error(str(error))
     with ExitStack() as stack, tempfile.TemporaryDirectory(prefix='tunix-run-') as work:

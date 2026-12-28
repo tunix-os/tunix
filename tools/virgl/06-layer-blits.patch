@@ -1,0 +1,63 @@
+Subject: vrend: enable cube array samplers in the depth blitter
+
+--- a/src/vrend/vrend_blitter.c
++++ b/src/vrend/vrend_blitter.c
+@@ -272,6 +272,17 @@
+    }
+ }
+ 
++/* Color and depth blits use the same sampler syntax. */
++static const char *blit_sampler_extension(bool gles, enum tgsi_texture_type target, bool msaa)
++{
++   if (msaa && !gles)
++      return "#extension GL_ARB_texture_multisample : enable\n";
++   if (target == TGSI_TEXTURE_CUBE_ARRAY || target == TGSI_TEXTURE_SHADOWCUBE_ARRAY)
++      return gles ? "#extension GL_EXT_texture_cube_map_array : require\n"
++                  : "#extension GL_ARB_texture_cube_map_array : require\n";
++   return "";
++}
++
+ static GLuint blit_build_frag_tex_col(struct vrend_blitter_ctx *blit_ctx,
+                                       enum tgsi_texture_type tgsi_tex_target,
+                                       enum tgsi_return_type tgsi_ret,
+@@ -283,18 +294,8 @@
+    struct blit_swizzle_and_type swizzle_and_type;
+    unsigned swizzle_flags = 0;
+    char dest_swizzle_snippet[DEST_SWIZZLE_SNIPPET_SIZE] = "texel";
+-   const char *ext_str = "";
+    bool msaa = nr_samples > 1;
+-
+-   if (msaa && !blit_ctx->use_gles)
+-      ext_str = "#extension GL_ARB_texture_multisample : enable\n";
+-   else if (tgsi_tex_target == TGSI_TEXTURE_CUBE_ARRAY ||
+-            tgsi_tex_target == TGSI_TEXTURE_SHADOWCUBE_ARRAY) {
+-      if (blit_ctx->use_gles)
+-         ext_str = "#extension GL_EXT_texture_cube_map_array : require\n";
+-      else
+-         ext_str = "#extension GL_ARB_texture_cube_map_array : require\n";
+-   }
++   const char *ext_str = blit_sampler_extension(blit_ctx->use_gles, tgsi_tex_target, msaa);
+ 
+    if (blit_ctx->use_gles)
+       swizzle_flags |= BLIT_USE_GLES;
+@@ -359,6 +360,7 @@
+          vrend_shader_samplertypeconv(blit_ctx->use_gles, tgsi_tex_target), swizzle_and_type.type, swizzle_and_type.swizzle);
+    else
+       snprintf(shader_buf, 4096, blit_ctx->use_gles ? FS_TEXFETCH_DS_GLES : FS_TEXFETCH_DS_GL,
++         blit_sampler_extension(blit_ctx->use_gles, tgsi_tex_target, false),
+          vrend_shader_samplertypeconv(blit_ctx->use_gles, tgsi_tex_target), swizzle_and_type.swizzle);
+ 
+    VREND_DEBUG(dbg_blit, NULL, "-- Blit FS depth shader MSAA: %d -----------------\n"
+--- a/src/vrend/vrend_blitter.h
++++ b/src/vrend/vrend_blitter.h
+@@ -155,8 +155,8 @@
+    "   gl_FragDepth = float(texture(samp, tc%s).x);\n"  \
+    "}\n"
+ 
+-#define FS_TEXFETCH_DS_GL HEADER_GL FS_TEXFETCH_DS_BODY
+-#define FS_TEXFETCH_DS_GLES HEADER_GLES FS_TEXFETCH_DS_BODY
++#define FS_TEXFETCH_DS_GL FS_HEADER_GL FS_TEXFETCH_DS_BODY
++#define FS_TEXFETCH_DS_GLES FS_HEADER_GLES FS_TEXFETCH_DS_BODY
+ 
+ #define FS_TEXFETCH_DS_MSAA_BODY                                         \
+    "#extension GL_ARB_texture_multisample : enable\n"                    \
