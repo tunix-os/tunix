@@ -35,7 +35,7 @@ struct QueueGeometry {
     size_t queue_bytes = 0; ///< Shared queue DMA bytes, excluding kernel-only tail pages.
 };
 
-enum class DriverClass { diagnostic, ethernet, graphics };
+enum class DriverClass { diagnostic, ethernet, graphics, audio };
 
 struct Provider {
     DriverClass driver_class;
@@ -99,6 +99,14 @@ struct Provider {
     /// Must be bounded, allocation-free and leave queue completions intact.
     bool (*take_display_change)(volatile uint32_t*, const QueueGeometry&) = nullptr;
 
+    /// Grant-owner setup operation under the control mutex. The provider
+    /// validates the command and owns any MMIO writes. A failed hardware
+    /// transition requires revocation before the backing can be reused.
+    long (*audio_control)(volatile uint32_t*, const QueueGeometry&, uint64_t provider_frame,
+                          tunix_device_request&) = nullptr;
+    /// Read-only discovery data from the negotiated audio transport.
+    void (*audio_info)(const QueueGeometry&, tunix_device_request&) = nullptr;
+
     /** Decode only the policy-selected BAR shape. Acquisition still has to prove
      * the complete resource claim and config ownership before mapping it. */
     bool register_address(const pci::Function& function, uint64_t& output) const {
@@ -145,6 +153,7 @@ struct Provider {
     }
 };
 
+bool virtio_emulator_bars(void*, const pci::Function&, pci::Bar*, size_t&);
 const Provider* reviewed_provider(const pci::Function&);
 
 inline const Provider* emulated_endpoint(const pci::Function& f) {

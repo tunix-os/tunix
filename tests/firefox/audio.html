@@ -1,0 +1,40 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: GPL-2.0-or-later -->
+<!-- Copyright (c) 2026 Tunix contributors -->
+<meta charset="utf-8">
+<title>Web Audio on Tunix</title>
+<style>
+  body { background: #254277; color: white; font: 24px sans-serif; padding: 5%; }
+</style>
+<h1>Web Audio</h1>
+<p>Click anywhere to send the stereo test pattern.</p>
+<script>
+  const label = document.querySelector("p");
+  addEventListener("click", async () => {
+    try {
+      const context = new AudioContext({sampleRate: 48000});
+      await context.resume();
+      const buffer = context.createBuffer(2, 48000, 48000);
+      const left = buffer.getChannelData(0), right = buffer.getChannelData(1);
+      // Match tools/audio_fixture.py. Check every sample on the host, since
+      // a working timer or the browser's dummy driver can also fire "ended".
+      for (let i = 0; i < left.length; i++) {
+        left[i] = (i % 4093 - 2046) / 32768;
+        right[i] = -left[i];
+      }
+      const source = context.createBufferSource();
+      source.buffer = buffer;
+      source.connect(context.destination);
+      const finished = new Promise(resolve => source.onended = resolve);
+      source.start(context.currentTime + 0.25);
+      await finished;
+      await new Promise(resolve => setTimeout(resolve, 300));
+      await context.close();
+      label.textContent = "Submitted 48,000 stereo frames.";
+      document.body.style.background = "#268446";
+    } catch (e) {
+      label.textContent = String(e);
+      document.body.style.background = "#a52e4b";
+    }
+  }, {once: true});
+</script>

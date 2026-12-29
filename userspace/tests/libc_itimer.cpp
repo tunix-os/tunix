@@ -3,6 +3,8 @@
 
 #include <unistd.h>
 #include <sys/time.h>
+#include <sys/signalfd.h>
+#include <sys/timerfd.h>
 #include <sys/wait.h>
 #include <sys/resource.h>
 #include <signal.h>
@@ -304,6 +306,58 @@ void thread_notifications() {
 }
 }
 
+// Exercise the same descriptor paths used by event-driven native clients.
+// Verify readiness without a handler and consume a backlog in one read.
+static void event_files() {
+    sigset_t selected{}, previous{};
+    sigemptyset(&selected);
+    sigaddset(&selected, SIGRTMIN);
+    check(!pthread_sigmask(SIG_BLOCK, &selected, &previous), "block descriptor signals");
+    const int signals = signalfd(-1, &selected, SFD_CLOEXEC | SFD_NONBLOCK);
+    signalfd_siginfo records[2]{};
+    check(signals >= 0 && (fcntl(signals, F_GETFD) & FD_CLOEXEC) &&
+              read(signals, records, sizeof(records)) == -1 && errno == EAGAIN,
+          "empty nonblocking signal descriptor");
+    union sigval value{};
+    value.sival_int = 38;
+    check(!sigqueue(getpid(), SIGRTMIN, value), "queue descriptor payload");
+    value.sival_int = 52;
+    check(!sigqueue(getpid(), SIGRTMIN, value), "queue second descriptor payload");
+    pollfd watch{signals, POLLIN, 0};
+    sigset_t empty{};
+    sigemptyset(&empty);
+    check(signalfd(signals, &empty, 0) == signals && !poll(&watch, 1, 0) &&
+              signalfd(signals, &selected, 0) == signals && poll(&watch, 1, 0) == 1 &&
+              (watch.revents & POLLIN),
+          "descriptor mask updates readiness");
+    check(read(signals, records, 1) == -1 && errno == EINVAL &&
+              read(signals, records, sizeof(records)) == sizeof(records) &&
+              records[0].ssi_signo == unsigned(SIGRTMIN) && records[0].ssi_int == 38 &&
+              records[0].ssi_pid == unsigned(getpid()) && records[1].ssi_int == 52 &&
+              !poll(&watch, 1, 0),
+          "read whole pending records exactly once");
+    check(!close(signals) && !pthread_sigmask(SIG_SETMASK, &previous, nullptr),
+          "close signal descriptor");
+
+    const int fd = timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC | TFD_NONBLOCK);
+    uint64_t ticks{};
+    itimerspec prior{}, state{};
+    const itimerspec periodic{{0, 1000000}, {0, 2000000}}, off{};
+    watch = {fd, POLLIN, 0};
+    check(fd >= 0 && read(fd, &ticks, sizeof(ticks)) == -1 && errno == EAGAIN &&
+              !timerfd_settime(fd, 0, &periodic, &prior) && !prior.it_value.tv_sec &&
+              !prior.it_value.tv_nsec && poll(&watch, 1, 1000) == 1 && (watch.revents & POLLIN),
+          "arm and wait for a timer descriptor");
+    const timespec wait{0, 8000000};
+    check(!nanosleep(&wait, nullptr) && !timerfd_gettime(fd, &state) &&
+              state.it_interval.tv_nsec == periodic.it_interval.tv_nsec &&
+              read(fd, &ticks, sizeof(ticks)) == sizeof(ticks) && ticks > 1 &&
+              !timerfd_settime(fd, 0, &off, &prior) &&
+              prior.it_interval.tv_nsec == periodic.it_interval.tv_nsec && !poll(&watch, 1, 0) &&
+              !close(fd),
+          "catch up and disarm periodic descriptor");
+}
+
 static void object_timers() {
     sigset_t mask, previous;
     sigemptyset(&mask);
@@ -364,6 +418,10 @@ static void object_timers() {
           "create absolute UTC timer");
     itimerspec wall{{0, 0}, {original.tv_sec + 10, original.tv_nsec}};
     check(!timer_settime(timer, TIMER_ABSTIME, &wall, nullptr), "arm adjustable wall deadline");
+    const int cancel = timerfd_create(CLOCK_REALTIME, TFD_NONBLOCK | TFD_CLOEXEC);
+    check(cancel >= 0 &&
+              !timerfd_settime(cancel, TFD_TIMER_ABSTIME | TFD_TIMER_CANCEL_ON_SET, &wall, nullptr),
+          "arm cancelable wall descriptor");
     const timespec forward{original.tv_sec + 20, original.tv_nsec};
     check(!clock_settime(CLOCK_REALTIME, &forward) && !clock_gettime(CLOCK_MONOTONIC, &after),
           "step across absolute timer deadline");
@@ -380,6 +438,11 @@ static void object_timers() {
               sigtimedwait(&mask, &info, &limit) == SIGRTMIN && info.si_code == SI_TIMER &&
               !timer_delete(timer) && !pthread_sigmask(SIG_SETMASK, &previous, nullptr),
           "forward step remains observable after a backward step");
+    uint64_t ticks;
+    check(read(cancel, &ticks, sizeof(ticks)) == -1 && errno == ECANCELED &&
+              read(cancel, &ticks, sizeof(ticks)) == -1 && errno == EAGAIN && !close(cancel),
+          "clock step cancels the absolute descriptor once");
+    puts("userspace: native signal and timer descriptors passed");
     puts("userspace: POSIX timer objects, overruns, fork and UTC steps passed");
 }
 
@@ -501,6 +564,7 @@ static void cpu_timers() {
 }
 
 extern "C" void libc_itimer_tests() {
+    event_files();
     object_timers();
     thread_notifications();
     cpu_timers();

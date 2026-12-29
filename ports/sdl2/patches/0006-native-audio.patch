@@ -1,0 +1,39 @@
+Subject: Select the native PCM backend on Tunix
+
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -1205,6 +1205,12 @@
+ 
+ # General SDL subsystem options, valid for all platforms
+ if(SDL_AUDIO)
++  if(SDL_TUNIX_AUDIO)
++    add_definitions(-DSDL_AUDIO_DRIVER_TUNIX=1)
++    list(APPEND SOURCE_FILES ${SDL2_SOURCE_DIR}/src/audio/tunix/SDL_tunix.c)
++    list(APPEND EXTRA_LIBS tunix-audio)
++    set(HAVE_SDL_AUDIO TRUE)
++  endif()
+   # CheckDummyAudio/CheckDiskAudio - valid for all platforms
+   if(SDL_DUMMYAUDIO)
+     set(SDL_AUDIO_DRIVER_DUMMY 1)
+--- a/src/audio/SDL_sysaudio.h
++++ b/src/audio/SDL_sysaudio.h
+@@ -180,6 +180,7 @@
+ /* Not all of these are available in a given build. Use #ifdefs, etc. */
+ extern AudioBootStrap PIPEWIRE_bootstrap;
+ extern AudioBootStrap PULSEAUDIO_bootstrap;
++extern AudioBootStrap TUNIX_bootstrap;
+ extern AudioBootStrap ALSA_bootstrap;
+ extern AudioBootStrap JACK_bootstrap;
+ extern AudioBootStrap SNDIO_bootstrap;
+--- a/src/audio/SDL_audio.c
++++ b/src/audio/SDL_audio.c
+@@ -42,6 +42,9 @@
+ 
+ /* Available audio drivers */
+ static const AudioBootStrap *const bootstrap[] = {
++#ifdef SDL_AUDIO_DRIVER_TUNIX
++    &TUNIX_bootstrap,
++#endif
+ #ifdef SDL_AUDIO_DRIVER_PULSEAUDIO
+     &PULSEAUDIO_bootstrap,
+ #endif

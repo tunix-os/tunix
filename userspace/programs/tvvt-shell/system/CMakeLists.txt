@@ -31,11 +31,11 @@ qt_add_qml_module(TunixSystem
     SHARED URI Tunix.System VERSION 1.0
     PLUGIN_TARGET TunixSystem
     OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/Tunix/System"
-    SOURCES desktop.cpp desktop.hpp media.cpp media.hpp telemetry.cpp telemetry.hpp
+    SOURCES sound.hpp sound_model.cpp sound_model.hpp desktop.cpp desktop.hpp media.cpp media.hpp telemetry.cpp telemetry.hpp
             catalog.cpp catalog.hpp calculate.cpp calculate.hpp match.hpp process.hpp
             results.cpp results.hpp scanner.cpp scanner.hpp launcher.cpp launcher.hpp launcher_preferences.hpp
             shell.h shell.c workspace.h workspace.c appearance.h appearance.c)
-target_link_libraries(TunixSystem PRIVATE Qt6::Qml Qt6::Quick Qt6::Gui Qt6::Concurrent Qt6::DBus wayland-client)
+target_link_libraries(TunixSystem PRIVATE tunix-audio Qt6::Qml Qt6::Quick Qt6::Gui Qt6::Concurrent Qt6::DBus wayland-client)
 target_include_directories(TunixSystem PRIVATE ${CMAKE_CURRENT_BINARY_DIR} ${CMAKE_CURRENT_SOURCE_DIR})
 install(TARGETS TunixSystem LIBRARY DESTINATION qml/Tunix/System)
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/Tunix/System/qmldir"

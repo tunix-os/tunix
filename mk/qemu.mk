@@ -116,9 +116,18 @@ ifeq ($(QEMU_IOMMU_PROFILE),none)
 $(error QEMU_NIC=1 requires a protected IOMMU profile)
 endif
 QEMU_NIC_FLAGS := -device pcie-root-port,id=rp2,bus=pcie.0,addr=3,chassis=2,hotplug=off -device e1000e,id=nic0,bus=rp2,addr=0,romfile=,mac=52:54:00:12:34:56,netdev=wire -netdev $(QEMU_NETDEV)
-QEMU_NIC_SETUP := --nic --report "$(BUILD_DIR)/normal-nic-acs.json"
+QEMU_RUN_OPTIONS := --nic --report "$(BUILD_DIR)/normal-nic-acs.json"
 else ifneq ($(QEMU_NIC),0)
 $(error QEMU_NIC must be 0 or 1)
+endif
+
+QEMU_AUDIO ?= $(if $(and $(filter demo,$(MAKECMDGOALS)),$(filter-out none,$(QEMU_IOMMU_PROFILE))),auto,off)
+QEMU_MICROPHONE ?= 0
+ifneq ($(QEMU_AUDIO),off)
+ifeq ($(QEMU_IOMMU_PROFILE),none)
+$(error QEMU_AUDIO requires a protected IOMMU profile)
+endif
+QEMU_RUN_OPTIONS += --audio "$(QEMU_AUDIO)" $(if $(filter 1,$(QEMU_MICROPHONE)),--microphone)
 endif
 
 ROOT_IMAGE ?= $(abspath build/data/root.img)
@@ -133,7 +142,7 @@ QEMU_STORAGE_FLAGS := -drive file=$(ROOT_IMAGE),format=raw,if=none,id=rootdata -
 else
 QEMU_STORAGE_FLAGS := -device pcie-root-port,id=storageport,bus=pcie.0,addr=5,chassis=5,hotplug=off -device ich9-ahci,id=storage,bus=storageport,addr=0 -drive file=$(ROOT_IMAGE),format=raw,if=none,id=rootdata -device ide-hd,drive=rootdata,bus=storage.0
 endif
-QEMU_NIC_SETUP += --storage "$(ROOT_IMAGE)" $(if $(filter usb,$(ROOT_TRANSPORT)),--usb-storage)
+QEMU_RUN_OPTIONS += --storage "$(ROOT_IMAGE)" $(if $(filter usb,$(ROOT_TRANSPORT)),--usb-storage)
 run qemu run-headless debug run-uefi run-uefi-headless debug-uefi: root-image
 endif
 ROOT_IMAGE_ACTION ?= create
@@ -162,7 +171,7 @@ ifeq ($(USB_BOOT),1)
 QEMU_USB_MOUSE ?= 1
 QEMU_USB_FLAGS := -device pcie-root-port,id=usbrp,bus=pcie.0,addr=6,chassis=6,hotplug=off \
   -device qemu-xhci,id=usb,bus=usbrp,addr=0,msi=on,msix=off
-QEMU_NIC_SETUP += --usb
+QEMU_RUN_OPTIONS += --usb
 ifeq ($(QEMU_USB_MOUSE),1)
 QEMU_USB_FLAGS += -device $(or $(QEMU_USB_POINTER),usb-mouse),bus=usb.0
 endif
@@ -172,13 +181,13 @@ QEMU_DISK := -drive file=$(DISK_IMAGE),format=raw,if=ide,index=0 -boot c
 
 .PHONY: run qemu run-headless debug smoke
 run qemu: disk
-	$(PYTHON) tools/run_qemu.py $(QEMU_NIC_SETUP) $(if $(filter debug,$@),--hold) -- "$(QEMU)" $(QEMU_COMMON) $(QEMU_DISK) -serial mon:stdio $(QEMU_FLAGS)
+	$(PYTHON) tools/run_qemu.py $(QEMU_RUN_OPTIONS) $(if $(filter debug,$@),--hold) -- "$(QEMU)" $(QEMU_COMMON) $(QEMU_DISK) -serial mon:stdio $(QEMU_FLAGS)
 
 run-headless: disk
-	$(PYTHON) tools/run_qemu.py $(QEMU_NIC_SETUP) $(if $(filter debug,$@),--hold) -- "$(QEMU)" $(QEMU_COMMON) $(QEMU_DISK) -display none -serial mon:stdio $(QEMU_FLAGS)
+	$(PYTHON) tools/run_qemu.py $(QEMU_RUN_OPTIONS) $(if $(filter debug,$@),--hold) -- "$(QEMU)" $(QEMU_COMMON) $(QEMU_DISK) -display none -serial mon:stdio $(QEMU_FLAGS)
 
 debug: disk
-	$(PYTHON) tools/run_qemu.py $(QEMU_NIC_SETUP) $(if $(filter debug,$@),--hold) -- "$(QEMU)" $(QEMU_COMMON) $(QEMU_DISK) -display none -serial mon:stdio \
+	$(PYTHON) tools/run_qemu.py $(QEMU_RUN_OPTIONS) $(if $(filter debug,$@),--hold) -- "$(QEMU)" $(QEMU_COMMON) $(QEMU_DISK) -display none -serial mon:stdio \
 	  -S -gdb tcp:127.0.0.1:$(GDB_PORT) $(QEMU_FLAGS)
 
 smoke: disk
@@ -192,7 +201,7 @@ OVMF_VARS ?= /usr/share/OVMF/OVMF_VARS_4M.fd
 run-uefi run-uefi-headless debug-uefi: check-qemu disk-uefi
 
 run-uefi run-uefi-headless debug-uefi:
-	$(PYTHON) tools/run_qemu.py --uefi $(if $(filter 1,$(QEMU_GPU)),--gpu $(QEMU_GPU_LAYOUT)) $(QEMU_NIC_SETUP) $(if $(filter debug-uefi,$@),--hold) --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" -- \
+	$(PYTHON) tools/run_qemu.py --uefi $(if $(filter 1,$(QEMU_GPU)),--gpu $(QEMU_GPU_LAYOUT)) $(QEMU_RUN_OPTIONS) $(if $(filter debug-uefi,$@),--hold) --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" -- \
 	  "$(QEMU)" $(QEMU_COMMON) $(QEMU_GPU_FLAGS) -drive file=$(UEFI_IMAGE),format=raw,if=ide,index=0 -boot c \
 	  -serial mon:stdio $(if $(filter run-uefi-headless debug-uefi,$@),-display $(if $(and $(filter 1,$(QEMU_GPU)),$(filter 1,$(QEMU_VIRGL))),egl-headless,none),$(if $(filter 1,$(QEMU_GPU)),-display $(QEMU_GPU_DISPLAY))) \
 	  $(if $(filter debug-uefi,$@),-S -gdb tcp:127.0.0.1:$(GDB_PORT)) $(QEMU_FLAGS)
@@ -239,7 +248,7 @@ DEMO_BUILD_OPTIONS = LTO_DEFAULT=1 ROOT_DISK=1 ROOT_BOOT_TEST=0 BUSYBOX=1 BASH=0
 .PHONY: demo
 demo:
 	$(MAKE) run-uefi BUILD_DIR="$(DEMO_BUILD_DIR)" ROOT_IMAGE="$(DEMO_ROOT_IMAGE)" \
-	  QEMU_USB_POINTER="$(QEMU_USB_POINTER)" \
+	  QEMU_USB_POINTER="$(QEMU_USB_POINTER)" QEMU_AUDIO="$(QEMU_AUDIO)" \
 	  PORTS="$(PORTS)" TPKG_LOCK="$(TPKG_LOCK)" GNU_PRODUCTS="$(or $(GNU_PRODUCTS),$(GNU_CROSS_DIR)/products)" \
 	  QEMU_GPU="$(QEMU_GPU)" QEMU_VIRGL="$(QEMU_VIRGL)" QEMU_NETWORK="$(QEMU_NETWORK)" ROOT_NETWORK_DHCP="$(DEMO_DHCP)" \
 	  QEMU_SSH_PORT="$(if $(filter 1,$(DEMO_SSH)),$(DEMO_SSH_PORT))" ROOT_DEMO_SSH="$(DEMO_SSH)" \

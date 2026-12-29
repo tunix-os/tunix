@@ -957,7 +957,11 @@ class Ports:
             selection['native_recipe'] = tpkg.file_hash(ROOT / 'tests/toolchain' / ('native-' + name + '.sh'))
         if name == 'tunix-devel':
             selection['headers'] = digest(self.sdk / 'sysroot/usr/include')
-            selection['device_archive'] = tpkg.file_hash(self.sdk / 'sysroot/usr/lib/libtunix-device.a')
+            # This package ships the archives themselves. Keep their content
+            # in its key even when the shared-library interface is unchanged.
+            for soname in abi.CLIENT_LIBRARIES:
+                archive = soname.split('.so.', 1)[0] + '.a'
+                selection[archive] = tpkg.file_hash(self.sdk / 'sysroot/usr/lib' / archive)
         if enabled:
             selection['features'] = enabled
         if standalone:
@@ -1352,7 +1356,7 @@ class Ports:
             (assembled / 'lib').mkdir()
             (assembled / 'lib').chmod(0o755)
             owners['lib'] = ['@sdk']
-            for name in ('ld-tunix.so', 'libc.so.1'):
+            for name in abi.RUNTIME_FILES:
                 artifact = self.sdk / 'sysroot/lib' / name
                 if artifact.exists():
                     shutil.copyfile(artifact, assembled / 'lib' / name)

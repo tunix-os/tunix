@@ -16,7 +16,11 @@ class Candidate {
     vfs::Image image_;
     service_image::Role role_{};
 
+    long select_match(const vfs::Path&, vfs::MountNamespace*, service_policy::Launch&,
+                      const char* target, const char* sdk, const char* legacy, uint64_t record);
+
 public:
+    long select_usb_audio(const vfs::Path&, vfs::MountNamespace*, service_policy::Launch&);
     long select(const vfs::Path&, vfs::MountNamespace*, const device::DevicePolicy&,
                 service_policy::Launch&, uint16_t vendor, uint16_t product, uint64_t record);
 

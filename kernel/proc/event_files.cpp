@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (c) 2026 Tunix contributors
 
-// Linux x86-64 event descriptors. See Linux fs/signalfd.c and fs/timerfd.c.
+// Shared native and Linux x86-64 event descriptors. See Linux fs/signalfd.c and fs/timerfd.c.
 // Pending signals, deadlines and polling all remain native Tunix objects.
-#include "linux_events.hpp"
+#include "event_files.hpp"
+#include <tunix/event_files.h>
 #include "user_internal.hpp"
 #include <kernel/heap.hpp>
 #include <kernel/clock.hpp>
@@ -11,7 +12,7 @@
 #include <kernel/user_deadline.hpp>
 #include <new>
 
-namespace kernel::user::linux_events {
+namespace kernel::user::event_files {
 namespace {
 constexpr unsigned accepted_flags = TU_O_NONBLOCK | TU_O_CLOEXEC;
 
@@ -221,7 +222,7 @@ long signal_file(int fd, uintptr_t address, size_t bytes, unsigned flags) {
 }
 
 namespace {
-constexpr unsigned absolute = 1, cancel_on_set = 2;
+constexpr unsigned absolute = TU_TFD_ABSTIME, cancel_on_set = TU_TFD_CANCEL_ON_SET;
 constexpr uint64_t second = interval_timer::second;
 
 tunix_timespec duration(uint64_t ns) {

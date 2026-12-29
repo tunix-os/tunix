@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Tunix contributors
 
 #include <tunix/storage_service.h>
+#include <tunix/audio_protocol.h>
 #include <tunix/device_launch.h>
 #include <tunix/internal/device_control.h>
 #include "supervisor.hpp"
@@ -117,7 +118,8 @@ int Supervisor::start(unsigned timeout_ms, int user_scope, int device_index) {
         const auto result =
             role_ == TU_ROLE_STORAGE ? tunix_service_start_storage(&storage, &next)
             : (role_ == TU_ROLE_COMPATIBILITY || role_ == TU_ROLE_STREAM || role_ == TU_ROLE_USER ||
-               role_ == TU_ROLE_DEVICE)
+               role_ == TU_ROLE_DEVICE || role_ == TU_ROLE_AUDIO ||
+               role_ == TU_ROLE_USB_AUDIO_DRIVER)
                 ? (launch_.scope < 0 ? tunix_service_start_provider(role_, &next)
                                      : tunix_service_restart_provider(role_, launch_.scope, &next))
             : (device_index >= 0 && launch_.scope < 0)

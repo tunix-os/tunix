@@ -1,0 +1,40 @@
+.\" SPDX-License-Identifier: GPL-2.0-or-later
+.\" Copyright (c) 2026 Tunix contributors
+.Dd December 29, 2026
+.Dt PW-TUNIX-MICROPHONE 1
+.Os Tunix
+.Sh NAME
+.Nm pw-tunix-microphone
+.Nd share the current microphone with a private PipeWire session
+.Sh SYNOPSIS
+.Nm Fl -share
+.Sh DESCRIPTION
+Request permission to record from the default input and expose it as
+.Sy tunix.shared-input
+to all clients of this login's PipeWire graph.
+Any of those clients can record the shared input while the command runs.
+Only use this option if you trust the other applications in the session.
+.Pp
+Approve the prompt in TVVT.
+Start a recording client in a second terminal.
+The share ends after the last recording client disconnects, when the input
+disappears, or when you revoke access.
+Press Ctrl+C to stop a share, including one waiting for its first client.
+The command never reacquires permission or selects a replacement input.
+.Pp
+For a single private recording, use
+.Xr audiorecord 1
+directly.
+.Sh EXAMPLES
+.Bd -literal -offset indent
+pw-tunix-microphone --share
+.Ed
+.Pp
+In another terminal, record on the same graph.
+.Bd -literal -offset indent
+pw-record recording.wav
+.Ed
+.Sh SEE ALSO
+.Xr audioctl 1 ,
+.Xr audiorecord 1 ,
+.Xr startwayland 1

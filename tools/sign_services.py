@@ -92,28 +92,28 @@ def record(image, role, trust, private, work):
     return payload + signature
 
 
-def sign(output, init, edu, nic=None, terminal=None, input_service=None, compatibility=None, stream=None, network=None, user_service=None, storage_service=None, gpu=None, virtio_net=None, rtl8169=None, display_policy=None, intel_gpu=None, device_policy=None):
+# Record name -> service_image::Role. Multiple independent hardware
+# implementations may run with the same role. Never derive the role from
+# the executable name or the command-line order.
+ROLES = {
+    'init': 1, 'edu': 2, 'nic': 3, 'virtio-net': 3, 'rtl8169': 3,
+    'terminal': 4, 'input': 5, 'compat': 6, 'stream': 7, 'network': 8,
+    'user': 9, 'storage': 10, 'gpu': 11, 'intel-gpu': 11,
+    'display-policy': 12, 'device-policy': 13, 'audio': 14,
+    'virtio-snd': 15, 'hda': 15, 'usb-audio': 16,
+}
+
+
+def sign(output, images):
+    if not {'init', 'edu'} <= images.keys() <= ROLES.keys():
+        raise ValueError('missing or unknown service image')
     output.mkdir(parents=True, exist_ok=True)
     with (output / 'lock').open('a+b') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         private, trust = key_material(output)
         with tempfile.TemporaryDirectory(prefix='sign.', dir=output) as work:
-            signed = [(name, record(image, role, trust, private, Path(work)))
-                      for name, image, role in [('init.record', init, 1), ('edu.record', edu, 2)] +
-                      ([('nic.record', nic, 3)] if nic else []) +
-                      ([('terminal.record', terminal, 4)] if terminal else []) +
-                      ([('input.record', input_service, 5)] if input_service else []) +
-                      ([('compat.record', compatibility, 6)] if compatibility else []) +
-                      ([('stream.record', stream, 7)] if stream else []) +
-                      ([('network.record', network, 8)] if network else []) +
-                      ([('user.record', user_service, 9)] if user_service else []) +
-                      ([('storage.record', storage_service, 10)] if storage_service else []) +
-                      ([('virtio-net.record', virtio_net, 3)] if virtio_net else []) +
-                      ([('rtl8169.record', rtl8169, 3)] if rtl8169 else []) +
-                      ([('gpu.record', gpu, 11)] if gpu else []) +
-                      ([('intel-gpu.record', intel_gpu, 11)] if intel_gpu else []) +
-                      ([('display-policy.record', display_policy, 12)] if display_policy else []) +
-                      ([('device-policy.record', device_policy, 13)] if device_policy else [])]
+            signed = [(name + '.record', record(image, ROLES[name], trust, private, Path(work)))
+                      for name, image in images.items()]
         # Interrupted multi-file publication cannot authorize an image: the next
         # build repairs the public outputs and the kernel checks the entire set.
         write_if_changed(output / 'trust.bin', trust)
@@ -124,25 +124,12 @@ def sign(output, init, edu, nic=None, terminal=None, input_service=None, compati
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', type=Path, required=True)
-    parser.add_argument('--init', type=Path, required=True)
-    parser.add_argument('--edu', type=Path, required=True)
-    parser.add_argument('--nic', type=Path)
-    parser.add_argument('--terminal', type=Path)
-    parser.add_argument('--input', type=Path)
-    parser.add_argument('--compatibility', type=Path)
-    parser.add_argument('--stream', type=Path)
-    parser.add_argument('--network', type=Path)
-    parser.add_argument('--user', type=Path)
-    parser.add_argument('--storage', type=Path)
-    parser.add_argument('--virtio-net', type=Path)
-    parser.add_argument('--rtl8169', type=Path)
-    parser.add_argument('--gpu', type=Path)
-    parser.add_argument('--display-policy', type=Path)
-    parser.add_argument('--intel-gpu', type=Path)
-    parser.add_argument('--device-policy', type=Path)
+    for name in ROLES:
+        options = ['--compatibility', '--compat'] if name == 'compat' else ['--' + name]
+        parser.add_argument(*options, type=Path, required=name in ('init', 'edu'), dest=name)
     args = parser.parse_args()
     try:
-        sign(args.output, args.init, args.edu, args.nic, args.terminal, args.input, args.compatibility, args.stream, args.network, args.user, args.storage, args.gpu, args.virtio_net, args.rtl8169, args.display_policy, args.intel_gpu, args.device_policy)
+        sign(args.output, {name: vars(args)[name] for name in ROLES if vars(args)[name]})
     except (OSError, ValueError) as error:
         parser.exit(1, f'service signing: {error}\n')
 

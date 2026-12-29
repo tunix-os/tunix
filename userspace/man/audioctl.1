@@ -1,0 +1,68 @@
+.\" SPDX-License-Identifier: GPL-2.0-or-later
+.\" Copyright (c) 2026 Tunix contributors
+.Dd December 29, 2026
+.Dt AUDIOCTL 1
+.Os Tunix
+.Sh NAME
+.Nm audioctl
+.Nd list audio endpoints, change mixer settings and stop recordings
+.Sh SYNOPSIS
+.Nm Op Cm list
+.Nm Op Fl i
+.Op Fl d Ar provider:id
+.Cm stats | louder | quieter
+.Nm Op Fl i
+.Op Fl d Ar provider:id
+.Cm volume Ar percent
+.Nm Op Fl i
+.Op Fl d Ar provider:id
+.Cm mute Cm on | off | toggle
+.Nm Op Fl i
+.Fl d Ar provider:id
+.Cm default
+.Nm Cm revoke
+.Sh DESCRIPTION
+With no arguments,
+.Nm
+lists hardware inputs and outputs.
+An asterisk marks the default for each direction.
+The first column identifies the mixer generation and the endpoint within it.
+List again after a driver restart, mixer restart or reconnection.
+.Pp
+Commands address the default output unless
+.Fl i
+selects inputs or
+.Fl d
+names a specific endpoint in the chosen direction.
+Changes require the active desktop login or an authorized system process.
+.Bl -tag -width Ds
+.It Cm default
+Select the named endpoint for future opens.
+Existing streams retain their endpoint.
+.It Cm volume Ar percent
+Set linear gain from 0 to 100 without changing mute.
+.It Cm louder , quieter
+Increase or decrease gain by five percentage points.
+.It Cm mute Cm on | off | toggle
+Silence or restore audio without changing gain.
+Muting an input leaves its recording permissions intact.
+.It Cm revoke
+Stop this login's recordings and cancel pending approvals.
+A new recording needs a fresh decision.
+.It Cm stats
+Report attached streams, periods, frames, mixer underruns or overruns,
+processing times in nanoseconds and driver progress.
+The target is the desired number of queued hardware frames.
+Input activity is private to the active seat.
+.El
+.Sh EXAMPLES
+.Bd -literal -offset indent
+audioctl
+audioctl volume 70
+audioctl -i mute on
+audioctl stats
+.Ed
+.Sh SEE ALSO
+.Xr audioplay 1 ,
+.Xr audiorecord 1 ,
+.Xr tvvt-settings 1

@@ -74,10 +74,33 @@ static bool chord(struct Binding* binding, char* s) {
 
 static bool valid(const char* name, const char* arg) {
     static const char* const plain[] = {
-        "off",    "toggle-terminal",  "terminal",       "files",      "launcher", "logout",
-        "cycle",  "cycle-reverse",    "close",          "fullscreen", "maximize", "minimize",
-        "reload", "restore-defaults", "pin-workspace",  "overview",   "lock",     "screenshot",
-        "region", "sharing",          "revoke-actions", "floating",   "swap",     NULL,
+        "off",
+        "toggle-terminal",
+        "terminal",
+        "files",
+        "launcher",
+        "logout",
+        "cycle",
+        "cycle-reverse",
+        "close",
+        "fullscreen",
+        "maximize",
+        "minimize",
+        "reload",
+        "restore-defaults",
+        "pin-workspace",
+        "overview",
+        "lock",
+        "screenshot",
+        "region",
+        "sharing",
+        "revoke-actions",
+        "floating",
+        "swap",
+        "audio-mute",
+        "audio-lower",
+        "audio-raise",
+        NULL,
     };
     for (size_t i = 0; plain[i]; ++i)
         if (!strcmp(name, plain[i]))
@@ -341,6 +364,8 @@ bool handle_shortcut(struct Desktop* desktop, struct wlr_keyboard* device, uint3
     // Only bindings from the local config can pass text to the shell.
     if (!strcmp(b->action, "exec"))
         spawn_application(desktop, NULL, b->argument);
+    else if (!strncmp(b->action, "audio-", 6))
+        audio_shortcut(desktop, b->action);
     else if (!strcmp(b->action, "notify"))
         notify_action(desktop, b->argument);
     else if (!strcmp(b->action, "restore-defaults"))

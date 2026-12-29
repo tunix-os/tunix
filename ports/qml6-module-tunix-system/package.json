@@ -2,9 +2,11 @@
   "version": 1,
   "name": "qml6-module-tunix-system",
   "package_version": "1.0",
-  "package_revision": 8,
+  "package_revision": 9,
   "source": {"kind": "local", "path": "userspace/programs/tvvt-shell/system",
     "files": [
+      {"repo_path": "userspace/programs/sound/sound_model.cpp", "path": "sound_model.cpp"},
+      {"repo_path": "userspace/programs/sound/sound_model.hpp", "path": "sound_model.hpp"},
       {"repo_path": "userspace/programs/appearance/theme.hpp", "path": "theme.hpp"},
       {"repo_path": "include/tunix/internal/time_config.hpp", "path": "time_config.hpp"}
     ]},

@@ -17,6 +17,12 @@ import subprocess
 import tpkg
 
 
+# Components in the shared SDK runtime are owned by tunix-core. Use one list
+# for link checks, package staging, locks and cross-profile test overlays.
+CLIENT_LIBRARIES = ('libtunix-device.so.1', 'libtunix-audio.so.1')
+RUNTIME_FILES = ('ld-tunix.so', 'libc.so.1', *CLIENT_LIBRARIES)
+
+
 def revision(recipe):
     value = recipe.get('abi_revision', 0)
     if type(value) is not int or not 0 <= value < 1 << 63:
@@ -94,11 +100,13 @@ def runtime_interface(library):
     images = [dict(soname=soname, needed=needed, exports=exports)]
     # The embedded core owns this DSO even when no ports are staged. New
     # clients can bind its SONAME without making old images promise it.
-    device = library.with_name('libtunix-device.so.1')
-    if device.is_file():
-        name, deps, symbols, imports = _dynamic(device)
-        if name != device.name or deps or not set(imports) <= exports.keys():
-            raise ValueError('unexpected native device library dependency contract')
+    for component in CLIENT_LIBRARIES:
+        runtime = library.with_name(component)
+        if not runtime.is_file():
+            continue
+        name, deps, symbols, imports = _dynamic(runtime)
+        if name != component or deps or not set(imports) <= exports.keys():
+            raise ValueError(f'unexpected {component} library dependency contract')
         images.append(dict(soname=name, needed=deps, exports=symbols))
     return public_interface(images)
 

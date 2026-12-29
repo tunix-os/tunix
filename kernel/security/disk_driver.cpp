@@ -52,19 +52,33 @@ bool identifier(const uint8_t* p, size_t n) {
 long Candidate::select(const vfs::Path& root, vfs::MountNamespace* space,
                        const device::DevicePolicy& policy, service_policy::Launch& launch,
                        uint16_t vendor, uint16_t product, uint64_t pci_record) {
-    using Role = service_image::Role;
-    const char* cls = launch.role == Role::nic_driver   ? "nic"
-                      : launch.role == Role::edu_driver ? "edu"
-                      : launch.role == Role::gpu_driver ? "gpu"
-                                                        : nullptr;
-    if (!cls)
-        return -TU_EINVAL;
     uint8_t ids[]{uint8_t(vendor >> 8), uint8_t(vendor), uint8_t(product >> 8), uint8_t(product)};
     char pci[] = "0000:0000";
     hex(pci, ids, 2);
     hex(pci + 5, ids + 2, 2);
+    return select_match(root, space, launch, pci, policy.sdk, policy.legacy_sdk, pci_record);
+}
+
+long Candidate::select_usb_audio(const vfs::Path& root, vfs::MountNamespace* space,
+                                 service_policy::Launch& launch) {
+    // The driver receives bounded isochronous interfaces, never a PCI BAR.
+    return select_match(root, space, launch, "usb:01:02", "usb-audio", nullptr, 0);
+}
+
+long Candidate::select_match(const vfs::Path& root, vfs::MountNamespace* space,
+                             service_policy::Launch& launch, const char* target, const char* sdk,
+                             const char* legacy, uint64_t pci_record) {
+    using Role = service_image::Role;
+    const char* cls = launch.role == Role::usb_audio_driver ? "usb-audio"
+                      : launch.role == Role::audio_driver   ? "audio"
+                      : launch.role == Role::nic_driver     ? "nic"
+                      : launch.role == Role::edu_driver     ? "edu"
+                      : launch.role == Role::gpu_driver     ? "gpu"
+                                                            : nullptr;
+    if (!cls)
+        return -TU_EINVAL;
     char selection[] = "/etc/tunix/drivers/0000:0000";
-    __builtin_memcpy(selection + sizeof(selection) - sizeof(pci), pci, sizeof(pci));
+    __builtin_memcpy(selection + sizeof(selection) - 10, target, 10);
     vfs::Image config, record, elf;
     auto error = vfs::trusted_snapshot(root, space, selection, config, false);
     // Driverctl overrides are machine policy. Otherwise use the last complete
@@ -121,21 +135,24 @@ long Candidate::select(const vfs::Path& root, vfs::MountNamespace* space,
         !word(p, key, launch.executable + sizeof(directory) - 1) || !word(p, key, cls))
         return -TU_ENOEXEC;
     bool match = false;
-    for (;;) {
-        if (key - p < 10)
-            return -TU_ENOEXEC;
-        for (unsigned i = 0; i < 9; ++i) {
-            bool digit = (p[i] >= '0' && p[i] <= '9') || (p[i] >= 'a' && p[i] <= 'f');
-            if (i == 4 ? p[i] != ':' : !digit)
+    if (launch.role == Role::usb_audio_driver)
+        match = word(p, key, target);
+    else
+        for (;;) {
+            if (key - p < 10)
+                return -TU_ENOEXEC;
+            for (unsigned i = 0; i < 9; ++i) {
+                bool digit = (p[i] >= '0' && p[i] <= '9') || (p[i] >= 'a' && p[i] <= 'f');
+                if (i == 4 ? p[i] != ':' : !digit)
+                    return -TU_ENOEXEC;
+            }
+            match |= equal(p, target, 9);
+            p += 9;
+            if (*p++ == '\n')
+                break;
+            if (p[-1] != ',')
                 return -TU_ENOEXEC;
         }
-        match |= equal(p, pci, 9);
-        p += 9;
-        if (*p++ == '\n')
-            break;
-        if (p[-1] != ',')
-            return -TU_ENOEXEC;
-    }
     if (!match || key - p != 129 || p[128] != '\n')
         return -TU_ENODEV;
     if (!equal(key, tunix_driver_trust_start, 12))
@@ -170,8 +187,8 @@ long Candidate::select(const vfs::Path& root, vfs::MountNamespace* space,
         return -TU_EACCES;
     bool compatible = false;
     for (const auto& contract : contracts) {
-        if (service_image::contract_named(contract.name, policy.sdk) ||
-            service_image::contract_named(contract.name, policy.legacy_sdk)) {
+        if (service_image::contract_named(contract.name, sdk) ||
+            service_image::contract_named(contract.name, legacy)) {
             compatible = service_image::matches_contract(elf.data(), elf.size(), contract.bytes,
                                                          contract.size);
             if (compatible)

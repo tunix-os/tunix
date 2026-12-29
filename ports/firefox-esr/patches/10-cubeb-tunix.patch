@@ -1,0 +1,98 @@
+Subject: Use a native playback stream on Tunix. Keep device authority in audio-srv
+
+--- a/toolkit/moz.configure
++++ b/toolkit/moz.configure
+@@ -258,6 +258,8 @@
+ # ==============================================================
+ @depends(target)
+ def audio_backends_default(target):
++    if target.os == "Tunix":
++        return ("tunix",)
+     if target.os == "Android":
+         return (
+             "aaudio",
+@@ -292,6 +294,7 @@
+         "pulseaudio",
+         "sndio",
+         "sunaudio",
++        "tunix",
+         "wasapi",
+     ),
+     default=audio_backends_default,
+@@ -394,6 +397,16 @@
+ set_config("MOZ_OPENSL", imply_opensl, when="--enable-audio-backends")
+ 
+ set_config("MOZ_OSS", imply_oss, when="--enable-audio-backends")
++
++
++@depends("--enable-audio-backends", target)
++def tunix_audio(values, target):
++    if "tunix" in values and target.os != "Tunix":
++        die("The native Tunix audio backend requires a Tunix target")
++    return "tunix" in values or None
++
++
++set_config("MOZ_TUNIX_AUDIO", tunix_audio, when="--enable-audio-backends")
+ 
+ imply_option(
+     "--enable-pulseaudio",
+--- a/media/libcubeb/src/moz.build
++++ b/media/libcubeb/src/moz.build
+@@ -13,6 +13,11 @@
+     'cubeb_strings.c',
+     'cubeb_utils.cpp'
+ ]
++
++if CONFIG['MOZ_TUNIX_AUDIO']:
++    SOURCES += ['cubeb_tunix.c']
++    DEFINES['USE_TUNIX'] = True
++    OS_LIBS += ['tunix-audio']
+ 
+ if CONFIG['MOZ_ALSA']:
+     SOURCES += [
+--- a/media/libcubeb/src/cubeb.c
++++ b/media/libcubeb/src/cubeb.c
+@@ -28,6 +28,10 @@
+   void * user_ptr;
+ };
+ 
++#if defined(USE_TUNIX)
++int
++tunix_init(cubeb ** context, char const * context_name);
++#endif
+ #if defined(USE_PULSE)
+ int
+ pulse_init(cubeb ** context, char const * context_name);
+@@ -155,7 +159,11 @@
+   int (*init_oneshot)(cubeb **, char const *) = NULL;
+ 
+   if (backend_name != NULL) {
+-    if (!strcmp(backend_name, "pulse")) {
++    if (!strcmp(backend_name, "tunix")) {
++#if defined(USE_TUNIX)
++      init_oneshot = tunix_init;
++#endif
++    } else if (!strcmp(backend_name, "pulse")) {
+ #if defined(USE_PULSE)
+       init_oneshot = pulse_init;
+ #endif
+@@ -226,6 +234,9 @@
+      * to override all other choices
+      */
+     init_oneshot,
++#if defined(USE_TUNIX)
++    tunix_init,
++#endif
+ #if defined(USE_PULSE_RUST)
+     pulse_rust_init,
+ #endif
+@@ -309,6 +320,9 @@
+ cubeb_get_backend_names()
+ {
+   static const char * const backend_names[] = {
++#if defined(USE_TUNIX)
++    "tunix",
++#endif
+ #if defined(USE_PULSE)
+     "pulse",
+ #endif

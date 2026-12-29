@@ -1,0 +1,33 @@
+Subject: Recognize the Tunix cross target
+
+--- a/config.sub
++++ b/config.sub
+@@ -1737,7 +1737,7 @@
+ 	# Now accept the basic system types.
+ 	# The portable systems comes first.
+ 	# Each alternative MUST end in a * to match a version number.
+-	gnu* | android* | bsd* | mach* | minix* | genix* | ultrix* | irix* \
++	tunix* | gnu* | android* | bsd* | mach* | minix* | genix* | ultrix* | irix* \
+ 	     | *vms* | esix* | aix* | cnk* | sunos | sunos[34]* \
+ 	     | hpux* | unos* | osf* | luna* | dgux* | auroraux* | solaris* \
+ 	     | sym* |  plan9* | psp* | sim* | xray* | os68k* | v88r* \
+--- a/amixer/amixer.c
++++ b/amixer/amixer.c
+@@ -1596,7 +1596,7 @@
+ 	snd_hctl_elem_t *helem;
+ 	int err;
+ 
+-	setlinebuf(stdout);
++	setvbuf(stdout, NULL, _IOLBF, BUFSIZ);
+ 
+ 	if ((err = snd_hctl_open(&handle, card, 0)) < 0) {
+ 		error("Control %s open error: %s\n", card, snd_strerror(err));
+@@ -1677,7 +1677,7 @@
+ 	snd_mixer_t *handle;
+ 	int err;
+ 
+-	setlinebuf(stdout);
++	setvbuf(stdout, NULL, _IOLBF, BUFSIZ);
+ 
+ 	if ((err = snd_mixer_open(&handle, 0)) < 0) {
+ 		error("Mixer %s open error: %s", card, snd_strerror(err));

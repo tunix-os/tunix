@@ -8,6 +8,11 @@
 
 namespace kernel::service_instance {
 using service_image::Role;
+
+/// Counts are derived from boot-admitted resources, never driver requests.
+struct DeviceCounts {
+    size_t network{}, display{}, audio{};
+};
 class Ledger;
 class Charge;
 
@@ -59,7 +64,7 @@ public:
     Ledger(const Ledger&) = delete;
     Ledger& operator=(const Ledger&) = delete;
     /// Size hardware accounting once, before publishing device services.
-    bool prepare_devices(uint64_t epoch, size_t records, size_t nics, size_t gpus);
+    bool prepare_devices(uint64_t epoch, size_t records, DeviceCounts counts);
     bool reserve(Lease&, Role, uint64_t incarnation, uint64_t image);
     bool activate(Lease&, uint64_t incarnation, uint64_t image);
     Role role(const Lease&, uint64_t incarnation, uint64_t image) const;
@@ -93,7 +98,7 @@ private:
         service_policy::Budget total{};
     };
 
-    DeviceCeiling nic_{}, gpu_{};
+    DeviceCeiling nic_{}, gpu_{}, audio_{};
     const DeviceCeiling* device_ceiling(Role) const;
 
     uint32_t retained_[service_image::role_count]{};

@@ -5,7 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-namespace kernel::user::linux_events {
+namespace kernel::user::event_files {
 /// Create (fd = -1) or update a signal selector in the caller's private
 /// table. The mask is a checked 64-bit user word. Returns fd or -errno.
 long signal_file(int fd, uintptr_t mask, size_t bytes, unsigned flags);

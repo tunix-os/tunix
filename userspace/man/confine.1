@@ -36,6 +36,12 @@ Deny pathname lookup and binding for local sockets.
 Deny named shared memory, message queues and System V IPC.
 .It Fl -no-services
 Deny service discovery and private service scopes.
+.It Fl -no-audio
+Deny new connections to the native playback service.
+Confined processes cannot open native recording streams.
+Use
+.Fl -no-local-names
+as well to exclude new connections to session audio sockets.
 .It Fl -no-render
 Deny new render connections.
 .It Fl -no-children

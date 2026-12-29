@@ -49,6 +49,27 @@ class DisplayTests(unittest.TestCase):
                 run_qemu.display_device('virtio-vga', value)
 
 
+class AudioTests(unittest.TestCase):
+    def test_backend_and_capture_opt_in(self):
+        # Emulate different builds and login sessions. Never probe a real
+        # microphone or touch a desktop daemon during the host tests.
+        with patch.object(subprocess, 'run') as probe, patch.object(Path, 'is_socket') as sock:
+            probe.return_value.stdout = 'none\nalsa\npa\npipewire\n'
+            sock.return_value = False
+            self.assertEqual(run_qemu.audio_backend('qemu', Path('/run/absent')), 'none')
+            sock.return_value = True
+            args = run_qemu.audio_options('qemu', 'auto', False)
+            self.assertIn('pipewire,id=sound,timer-period=2000', args)
+            self.assertIn('iommu_platform=on', args[-1])
+            self.assertIn('streams=1', args[-1])
+            probe.return_value.stdout = 'none\nalsa\npa\n'
+            args = run_qemu.audio_options('qemu', 'auto', True)
+            self.assertIn('pa,id=sound,timer-period=2000', args)
+            self.assertIn('streams=2', args[-1])
+            probe.return_value.stdout = 'none\nalsa\n'
+            self.assertEqual(run_qemu.audio_backend('qemu', Path('/run/live')), 'none')
+
+
 class SessionTests(unittest.TestCase):
     def test_session_panel_selection(self):
         # Run the installed launcher logic against a private directory. The

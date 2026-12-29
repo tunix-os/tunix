@@ -1,4 +1,4 @@
-# USB, keyboard input and mass storage
+# USB, input, audio and mass storage
 
 Tunix keeps xHCI, USB enumeration, DMA ownership and transfer retirement in the
 kernel. A build-authenticated input service interprets HID reports, maintains a
@@ -173,6 +173,20 @@ A racing publisher sees the armed word and latches a VT-lane kick. Direct
 clients use their existing binding wait handshake. Cursor phases and exposed
 read leases supply absolute deadlines. Older producers that lack the wake
 handshake retain the bounded 1 ms fallback.
+
+## Audio streaming
+
+The kernel offers individual AudioStreaming interfaces to the endorsed
+`usb-audio-drv`. The driver checks class-specific descriptors, formats,
+clock ranges and endpoint synchronization before publishing a route to
+[audio-srv](audio.md). Other functions of a composite device keep their
+own owners. An unsupported alternate setting does not disable HID or storage.
+
+The driver schedules PCM frames in USB service intervals. xHCI owns endpoint
+contexts, DMA and isochronous retirement. A disconnect invalidates the old
+stream. The replacement must negotiate a new one, even if it has the same
+descriptors. Test this with `make -j32 test-audio-live AUDIO_CONTROLLER=usb
+AUDIO_SCENARIO=unplug`.
 
 ## Mass storage
 

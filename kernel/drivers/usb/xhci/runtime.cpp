@@ -20,6 +20,7 @@ void close_device(Controller& c, Controller::Device& d) {
     d.retiring = true;
     devtree::change(d.tree, TU_DEV_F_REMOVING | (d.hub ? TU_DEV_F_HUB : 0), TU_DEV_REMOVING);
     close_storage(d);
+    close_audio(d);
     if (d.observation)
         inventory::update(d.observation,
                           TU_USB_DESCRIPTOR | TU_USB_RETAINED | (d.hub ? TU_USB_HUB : 0));
@@ -211,6 +212,13 @@ bool runtime_event(Controller& c, const Trb& event) {
     if (d.retiring && endpoint == 1 &&
         (d.ep0.owns(event.parameter) || disabled_doorbell(event, true, slot, 1)))
         return true;
+    if (d.isochronous) {
+        bool matched;
+        if (!handle_iso(c, d, event, matched))
+            return rejected("isochronous completion");
+        if (matched)
+            return true;
+    }
     for (auto& interface : d.storage_interfaces) {
         for (auto& ep : interface.bulk) {
             if (ep.address && ep.index() == endpoint && d.retiring &&
@@ -435,13 +443,13 @@ void worker(void* context) {
     uint64_t next_topology = 0;
     for (;;) {
         const auto interrupts = __atomic_load_n(&c.interrupts, __ATOMIC_ACQUIRE);
-        const auto work = __atomic_load_n(&c.storage_work, __ATOMIC_ACQUIRE);
+        const auto work = __atomic_load_n(&c.service_work, __ATOMIC_ACQUIRE);
         const auto now = clock::now();
         const bool topology = now >= next_topology;
         if (topology)
             next_topology = now + 100000000;
         bool worked;
-        if (!scan(c, topology) || !service_storage(c, worked))
+        if (!scan(c, topology) || !service_audio(c) || !service_storage(c, worked))
             break;
         if (worked)
             continue;
@@ -456,12 +464,14 @@ void worker(void* context) {
                 const auto& w = *static_cast<Watch*>(p);
                 return __atomic_load_n(&w.controller.interrupts, __ATOMIC_ACQUIRE) !=
                            w.interrupts ||
-                       __atomic_load_n(&w.controller.storage_work, __ATOMIC_ACQUIRE) != w.work;
+                       __atomic_load_n(&w.controller.service_work, __ATOMIC_ACQUIRE) != w.work;
             },
             &watch, next_topology);
     }
-    for (auto& d : c.devices)
+    for (auto& d : c.devices) {
+        close_audio(d);
         close_storage(d);
+    }
     inventory::controller(c.ordinal, false);
     for (auto& d : c.devices)
         if (d.observation)

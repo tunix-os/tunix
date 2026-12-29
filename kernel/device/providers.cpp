@@ -3,6 +3,7 @@
 
 #include <kernel/device_provider.hpp>
 #include <kernel/edu_policy.hpp>
+#include <kernel/audio_policy.hpp>
 #include <kernel/virtio_gpu_policy.hpp>
 #include <kernel/nic_policy.hpp>
 #include <kernel/rtl8169_policy.hpp>
@@ -15,6 +16,8 @@ const Provider& e1000e_provider();
 const Provider& rtl8169_provider();
 const Provider& virtio_net_provider();
 const Provider& virtio_gpu_provider();
+const Provider& virtio_sound_provider();
+const Provider& hda_provider(const DevicePolicy&);
 
 namespace {
 bool edu_quiescent(volatile uint32_t* words) {
@@ -89,7 +92,28 @@ const Provider edu_provider{DriverClass::diagnostic,
                             nullptr};
 }
 
+bool virtio_emulator_bars(void*, const pci::Function& f, pci::Bar* bars, size_t& count) {
+    // Modern-only QEMU layout: MSI-X BAR1 and 64-bit prefetchable BAR4/5.
+    // Size probing below must agree with these complete acquired extents.
+    if (f.bars[0] || f.bars[2] || f.bars[3] || !f.bars[1] || (f.bars[1] & 15) ||
+        (f.bars[4] & 15) != 12)
+        return false;
+    const auto base = (uint64_t(f.bars[5]) << 32) | (f.bars[4] & ~15ull);
+    if (!base || base > UINT64_MAX - 16384)
+        return false;
+    bars[0] = {{f.bars[1], uint64_t(f.bars[1]) + 4096}, 1, false, false, false};
+    bars[1] = {{base, base + 16384}, 4, false, true, true};
+    count = 2;
+    return true;
+}
+
 const Provider* reviewed_provider(const pci::Function& function) {
+    if (TUNIX_IOMMU_BOOT && matches(audio::ich6, function))
+        return &hda_provider(audio::ich6);
+    if (TUNIX_IOMMU_BOOT && matches(audio::ich9, function))
+        return &hda_provider(audio::ich9);
+    if (TUNIX_IOMMU_BOOT && matches(audio::virtio_policy, function))
+        return &virtio_sound_provider();
     if (TUNIX_IOMMU_BOOT && matches(gpu::virtio_policy, function))
         return &virtio_gpu_provider();
     if (TUNIX_RTL8169_DRIVER && matches(nic::rtl8169_policy, function))

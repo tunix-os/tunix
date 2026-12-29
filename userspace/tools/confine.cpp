@@ -18,6 +18,7 @@ constexpr struct {
     {"--no-local-names", TU_ALLOW_LOCAL_NAMES, "Unix socket pathname lookup and binding"},
     {"--no-named-ipc", TU_ALLOW_NAMED_IPC, "named shared memory, queues and System V IPC"},
     {"--no-services", TU_ALLOW_SERVICES, "service discovery and private scopes"},
+    {"--no-audio", TU_ALLOW_PLAYBACK, "new playback streams"},
     {"--no-render", TU_ALLOW_RENDER, "new render connections"},
     {"--no-children", TU_ALLOW_CHILDREN, "child processes (threads still work)"},
     {"--no-child-signals", TU_ALLOW_SIGNAL_CHILDREN, "signals to direct children"},

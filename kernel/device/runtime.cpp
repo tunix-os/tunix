@@ -16,6 +16,7 @@
 #include <kernel/device_message.hpp>
 #include <kernel/edu_policy.hpp>
 #include <kernel/device_provider.hpp>
+#include <tunix/audio_device.h>
 #include <kernel/pci_acquisition.hpp>
 #include <kernel/pci_resource_plan.hpp>
 #include <kernel/pci_transport.hpp>
@@ -1772,6 +1773,7 @@ long ioctl(vfs::File& file, uint64_t command, vfs::Transfer& transfer, uint64_t)
             request.generation || request.sequence || request.bytes || request.reserved[0] ||
             request.reserved[1] || ((request.id || request.epoch || request.policy) && !selector) ||
             (request.argument && request.operation != TUNIX_DEVICE_ARM &&
+             request.operation != TUNIX_DEVICE_AUDIO_CONTROL &&
              request.operation != TUNIX_DEVICE_REGION_INFO)) {
             return -TU_EINVAL;
         }
@@ -1950,12 +1952,30 @@ long ioctl(vfs::File& file, uint64_t command, vfs::Transfer& transfer, uint64_t)
                 return transfer.out(transfer.context, 0, &request, sizeof(request)) ? 0
                                                                                     : -TU_EFAULT;
             }
-            if (h.kind == Kind::operating && request.operation == TUNIX_DEVICE_GPU_INFO) {
+            if (h.kind == Kind::operating && (request.operation == TUNIX_DEVICE_GPU_INFO ||
+                                              request.operation == TUNIX_DEVICE_AUDIO_INFO)) {
                 Lock control(g.control);
                 const auto& d = devices[g.device];
-                if (!admission(g) || g.lifecycle.phase() != Phase::active || !d.provider->gpu_info)
+                auto info = request.operation == TUNIX_DEVICE_GPU_INFO ? d.provider->gpu_info
+                                                                       : d.provider->audio_info;
+                if (!admission(g) || g.lifecycle.phase() != Phase::active || !info)
                     return -TU_EPERM;
-                d.provider->gpu_info(d.queues, request);
+                info(d.queues, request);
+                return transfer.out(transfer.context, 0, &request, sizeof(request)) ? 0
+                                                                                    : -TU_EFAULT;
+            }
+            if (h.kind == Kind::operating && request.operation == TUNIX_DEVICE_AUDIO_CONTROL) {
+                Lock control(g.control);
+                auto& d = devices[g.device];
+                if (!admission(g) || g.lifecycle.phase() != Phase::active || !g.io_started ||
+                    !d.provider->audio_control)
+                    return -TU_EPERM;
+                const long result =
+                    d.provider->audio_control(regs(d), d.queues, provider_frame(d, g), request);
+                if (result == -TU_EIO)
+                    revoke(g);
+                if (result)
+                    return result;
                 return transfer.out(transfer.context, 0, &request, sizeof(request)) ? 0
                                                                                     : -TU_EFAULT;
             }
@@ -2045,7 +2065,7 @@ bool initialize(iommu::Engine* const* units, iommu::Domain* domains, const acpi:
     runtime_io = &io;
     if (!devices.allocate(count) || !controllers.allocate(count))
         return false;
-    size_t nics = 0, gpus = 0;
+    service_instance::DeviceCounts counts{};
     for (unsigned i = 0; i < devices.size; ++i) {
         auto& d = devices[i];
         if (!units[i] || !units[i]->interrupt_remapping_active()) {
@@ -2081,9 +2101,11 @@ bool initialize(iommu::Engine* const* units, iommu::Domain* domains, const acpi:
             return false;
         d.limits = d.provider->policy->limits;
         if (d.provider->driver_class == DriverClass::graphics)
-            ++gpus;
+            ++counts.display;
+        else if (d.provider->driver_class == DriverClass::audio)
+            ++counts.audio;
         else if (d.provider->driver_class == DriverClass::ethernet)
-            ++nics;
+            ++counts.network;
         if (!ecam || !d.record || !valid_policy(*d.provider->policy) || !d.limits.iova.begin ||
             d.limits.iova.end > domains[i].arena_bytes() ||
             d.provider->private_dma_pages >= arena_pages(d) ||
@@ -2211,8 +2233,8 @@ bool initialize(iommu::Engine* const* units, iommu::Domain* domains, const acpi:
         }
     }
     const auto& catalog = pci::platform_catalog();
-    if (!user::prepare_service_devices(catalog.epoch, catalog.count, nics,
-                                       gpus + retained_displays.count()))
+    counts.display += retained_displays.count();
+    if (!user::prepare_service_devices(catalog.epoch, catalog.count, counts))
         return false;
     for (unsigned i = 0; i < controller_count; ++i) {
         auto& c = controllers[i];

@@ -39,6 +39,9 @@ Shape {
                 case "time": return "M21 12A9 9 0 1 1 3 12A9 9 0 1 1 21 12M12 7V12L16 14";
                 case "cpu": return "M5 5H19V19H5ZM9 9H15V15H9ZM9 2V5M15 2V5M9 19V22M15 19V22M2 9H5M2 15H5M19 9H22M19 15H22";
                 case "memory": return "M2 6H22V16H2ZM5 16V19M9 16V19M15 16V19M19 16V19M6 10V12M10 10V12M14 10V12M18 10V12";
+                case "speaker": return "M3 9H7L13 4V20L7 15H3ZM16 9Q20 12 16 15M19 6Q25 12 19 18";
+                case "muted": return "M3 9H7L13 4V20L7 15H3ZM16 9L22 15M16 15L22 9";
+                case "microphone": return "M9 5A3 3 0 0 1 15 5V12A3 3 0 0 1 9 12ZM5 10V12A7 7 0 0 0 19 12V10M12 19V22M9 22H15";
                 case "disk": return "M2 13L5 5H19L22 13V19H2ZM2 13H22M6 16H7M10 16H11";
                 case "network": return "M8 2H16V9H8ZM2 16H9V22H2ZM15 16H22V22H15ZM12 9V12M5.5 16V12H18.5V16";
                 case "offline": return "M3 4L20 21M8 3H16V9H14M2 16H9V22H2ZM5 16V12H9M17 12H19V14";

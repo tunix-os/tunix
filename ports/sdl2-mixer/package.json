@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "name": "sdl2-mixer",
+  "package_name": "libsdl2-mixer-2.0-0",
+  "package_version": "2.8.2",
+  "package_revision": 1,
+  "build_system": "cmake",
+  "source": {
+    "kind": "archive",
+    "url": "https://www.libsdl.org/projects/SDL_mixer/release/SDL2_mixer-2.8.2.tar.gz",
+    "sha256": "938dff531d00ace2296557a6599abe6f34599e2f34f0a4a08a397e2ccac8b8f7"
+  },
+  "host_tools": ["cmake", "make", "gcc", "pkg-config", "install"],
+  "build_dependencies": ["libsdl2-dev", "libm-dev"],
+  "runtime_dependencies": ["libsdl2-2.0-0>=0:2.32.10-2", "libm"],
+  "configure_args": [
+    "-DCMAKE_BUILD_TYPE=Release", "-DSDL2MIXER_INSTALL=ON", "-DSDL2MIXER_SAMPLES=OFF",
+    "-DSDL2MIXER_DEPS_SHARED=OFF", "-DSDL2MIXER_VENDORED=OFF", "-DSDL2MIXER_CMD=OFF",
+    "-DSDL2MIXER_MIDI=OFF",
+    "-DSDL2MIXER_MOD=OFF", "-DSDL2MIXER_OPUS=OFF", "-DSDL2MIXER_WAVPACK=OFF",
+    "-DSDL2MIXER_VORBIS=STB"
+  ],
+  "install_commands": [
+    ["install", "-Dm644", "{source}/LICENSE.txt", "{destdir}/usr/share/licenses/libsdl2-mixer-2.0-0/LICENSE.txt"]
+  ],
+  "subpackages": {
+    "libsdl2-mixer-dev": {
+      "paths": ["usr/include", "usr/lib/pkgconfig", "usr/lib/cmake", "usr/lib/libSDL2_mixer.so"],
+      "runtime_dependencies": ["libsdl2-mixer-2.0-0", "libsdl2-dev"]
+    }
+  }
+}

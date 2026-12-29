@@ -2,7 +2,7 @@
   "version": 1,
   "name": "firefox-esr",
   "package_version": "153.9.0esr",
-  "package_revision": 3,
+  "package_revision": 4,
   "source": {
     "kind": "archive",
     "url": "https://archive.mozilla.org/pub/firefox/releases/153.9.0esr/source/firefox-153.9.0esr.source.tar.xz",
@@ -39,7 +39,7 @@
         "usr/lib/firefox-esr-tests",
         "usr/share/firefox-esr-tests"
       ],
-      "runtime_dependencies": ["firefox-esr=0:153.9.0esr-3"]
+      "runtime_dependencies": ["firefox-esr=0:153.9.0esr-4"]
     }
   },
   "host_tools": ["make", "patch", "python3", "gcc", "g++", "perl", "autoconf2.13",

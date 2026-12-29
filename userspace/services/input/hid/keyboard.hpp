@@ -63,8 +63,9 @@ private:
         uint32_t offset = 0;
         uint16_t count = 0, maximum = 0;
         uint8_t bits = 0, id = 0;
-        bool variable = false;
-        uint16_t first_usage = 0, usage_count = 0;
+        bool variable = false, consumer = false;
+        uint16_t first_usage = 0;
+        uint32_t usage_count = 0;
         uint16_t* usages = nullptr; // Explicit list; ranges need only first_usage.
 
         unsigned usage(unsigned index) const {

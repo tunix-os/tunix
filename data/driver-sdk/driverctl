@@ -21,11 +21,15 @@ public() {
 
 message() {
     # Sign the final executable digest together with the candidate identity and
-    # PCI match. Reconstructing the message also detects swapped sidecars.
+    # device match. Reconstructing the message also detects swapped sidecars.
     case "$2" in ''|*[!a-z0-9-]*) die "invalid driver identity";; *-drv) ;; *) die "expected a -drv identity";; esac
-    case "$3" in nic|gpu|edu) ;; *) die "unknown driver class";; esac
-    case "$4" in ''|*[!0-9a-f,:]*) die "invalid PCI match";; esac
-    printf '%s\n' "$4" | LC_ALL=C grep -Eq '^[0-9a-f]{4}:[0-9a-f]{4}(,[0-9a-f]{4}:[0-9a-f]{4})*$' || die "expected vendor:device PCI matches"
+    case "$3" in nic|gpu|audio|usb-audio|edu) ;; *) die "unknown driver class";; esac
+    if [ "$3" = usb-audio ]; then
+        [ "$4" = usb:01:02 ] || die "expected USB AudioStreaming class match"
+    else
+        case "$4" in ''|*[!0-9a-f,:]*) die "invalid PCI match";; esac
+        printf '%s\n' "$4" | LC_ALL=C grep -Eq '^[0-9a-f]{4}:[0-9a-f]{4}(,[0-9a-f]{4}:[0-9a-f]{4})*$' || die "expected vendor:device PCI matches"
+    fi
     cp -- "$1" "$tmp/image"
     objcopy --dump-section ".note.tunix.driver=$tmp/contract" "$tmp/image" "$tmp/inspected"
     [ -s "$tmp/contract" ] || die "missing SDK driver contract"
@@ -35,6 +39,7 @@ message() {
     grep -q '(NEEDED)' "$tmp/dynamic" && die "unexpected shared library dependency"
     # Verify the note against the selected SDK before endorsing the ELF.
     profiles=$3
+    [ "$3" != audio ] || profiles="virtio-snd hda"
     [ "$3" != nic ] || profiles="nic e1000e virtio-net rtl8169"
     [ "$3" != gpu ] || profiles="gpu display render virtio-gpu intel-gpu"
     matched=false
@@ -59,7 +64,7 @@ keygen)
 enroll)
     [ "$#" -eq 3 ] || die "enroll PUBLIC_KEY CLASS"
     [ "$(id -u)" = 0 ] || die "machine administrator required"
-    case "$3" in nic|gpu|edu) ;; *) die "unknown driver class";; esac
+    case "$3" in nic|gpu|audio|usb-audio|edu) ;; *) die "unknown driver class";; esac
     public "$2"
     dir=/etc/tunix/driver-keys/"$3"
     mkdir -p "$dir"
@@ -72,15 +77,16 @@ enroll)
     ;;
 select|selected)
     case "${2-}" in
+        usb:01:02) ;;
         [0-9a-f][0-9a-f][0-9a-f][0-9a-f]:[0-9a-f][0-9a-f][0-9a-f][0-9a-f]) ;;
-        *) die "expected one lowercase vendor:device pair";;
+        *) die "expected a lowercase vendor:device pair or usb:01:02";;
     esac
     dir=/etc/tunix/drivers
     if [ "$1" = selected ]; then
-        [ "$#" -eq 2 ] || die "selected PCI_ID"
+        [ "$#" -eq 2 ] || die "selected DEVICE"
         if [ -f "$dir/$2" ]; then cat "$dir/$2"; else echo default; fi
     else
-        [ "$#" -eq 3 ] && [ "$(id -u)" = 0 ] || die "select PCI_ID DRIVER requires root"
+        [ "$#" -eq 3 ] && [ "$(id -u)" = 0 ] || die "select DEVICE DRIVER requires root"
         case "$3" in default) rm -f "$dir/$2"; exit 0;; embedded) ;;
             ''|*[!a-z0-9-]*) die "invalid driver identity";; *-drv) ;;
             *) die "expected a -drv identity";; esac
@@ -92,7 +98,7 @@ select|selected)
     fi
     ;;
 sign|verify)
-    [ "$#" -eq 7 ] || die "$1 KEY ELF ID CLASS PCI_MATCHES RECORD"
+    [ "$#" -eq 7 ] || die "$1 KEY ELF ID CLASS MATCHES RECORD"
     message "$3" "$4" "$5" "$6"
     if [ "$1" = sign ]; then
         openssl pkey -in "$2" -pubout -out "$tmp/public"

@@ -493,7 +493,7 @@ files on the disk root. Disk-installed drivers have separate package owners.
 
 | Package | Payload |
 | --- | --- |
-| `tunix-drivers-base` | Drivers shipped with the default system build, including `e1000e-drv`, `virtio-net-drv`, `rtl8169-drv`, `virtio-gpu-drv`, `intel-gpu-drv`, and `edu-drv` in profiles that include it |
+| `tunix-drivers-base` | Drivers shipped with the default system build, including `e1000e-drv`, `virtio-net-drv`, `rtl8169-drv`, `virtio-gpu-drv`, `intel-gpu-drv`, `virtio-snd-drv`, `hda-drv`, `usb-audio-drv` and `edu-drv` in profiles that include it |
 | `tunix-drivers-gpu` | A future optional set of advanced GPU drivers |
 | `btmtk-drivers` | Example of a separate package for a hardware family, maintained by Tunix or a third party |
 
@@ -656,6 +656,10 @@ and `DRIVER_PROFILE = render`. A display-only implementation can select
 `display`. The bundled `virtio-gpu` profile includes both interfaces and its
 private wire protocol. Endorsement never substitutes for a device grant.
 
+For [audio](audio.md), select class `audio` with profile `virtio-snd` or
+`hda` for the corresponding PCI contract. USB AudioStreaming uses class and
+profile `usb-audio` and the interface class match `usb:01:02`.
+
 For a local PCI NIC driver, a minimal Makefile is:
 
 ```make
@@ -684,6 +688,7 @@ Install the executable and its detached endorsement together as
 | --- | --- |
 | `driverctl enroll local-signer/public.pem nic` | Enroll the public key for the NIC class. Root-owned `/etc/tunix/driver-keys/nic/` indexes it by the SHA-256 digest of its DER encoding. |
 | `driverctl select 8086:10d3 NAME-drv` | Select the disk executable for matching PCI vendor/device IDs at the next controlled launch. |
+| `driverctl select usb:01:02 NAME-drv` | Select a signed USB AudioStreaming driver. The same interface identifier works for inspection and clearing. |
 | `driverctl selected 8086:10d3` | Report the configured choice. |
 | `driverctl select 8086:10d3 embedded` | Request the boot copy. |
 | `driverctl select 8086:10d3 default` | Clear the override and consult the current device rules. |

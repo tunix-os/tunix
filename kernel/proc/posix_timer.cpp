@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Tunix contributors
 
 #include "user_internal.hpp"
-#include "linux_events.hpp"
+#include "event_files.hpp"
 #include <kernel/clock.hpp>
 #include <kernel/heap.hpp>
 #include <kernel/interval_timer_model.hpp>
@@ -965,7 +965,7 @@ void retire_cpu_timer_watch(CpuTimerWatch& watch) {
 void recheck_realtime_timers(uint64_t generation, bool previous_valid, uint64_t previous,
                              uint64_t replacement) {
     const auto cutoff = previous_valid && previous > replacement ? previous : replacement;
-    linux_events::step_clock(generation, cutoff);
+    event_files::step_clock(generation, cutoff);
     while (process_wall(cutoff, generation, true)) {
     }
     wall_updated();

@@ -7,7 +7,32 @@
 #include <cstdio>
 using namespace kernel::usb::xhci;
 
+static void isochronous() {
+    alignas(4096) Trb dma[IsoRing::entries]{};
+    IsoRing iso;
+    constexpr uint64_t base = 0x50000;
+    assert(iso.initialize(dma, base));
+    uint16_t sizes[IsoRing::capacity]{};
+    for (auto& n : sizes)
+        n = 196;
+    assert(iso.issue(0x80000, 256, sizes, IsoRing::capacity, 196, true));
+    assert(!iso.issue(0x80000, 256, sizes, 1, 196, false));
+    assert(!(dma[0].control & 32) && (dma[0].control & 4));
+    assert(dma[IsoRing::capacity - 1].control & 32);
+    assert(!iso.complete(base + 7) && !iso.complete(base + sizeof(dma)));
+    // Short input completion, followed by an IOC that retires preceding TDs.
+    assert(iso.complete(base + 2 * 16) == 3);
+    assert(!iso.complete(base + 2 * 16));
+    assert(iso.complete(base + (IsoRing::capacity - 1) * 16) == IsoRing::capacity - 3);
+    assert(!iso.pending());
+    assert(iso.issue(0x80000, 256, sizes, 10, 196, false));
+    assert((dma[IsoRing::entries - 1].control & 3) == 3 && !(dma[0].control & 1));
+    assert(!iso.complete(base + (IsoRing::entries - 1) * 16));
+    assert(iso.complete(base + 8 * 16) == 10);
+}
+
 int main() {
+    isochronous();
     const kernel::usb::xhci::Trb disabled{0, 12u << 24, (32u << 10) | (3u << 16) | (1u << 24)};
     assert(kernel::usb::xhci::disabled_doorbell(disabled, true, 1, 3));
     assert(!kernel::usb::xhci::disabled_doorbell(disabled, false, 1, 3));

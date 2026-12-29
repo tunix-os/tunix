@@ -28,6 +28,11 @@ bool address_context(void* buffer, size_t bytes, bool wide, DeviceRoute, uint64_
 // Caller supplies a stable output Slot Context snapshot after Address Device.
 bool bulk_context(void*, size_t, bool, const void*, Speed, EndpointDescription, uint64_t ring);
 
+/// USB 2 isochronous endpoint. The context keeps the active Slot fields
+/// and changes only this interface's endpoint. A null ring drops it.
+bool isochronous_context(void*, size_t, bool, const void*, Speed, EndpointDescription,
+                         uint64_t ring);
+
 bool interrupt_context(void* buffer, size_t bytes, bool wide, const void* slot_context, Speed,
                        EndpointDescription, uint64_t ring);
 }

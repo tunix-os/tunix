@@ -32,24 +32,29 @@ def main():
         edu.write_bytes(b'\x7fELF' + b'other image' * 12)
         output = work / 'signed'
 
+        # Keep this expectation independent of the signer's role numbers.
+        roles = ('init', 'edu', 'nic', 'terminal', 'input', 'compat', 'stream', 'network',
+                 'user', 'storage', 'gpu', 'display-policy', 'device-policy', 'intel-gpu',
+                 'virtio-net', 'rtl8169', 'audio', 'hda', 'virtio-snd', 'usb-audio')
+        assert set(roles) == sign_services.ROLES.keys()
+        aliases = {'compat': 'compatibility', 'intel-gpu': 'gpu',
+                   'virtio-net': 'nic', 'rtl8169': 'nic',
+                   'virtio-snd': 'audio-driver', 'hda': 'audio-driver'}
+
         def sign_images():
-            sign_services.sign(output, image, edu, edu, edu, edu, edu, network=edu,
-                               user_service=edu, storage_service=edu, gpu=edu,
-                               display_policy=edu, device_policy=edu)
+            sign_services.sign(output, {role: image if role == 'init' else edu for role in roles})
 
         sign_images()
         private = output / 'keys/private.pem'
         assert private.stat().st_mode & 0o777 == 0o600
         assert private.parent.stat().st_mode & 0o777 == 0o700
-        roles = ('init', 'edu', 'nic', 'terminal', 'input', 'compat', 'network', 'user',
-                 'storage', 'gpu', 'display-policy', 'device-policy')
         files = [private, output / 'keys/build-id', output / 'trust.bin']
         files.extend(output / (role + '.record') for role in roles)
         before = [(p.read_bytes(), p.stat().st_mtime_ns) for p in files]
         sign_images()
         assert before == [(p.read_bytes(), p.stat().st_mtime_ns) for p in files]
         for role in roles[2:]:
-            expected = 'compatibility' if role == 'compat' else role
+            expected = aliases.get(role, role)
             subprocess.run([args.verifier, edu, output / (role + '.record'),
                             output / 'trust.bin', expected], check=True)
         # Independent OpenSSL verification of the precisely framed payload.

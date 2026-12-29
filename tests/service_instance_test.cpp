@@ -13,7 +13,7 @@ void render_reservation_growth() {
     Lease gpu, other;
     Charge reservation, extra;
     const auto ceiling = kernel::service_policy::lookup(Role::gpu_driver)->per_instance.dma_bytes;
-    assert(ledger.prepare_devices(1, 2, 0, 1));
+    assert(ledger.prepare_devices(1, 2, {.display = 1}));
     assert(ledger.reserve(gpu, Role::gpu_driver, 1, 1));
     assert(ledger.reserve(other, Role::gpu_driver, 2, 1));
     assert(ledger.activate(gpu, 1, 1) && ledger.activate(other, 2, 1));
@@ -36,8 +36,14 @@ void render_reservation_growth() {
 
 void device_partitions() {
     Ledger ledger, foreign;
-    assert(!ledger.prepare_devices(1, 2, 2, 1));
-    assert(ledger.prepare_devices(1, 64, 3, 1));
+    assert(!ledger.prepare_devices(1, 2, {.network = 2, .display = 1}));
+    assert(ledger.prepare_devices(1, 64, {.network = 3, .display = 1, .audio = 2}));
+    Lease audio[5];
+    for (unsigned i = 0; i < 4; ++i)
+        assert(ledger.reserve(audio[i], Role::audio_driver, i + 80, 1));
+    assert(!ledger.reserve(audio[4], Role::audio_driver, 84, 1));
+    for (unsigned i = 0; i < 4; ++i)
+        assert(ledger.reclaim(audio[i]));
     Lease gpu[3];
     assert(ledger.reserve(gpu[0], Role::gpu_driver, 100, 1));
     assert(ledger.reserve(gpu[1], Role::gpu_driver, 101, 1));

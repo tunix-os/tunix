@@ -170,6 +170,22 @@ PanelWindow {
             onClicked: bar.toggle()
         }
         Button {
+            visible: Sound.microphone
+            icon: "microphone"
+            description: "Stop microphone access for this login"
+            glyph: Style.alert
+            onClicked: Sound.revoke()
+        }
+        Button {
+            visible: !bar.slim && Sound.available
+            icon: Sound.muted ? "muted" : "speaker"
+            description: Sound.device + "    " + Sound.volume + "%"
+            glyph: Sound.muted ? Style.muted : Style.highlight
+            subtle: !Style.light
+            onClicked: Sound.toggle()
+            onWheelStep: step => Sound.step(-step * 5)
+        }
+        Button {
             visible: !bar.slim
             icon: Style.connected ? "network" : "offline"
             description: "Network status"

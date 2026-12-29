@@ -48,7 +48,8 @@ The table records ownership for implemented components and proposed extensions:
 | NIC drivers | Userspace | Device-specific queue operations and packet-buffer submission within a kernel-enforced grant |
 | GPU driver service | Userspace | Device-specific submission, GPU resource management, and command validation within a kernel-enforced grant |
 | Compositor and shader compiler | Userspace | Display composition and shader translation, logically separate from device ownership |
-| USB, audio, Bluetooth, HID services | Userspace with qualified hardware backend | Device-specific protocols through direct grants or scoped operations on a kernel-owned controller |
+| [Audio](audio.md) | Userspace | Stream grants, mixing, resampling and microphone consent in `audio-srv`. Separate userspace drivers manage PCM devices through PCI grants or the xHCI provider. |
+| USB, Bluetooth, HID services | Userspace with qualified hardware backend | Device-specific protocols through direct grants or scoped operations on a kernel-owned controller |
 | Applications | Userspace | Ordinary memory/VFS APIs and capability-controlled service connections; no implicit hardware access |
 
 Logical boundaries do not require a process for every component from the first

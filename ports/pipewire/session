@@ -1,0 +1,29 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
+# Sourced by startwayland, after it has created a fresh 0700 runtime.
+# Keep the compatibility graph inside the login. Only the native service
+# supervises the lifetime of hardware streams and microphone grants.
+start_session_audio() {
+    audio_dir=$XDG_RUNTIME_DIR/pipewire-session
+    mkdir -m 700 "$audio_dir" || return 1
+    ln -s /usr/libexec/pipewire-session-run "$audio_dir/run" || { rmdir "$audio_dir"; return 1; }
+    unset PULSE_SERVER PIPEWIRE_REMOTE
+    export PIPEWIRE_RUNTIME_DIR="$XDG_RUNTIME_DIR" PULSE_RUNTIME_PATH="$XDG_RUNTIME_DIR/pulse"
+    /usr/bin/runsv "$audio_dir" </dev/null &
+    audio_supervisor=$!
+}
+
+stop_session_audio() {
+    [ -n "$audio_supervisor" ] || return 0
+    /usr/bin/sv -w 2 force-shutdown "$audio_dir" >/dev/null 2>&1 ||
+        kill -TERM "$audio_supervisor" 2>/dev/null || :
+    wait "$audio_supervisor" || :
+    rm -f -- "$XDG_RUNTIME_DIR/pipewire-0" "$XDG_RUNTIME_DIR/pipewire-0.lock" \
+        "$XDG_RUNTIME_DIR/pipewire-0-manager" "$XDG_RUNTIME_DIR/pipewire-0-manager.lock" \
+        "$XDG_RUNTIME_DIR/pulse/native" "$XDG_RUNTIME_DIR/pulse/pid"
+    rmdir "$XDG_RUNTIME_DIR/pulse" 2>/dev/null || :
+    rm -rf -- "$audio_dir"
+    unset audio_supervisor
+}

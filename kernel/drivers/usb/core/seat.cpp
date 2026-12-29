@@ -52,10 +52,18 @@ bool published_lock;
 
 struct Guard {
     const bool owns = gate.lock();
+    const uint64_t login_before = owns ? __atomic_load_n(&active_login, __ATOMIC_ACQUIRE) : 0;
 
     ~Guard() {
-        if (owns)
-            gate.unlock();
+        if (!owns)
+            return;
+        // Every exit path, including policy death, lock and VT suspension,
+        // must withdraw live-login observers. Keep the seat gate out of
+        // channel close, which can drop the last reference to other files.
+        const bool lost = login_before && !current_desktop_epoch(login_before);
+        gate.unlock();
+        if (lost)
+            ipc::withdraw_stale_seat_transports(ipc::SeatBinding::active_login);
     }
 };
 
@@ -103,6 +111,10 @@ uint64_t active_login_epoch(const user::Process& caller) {
         protected_login())
         return 0;
     return epoch == __atomic_load_n(&active_login, __ATOMIC_ACQUIRE) ? epoch : 0;
+}
+
+bool current_desktop_epoch(uint64_t epoch) {
+    return epoch && epoch == __atomic_load_n(&active_login, __ATOMIC_ACQUIRE);
 }
 
 uint64_t desktop_epoch(uint64_t identity, uint32_t uid) {
@@ -313,7 +325,7 @@ void revalidate_login(int32_t changed_process) {
             }
         }
         if (withdrawn)
-            ipc::withdraw_stale_scanouts();
+            ipc::withdraw_stale_seat_transports();
     }
     const auto watching = __atomic_load_n(&published_session, __ATOMIC_ACQUIRE);
     if (!watching || (changed_process && watching != changed_process))
@@ -337,7 +349,7 @@ void revalidate_login(int32_t changed_process) {
             reset(Route::paused);
         retired.channel = detach_login_locked();
     }
-    ipc::withdraw_stale_scanouts();
+    ipc::withdraw_stale_seat_transports();
 }
 
 long activate(user::Process& controller, user::Process& compositor) {
@@ -464,7 +476,7 @@ long take(user::Process& input, uintptr_t request) {
                 return false;
             // Bind before publishing the slot so forked or exec'd images
             // cannot inject events through a retained descriptor.
-            ipc::bind_display_transport(state.writer, state.process, 0);
+            ipc::bind_live_transport(state.writer, state.process, 0);
             return true;
         },
         &install);

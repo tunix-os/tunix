@@ -16,9 +16,16 @@
 #include <kernel/device_tree.hpp>
 
 #include <kernel/usb/mass_storage.hpp>
+#include <kernel/usb/audio.hpp>
 
 namespace kernel::usb::xhci::detail {
 struct Disk;
+struct Iso;
+constexpr unsigned endpoint_directions = 30; // USB EP1..15, IN and OUT.
+
+inline bool streaming(const AlternateDescription& a) {
+    return a.device_class == 1 && a.subclass == 2 && (a.protocol == 0 || a.protocol == 0x20);
+}
 
 // Apply the HID report-descriptor ABI at driver binding. Other interfaces on
 // the same configuration can still supply boot storage or keyboard input.
@@ -58,10 +65,11 @@ struct Controller {
     irq::Message message;
     uint64_t interrupts = 0;
     ControllerStart transition;
+    unsigned iso_page{}, iso_stride{};
     unsigned device_page = 0, ordinal = 0;
     bool persistent = false;
     unsigned payload_page = 0, next_disk_unit = 0, unit_stride = 0, disk_cursor = 0;
-    uint64_t storage_work = 0;
+    uint64_t service_work = 0;
     thread::WaitQueue wake;
 
     struct Device {
@@ -108,6 +116,8 @@ struct Controller {
         };
 
         OwnedArray<StorageInterface> storage_interfaces;
+        audio::Device* audio_device = nullptr;
+        Iso* isochronous = nullptr;
         unsigned next_interface = 0;
         unsigned page = 0;
         uint16_t packet = 0;
@@ -122,6 +132,13 @@ device::ControllerControl io(Controller&);
 void acknowledge(Controller&);
 bool command(Controller&, Trb request, Trb& completion);
 bool enumerate(Controller&);
+bool prepare_audio(Controller&, Controller::Device&, const Configuration&, const uint8_t*, size_t,
+                   uint16_t vendor, uint16_t product);
+bool handle_iso(Controller&, Controller::Device&, const Trb&, bool& matched);
+bool service_audio(Controller&);
+void close_audio(Controller::Device&);
+bool release_audio(Controller&, Controller::Device&);
+bool unmap_dma(Controller&, unsigned first, unsigned pages);
 bool prepare_storage(Controller&, Controller::Device&, const Configuration&);
 bool service_storage(Controller&, bool& worked);
 bool set_configuration(Controller&, Controller::Device&, uint8_t);

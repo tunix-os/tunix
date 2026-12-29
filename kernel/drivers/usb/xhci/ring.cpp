@@ -126,6 +126,61 @@ bool TransferRing::complete(uint64_t terminal) {
     return true;
 }
 
+bool IsoRing::initialize(Trb* ring, uint64_t base) {
+    if (ring_ || !valid(ring, base, entries))
+        return false;
+    ring_ = ring;
+    base_ = base;
+    clear(ring, entries);
+    return true;
+}
+
+bool IsoRing::issue(uint64_t data, unsigned stride, const uint16_t* sizes, unsigned count,
+                    unsigned packet, bool input) {
+    if (!ring_ || !data || !packet || !sizes || !stride || (stride & (stride - 1)) ||
+        stride > 4096 || (data & (stride - 1)) || !count || count > capacity - pending_ ||
+        data > UINT64_MAX - count * stride)
+        return false;
+    for (unsigned i = 0; i < count; ++i)
+        if (sizes[i] > stride || sizes[i] > 3 * packet)
+            return false;
+
+    // Under a running endpoint the controller may prefetch at any time.
+    // Commit the first cycle bit only after all TDs, including a wrap link.
+    const auto first = tail_, cycle = cycle_;
+    for (unsigned i = 0; i < count; ++i) {
+        const auto last_burst = sizes[i] ? (sizes[i] - 1u) / packet : 0u;
+        const auto ioc = i + 1 == count ? 1u << 5 : 0u;
+        const auto isp = input ? 1u << 2 : 0u;
+        Trb td{data + i * stride, sizes[i],
+               (1u << 31) | (last_burst << 16) | (5u << 10) | ioc | isp};
+        publish(ring_[tail_], td, cycle_ ^ (i == 0));
+        if (++tail_ == entries - 1) {
+            publish(ring_[tail_], {base_, 0, (6u << 10) | 2u}, cycle_);
+            cycle_ ^= 1;
+            tail_ = 0;
+        }
+    }
+    pending_ += count;
+    auto& start = ring_[first].control;
+    __atomic_store_n(&start, (start & ~1u) | cycle, __ATOMIC_RELEASE);
+    return true;
+}
+
+unsigned IsoRing::complete(uint64_t pointer) {
+    if (!ring_ || !contains(pointer))
+        return 0;
+    const unsigned slot = (pointer - base_) / sizeof(Trb);
+    if (slot >= entries - 1)
+        return 0;
+    const auto distance = (slot + entries - 1 - head_) % (entries - 1) + 1;
+    if (distance > pending_)
+        return 0;
+    pending_ -= distance;
+    head_ = (slot + 1) % (entries - 1);
+    return distance;
+}
+
 bool EventRing::initialize(Trb* ring, uint64_t base, unsigned count, unsigned segments) {
     if (ring_ || !ring || !segments || segments > 32768 || count < 16 || count > 4096)
         return false;

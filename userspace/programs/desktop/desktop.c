@@ -212,6 +212,7 @@ int main(int argc, char** argv) {
         setenv("XCURSOR_SIZE", "24", 0) || unsetenv("WAYLAND_SOCKET"))
         goto done;
     desktop.running = true;
+    start_microphone(&desktop);
     struct Output* output;
     wl_list_for_each(output, &desktop.outputs, link) refresh_terminal(output);
     if (panel) {
@@ -245,6 +246,7 @@ done:
     close_overview(&desktop);
     cancel_prompt(&desktop);
     stop_media(&desktop);
+    stop_microphone(&desktop);
     stop_capture(&desktop);
     wl_display_destroy_clients(desktop.display);
     stop_idle(&desktop);

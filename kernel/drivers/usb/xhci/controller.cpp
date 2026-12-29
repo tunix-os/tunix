@@ -86,18 +86,26 @@ bool allocate_dma(Controller& c, memory::PageAllocation& backing, unsigned first
     return true;
 }
 
+bool unmap_dma(Controller& c, unsigned first, unsigned pages) {
+    auto& e = *c.engine;
+    for (unsigned i = 0; i < pages; ++i) {
+        iommu::Engine::Completion removed;
+        if (!e.submission_mutex().lock() ||
+            !finish(e, removed, e.unmap(c.domain, iova(first + i), &removed)))
+            return false;
+    }
+    return true;
+}
+
 // Called only after Disable Slot completes, before any backing is recycled.
 bool release_slot_dma(Controller& c, Controller::Device& d) {
     auto release = [&](memory::PageAllocation& allocation, unsigned first) {
-        auto& e = *c.engine;
-        for (unsigned i = 0; i < allocation.count; ++i) {
-            iommu::Engine::Completion removed;
-            if (!e.submission_mutex().lock() ||
-                !finish(e, removed, e.unmap(c.domain, iova(first + i), &removed)))
-                return false;
-        }
+        if (!unmap_dma(c, first, allocation.count))
+            return false;
         return !allocation.base || memory::free_pages(allocation);
     };
+    if (!release_audio(c, d))
+        return false;
     for (auto& hid : d.hid)
         if (!release(hid.input_dma, hid.input_page) || !release(hid.output_dma, hid.output_page))
             return false;
@@ -179,7 +187,18 @@ bool enroll(iommu::Engine* engines, size_t n, const iommu::TakeoverPlan& plan, p
         // iova(page) adds one page. Report buffers start on 16-KiB boundaries
         // so one Normal TRB cannot cross xHCI's 64-KiB buffer boundary.
         c.device_page = (slots + hid_report_pages) / hid_report_pages * hid_report_pages - 1;
-        const unsigned end_page = 1 + c.device_page + slot_stride * c.capability.slots;
+        // Each USB 2 isochronous TD fits in one page. Reserve IOVA only,
+        // mapping the packed buffers of active endpoints on demand. Stay
+        // inside a 32-bit controller's window even at its last slot.
+        c.iso_page = c.device_page + slot_stride * c.capability.slots;
+        const auto count = endpoint_directions * c.capability.slots;
+        c.iso_stride = 1 + IsoRing::capacity;
+        if (!c.capability.address64 && count) {
+            const auto available = ((1u << 20) - 1 - c.iso_page) / count;
+            if (available < c.iso_stride)
+                c.iso_stride = available;
+        }
+        const unsigned end_page = 1 + c.iso_page + c.iso_stride * count;
         if (!c.devices.allocate(c.capability.slots) ||
             !inventory::provision(i, c.capability.slots) || !c.engine ||
             !c.engine->attach(c.domain, c.source, (end_page + 511) / 512) ||

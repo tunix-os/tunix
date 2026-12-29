@@ -15,6 +15,7 @@ extern "C" void user_service_tests();
 #include <tunix/futex_hash.hpp>
 #include <tunix/service.h>
 #include <tunix/device_manager.h>
+#include <tunix/audio_protocol.h>
 #include <tunix/network_service.h>
 #include <tunix/network_context.h>
 #if TUNIX_LX_WORKER_TEST
@@ -1528,11 +1529,37 @@ static void ext2_tests() {
 extern "C" int network_udp_exec_test(const char*, const char*);
 #endif
 namespace {
+// Throttle failing providers independently. A newly reaped child does not
+// prove that the old DMA owner has retired. Restart always uses the retained
+// scope, and a refused restart never falls back to another device index.
+struct Retry {
+    uint64_t after{}, previous{};
+    unsigned delay{};
+
+    bool due(service::Supervisor& child) {
+        if (child.pid() > 0)
+            return false;
+        timespec ts{};
+        if (clock_gettime(CLOCK_MONOTONIC, &ts))
+            return false;
+        const uint64_t now = uint64_t(ts.tv_sec) * 1000000000 + ts.tv_nsec;
+        if (now < after)
+            return false;
+        if (now - previous > 60000000000ull)
+            delay = 0;
+        previous = now;
+        delay = delay == 0 ? 1 : delay < 16 ? delay * 2 : delay;
+        after = now + 1000000000ull * delay;
+        return true;
+    }
+};
+
 class DriverSupervision {
     unsigned role_;
     const char* name_;
     service::Supervisor* drivers_ = nullptr;
     int32_t* scopes_ = nullptr;
+    Retry* retry_ = nullptr;
     unsigned count_ = 0;
     int primary_ = -1;
     bool primary_restarted_ = false;
@@ -1544,6 +1571,7 @@ public:
     ~DriverSupervision() {
         for (unsigned i = 0; i < count_; ++i)
             drivers_[i].~Supervisor();
+        free(retry_);
         free(scopes_);
         free(drivers_);
     }
@@ -1557,7 +1585,9 @@ public:
         }
         drivers_ = static_cast<service::Supervisor*>(calloc(available, sizeof(*drivers_)));
         scopes_ = static_cast<int32_t*>(calloc(available, sizeof(*scopes_)));
-        if (!drivers_ || !scopes_) {
+        if (role_ == TU_ROLE_AUDIO_DRIVER)
+            retry_ = static_cast<Retry*>(calloc(available, sizeof(Retry)));
+        if (!drivers_ || !scopes_ || (role_ == TU_ROLE_AUDIO_DRIVER && !retry_)) {
             dprintf(1, "init: %s supervisor allocation failed\n", name_);
             return;
         }
@@ -1694,6 +1724,32 @@ public:
                 count_ ? uintptr_t(scopes_) : 0,
                 0};
     }
+
+    void recover_sound() {
+        if (!retry_)
+            return;
+        for (unsigned i = 0; i < count_; ++i) {
+            if (!retry_[i].due(drivers_[i]))
+                continue;
+            if (!drivers_[i].start(1000)) {
+                scopes_[i] = drivers_[i].scope();
+                print("init: sound driver restarted\n");
+            } else
+                perror("init: restart sound driver");
+        }
+    }
+#if TUNIX_AUDIO_TEST
+    bool retire_sound(bool abrupt) {
+        for (unsigned i = 0; i < count_; ++i) {
+            const auto pid = drivers_[i].pid();
+            if (abrupt && (pid <= 0 || kill(pid, SIGKILL)))
+                return false;
+            if (drivers_[i].stop())
+                return false;
+        }
+        return true;
+    }
+#endif
 
     bool primary_exited(int pid) const {
         return primary_ >= 0 && drivers_[primary_].pid() == pid;
@@ -2342,6 +2398,83 @@ extern "C" int main(int argc, char** argv, char**) {
 #if TUNIX_COMPAT_TEST
     compatibility_service_tests();
 #endif
+    service::Supervisor audio(TU_ROLE_AUDIO);
+    Retry retry_audio;
+    auto start_audio = [&] {
+        if (audio.start(5000)) {
+            perror("init: audio unavailable");
+            return false;
+        }
+        print("init: signed audio service ready\n");
+        return true;
+    };
+    DriverSupervision sound(TU_ROLE_AUDIO_DRIVER, "sound");
+    service::Supervisor usb_sound(TU_ROLE_USB_AUDIO_DRIVER);
+    Retry retry_usb_sound;
+    auto start_usb_sound = [&] {
+        if (TUNIX_USB_BOOT && usb_sound.start(5000))
+            perror("init: USB audio unavailable");
+    };
+    bool sound_discovered = false;
+    auto discover_sound = [&] {
+        if (!sound_discovered) {
+            sound.start();
+            start_usb_sound();
+            sound_discovered = true;
+        }
+    };
+    if (start_audio())
+        discover_sound();
+#if TUNIX_AUDIO_TEST
+    const bool driver_loss = !strcmp(TUNIX_AUDIO_FIXTURE, "driver-loss");
+    const bool recover = driver_loss || !strcmp(TUNIX_AUDIO_FIXTURE, "recovery");
+    int sync[2]{-1, -1};
+    const auto audio_test = recover && socketpair(AF_UNIX, SOCK_SEQPACKET, 0, sync) ? -1 : fork();
+    if (!audio_test) {
+        if (recover && dup2(sync[1], 3) < 0)
+            _exit(126);
+        close_range(recover ? 4 : 3, UINT32_MAX, 0);
+        char tool[] = "/bin/audioctl", verb[] = "test", method[] = TUNIX_AUDIO_FIXTURE;
+        char* arguments[] = {tool, verb, method, nullptr};
+        if (!strcmp(method, "applications")) {
+            char app[] = "/usr/bin/audio-qualification";
+            char* args[] = {app, nullptr};
+            execve(app, args, nullptr);
+        } else {
+            execve(tool, arguments, nullptr);
+        }
+        perror("init: exec audio test");
+        _exit(127);
+    }
+    if (recover && sync[0] >= 0) {
+        close(sync[1]);
+        pollfd ready{sync[0], POLLIN, 0};
+        char byte;
+        // USB Audio has a bus-class supervisor separate from the PCI
+        // inventory. Exercise the same lost-writer contract on either bus.
+        auto retire = [&] {
+            auto& victim = driver_loss ? usb_sound : audio;
+            if (victim.pid() > 0 && kill(victim.pid(), SIGKILL))
+                return false;
+            if (!driver_loss && audio.stop())
+                return false;
+            return !usb_sound.stop() && sound.retire_sound(driver_loss);
+        };
+        if (audio_test > 0 && poll(&ready, 1, 6000) == 1 && recv(sync[0], &byte, 1, 0) == 1 &&
+            byte == 'R' && audio.pid() > 0 && retire() && (driver_loss || start_audio())) {
+            sound.recover_sound();
+            start_usb_sound();
+            send(sync[0], "R", 1, MSG_NOSIGNAL);
+        }
+        close(sync[0]);
+    }
+    int audio_status = 0;
+    if (audio_test > 0 && waitpid(audio_test, &audio_status, 0) == audio_test &&
+        WIFEXITED(audio_status) && !WEXITSTATUS(audio_status))
+        print("userspace: audio qualification passed\n");
+    else
+        printf("userspace: audio qualification FAILED status=%d\n", audio_status);
+#endif
     service::Supervisor compatibility(TU_ROLE_COMPATIBILITY);
     bool compatibility_running = !compatibility.start(5000);
     if (compatibility_running)
@@ -2498,6 +2631,11 @@ extern "C" int main(int argc, char** argv, char**) {
             powerdown::child(display_policy);
 #endif
             logins.stop();
+            audio.request_stop();
+            powerdown::child(audio.pid(), false);
+            sound.stop();
+            usb_sound.request_stop();
+            powerdown::child(usb_sound.pid(), false);
             devices.request_stop();
             powerdown::child(devices.pid(), false);
             compatibility.request_stop();
@@ -2534,6 +2672,10 @@ extern "C" int main(int argc, char** argv, char**) {
                 terminal_pid = -1;
                 print("init: terminal service exited; endpoints closed, no automatic restart\n");
             }
+            sound.collected(child, status);
+            usb_sound.collected(child, status);
+            if (audio.collected(child, status))
+                usb_sound.request_stop();
             if (devices.collected(child, status)) {
                 print("init: device policy exited; reconciling a fresh snapshot\n");
                 start_devices();
@@ -2616,6 +2758,14 @@ extern "C" int main(int argc, char** argv, char**) {
             }
         }
 #endif
+        if (retry_audio.due(audio))
+            start_audio();
+        if (audio.pid() > 0) {
+            discover_sound();
+            sound.recover_sound();
+            if (TUNIX_USB_BOOT && retry_usb_sound.due(usb_sound))
+                start_usb_sound();
+        }
         logins.tick();
         delay(100000000);
     }

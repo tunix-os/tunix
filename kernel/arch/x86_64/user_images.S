@@ -152,6 +152,56 @@ tunix_compat_run_start:
 tunix_compat_run_end:
 
 .balign 16
+.global tunix_usb_audio_start, tunix_usb_audio_end
+tunix_usb_audio_start:
+.incbin TUNIX_USB_AUDIO_ELF
+tunix_usb_audio_end:
+.balign 16
+.global tunix_usb_audio_record_start, tunix_usb_audio_record_end
+tunix_usb_audio_record_start:
+.incbin TUNIX_USB_AUDIO_RECORD
+tunix_usb_audio_record_end:
+.balign 16
+.global tunix_hda_start, tunix_hda_end
+tunix_hda_start:
+.incbin TUNIX_HDA_ELF
+tunix_hda_end:
+.balign 16
+.global tunix_hda_record_start, tunix_hda_record_end
+tunix_hda_record_start:
+.incbin TUNIX_HDA_RECORD
+tunix_hda_record_end:
+.balign 16
+.global tunix_sound_start, tunix_sound_end
+tunix_sound_start:
+.incbin TUNIX_SOUND_ELF
+tunix_sound_end:
+.balign 16
+.global tunix_sound_record_start, tunix_sound_record_end
+tunix_sound_record_start:
+.incbin TUNIX_SOUND_RECORD
+tunix_sound_record_end:
+.balign 16
+.global tunix_audio_start, tunix_audio_end
+tunix_audio_start:
+.incbin TUNIX_AUDIO_ELF
+tunix_audio_end:
+.balign 16
+.global tunix_service_audio_record_start, tunix_service_audio_record_end
+tunix_service_audio_record_start:
+.incbin TUNIX_AUDIO_RECORD
+tunix_service_audio_record_end:
+.balign 16
+.global tunix_audioctl_start, tunix_audioctl_end
+tunix_audioctl_start:
+.incbin TUNIX_AUDIOCTL_ELF
+tunix_audioctl_end:
+.balign 16
+.global tunix_audioso_start, tunix_audioso_end
+tunix_audioso_start:
+.incbin TUNIX_AUDIO_SO
+tunix_audioso_end:
+.balign 16
 .global tunix_stream_start, tunix_stream_end
 tunix_stream_start:
 .incbin TUNIX_STREAM_ELF

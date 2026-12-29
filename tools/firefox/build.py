@@ -140,7 +140,7 @@ def build(source, obj, jobs):
              '--with-libclang-path=' + str(obj.parent / 'tools'),
              '--enable-js-shell', '--enable-update-channel=esr', '--disable-updater',
              '--disable-crashreporter', '--disable-webrtc',
-             '--disable-audio-backends']
+             '--enable-audio-backends=tunix']
     subprocess.run([source / 'configure', *flags], cwd=obj, check=True)
     config = json.loads((obj / 'config.status.json').read_bytes())['defines']
     # Compile both JS backends. Process policy selects one at startup.

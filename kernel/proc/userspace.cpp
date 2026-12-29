@@ -28,6 +28,7 @@
 #include <kernel/stream_service.hpp>
 #include <kernel/network_socket.hpp>
 #include <tunix/stream_service.h>
+#include <tunix/audio_protocol.h>
 #include <kernel/servicefs.hpp>
 #include <tunix/loader_handoff.hpp>
 #include <tunix/linux_elf.hpp>
@@ -121,7 +122,10 @@ static_assert(uint32_t(service_image::Role::none) == TU_ROLE_NONE &&
               uint32_t(service_image::Role::storage) == TU_ROLE_STORAGE &&
               uint32_t(service_image::Role::gpu_driver) == TU_ROLE_GPU &&
               uint32_t(service_image::Role::display_policy) == TU_ROLE_DISPLAY_POLICY &&
-              uint32_t(service_image::Role::device_policy) == TU_ROLE_DEVICE);
+              uint32_t(service_image::Role::device_policy) == TU_ROLE_DEVICE &&
+              uint32_t(service_image::Role::audio) == TU_ROLE_AUDIO &&
+              uint32_t(service_image::Role::audio_driver) == TU_ROLE_AUDIO_DRIVER &&
+              uint32_t(service_image::Role::usb_audio_driver) == TU_ROLE_USB_AUDIO_DRIVER);
 
 // Permanent retirement shards own creator references after off-stack publication.
 // Consumer identity follows the explicit queue pointer, not its current CPU.
@@ -162,7 +166,7 @@ void revoke_service(Process& p) {
         service_ledger.revoke(p.service);
     }
     devtree::retire(p);
-    ipc::retire_account_scope(p);
+    ipc::retire_public_scope(p);
     compatibility::retire(p);
     stream_service::retire(p);
     network_socket::retire(p);
@@ -1497,7 +1501,7 @@ void reap_task(Task& task) {
     service_binding::retire_process(p);
     device::owner_lost(p);
     ipc::semaphore_exit(p);
-    ipc::retire_render_transports(p);
+    ipc::retire_image_transports(p);
     ipc::retire_posix_queue_notifications(p);
     retire_callbacks(p);
     auto* files = p.files;
@@ -1950,6 +1954,8 @@ long create_child(x86::InterruptFrame& frame, uint64_t flags, uintptr_t stack, u
                         profile->role == service_image::Role::users ||
                         profile->role == service_image::Role::storage ||
                         profile->role == service_image::Role::device_policy ||
+                        profile->role == service_image::Role::audio ||
+                        profile->role == service_image::Role::usb_audio_driver ||
                         (flags & (TU_CLONE_VM | TU_CLONE_FILES)))) {
             parent.image_lock.unlock();
             // Hardware and network roles use threads or authorized launches.
@@ -2638,7 +2644,7 @@ long execute_image(x86::InterruptFrame& frame, uintptr_t path, uintptr_t argv, u
     device::exec_detach(p);
     revoke_service(p); // Only committed exec drops authority; preparation failures retain it.
     service_binding::retire_process(p);
-    ipc::retire_render_transports(p);
+    ipc::retire_image_transports(p);
     ipc::retire_posix_queue_notifications(p);
     if (p.image_epoch == UINT64_MAX) {
         debug::panic("device", "image epoch exhausted");
@@ -2724,8 +2730,9 @@ long execute_image(x86::InterruptFrame& frame, uintptr_t path, uintptr_t argv, u
     return 0;
 }
 
-bool prepare_service_devices(uint64_t epoch, size_t records, size_t nics, size_t gpus) {
-    return service_ledger.prepare_devices(epoch, records, nics, gpus);
+bool prepare_service_devices(uint64_t epoch, size_t records,
+                             service_instance::DeviceCounts counts) {
+    return service_ledger.prepare_devices(epoch, records, counts);
 }
 
 bool service_device_charge(Process& p, uint64_t policy, service_instance::DeviceIdentity device,
@@ -3067,7 +3074,7 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint
         ImageGuard image(caller);
         if (!image)
             return -TU_EAGAIN;
-        ipc::withdraw_stale_scanouts();
+        ipc::withdraw_stale_seat_transports();
         return terminal::service::rebind_display(int(scope));
     }
     if (operation == TU_SERVICE_DELEGATE_DISPLAY || operation == TU_SERVICE_SEAT_CONTROL) {
@@ -3242,7 +3249,9 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint
                           operation == TU_SERVICE_RESTART_PROVIDER;
     const int restart_scope = storage_start ? storage.replacement_scope : int(scope);
     const bool indexed = operation == TU_SERVICE_START_DEVICE_AT;
-    if (indexed && (scope >= UINT32_MAX || (target != TU_ROLE_GPU && target != TU_ROLE_NIC)))
+    // Device eligibility comes from the compiled profile below. Indexed
+    // discovery must work for every role with a reviewed hardware policy.
+    if (indexed && scope >= UINT32_MAX)
         return -TU_EINVAL;
     const bool hardware =
         indexed || operation == TU_SERVICE_START_DEVICE || operation == TU_SERVICE_RESTART_DEVICE;
@@ -3280,9 +3289,12 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint
     if (!entry || (hardware && !service_policy::lookup(role)->device_count) ||
         (network_start && role != Role::network) || (storage_start && role != Role::storage) ||
         (provider && !network_start && !storage_start && role != Role::compatibility &&
-         role != Role::stream && role != Role::users && role != Role::device_policy) ||
-        (role == Role::gpu_driver && !hardware) || (role == Role::users && !provider) ||
-        (role == Role::storage && !storage_start) || (role == Role::device_policy && !provider) ||
+         role != Role::stream && role != Role::users && role != Role::device_policy &&
+         role != Role::audio && role != Role::usb_audio_driver) ||
+        ((role == Role::audio || role == Role::usb_audio_driver) && !provider) ||
+        ((role == Role::gpu_driver || role == Role::audio_driver) && !hardware) ||
+        (role == Role::users && !provider) || (role == Role::storage && !storage_start) ||
+        (role == Role::device_policy && !provider) ||
         (role == Role::display_policy && !display_policy)) {
         return -TU_EPERM;
     }
@@ -3393,6 +3405,14 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint
             return error;
         }
         if (!service_policy::valid_launch(*ceiling, selected))
+            return -TU_EPERM;
+        entry = &selected;
+    }
+    if (role == Role::usb_audio_driver) {
+        if (auto error = candidate.select_usb_audio(parent.filesystem->root,
+                                                    parent.filesystem->mounts, selected))
+            return error;
+        if (!service_policy::valid_launch(*service_policy::lookup(role), selected))
             return -TU_EPERM;
         entry = &selected;
     }

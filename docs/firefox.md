@@ -145,8 +145,9 @@ JavaScript promises and async functions work independently of JSPI.
   composition, page WebGL and TVVT composition have separate checks.
 - **Media** can use Firefox's bundled VP8 and VP9 software decoder for video
   textures in the confined content process. This needs no additional device
-  grants. Audio output, WebRTC, external media plugins, encrypted playback
-  and Linux hardware video decoding are unavailable.
+  grants. The cubeb backend sends playback to [audio-srv](audio.md)
+  through the native client library. Microphone input, WebRTC, external media
+  plugins, encrypted playback and Linux hardware video decoding are unavailable.
 - **Packed color** in WebGL 2 can retain ten bits per color component when
   uploading a 16-bit PNG to `RGB10_A2`. This uses a separate image-cache
   entry at the original size. Resizing, orientation changes, interlacing,
@@ -168,6 +169,7 @@ exist only in temporary profiles.
 | `make -j32 test-firefox` | Runtime, worker policy, default profile creation, screenshots, persistent cookies and storage, TLS rejection and acceptance, native DNS, speculative lookup checks and an independent HTTPS peer across a virtual NIC. With host Node.js, also tests HTTP/2 and gzip. |
 | `make -j32 test-firefox-uefi` | Same checks under UEFI. Use `FIREFOX_SUITE=runtime`, `headless`, `loopback`, `https` or `network` for one fixture. |
 | `make -j32 test-firefox-desktop FIREFOX_RENDERER=egl` | GTK presentation through EGL, canvas and WebGL pixels, mouse, tabs, Web Worker Wasm, IndexedDB, HTTPS filtering, support snapshot, clipboard, animation callbacks, downloads and exit. Repeat with `pixman` for software presentation. |
+| `make -j32 test-firefox-audio` | Start Web Audio from a click and compare the samples rendered by the virtual sound device. |
 | `make -j32 test-firefox-webgl` | Requires GPU WebRender and independent WebGL 1 and 2 contexts, instancing, readback and loss/restoration. Runs selected upstream Khronos pages through the normal browser on a local HTTPS origin. |
 | `make -j32 test-firefox FIREFOX_SUITE=runtime` | Shell tier assertions, inlined bailouts, debugger changes, concurrent compilation and compacting GC, mixed JS/Wasm exceptions and denial across exec. |
 | `make -j32 benchmark-firefox` | First-call and repeated JS and Wasm timings, fresh and warm browser lifetimes, role observations and direct IPC endpoint counters. |
@@ -271,6 +273,7 @@ manifest against the entire series, including on a binary cache hit.
 | 07i–j | Shader enumeration, initial transform feedback mode and program queries before and after linking. Detach a deleted shader while the host can still resolve its ID. |
 | 07k | Texture unit and copy validation. Keep multisample queries and storage consistent with the ES 3.0 rules for integer color formats. |
 | 08–09 | Browser runtime and process observation. |
+| 10 | Native cubeb output, backend selection and linkage. |
 
 After building, run the normal matrix above and the optional Mozilla
 regression subset using the matching, trusted Firefox source tree.

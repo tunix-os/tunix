@@ -1,0 +1,48 @@
+.\" SPDX-License-Identifier: GPL-2.0-or-later
+.\" Copyright (c) 2026 Tunix contributors
+.Dd December 29, 2026
+.Dt AUDIORECORD 1
+.Os Tunix
+.Sh NAME
+.Nm audiorecord
+.Nd record a microphone to a private WAVE file
+.Sh SYNOPSIS
+.Nm Op Fl d Ar provider:id
+.Op Fl t Ar seconds
+.Ar file
+.Sh DESCRIPTION
+Request access to the default input and record stereo 16-bit PCM at 48 kHz.
+TVVT asks the active user to approve each stream.
+The command creates a new file readable and writable only by the owner
+after approval and refuses to overwrite an existing file.
+Specify
+.Fl
+as the file to write standard output instead.
+.Bl -tag -width Ds
+.It Fl d Ar provider:id
+Select an input identifier from
+.Xr audioctl 1 .
+.It Fl t Ar seconds
+Set a positive whole number of seconds.
+The default is 10.
+The entire recording must fit in a RIFF/WAVE file.
+.El
+.Pp
+Use
+.Cm audioctl revoke
+to stop this login's recordings.
+Revocation or a device disconnect ends the command with an error.
+Press Ctrl+C to interrupt recording.
+On an interrupted or revoked stream the command attempts to preserve a
+playable partial file with the actual frame count.
+Standard output retains the header for the full requested duration.
+.Sh EXAMPLES
+.Bd -literal -offset indent
+audiorecord -t 5 sample.wav
+audioplay sample.wav
+.Ed
+.Sh SEE ALSO
+.Xr audioctl 1 ,
+.Xr audioplay 1 ,
+.Xr pw-tunix-microphone 1 ,
+.Xr tvvt-settings 1

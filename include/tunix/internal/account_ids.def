@@ -17,6 +17,8 @@ TU_CORE_ID(storage, 8)
 TU_CORE_ID(gpu, 11)
 TU_CORE_ID(device, 12)
 TU_CORE_ID(greeter, 13)
+TU_CORE_ID(audio, 14)
+TU_CORE_ID(sound, 15)
 
 // Reserve even on minimal images, but create the locked accounts only when
 // the corresponding package is present. Profiles can reference these IDs.

@@ -49,6 +49,7 @@ test-userspace test-user-irqs:
 	  --require 'userspace: memory locks, budget, split and fork passed' \
 	  --require 'userspace: future memory locks, admission rollback and stack growth passed' \
 	  --require 'userspace: realtime signal FIFO, quotas, retirement and siginfo passed' \
+	  --require 'userspace: native signal and timer descriptors passed' \
 	  --require 'userspace: POSIX timer objects, overruns, fork and UTC steps passed' \
 	  --require 'userspace: execution CPU timers, parked clocks and sibling retirement passed' \
 	  --require 'userspace: CPU limits, inheritance, idle accounting and signals passed' \

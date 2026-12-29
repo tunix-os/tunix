@@ -106,6 +106,39 @@ PopupWindow {
                     }
                 }
 
+                Section {
+                    visible: Sound.available
+                    width: parent.width
+                    text: Sound.device
+                }
+                Group {
+                    visible: Sound.available
+                    Choice {
+                        label: "−"
+                        description: "Reduce volume"
+                        onClicked: Sound.step(-5)
+                    }
+                    Choice {
+                        icon: Sound.muted ? "muted" : "speaker"
+                        label: Sound.muted ? "Muted" : Sound.volume + "%"
+                        description: "Toggle output mute"
+                        active: !Sound.muted
+                        onClicked: Sound.toggle()
+                    }
+                    Choice {
+                        label: "+"
+                        description: "Increase volume"
+                        onClicked: Sound.step(5)
+                    }
+                }
+                Button {
+                    width: parent.width
+                    visible: Sound.microphone
+                    icon: "microphone"
+                    glyph: Style.alert
+                    label: "Stop microphone access"
+                    onClicked: Sound.revoke()
+                }
                 Repeater {
                     model: Desktop.volumes
                     Rectangle {

@@ -9,6 +9,7 @@
 #include "fonts.hpp"
 #include "time_page.hpp"
 #include "users_page.hpp"
+#include "sound_page.hpp"
 
 extern "C" bool notify_session(struct wl_display*, bool);
 extern "C" bool usable_font(const char*, unsigned, int, int);
@@ -96,7 +97,8 @@ class Settings : public QWidget {
                                          "input-keyboard",
                                          "video-display",
                                          "preferences-system-time",
-                                         "system-users"};
+                                         "system-users",
+                                         "audio-card"};
         auto symbol = QIcon::fromTheme(symbols.at(tabs.count()),
                                        style()->standardIcon(QStyle::SP_ComputerIcon));
         auto* item = new QListWidgetItem(symbol, name, &sidebar);
@@ -490,6 +492,7 @@ public:
         const int firstProtected = tabs.count() - 1;
         system->addRow(new TimePage([] { notify(); }));
         page("User Management")->addRow(new UsersPage());
+        page("Sound")->addRow(new SoundPage());
         // Applying machine settings must never save unrelated personal edits.
         auto* personal = new QWidget(this);
         auto* actions = new QHBoxLayout(personal);
@@ -542,11 +545,11 @@ int main(int argc, char** argv) {
     const auto args = app.arguments();
     if (args.size() != 1) {
         const QStringList pages{"desktop", "terminal", "launcher", "shortcuts",
-                                "sharing", "datetime", "users"};
+                                "sharing", "datetime", "users",    "sound"};
         const int page = pages.indexOf(args.value(2));
         if (args.size() != 3 || args[1] != "--page" || page < 0) {
             fputs(
-                "usage: tvvt-settings [--page desktop|terminal|launcher|shortcuts|sharing|datetime|users]\n",
+                "usage: tvvt-settings [--page desktop|terminal|launcher|shortcuts|sharing|datetime|users|sound]\n",
                 stderr);
             return 1;
         }

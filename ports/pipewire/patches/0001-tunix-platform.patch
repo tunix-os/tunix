@@ -1,0 +1,1010 @@
+Subject: Build PipeWire against native Tunix descriptors, clock, IPC and threads
+
+--- a/meson.build
++++ b/meson.build
+@@ -278,7 +278,7 @@
+ endforeach
+ 
+ cdata.set('HAVE_PIDFD_OPEN',
+-          cc.get_define('SYS_pidfd_open', prefix: '#include <sys/syscall.h>') != '')
++          cc.has_header('sys/syscall.h') and cc.get_define('SYS_pidfd_open', prefix: '#include <sys/syscall.h>') != '')
+ 
+ systemd_dep = dependency('libsystemd', required: get_option('libsystemd'))
+ summary({'libsystemd': systemd_dep.found()}, bool_yn: true)
+--- a/src/pipewire/mem.c
++++ b/src/pipewire/mem.c
+@@ -12,7 +12,9 @@
+ #include <fcntl.h>
+ #include <unistd.h>
+ #include <stdlib.h>
++#ifndef __tunix__
+ #include <sys/syscall.h>
++#endif
+ #include <sys/stat.h>
+ 
+ #include <spa/utils/list.h>
+@@ -315,8 +317,10 @@
+ 	else
+ 		fl |= MAP_SHARED;
+ 
++#ifdef MAP_LOCKED
+ 	if (flags & PW_MEMMAP_FLAG_LOCKED)
+ 		fl |= MAP_LOCKED;
++#endif
+ 
+ 	if (flags & PW_MEMMAP_FLAG_TWICE) {
+ 		pw_log_error("%p: implement me PW_MEMMAP_FLAG_TWICE", p);
+@@ -342,6 +346,14 @@
+ 		return NULL;
+ 	}
+ 
++#ifndef MAP_LOCKED
++	if ((flags & PW_MEMMAP_FLAG_LOCKED) && mlock(ptr, size) < 0) {
++		int saved = errno;
++		munmap(ptr, size);
++		errno = saved;
++		return NULL;
++	}
++#endif
+ 	m = calloc(1, sizeof(struct mapping));
+ 	if (m == NULL) {
+ 		munmap(ptr, size);
+--- a/spa/include/spa/utils/defs.h
++++ b/spa/include/spa/utils/defs.h
+@@ -4,6 +4,10 @@
+ 
+ #ifndef SPA_UTILS_DEFS_H
+ #define SPA_UTILS_DEFS_H
++
++#if defined(__tunix__) && !defined(ECHRNG)
++#define ECHRNG ERANGE
++#endif
+ 
+ #include <inttypes.h>
+ #include <signal.h>
+--- a/src/pipewire/conf.c
++++ b/src/pipewire/conf.c
+@@ -18,7 +18,7 @@
+ #ifdef HAVE_PWD_H
+ #include <pwd.h>
+ #endif
+-#if defined(__FreeBSD__) || defined(__MidnightBSD__) || defined(__GNU__)
++#if defined(__FreeBSD__) || defined(__MidnightBSD__) || defined(__GNU__) || defined(__tunix__)
+ #ifndef O_PATH
+ #define O_PATH 0
+ #endif
+--- a/src/pipewire/pipewire.c
++++ b/src/pipewire/pipewire.c
+@@ -36,7 +36,7 @@
+ PW_LOG_TOPIC_EXTERN(log_context);
+ #define PW_LOG_TOPIC_DEFAULT log_context
+ 
+-static char *prgname;
++static const char *prgname;
+ 
+ static struct spa_i18n *_pipewire_i18n = NULL;
+ 
+@@ -310,7 +310,7 @@
+ error:
+ 	pw_log_error("load lib: pw_init() was not called");
+ 	pthread_mutex_unlock(&support_lock);
+-	errno = EBADFD;
++	errno = EBADF;
+ 	return NULL;
+ }
+ 
+@@ -683,7 +683,10 @@
+ 		}
+ 	}
+ #endif
+-#if !defined(__FreeBSD__) && !defined(__MidnightBSD__) && !defined(__GNU__)
++#if defined(__tunix__)
++	prgname = getprogname();
++	if (prgname != NULL) return;
++#elif !defined(__FreeBSD__) && !defined(__MidnightBSD__) && !defined(__GNU__)
+ 	{
+ 		if (prctl(PR_GET_NAME, (unsigned long) name, 0, 0, 0) == 0) {
+ 			prgname = name;
+--- a/src/pipewire/context.c
++++ b/src/pipewire/context.c
+@@ -346,20 +346,34 @@
+ {
+ 	const struct spa_dict_item *it;
+ 	static const char* rlimit_table[] = {
++#ifdef RLIMIT_AS
+ 		[RLIMIT_AS]         = "as",
++#endif
++#ifdef RLIMIT_CORE
+ 		[RLIMIT_CORE]       = "core",
++#endif
+ 		[RLIMIT_CPU]        = "cpu",
++#ifdef RLIMIT_DATA
+ 		[RLIMIT_DATA]       = "data",
++#endif
+ 		[RLIMIT_FSIZE]      = "fsize",
++#ifdef RLIMIT_LOCKS
+ 		[RLIMIT_LOCKS]      = "locks",
++#endif
+ 		[RLIMIT_MEMLOCK]    = "memlock",
+ 		[RLIMIT_MSGQUEUE]   = "msgqueue",
+ 		[RLIMIT_NICE]       = "nice",
+ 		[RLIMIT_NOFILE]     = "nofile",
+ 		[RLIMIT_NPROC]      = "nproc",
++#ifdef RLIMIT_RSS
+ 		[RLIMIT_RSS]        = "rss",
++#endif
++#ifdef RLIMIT_RTPRIO
+ 		[RLIMIT_RTPRIO]     = "rtprio",
++#endif
++#ifdef RLIMIT_RTTIME
+ 		[RLIMIT_RTTIME]     = "rttime",
++#endif
+ 		[RLIMIT_SIGPENDING] = "sigpending",
+ 		[RLIMIT_STACK]      = "stack",
+ 	};
+@@ -370,7 +384,7 @@
+ 		for (size_t i = 0; i < SPA_N_ELEMENTS(rlimit_table); i++) {
+ 			const char *name = rlimit_table[i];
+ 			int64_t val;
+-			if (!spa_streq(it->key+7, name))
++			if (name == NULL || !spa_streq(it->key+7, name))
+ 				continue;
+ 			if (!spa_atoi64(it->value, &val, 0)) {
+ 				pw_log_warn("invalid number %s", it->value);
+--- a/src/modules/meson.build
++++ b/src/modules/meson.build
+@@ -61,7 +61,6 @@
+   include_directories : [configinc],
+   install : true,
+   install_dir : modules_install_dir,
+-  install_rpath: modules_install_dir,
+   dependencies : pipewire_module_access_deps
+ )
+ 
+@@ -70,7 +69,6 @@
+   include_directories : [configinc],
+   install : true,
+   install_dir : modules_install_dir,
+-  install_rpath: modules_install_dir,
+   dependencies : [spa_dep, mathlib, dl_lib, pipewire_dep],
+ )
+ 
+@@ -79,7 +77,6 @@
+   include_directories : [configinc],
+   install : true,
+   install_dir : modules_install_dir,
+-  install_rpath: modules_install_dir,
+   dependencies : [spa_dep, mathlib, dl_lib, pipewire_dep],
+ )
+ 
+@@ -88,7 +85,6 @@
+   include_directories : [configinc],
+   install : true,
+   install_dir : modules_install_dir,
+-  install_rpath: modules_install_dir,
+   dependencies : [spa_dep, dl_lib, pipewire_dep],
+ )
+ 
+@@ -97,7 +93,6 @@
+   include_directories : [configinc],
+   install : true,
+   install_dir : modules_install_dir,
+-  install_rpath: modules_install_dir,
+   dependencies : [mathlib, dl_lib, pipewire_dep, plugin_dependencies],
+ )
+ 
+@@ -108,8 +103,7 @@
+     include_directories : [configinc],
+     install : true,
+     install_dir : modules_install_dir,
+-    install_rpath: modules_install_dir,
+-    dependencies : [mathlib, dl_lib, pipewire_dep],
++      dependencies : [mathlib, dl_lib, pipewire_dep],
+   )
+   build_module_jackdbus_detect = dbus_dep.found()
+   if build_module_jackdbus_detect
+@@ -118,8 +112,7 @@
+       include_directories : [configinc],
+       install : true,
+       install_dir : modules_install_dir,
+-      install_rpath: modules_install_dir,
+-      dependencies : [mathlib, dl_lib, pipewire_dep, dbus_dep],
++          dependencies : [mathlib, dl_lib, pipewire_dep, dbus_dep],
+     )
+   endif
+ endif
+@@ -133,8 +126,7 @@
+     include_directories : [configinc],
+     install : true,
+     install_dir : modules_install_dir,
+-    install_rpath: modules_install_dir,
+-    dependencies : [mathlib, dl_lib, pipewire_dep, libffado_dep],
++      dependencies : [mathlib, dl_lib, pipewire_dep, libffado_dep],
+   )
+ endif
+ 
+@@ -151,12 +143,12 @@
+ endif
+ summary({'Opus with custom modes for NetJack2': opus_custom_dep}, bool_yn: true, section: 'Streaming between daemons')
+ 
++if host_machine.system() != 'tunix'
+ pipewire_module_netjack2_driver = shared_library('pipewire-module-netjack2-driver',
+   [ 'module-netjack2-driver.c' ],
+   include_directories : [configinc],
+   install : true,
+   install_dir : modules_install_dir,
+-  install_rpath: modules_install_dir,
+   dependencies : [spa_dep, mathlib, dl_lib, pipewire_dep, opus_custom_dep],
+ )
+ 
+@@ -165,16 +157,15 @@
+   include_directories : [configinc],
+   install : true,
+   install_dir : modules_install_dir,
+-  install_rpath: modules_install_dir,
+   dependencies : [spa_dep, mathlib, dl_lib, pipewire_dep, opus_custom_dep],
+ )
+ 
++endif
+ pipewire_module_parametric_equalizer = shared_library('pipewire-module-parametric-equalizer',
+   [ 'module-parametric-equalizer.c' ],
+   include_directories : [configinc],
+   install : true,
+   install_dir : modules_install_dir,
+-  install_rpath: modules_install_dir,
+   dependencies : [spa_dep, mathlib, dl_lib, pipewire_dep],
+ )
+ 
+@@ -184,26 +175,25 @@
+   include_directories : [configinc],
+   install : true,
+   install_dir : modules_install_dir,
+-  install_rpath: modules_install_dir,
+-  dependencies : [spa_dep, mathlib, dl_lib, pipewire_dep],
+-)
+-
++  dependencies : [spa_dep, mathlib, dl_lib, pipewire_dep],
++)
++
++if host_machine.system() != 'tunix'
+ pipewire_module_rt = shared_library('pipewire-module-rt', [ 'module-rt.c' ],
+   include_directories : [configinc],
+   install : true,
+   install_dir : modules_install_dir,
+-  install_rpath: modules_install_dir,
+   dependencies : [dbus_dep, mathlib, dl_lib, pipewire_dep],
+ )
+ 
++endif
+ build_module_rtkit = dbus_dep.found() and (get_option('legacy-rtkit') == true)
+ if build_module_rtkit
+   pipewire_module_rtkit = shared_library('pipewire-module-rtkit', [ 'module-rt.c' ],
+     include_directories : [configinc],
+     install : true,
+     install_dir : modules_install_dir,
+-    install_rpath: modules_install_dir,
+-    dependencies : [dbus_dep, mathlib, dl_lib, pipewire_dep],
++      dependencies : [dbus_dep, mathlib, dl_lib, pipewire_dep],
+   )
+ endif
+ summary({'rt': '@0@ RTKit'.format(build_module_rtkit ? 'with' : 'without')}, section: 'Optional Modules')
+@@ -213,7 +203,6 @@
+   include_directories : [configinc],
+   install : true,
+   install_dir : modules_install_dir,
+-  install_rpath: modules_install_dir,
+   dependencies : [spa_dep, mathlib, dl_lib, pipewire_dep],
+ )
+ pipewire_module_spa_node_factory = shared_library('pipewire-module-spa-node-factory',
+@@ -221,7 +210,6 @@
+   include_directories : [configinc],
+   install : true,
+   install_dir : modules_install_dir,
+-  install_rpath: modules_install_dir,
+   dependencies : [spa_dep, mathlib, dl_lib, pipewire_dep],
+ )
+ pipewire_module_spa_device = shared_library('pipewire-module-spa-device',
+@@ -229,7 +217,6 @@
+   include_directories : [configinc],
+   install : true,
+   install_dir : modules_install_dir,
+-  install_rpath: modules_install_dir,
+   dependencies : [spa_dep, mathlib, dl_lib, pipewire_dep],
+ )
+ pipewire_module_spa_device_factory = shared_library('pipewire-module-spa-device-factory',
+@@ -237,7 +224,6 @@
+   include_directories : [configinc],
+   install : true,
+   install_dir : modules_install_dir,
+-  install_rpath: modules_install_dir,
+   dependencies : [spa_dep, mathlib, dl_lib, pipewire_dep],
+ )
+ 
+@@ -247,8 +233,7 @@
+     include_directories : [configinc],
+     install : true,
+     install_dir : modules_install_dir,
+-    install_rpath: modules_install_dir,
+-    dependencies : [dbus_dep, mathlib, dl_lib, pipewire_dep],
++      dependencies : [dbus_dep, mathlib, dl_lib, pipewire_dep],
+   )
+ endif
+ summary({'portal': build_module_portal}, bool_yn: true, section: 'Optional Modules')
+@@ -261,7 +246,6 @@
+   include_directories : [configinc],
+   install : true,
+   install_dir : modules_install_dir,
+-  install_rpath: modules_install_dir,
+   dependencies : [spa_dep, mathlib, dl_lib, pipewire_dep],
+ )
+ 
+@@ -270,7 +254,6 @@
+   include_directories : [configinc],
+   install : true,
+   install_dir : modules_install_dir,
+-  install_rpath: modules_install_dir,
+   dependencies : [spa_dep, mathlib, dl_lib, pipewire_dep],
+ )
+ 
+@@ -291,7 +274,6 @@
+   include_directories : [configinc],
+   install : true,
+   install_dir : modules_install_dir,
+-  install_rpath: modules_install_dir,
+   dependencies : pipewire_module_protocol_deps,
+ )
+ 
+@@ -403,7 +385,6 @@
+   include_directories : [configinc],
+   install : true,
+   install_dir : modules_install_dir,
+-  install_rpath: modules_install_dir,
+   dependencies : pipewire_module_protocol_pulse_deps,
+ )
+ 
+@@ -415,8 +396,7 @@
+     include_directories : [configinc],
+     install : true,
+     install_dir : modules_install_dir,
+-    install_rpath: modules_install_dir,
+-    dependencies : [mathlib, dl_lib, pipewire_dep, pulseaudio_dep],
++      dependencies : [mathlib, dl_lib, pipewire_dep, pulseaudio_dep],
+   )
+ endif
+ summary({'pulse-tunnel': build_module_pulse_tunnel}, bool_yn: true, section: 'Optional Modules')
+@@ -426,16 +406,15 @@
+   include_directories : [configinc],
+   install : true,
+   install_dir : modules_install_dir,
+-  install_rpath: modules_install_dir,
+   dependencies : [mathlib, dl_lib, pipewire_dep],
+ )
+ 
++if host_machine.system() != 'tunix'
+ pipewire_module_protocol_simple = shared_library('pipewire-module-protocol-simple',
+   [ 'module-protocol-simple.c' ],
+   include_directories : [configinc],
+   install : true,
+   install_dir : modules_install_dir,
+-  install_rpath: modules_install_dir,
+   dependencies : pipewire_module_protocol_deps,
+ )
+ 
+@@ -444,7 +423,6 @@
+   include_directories : [configinc],
+   install : false,
+   install_dir : modules_install_dir,
+-  install_rpath: modules_install_dir,
+   dependencies : [spa_dep, mathlib, dl_lib, pipewire_dep],
+ )
+ 
+@@ -453,7 +431,6 @@
+   include_directories : [configinc],
+   install : false,
+   install_dir : modules_install_dir,
+-  install_rpath: modules_install_dir,
+   dependencies : [spa_dep, mathlib, dl_lib, pipewire_dep],
+ )
+ 
+@@ -462,10 +439,10 @@
+   include_directories : [configinc],
+   install : false,
+   install_dir : modules_install_dir,
+-  install_rpath: modules_install_dir,
+-  dependencies : [spa_dep, mathlib, dl_lib, pipewire_dep],
+-)
+-
++  dependencies : [spa_dep, mathlib, dl_lib, pipewire_dep],
++)
++
++endif
+ pipewire_module_client_node = shared_library('pipewire-module-client-node',
+   [ 'module-client-node.c',
+     'module-client-node/remote-node.c',
+@@ -476,7 +453,6 @@
+   link_with : pipewire_module_protocol_native,
+   install : true,
+   install_dir : modules_install_dir,
+-  install_rpath: modules_install_dir,
+   dependencies : [spa_dep, mathlib, dl_lib, pipewire_dep],
+ )
+ 
+@@ -489,7 +465,6 @@
+   link_with : pipewire_module_protocol_native,
+   install : true,
+   install_dir : modules_install_dir,
+-  install_rpath: modules_install_dir,
+   dependencies : [spa_dep, mathlib, dl_lib, pipewire_dep],
+ )
+ 
+@@ -528,7 +503,6 @@
+   include_directories : [configinc],
+   install : true,
+   install_dir : modules_install_dir,
+-  install_rpath: modules_install_dir,
+   dependencies : [mathlib, dl_lib, rt_lib, pipewire_dep],
+ )
+ 
+@@ -550,7 +524,6 @@
+   include_directories : [configinc],
+   install : true,
+   install_dir : modules_install_dir,
+-  install_rpath: modules_install_dir,
+   dependencies : [spa_dep, mathlib, dl_lib, pipewire_dep],
+ )
+ 
+@@ -563,8 +536,7 @@
+     include_directories : [configinc],
+     install : true,
+     install_dir : modules_install_dir,
+-    install_rpath: modules_install_dir,
+-    dependencies : [mathlib, dl_lib, rt_lib, pipewire_dep, avahi_dep],
++      dependencies : [mathlib, dl_lib, rt_lib, pipewire_dep, avahi_dep],
+   )
+ endif
+ summary({'zeroconf-discover': build_module_zeroconf_discover}, bool_yn: true, section: 'Optional Modules')
+@@ -574,6 +546,7 @@
+ # multiple times, and to make the build script a little more robust
+ # (by avoiding build script code duplication), create a static library
+ # that contains that common code.
++if host_machine.system() != 'tunix'
+ pipewire_module_rtp_common_lib = static_library('pipewire-module-rtp-common-lib',
+   [ 'module-rtp/stream.c' ],
+   include_directories : [configinc],
+@@ -593,8 +566,7 @@
+     include_directories : [configinc],
+     install : true,
+     install_dir : modules_install_dir,
+-    install_rpath: modules_install_dir,
+-    dependencies : [mathlib, dl_lib, rt_lib, pipewire_dep, avahi_dep],
++      dependencies : [mathlib, dl_lib, rt_lib, pipewire_dep, avahi_dep],
+   )
+ endif
+ summary({'raop-discover (needs Avahi)': build_module_raop_discover}, bool_yn: true, section: 'Optional Modules')
+@@ -607,8 +579,7 @@
+     include_directories : [configinc],
+     install : true,
+     install_dir : modules_install_dir,
+-    install_rpath: modules_install_dir,
+-    dependencies : [mathlib, dl_lib, rt_lib, pipewire_dep, avahi_dep],
++      dependencies : [mathlib, dl_lib, rt_lib, pipewire_dep, avahi_dep],
+   )
+ endif
+ summary({'snapcast-discover (needs Avahi)': build_module_snapcast_discover}, bool_yn: true, section: 'Optional Modules')
+@@ -621,8 +592,7 @@
+     include_directories : [configinc],
+     install : true,
+     install_dir : modules_install_dir,
+-    install_rpath: modules_install_dir,
+-    dependencies : [pipewire_module_rtp_common_dep, openssl_lib],
++      dependencies : [pipewire_module_rtp_common_dep, openssl_lib],
+   )
+ endif
+ summary({'raop-sink (requires OpenSSL)': build_module_raop}, bool_yn: true, section: 'Optional Modules')
+@@ -635,7 +605,6 @@
+   include_directories : [configinc],
+   install : true,
+   install_dir : modules_install_dir,
+-  install_rpath: modules_install_dir,
+   dependencies : [pipewire_module_rtp_common_dep],
+ )
+ 
+@@ -644,7 +613,6 @@
+   include_directories : [configinc],
+   install : true,
+   install_dir : modules_install_dir,
+-  install_rpath: modules_install_dir,
+   dependencies : [pipewire_module_rtp_common_dep],
+ )
+ 
+@@ -656,8 +624,7 @@
+     include_directories : [configinc],
+     install : true,
+     install_dir : modules_install_dir,
+-    install_rpath: modules_install_dir,
+-    dependencies : [pipewire_module_rtp_common_dep, avahi_dep],
++      dependencies : [pipewire_module_rtp_common_dep, avahi_dep],
+   )
+ endif
+ 
+@@ -666,7 +633,6 @@
+   include_directories : [configinc],
+   install : true,
+   install_dir : modules_install_dir,
+-  install_rpath: modules_install_dir,
+   dependencies : [mathlib, dl_lib, rt_lib, pipewire_dep],
+ )
+ 
+@@ -676,7 +642,6 @@
+   include_directories : [configinc],
+   install : true,
+   install_dir : modules_install_dir,
+-  install_rpath: modules_install_dir,
+   dependencies : [mathlib, dl_lib, rt_lib, pipewire_dep],
+ )
+ 
+@@ -686,7 +651,6 @@
+   include_directories : [configinc],
+   install : true,
+   install_dir : modules_install_dir,
+-  install_rpath: modules_install_dir,
+   dependencies : [mathlib, dl_lib, rt_lib, pipewire_dep],
+ )
+ 
+@@ -697,8 +661,7 @@
+     include_directories : [configinc],
+     install : true,
+     install_dir : modules_install_dir,
+-    install_rpath: modules_install_dir,
+-    dependencies : [mathlib, dl_lib, rt_lib, pipewire_dep, roc_dep],
++      dependencies : [mathlib, dl_lib, rt_lib, pipewire_dep, roc_dep],
+   )
+ 
+   pipewire_module_roc_source = shared_library('pipewire-module-roc-source',
+@@ -706,8 +669,7 @@
+     include_directories : [configinc],
+     install : true,
+     install_dir : modules_install_dir,
+-    install_rpath: modules_install_dir,
+-    dependencies : [mathlib, dl_lib, rt_lib, pipewire_dep, roc_dep],
++      dependencies : [mathlib, dl_lib, rt_lib, pipewire_dep, roc_dep],
+   )
+ endif
+ summary({'roc-sink': build_module_roc}, bool_yn: true, section: 'Optional Modules')
+@@ -720,18 +682,17 @@
+     include_directories : [configinc],
+     install : true,
+     install_dir : modules_install_dir,
+-    install_rpath: modules_install_dir,
+-    dependencies : [mathlib, dl_lib, rt_lib, pipewire_dep, x11_dep, xfixes_dep, canberra_dep],
++      dependencies : [mathlib, dl_lib, rt_lib, pipewire_dep, x11_dep, xfixes_dep, canberra_dep],
+   )
+ endif
+ summary({'x11-bell': build_module_x11_bell}, bool_yn: true, section: 'Optional Modules')
+ 
++endif
+ pipewire_module_fallback_sink = shared_library('pipewire-module-fallback-sink',
+   [ 'module-fallback-sink.c' ],
+   include_directories : [configinc],
+   install : true,
+   install_dir : modules_install_dir,
+-  install_rpath: modules_install_dir,
+   dependencies : [mathlib, dl_lib, rt_lib, pipewire_dep],
+ )
+ 
+@@ -772,8 +733,7 @@
+     include_directories : [configinc],
+     install : true,
+     install_dir : modules_install_dir,
+-    install_rpath: modules_install_dir,
+-    dependencies : [mathlib, dl_lib, rt_lib, pipewire_dep],
++      dependencies : [mathlib, dl_lib, rt_lib, pipewire_dep],
+   )
+ endif
+ summary({'avb': build_module_avb}, bool_yn: true, section: 'Optional Modules')
+--- a/src/pipewire/utils.h
++++ b/src/pipewire/utils.h
+@@ -8,7 +8,7 @@
+ #include <stdlib.h>
+ #include <string.h>
+ #include <sys/un.h>
+-#ifndef _POSIX_C_SOURCE
++#if !defined(_POSIX_C_SOURCE) && !defined(__tunix__)
+ # include <sys/mount.h>
+ #endif
+ #include <errno.h>
+--- a/pipewire-jack/src/pipewire-jack.c
++++ b/pipewire-jack/src/pipewire-jack.c
+@@ -10,7 +10,7 @@
+ #include <sys/mman.h>
+ #include <regex.h>
+ #include <math.h>
+-#include <threads.h>
++#define thread_local _Thread_local
+ 
+ #include <jack/jack.h>
+ #include <jack/intclient.h>
+--- a/spa/meson.build
++++ b/spa/meson.build
+@@ -162,6 +162,8 @@
+ endif
+ 
+ subdir('tools')
+-subdir('tests')
++if get_option('tests').allowed()
++  subdir('tests')
++endif
+ subdir('examples')
+ subdir('lib')
+--- a/spa/plugins/audioconvert/meson.build
++++ b/spa/plugins/audioconvert/meson.build
+@@ -178,6 +178,9 @@
+   )
+ test_inc = include_directories('../test')
+ 
++if not get_option('tests').allowed()
++  subdir_done()
++endif
+ test_apps = [
+   'test-audioadapter',
+   'test-audioconvert',
+--- a/src/pipewire/thread.c
++++ b/src/pipewire/thread.c
+@@ -92,10 +92,8 @@
+ 	pthread_t pt;
+ 	pthread_attr_t *attr = NULL, attributes;
+ 	const char *str;
+-	int err, old_policy, new_policy;
++	int err;
+ 	int (*create_func)(pthread_t *, const pthread_attr_t *attr, void *(*start)(void*), void *) = NULL;
+-	struct sched_param sp;
+-	bool reset_on_fork = true;
+ 
+ 	attr = pw_thread_fill_attr(props, &attributes);
+ 
+@@ -114,21 +112,10 @@
+ 		return NULL;
+ 	}
+ 	if (props) {
+-		if ((str = spa_dict_lookup(props, SPA_KEY_THREAD_NAME)) != NULL &&
+-		    (err = pthread_setname_np(pt, str)) != 0)
+-			pw_log_warn("pthread_setname error: %s", strerror(err));
+ 		if ((str = spa_dict_lookup(props, SPA_KEY_THREAD_AFFINITY)) != NULL &&
+ 		    (err = thread_setaffinity(pt, str)) != 0)
+ 			pw_log_warn("pthread_setaffinity error: %s", strerror(-err));
+-		if ((str = spa_dict_lookup(props, SPA_KEY_THREAD_RESET_ON_FORK)) != NULL)
+-			reset_on_fork = spa_atob(str);
+ 	}
+-
+-	pthread_getschedparam(pt, &old_policy, &sp);
+-	new_policy = old_policy;
+-	SPA_FLAG_UPDATE(new_policy, SCHED_RESET_ON_FORK, reset_on_fork);
+-	if (old_policy != new_policy)
+-		pthread_setschedparam(pt, new_policy, &sp);
+ 
+ 	return (struct spa_thread*)pt;
+ }
+--- a/src/pipewire/data-loop.c
++++ b/src/pipewire/data-loop.c
+@@ -3,6 +3,7 @@
+ /* SPDX-License-Identifier: MIT */
+ 
+ #include <pthread.h>
++#include <sched.h>
+ #include <errno.h>
+ #include <limits.h>
+ #include <sys/resource.h>
+@@ -59,6 +60,8 @@
+ 	int (*iterate) (void *object, int timeout) = m->iterate;
+ 
+ 	pw_log_debug("%p: enter thread", this);
++	/* A latency hint stays under the normal scheduler and workload budgets. */
++	tunix_sched_set_latency(TU_LATENCY_INTERACTIVE, 0);
+ 	pw_loop_enter(this->loop);
+ 
+ 	pthread_cleanup_push(thread_cleanup, this);
+--- a/spa/plugins/support/logger.c
++++ b/spa/plugins/support/logger.c
+@@ -340,7 +340,7 @@
+ 			this->clock_id = CLOCK_MONOTONIC;
+ 			this->timestamp = true;
+ 		} else if (spa_streq(str, "monotonic-raw")) {
+-			this->clock_id = CLOCK_MONOTONIC_RAW;
++			this->clock_id = CLOCK_MONOTONIC;
+ 			this->timestamp = true;
+ 		} else if (spa_streq(str, "realtime")) {
+ 			this->clock_id = CLOCK_REALTIME;
+@@ -380,7 +380,7 @@
+ 		linebuf = true;
+ 	}
+ 	if (linebuf)
+-		setlinebuf(this->file);
++		setvbuf(this->file, NULL, _IOLBF, BUFSIZ);
+ 
+ 	if (this->colors && !force_colors && !isatty(fileno(this->file)) ) {
+ 		this->colors = false;
+--- a/spa/plugins/support/cpu.c
++++ b/spa/plugins/support/cpu.c
+@@ -10,6 +10,7 @@
+ #include <errno.h>
+ #include <stdio.h>
+ #include <sched.h>
++#include <pthread.h>
+ #include <fcntl.h>
+ 
+ #if defined(__FreeBSD__) || defined(__MidnightBSD__)
+@@ -97,7 +98,7 @@
+ {
+ 	cpu_set_t cpuset;
+ 	CPU_ZERO(&cpuset);
+-	if (sched_getaffinity(0, sizeof(cpuset), &cpuset) == 0)
++	if (pthread_getaffinity_np(pthread_self(), sizeof(cpuset), &cpuset) == 0)
+ 		return CPU_COUNT(&cpuset);
+ 	return 1;
+ }
+--- /dev/null
++++ b/src/modules/tunix-session.h
+@@ -0,0 +1,25 @@
++/* SPDX-License-Identifier: MIT
++ * Copyright (c) 2026 Tunix contributors
++ * The graph is private to one login. An accepted Unix connection has a
++ * kernel-stamped identity independent of PID reuse and process groups.
++ */
++#pragma once
++#include <tunix/login.h>
++
++static bool tunix_session_peer(int fd, struct ucred *result)
++{
++	struct tunix_login_peer peer;
++	struct tunix_login_identity self = { .version = TUNIX_LOGIN_VERSION, .size = sizeof(self) };
++	socklen_t n = sizeof(peer);
++	if (getsockopt(fd, SOL_SOCKET, TUNIX_SO_LOGIN_PEER, &peer, &n) < 0 ||
++	    n != sizeof(peer) || peer.version != TUNIX_LOGIN_VERSION ||
++	    peer.uid != geteuid() || peer.real_uid != peer.uid)
++		return false;
++	if (tunix_login_control(TU_LOGIN_GET, &self) < 0 && errno != ENXIO)
++		return false;
++	if (self.identity != peer.login.identity)
++		return false;
++	if (result)
++		*result = (struct ucred){ .uid = peer.uid, .gid = peer.gid, .pid = peer.pid };
++	return true;
++}
+--- a/src/modules/module-protocol-pulse/server.c
++++ b/src/modules/module-protocol-pulse/server.c
+@@ -18,7 +18,9 @@
+ #include <sys/un.h>
+ #include <netinet/in.h>
+ #include <netinet/tcp.h>
++#ifndef __tunix__
+ #include <netinet/ip.h>
++#endif
+ #include <unistd.h>
+ 
+ 
+@@ -29,6 +31,9 @@
+ #include <pipewire/pipewire.h>
+ 
+ #include "network-utils.h"
++#ifdef __tunix__
++#include "../tunix-session.h"
++#endif
+ #include "client.h"
+ #include "commands.h"
+ #include "defs.h"
+@@ -391,6 +396,14 @@
+ 		goto error;
+ 	}
+ 
++#ifdef __tunix__
++	/* This is a local session socket. Use the kernel's peer identity. */
++	if (server->addr.ss_family != AF_UNIX || !tunix_session_peer(client_fd, NULL)) {
++		error_reason = "not a local session peer";
++		errno = EACCES;
++		goto error;
++	}
++#endif
+ 	if (server->n_clients >= server->max_clients) {
+ 		error_reason = "too many client application connections";
+ 		errno = ECONNREFUSED;
+@@ -504,7 +517,7 @@
+ 			pw_log_warn("setsockopt(TCP_NODELAY) failed: %m");
+ 
+ 		if (server->addr.ss_family == AF_INET) {
+-			val = IPTOS_LOWDELAY;
++			val = 0x10; /* RFC 791 low delay */
+ 			if (setsockopt(client->source->fd, IPPROTO_IP, IP_TOS, &val, sizeof(val)) < 0)
+ 				pw_log_warn("setsockopt(IP_TOS) failed: %m");
+ 		}
+--- a/src/modules/module-protocol-native/local-socket.c
++++ b/src/modules/module-protocol-native/local-socket.c
+@@ -104,7 +104,7 @@
+ 	if (connect(fd, (struct sockaddr *) &addr, size) < 0) {
+ 		pw_log_debug("connect to '%s' failed: %m", name);
+ 		if (errno == ENOENT)
+-			errno = EHOSTDOWN;
++			errno = ECONNREFUSED;
+ 		if (errno == EAGAIN) {
+ 			pw_log_info("client %p: connect pending, fd %d", client, fd);
+ 		} else {
+--- a/src/modules/module-protocol-native.c
++++ b/src/modules/module-protocol-native.c
+@@ -42,6 +42,9 @@
+ #include <pipewire/extensions/protocol-native.h>
+ 
+ #include "network-utils.h"
++#ifdef __tunix__
++#include "tunix-session.h"
++#endif
+ #include "pipewire/private.h"
+ 
+ #include "modules/module-protocol-native/connection.h"
+@@ -615,7 +618,16 @@
+ 	if (props == NULL)
+ 		goto exit;
+ 
+-#if defined(__linux__)
++#ifdef __tunix__
++	if (!tunix_session_peer(fd, &ucred)) {
++		pw_properties_free(props);
++		errno = EACCES;
++		goto exit;
++	}
++	pw_properties_setf(props, PW_KEY_SEC_PID, "%d", ucred.pid);
++	pw_properties_setf(props, PW_KEY_SEC_UID, "%d", ucred.uid);
++	pw_properties_setf(props, PW_KEY_SEC_GID, "%d", ucred.gid);
++#elif defined(__linux__)
+ 	len = sizeof(ucred);
+ 	if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &ucred, &len) < 0) {
+ 		pw_log_warn("server %p: no peercred: %m", s);
+--- a/src/modules/module-protocol-pulse/defs.h
++++ b/src/modules/module-protocol-pulse/defs.h
+@@ -89,8 +89,8 @@
+ #ifdef ENONET
+ 	case -ENONET:
+ #endif
+-	case -EHOSTDOWN: case -ENETDOWN: return ERR_CONNECTIONREFUSED;
+-	case -EPROTO: case -EBADMSG: return ERR_PROTOCOL;
++	case -ENETDOWN: return ERR_CONNECTIONREFUSED;
++	case -EPROTO: return ERR_PROTOCOL;
+ 	case -ETIMEDOUT:
+ #ifdef ETIME
+ 	case -ETIME:
+@@ -108,7 +108,7 @@
+ #endif
+ 	case -EOVERFLOW: case -E2BIG: case -EFBIG:
+ 	case -ERANGE: case -ENAMETOOLONG: return ERR_TOOLARGE;
+-	case -ENOTSUP: case -EPROTONOSUPPORT: case -ESOCKTNOSUPPORT: return ERR_NOTSUPPORTED;
++	case -ENOTSUP: case -EPROTONOSUPPORT: return ERR_NOTSUPPORTED;
+ 	case -ENOSYS: return ERR_NOTIMPLEMENTED;
+ 	case -EIO: return ERR_IO;
+ 	case -EBUSY: case -EADDRINUSE: case -EAGAIN: return ERR_BUSY;
+--- a/src/modules/module-protocol-pulse/message.c
++++ b/src/modules/module-protocol-pulse/message.c
+@@ -4,6 +4,7 @@
+ 
+ #include <arpa/inet.h>
+ #include <math.h>
++#include <sys/time.h>
+ 
+ #include <spa/debug/buffer.h>
+ #include <spa/utils/defs.h>
+--- a/src/modules/module-protocol-pulse/utils.c
++++ b/src/modules/module-protocol-pulse/utils.c
+@@ -76,6 +76,7 @@
+ 	return 0;
+ }
+ 
++#ifdef HAVE_FLATPAK
+ int check_flatpak(struct client *client, pid_t pid)
+ {
+ 	char root_path[2048];
+@@ -122,10 +123,11 @@
+ 	return 1;
+ }
+ 
++#endif
+ pid_t get_client_pid(struct client *client, int client_fd)
+ {
+ 	socklen_t len;
+-#if defined(__linux__)
++#if defined(__linux__) || defined(__tunix__)
+ 	struct ucred ucred;
+ 	len = sizeof(ucred);
+ 	if (getsockopt(client_fd, SOL_SOCKET, SO_PEERCRED, &ucred, &len) < 0) {
+--- a/src/tools/pw-cli.c
++++ b/src/tools/pw-cli.c
+@@ -2412,7 +2412,7 @@
+ 	};
+ 	int c, i;
+ 
+-	setlinebuf(stdout);
++	setvbuf(stdout, NULL, _IOLBF, BUFSIZ);
+ 
+ 	setlocale(LC_ALL, "");
+ 	pw_init(&argc, &argv);
+--- a/src/tools/pw-dump.c
++++ b/src/tools/pw-dump.c
+@@ -1594,7 +1594,7 @@
+ 	data.out = stdout;
+ 	if (getenv("NO_COLOR") == NULL && isatty(fileno(data.out)))
+ 		colors = true;
+-	setlinebuf(data.out);
++	setvbuf(data.out, NULL, _IOLBF, BUFSIZ);
+ 
+ 	data.comma_char = ",";
+ 	data.keysep_char = ":";
+--- a/src/tools/pw-link.c
++++ b/src/tools/pw-link.c
+@@ -1153,7 +1153,7 @@
+ int main(int argc, char *argv[])
+ {
+ 	setlocale(LC_ALL, "");
+-	setlinebuf(stdout);
++	setvbuf(stdout, NULL, _IOLBF, BUFSIZ);
+ 
+ 	pw_init(&argc, &argv);
+ 	int res = run(argc, argv);
+--- a/src/tools/pw-metadata.c
++++ b/src/tools/pw-metadata.c
+@@ -191,7 +191,7 @@
+ 		{ NULL,	0, NULL, 0}
+ 	};
+ 
+-	setlinebuf(stdout);
++	setvbuf(stdout, NULL, _IOLBF, BUFSIZ);
+ 
+ 	setlocale(LC_ALL, "");
+ 	pw_init(&argc, &argv);
+--- a/src/tools/pw-mididump.c
++++ b/src/tools/pw-mididump.c
+@@ -218,7 +218,7 @@
+ 	setlocale(LC_ALL, "");
+ 	pw_init(&argc, &argv);
+ 
+-	setlinebuf(stdout);
++	setvbuf(stdout, NULL, _IOLBF, BUFSIZ);
+ 
+ 	while ((c = getopt_long(argc, argv, "hVr:M:", long_options, NULL)) != -1) {
+ 		switch (c) {
+--- a/src/tools/pw-mon.c
++++ b/src/tools/pw-mon.c
+@@ -807,7 +807,7 @@
+ 	setlocale(LC_ALL, "");
+ 	pw_init(&argc, &argv);
+ 
+-	setlinebuf(stdout);
++	setvbuf(stdout, NULL, _IOLBF, BUFSIZ);
+ 
+ 	if (getenv("NO_COLOR") == NULL && isatty(STDOUT_FILENO))
+ 		colors = true;
+--- a/src/tools/pw-reserve.c
++++ b/src/tools/pw-reserve.c
+@@ -104,7 +104,7 @@
+ 		{ NULL, 0, NULL, 0}
+ 	};
+ 
+-	setlinebuf(stdout);
++	setvbuf(stdout, NULL, _IOLBF, BUFSIZ);
+ 
+ 	setlocale(LC_ALL, "");
+ 	pw_init(&argc, &argv);
+--- a/src/tools/pw-cat.c
++++ b/src/tools/pw-cat.c
+@@ -997,7 +997,7 @@
+ 		if (data->sample_limit > 0) {
+ 			uint64_t samples_left = data->sample_limit - data->samples_processed;
+ 			if (samples_left == 0) {
+-				pw_main_loop_quit(data->loop);
++				pw_stream_flush(data->stream, true);
+ 				return;
+ 			}
+ 			n_frames = SPA_MIN(n_frames, (int)samples_left);
+@@ -1042,6 +1042,7 @@
+ 		if (data->sample_limit > 0) {
+ 			uint64_t samples_left = data->sample_limit - data->samples_processed;
+ 			if (samples_left == 0) {
++				data->drained = true;
+ 				pw_main_loop_quit(data->loop);
+ 				return;
+ 			}

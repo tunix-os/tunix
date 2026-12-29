@@ -268,6 +268,7 @@ struct Desktop {
     bool trace_launcher;
     struct wl_array launcher_samples;
     struct Media* media;
+    struct Microphone* microphone;
     struct wl_list actions;
     struct wlr_xdg_shell* xdg;
     struct wlr_layer_shell_v1* layer_shell;
@@ -364,6 +365,9 @@ void request_media(struct Desktop*, struct wl_resource*, uint32_t cookie, const 
                    const char* operation, const char* attachment);
 void cancel_media(struct Desktop*, struct wl_resource*, uint32_t cookie);
 void stop_media(struct Desktop*);
+void start_microphone(struct Desktop*);
+void stop_microphone(struct Desktop*);
+void audio_shortcut(struct Desktop*, const char* action);
 
 // shortcuts.c, prompt.c
 int check_shortcuts(const char* file);

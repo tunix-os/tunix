@@ -1,0 +1,38 @@
+.\" SPDX-License-Identifier: GPL-2.0-or-later
+.\" Copyright (c) 2026 Tunix contributors
+.Dd December 29, 2026
+.Dt AUDIOPLAY 1
+.Os Tunix
+.Sh NAME
+.Nm audioplay
+.Nd play an uncompressed WAVE stream on a Tunix audio output
+.Sh SYNOPSIS
+.Nm Op Fl d Ar provider:id
+.Ar file
+.Sh DESCRIPTION
+Play a little-endian RIFF/WAVE file on the default output.
+Specify
+.Fl
+as the file to read standard input.
+The header must declare the data size.
+Use
+.Fl d
+to select an output identifier from
+.Xr audioctl 1 .
+.Pp
+The player accepts unsigned 8-bit PCM, signed 16-, 24- or 32-bit PCM
+and 32- or 64-bit IEEE floating point.
+It reads speaker positions from WAVE_FORMAT_EXTENSIBLE headers.
+The mixer converts rates and handles mono, stereo and labelled surround.
+It rejects ambiguous channel conversions.
+.Pp
+Successful completion means the mixer has consumed the last frame.
+The device may still be playing its buffered tail.
+.Sh EXAMPLES
+.Bd -literal -offset indent
+audioplay sample.wav
+cat sample.wav | audioplay -
+.Ed
+.Sh SEE ALSO
+.Xr audioctl 1 ,
+.Xr audiorecord 1

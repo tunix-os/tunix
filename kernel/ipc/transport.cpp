@@ -21,16 +21,35 @@
 #include <new>
 
 namespace kernel::ipc {
-struct RenderLease {
-    RenderLease* next{};
-    RenderLease** link{};
+struct TransportLease {
+    TransportLease* next{};
+    TransportLease** link{};
 };
 
 namespace {
-SpinLock render_leases;
-RenderLease* scanout_connections; // Registered only for session-delegated physical outputs.
+SpinLock lease_lock;
+TransportLease *scanout_connections, *login_connections;
 
-void unlink_render(RenderLease& lease) {
+TransportLease*& connections(SeatBinding binding) {
+    return binding == SeatBinding::active_login ? login_connections : scanout_connections;
+}
+
+bool current_epoch(SeatBinding binding, uint64_t grant) {
+    return binding == SeatBinding::active_login ? usb::seat::current_desktop_epoch(grant)
+                                                : usb::seat::current_display_grant(grant);
+}
+
+// lease_lock serializes both indices. Only the fast no-leases check on
+// process exit reads an image list head without holding that lock.
+void link_lease(TransportLease*& head, TransportLease& lease) {
+    lease.next = head;
+    lease.link = &head;
+    if (lease.next)
+        lease.next->link = &lease.next;
+    __atomic_store_n(&head, &lease, __ATOMIC_RELEASE);
+}
+
+void unlink_lease(TransportLease& lease) {
     if (!lease.link)
         return;
     __atomic_store_n(lease.link, lease.next, __ATOMIC_RELEASE);
@@ -527,7 +546,7 @@ struct Queue {
 };
 struct Transport;
 
-enum class ClientBinding : uint8_t { none, process_image, profile, display };
+enum class ClientBinding : uint8_t { none, process_image, profile, live };
 
 struct Endpoint {
     Transport* transport;
@@ -538,7 +557,7 @@ struct Endpoint {
     uint64_t display_grant = 0;
     tunix_login_peer login_peer{};
     uint64_t bound_process = 0, bound_image = 0;
-    RenderLease render{}, scanout{};
+    TransportLease image_lease{}, seat_lease{};
     unsigned reply_bytes{};
 #if TUNIX_KEY_LATENCY_PROFILE
     bool trace_seat = false;
@@ -679,10 +698,10 @@ void put_transport(Transport& transport) {
 }
 
 void release_endpoint(Endpoint& endpoint) {
-    if (endpoint.binding == ClientBinding::display) {
-        LockedIrq guard(render_leases);
-        unlink_render(endpoint.render);
-        unlink_render(endpoint.scanout);
+    if (endpoint.binding == ClientBinding::live) {
+        LockedIrq guard(lease_lock);
+        unlink_lease(endpoint.image_lease);
+        unlink_lease(endpoint.seat_lease);
     }
     close_endpoint(endpoint);
     put_transport(*endpoint.transport);
@@ -1512,61 +1531,46 @@ long pipe_capacity(vfs::File& file, bool resize, uint64_t bytes, bool privileged
     return result;
 }
 
-void bind_display_transport(vfs::File& file, user::Process& owner, unsigned reply_bytes) {
+bool bind_live_transport(vfs::File& file, user::Process& owner, unsigned reply_bytes,
+                         uint64_t grant, SeatBinding binding) {
     auto& endpoint = *static_cast<Endpoint*>(file.context);
-    endpoint.binding = ClientBinding::display;
+    LockedIrq guard(lease_lock);
+    if (grant && !current_epoch(binding, grant))
+        return false;
+    // Membership in either list requires release_endpoint() to unlink both.
+    // Decide the binding exactly once. A seat lease must never outlive its
+    // containing endpoint even if the client closes before seat revocation.
+    endpoint.binding = ClientBinding::live;
     endpoint.bound_process = owner.incarnation;
     endpoint.bound_image = owner.image_epoch;
-    // A queue with fixed-size replies wakes the provider only when one fits.
+    endpoint.display_grant = grant;
     endpoint.transport->endpoints[1].reply_bytes = reply_bytes;
-    LockedIrq guard(render_leases);
-    auto& lease = endpoint.render;
-    lease.next = owner.render_leases;
-    lease.link = &owner.render_leases;
-    if (lease.next)
-        lease.next->link = &lease.next;
-    __atomic_store_n(&owner.render_leases, &lease, __ATOMIC_RELEASE);
+    link_lease(owner.transport_leases, endpoint.image_lease);
+    if (grant)
+        link_lease(connections(binding), endpoint.seat_lease);
+    return true;
 }
 
 void bind_seat_transport(vfs::File& file, user::Process& owner) {
-    bind_display_transport(file, owner, 0);
+    bind_live_transport(file, owner, 0);
 #if TUNIX_KEY_LATENCY_PROFILE
     static_cast<Endpoint*>(file.context)->trace_seat = true;
 #endif
 }
 
-// Register before publishing the connected pair. Comparing under the same
-// lock as withdrawal closes the connect-vs-revoke race after directory lookup.
-bool track_scanout(vfs::File& file, uint64_t grant) {
-    if (!grant)
-        return true;
-    auto& endpoint = *static_cast<Endpoint*>(file.context);
-    LockedIrq guard(render_leases);
-    if (!usb::seat::current_display_grant(grant))
-        return false;
-    endpoint.display_grant = grant;
-    auto& lease = endpoint.scanout;
-    lease.next = scanout_connections;
-    lease.link = &scanout_connections;
-    if (lease.next)
-        lease.next->link = &lease.next;
-    scanout_connections = &lease;
-    return true;
-}
-
-// Closing the compositor endpoint wakes the driver worker even when a fork
-// retained an FD. The driver fences scanout before releasing mapping backing.
-void withdraw_stale_scanouts() {
+// Close the transport even when a fork retained an FD. Provider-specific
+// retirement (e.g. fencing a scanout, stopping a mic) follows the hangup.
+void withdraw_stale_seat_transports(SeatBinding binding) {
     for (;;) {
         Endpoint* retired = nullptr;
         {
-            LockedIrq guard(render_leases);
-            for (auto* lease = scanout_connections; lease; lease = lease->next) {
+            LockedIrq guard(lease_lock);
+            for (auto* lease = connections(binding); lease; lease = lease->next) {
                 auto* endpoint = reinterpret_cast<Endpoint*>(reinterpret_cast<char*>(lease) -
-                                                             offsetof(Endpoint, scanout));
-                if (usb::seat::current_display_grant(endpoint->display_grant))
+                                                             offsetof(Endpoint, seat_lease));
+                if (current_epoch(binding, endpoint->display_grant))
                     continue;
-                unlink_render(*lease);
+                unlink_lease(*lease);
                 __atomic_add_fetch(&endpoint->transport->references, 1u, __ATOMIC_RELAXED);
                 retired = endpoint;
                 break;
@@ -1582,21 +1586,21 @@ void withdraw_stale_scanouts() {
 // An inherited FD can keep a file alive after its owner exits. Close the
 // transport on image retirement even in that case. The temporary transport
 // reference keeps the embedded endpoint alive while queued rights are dropped.
-void retire_render_transports(user::Process& owner) {
+void retire_image_transports(user::Process& owner) {
     // Exec has excluded enrollment and final exit has no remaining tasks.
-    // Most processes have no GPU context and need no registry lock here.
-    if (!__atomic_load_n(&owner.render_leases, __ATOMIC_ACQUIRE))
+    // Most processes have no live connections and need no registry lock here.
+    if (!__atomic_load_n(&owner.transport_leases, __ATOMIC_ACQUIRE))
         return;
     for (;;) {
         Endpoint* endpoint;
         {
-            LockedIrq guard(render_leases);
-            auto* first = owner.render_leases;
+            LockedIrq guard(lease_lock);
+            auto* first = owner.transport_leases;
             if (!first)
                 return;
             endpoint = reinterpret_cast<Endpoint*>(reinterpret_cast<char*>(first) -
-                                                   offsetof(Endpoint, render));
-            unlink_render(*first);
+                                                   offsetof(Endpoint, image_lease));
+            unlink_lease(*first);
             __atomic_add_fetch(&endpoint->transport->references, 1u, __ATOMIC_RELAXED);
         }
         close_endpoint(*endpoint);

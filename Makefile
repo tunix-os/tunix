@@ -8,6 +8,7 @@ include mk/config.mk
 include mk/lto.mk
 include mk/version.mk
 include mk/userspace.mk
+include mk/audio.mk
 include mk/kernel.mk
 include mk/images.mk
 include mk/diagnostic.mk
@@ -45,6 +46,7 @@ help:
 	  'make test-firefox-uefi  Repeat the headless suite with UEFI' \
 	  'make test-firefox-desktop  Exercise TVVT, GTK Wayland and uBlock Origin' \
 	  'make test-firefox-webgl   Exercise WebGL 1 and 2 and GPU WebRender in Firefox ESR' \
+	  'make test-firefox-audio   Check Web Audio samples at the virtual output' \
 	  'make benchmark-firefox  Measure JS, Wasm calls and browser process lifetimes' \
 	  'make lxqualify        Build the offline Linux ELF and wheel checker' \
 	  'make test-lxqualify   Test ELF, CET and dependency checks without running inputs' \
@@ -98,6 +100,12 @@ help:
 	  'make test-settings-tvvt  Check graphical authorization, date and time, and desktop fonts' \
 	  'make test-tvvt-capture   Test screensharing consent, delivery and revocation' \
 	  'make test-tvvt-hotplug   Exercise live multi-monitor changes in QEMU' \
+	  'make test-audio          Check audio queues, conversion and device discovery' \
+	  'make test-audio-live[-uefi]   Verify PCM with AUDIO_CONTROLLER=virtio, ich6, ich9 or usb' \
+	  'make test-audio-apps[-uefi]   Exercise SDL2, ALSA and the native sound tools' \
+	  'make test-audio-compat[-uefi] Check PipeWire, PulseAudio and JACK clients' \
+	  'make test-audio-desktop  Check TVVT Settings, volume keys and microphone consent' \
+	  'make benchmark-audio     Measure mixing and sample-rate conversion on the host' \
 	  'make benchmark-tvvt-scanout  Compare eligible fullscreen presentation and composition' \
 	  'make benchmark-tvvt-wc   Replay desktop input, presentation, idle and recovery checks' \
 	  'make benchmark-wayland-w9  Measure TVVT latency and competing CPU, storage and GPU work' \
@@ -124,6 +132,8 @@ help:
 	  'make demo             Fresh ext4 desktop with graphical login (root, empty password)' \
 	  'make demo DEMO_PANEL=waybar    Use the minimalist Waybar panel' \
 	  'make demo QEMU_GPU_OUTPUTS=1920x1080,1280x800   Try two virtual monitors' \
+	  'make demo QEMU_AUDIO=off      Omit the virtual sound device' \
+	  'make demo QEMU_MICROPHONE=1   Allow the guest to request host microphone input' \
 	  'make run              Boot with host CPU features and KVM; serial in terminal' \
 	  'make run ROOT_DISK=1   Persistent root and recovery (new images use ext4)' \
 	  'make root-check / root-repair  Check or explicitly repair an offline root image' \

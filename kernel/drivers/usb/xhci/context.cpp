@@ -83,6 +83,50 @@ bool interrupt_context(void* buffer, size_t bytes, bool wide, const void* slot_c
     return true;
 }
 
+bool isochronous_context(void* buffer, size_t bytes, bool wide, const void* slot_context,
+                         Speed speed, EndpointDescription e, uint64_t ring) {
+    const unsigned stride = wide ? 16 : 8;
+    if (!buffer || (uintptr_t(buffer) & 63) || bytes < 33 * stride * 4 || !slot_context ||
+        (uintptr_t(slot_context) & 3) || (ring & 15) || !(e.address & 15) || (e.address & 0x70) ||
+        (e.attributes & 3) != 1 || !e.interval || e.interval > 16 || e.companion)
+        return false;
+    const unsigned packet = e.packet & 2047, burst = e.packet >> 11;
+    if (!packet ||
+        (speed == Speed::high ? packet > 1024 || burst > 2
+                              : speed != Speed::full || packet > 1023 || burst || e.interval > 13))
+        return false;
+    const bool in = e.address & 128;
+    const unsigned index = (e.address & 15) * 2 + in;
+    auto* words = static_cast<uint32_t*>(buffer);
+    const auto* slot = static_cast<const uint32_t*>(slot_context);
+    for (unsigned i = 0; i < 33 * stride; ++i)
+        words[i] = 0;
+    const unsigned previous = slot[0] >> 27;
+    unsigned entries = previous > index ? previous : index;
+    if (!ring) {
+        // No configured context above the highest still-enabled endpoint.
+        while (entries > 1 && (entries == index || !(slot[entries * stride] & 7)))
+            --entries;
+        words[0] = 1u << index;
+    }
+    words[1] = ring ? 1u | (1u << index) : 1;
+    words[stride] = (slot[0] & 0x07ffffff) | (entries << 27);
+    words[stride + 1] = slot[1];
+    words[stride + 2] = slot[2];
+    if (!ring)
+        return true;
+    // xHCI 4.14.4 / 6.2.3. CErr must be zero. Full-speed service
+    // intervals are in frames, high-speed intervals in microframes.
+    auto* ep = words + (index + 1) * stride;
+    ep[0] = (e.interval - 1u + (speed == Speed::full ? 3u : 0u)) << 16;
+    ep[1] = ((in ? 5u : 1u) << 3) | (burst << 8) | (packet << 16);
+    ep[2] = uint32_t(ring) | 1;
+    ep[3] = ring >> 32;
+    const auto esit = packet * (burst + 1);
+    ep[4] = esit | (esit << 16);
+    return true;
+}
+
 bool bulk_context(void* buffer, size_t bytes, bool wide, const void* slot_context, Speed speed,
                   EndpointDescription e, uint64_t ring) {
     const size_t stride = wide ? 16 : 8;

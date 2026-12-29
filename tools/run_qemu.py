@@ -7,6 +7,7 @@ import argparse
 import fcntl
 from contextlib import ExitStack
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -38,6 +39,32 @@ def display_device(model, modes, single=False):
     return json.dumps(device)
 
 
+def audio_backend(qemu, runtime):
+    """Pick an available desktop API. Never grab a raw host device on auto."""
+    result = subprocess.run([qemu, '-audiodev', 'help'], text=True,
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    drivers = {line.strip() for line in result.stdout.splitlines()}
+    for name, socket in (('pipewire', 'pipewire-0'), ('pa', 'pulse/native')):
+        if name in drivers and (runtime / socket).is_socket():
+            return name
+    return 'none'
+
+
+def audio_options(qemu, backend, microphone):
+    if backend == 'auto':
+        runtime = Path(os.environ.get('XDG_RUNTIME_DIR', f'/run/user/{os.getuid()}'))
+        backend = audio_backend(qemu, runtime)
+        if backend == 'none':
+            print('QEMU audio has no desktop backend. Using the null sink.', flush=True)
+    # VirtIO Sound exposes output first. Adding a second stream allows
+    # host capture, so require explicit opt-in even on a null backend.
+    streams = 2 if microphone else 1
+    return ['-audiodev', f'{backend},id=sound,timer-period=2000',
+            '-device', 'pcie-root-port,id=sndrp,bus=pcie.0,addr=7,chassis=7,hotplug=off',
+            '-device', 'virtio-sound-pci,bus=sndrp,addr=0,audiodev=sound,'
+                       f'iommu_platform=on,streams={streams}']
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     uefi.arguments(parser)
@@ -48,6 +75,8 @@ def main():
     parser.add_argument('--gpu-outputs', nargs=2, metavar=('MODEL', 'MODES'),
                         help='virtio GPU and comma-separated WIDTHxHEIGHT modes')
     parser.add_argument('--usb', action='store_true')
+    parser.add_argument('--audio', default='off', choices=('off', 'auto', 'pa', 'alsa', 'none', 'pipewire'))
+    parser.add_argument('--microphone', action='store_true')
     parser.add_argument('--nic', action='store_true')
     parser.add_argument('--hold', action='store_true', help='leave vCPUs stopped for GDB')
     parser.add_argument('--report', type=Path, default=Path('build/normal-nic/acs.json'))
@@ -56,9 +85,14 @@ def main():
     command = args.command[1:] if args.command[:1] == ['--'] else args.command
     ports = tuple(slot for slot, present in (
         (2, args.gpu), (3, args.nic), (5, args.storage and not args.usb_storage), (6, args.usb),
+        (7, args.audio != 'off'),
     ) if present)
     if not command:
         parser.error('provide the QEMU command after --')
+    if args.audio != 'off':
+        command += audio_options(command[0], args.audio, args.microphone)
+    elif args.microphone:
+        parser.error('--microphone requires --audio')
     if args.gpu_outputs:
         if not args.gpu:
             parser.error('--gpu-outputs requires --gpu')

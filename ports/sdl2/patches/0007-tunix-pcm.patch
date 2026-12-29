@@ -1,0 +1,196 @@
+Subject: Drive SDL callbacks with native shared PCM buffers
+
+--- /dev/null
++++ b/src/audio/tunix/SDL_tunix.c
+@@ -0,0 +1,191 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++// Copyright (c) 2026 Tunix contributors
++
++#include "../../SDL_internal.h"
++#include "SDL_audio.h"
++#include "../SDL_sysaudio.h"
++#include <errno.h>
++#include <sched.h>
++#include <time.h>
++#include <tunix/audio.h>
++
++struct SDL_PrivateAudioData {
++    struct tunix_audio_stream* pcm;
++    Uint32 stride;
++    SDL_bool running;
++};
++
++static void detect(void)
++{
++    struct tunix_audio_endpoint cursor = {0};
++    struct tunix_audio_device device;
++    while (!tunix_audio_next(&cursor, &device)) {
++        struct tunix_audio_endpoint* key = SDL_malloc(sizeof *key);
++        if (!key)
++            return;
++        *key = cursor;
++        SDL_AudioSpec spec = {0};
++        spec.freq = device.format.rate;
++        spec.format = AUDIO_F32SYS;
++        spec.channels = device.format.channels;
++        spec.samples = device.period;
++        SDL_CalculateAudioSpec(&spec);
++        SDL_AddAudioDevice(device.direction == TU_AUDIO_CAPTURE, device.name, &spec, key);
++    }
++}
++
++static void release_handle(void* handle) { SDL_free(handle); }
++
++static void close_device(SDL_AudioDevice* _this)
++{
++    if (_this->hidden) {
++        tunix_audio_close(_this->hidden->pcm);
++        SDL_free(_this->hidden);
++        _this->hidden = NULL;
++    }
++}
++
++static int open_device(SDL_AudioDevice* _this, const char* name)
++{
++    struct tunix_audio_config config = {0};
++    struct tunix_audio_device device;
++    if (_this->handle)
++        config.endpoint = *(struct tunix_audio_endpoint*)_this->handle;
++    config.direction = _this->iscapture ? TU_AUDIO_CAPTURE : TU_AUDIO_PLAYBACK;
++    if (tunix_audio_get_device(config.endpoint, config.direction, &device))
++        return SDL_SetError("Tunix audio device unavailable (%d)", errno);
++    config.endpoint = device.endpoint;
++    if (_this->spec.channels != device.format.channels &&
++        (_this->spec.channels > 2 || device.format.channels > 2))
++        _this->spec.channels = device.format.channels;
++    SDL_AudioFormat fmt;
++    for (fmt = SDL_FirstAudioFormat(_this->spec.format); fmt; fmt = SDL_NextAudioFormat()) {
++        switch (fmt) {
++        case AUDIO_U8: config.format.encoding = TU_AUDIO_U8; break;
++        case AUDIO_S16SYS: config.format.encoding = TU_AUDIO_S16; break;
++        case AUDIO_S32SYS: config.format.encoding = TU_AUDIO_S32; break;
++        case AUDIO_F32SYS: config.format.encoding = TU_AUDIO_F32; break;
++        default: continue;
++        }
++        break;
++    }
++    if (!fmt)
++        return SDL_SetError("Unsupported Tunix audio format");
++    _this->spec.format = fmt;
++    SDL_CalculateAudioSpec(&_this->spec);
++    config.format.channels = _this->spec.channels;
++    config.format.rate = _this->spec.freq;
++    // SDL requires a complete contiguous callback buffer. A whole number
++    // of callback periods keeps every loan contiguous, even after wrapping.
++    config.period = _this->spec.samples;
++    config.capacity = config.period * 3;
++    SDL_strlcpy(config.name, "SDL2", sizeof config.name);
++    _this->hidden = SDL_calloc(1, sizeof(*_this->hidden));
++    if (!_this->hidden)
++        return SDL_OutOfMemory();
++    _this->hidden->stride = tunix_audio_frame_bytes(&config.format);
++    if (tunix_audio_open(&config, &_this->hidden->pcm)) {
++        const int error = errno;
++        close_device(_this);
++        return SDL_SetError("Tunix audio stream refused (%d)", error);
++    }
++    return 0;
++}
++
++static Uint64 deadline(void)
++{
++    struct timespec ts;
++    clock_gettime(CLOCK_MONOTONIC, &ts);
++    return (Uint64)ts.tv_sec * 1000000000 + ts.tv_nsec + 50000000;
++}
++
++static SDL_bool wait_buffer(SDL_AudioDevice* _this, Uint32 frames)
++{
++    while (!SDL_AtomicGet(&_this->shutdown)) {
++        if (!tunix_audio_wait(_this->hidden->pcm, frames, deadline()))
++            return SDL_TRUE;
++        if (errno != ETIMEDOUT && errno != EINTR) {
++            SDL_OpenedAudioDeviceDisconnected(_this);
++            break;
++        }
++    }
++    return SDL_FALSE;
++}
++
++static Uint8* get_buffer(SDL_AudioDevice* _this)
++{
++    void* data;
++    Uint32 frames = _this->spec.samples;
++    if (!wait_buffer(_this, frames))
++        return NULL;
++    if (tunix_audio_begin(_this->hidden->pcm, &data, &frames) ||
++        frames != _this->spec.samples) {
++        SDL_OpenedAudioDeviceDisconnected(_this);
++        return NULL;
++    }
++    return data;
++}
++
++static void play(SDL_AudioDevice* _this)
++{
++    struct SDL_PrivateAudioData* d = _this->hidden;
++    if (tunix_audio_commit(d->pcm, _this->spec.samples) ||
++        (!d->running && tunix_audio_start(d->pcm))) {
++        SDL_OpenedAudioDeviceDisconnected(_this);
++        return;
++    }
++    d->running = SDL_TRUE;
++}
++
++static int capture(SDL_AudioDevice* _this, void* buffer, int size)
++{
++    struct SDL_PrivateAudioData* d = _this->hidden;
++    Uint32 frames = size / d->stride;
++    void* data;
++    if (!d->running && tunix_audio_start(d->pcm))
++        return -1;
++    d->running = SDL_TRUE;
++    if (!frames || !wait_buffer(_this, 1) || tunix_audio_begin(d->pcm, &data, &frames))
++        return -1;
++    SDL_memcpy(buffer, data, frames * d->stride);
++    return tunix_audio_commit(d->pcm, frames) ? -1 : (int)(frames * d->stride);
++}
++
++static void flush(SDL_AudioDevice* _this)
++{
++    struct SDL_PrivateAudioData* d = _this->hidden;
++    if (d->running) {
++        tunix_audio_flush(d->pcm);
++        d->running = SDL_FALSE;
++    }
++}
++
++static void thread_init(SDL_AudioDevice* _this)
++{
++    tunix_sched_set_latency(TU_LATENCY_INTERACTIVE, 0);
++}
++
++static void thread_deinit(SDL_AudioDevice* _this)
++{
++    if (!_this->iscapture && _this->hidden->running)
++        tunix_audio_drain(_this->hidden->pcm, deadline() + 1000000000);
++}
++
++static SDL_bool init(SDL_AudioDriverImpl* impl)
++{
++    impl->DetectDevices = detect;
++    impl->FreeDeviceHandle = release_handle;
++    impl->OpenDevice = open_device;
++    impl->CloseDevice = close_device;
++    impl->ThreadInit = thread_init;
++    impl->ThreadDeinit = thread_deinit;
++    impl->GetDeviceBuf = get_buffer;
++    impl->PlayDevice = play;
++    impl->CaptureFromDevice = capture;
++    impl->FlushCapture = flush;
++    impl->HasCaptureSupport = SDL_TRUE;
++    impl->SupportsNonPow2Samples = SDL_TRUE;
++    return SDL_TRUE;
++}
++
++AudioBootStrap TUNIX_bootstrap = {"tunix", "Tunix shared PCM", init, SDL_FALSE};

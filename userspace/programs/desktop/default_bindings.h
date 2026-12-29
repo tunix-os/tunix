@@ -6,6 +6,8 @@
 #define ARROW(k, d) "Super+" k " = snap " d "\nSuper+Shift+" k " = move-monitor " d "\n"
 static const char defaults[] =
     "Super+Escape = toggle-terminal\nSuper+Return = terminal\nSuper+space = launcher\n"
+    "XF86AudioMute = audio-mute\nXF86AudioLowerVolume = audio-lower\n"
+    "XF86AudioRaiseVolume = audio-raise\n"
     "Super+e = files\n"
     "Alt+Tab = cycle\nAlt+Shift+Tab = cycle-reverse\nAlt+F4 = close\n"
     "Super+Page_Up = workspace previous\nSuper+Page_Down = workspace next\n"

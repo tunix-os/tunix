@@ -55,7 +55,7 @@ static void qemu_gpu_layout() {
     Layout gpu{};
     assert(parse(config, bars, gpu, Function::gpu));
     assert(gpu.notify.bar == 2 && gpu.notify.offset == 0x3000 && gpu.vectors == 3);
-    assert(reviewed_gpu_layout(gpu) && !reviewed_net_layout(gpu));
+    assert(reviewed_gpu_layout(gpu) && !reviewed_modern_layout(gpu));
     gpu.notify_multiplier = 8;
     uint32_t doorbell;
     assert(reviewed_gpu_layout(gpu) && notify_offset(gpu, 3, doorbell) && doorbell == 24);
@@ -120,7 +120,7 @@ int main() {
     Layout layout{};
     fixture(c);
     assert(parse(c, bars, layout) && layout.notify.offset == 0x3000);
-    assert(reviewed_net_layout(layout));
+    assert(reviewed_modern_layout(layout));
     put(c + 2, 0x1050, 2);
     assert(!parse(c, bars, layout));
     assert(parse(c, bars, layout, Function::gpu));
@@ -129,10 +129,10 @@ int main() {
     fixture(c);
     auto changed = layout;
     changed.notify_multiplier = 0;
-    assert(!reviewed_net_layout(changed));
+    assert(!reviewed_modern_layout(changed));
     changed = layout;
     changed.common.offset = 4;
-    assert(!reviewed_net_layout(changed));
+    assert(!reviewed_modern_layout(changed));
     uint32_t offset;
     assert(notify_offset(layout, 1023, offset) && offset == 4092);
     assert(!notify_offset(layout, 1024, offset));

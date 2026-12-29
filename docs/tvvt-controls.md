@@ -19,6 +19,7 @@ changes. It never fills a workspace or appears in the taskbar.
 | Super+Shift+Arrow | Move the focused window to another monitor. |
 | Super+W | Show or dismiss the overview. |
 | Super+M / Super+H / Super+F | Maximize, minimize or toggle fullscreen. |
+| Volume up / down / mute | Adjust the [default sound output](audio.md) or toggle mute. |
 | Alt+F4 | Ask the focused application window to close. |
 | Super+L / Super+Shift+Q | Lock or log out. |
 | Ctrl+Alt+F12 | Switch between graphics and the text VT. At the login prompt this requests text login. |

@@ -265,6 +265,12 @@ def platform(desktop):
 
 
 def exercise(desktop):
+    if desktop.suite == 'sound':
+        import audio_desktop
+        return audio_desktop.exercise(desktop)
+    if desktop.suite == 'firefox-audio':
+        from firefox import desktop as browser
+        return browser.audio(desktop)
     if desktop.suite == 'firefox':
         from firefox import desktop as browser
         return browser.exercise(desktop)
@@ -292,6 +298,13 @@ def collect(desktop):
     report = guest_command(desktop.qmp, desktop.serial, command, timeout=60 if cts else 12)
     report = report.replace('\r', '')
     (desktop.results / f'{desktop.suite}.log').write_text(report)
+    if desktop.suite == 'sound':
+        import audio_desktop
+        return audio_desktop.collect(report)
+    if desktop.suite == 'firefox-audio':
+        if 'browser:0' not in report.splitlines() or not re.search(r'audio: .*frames=[1-9]', report):
+            raise RuntimeError('Firefox did not submit PCM to the native mixer: ' + report)
+        return
     if desktop.suite == 'firefox':
         from firefox import desktop as browser
         return browser.collect(desktop, report)

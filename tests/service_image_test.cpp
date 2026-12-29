@@ -86,12 +86,16 @@ int main(int argc, char** argv) {
         {"terminal", Role::terminal},
         {"input", Role::input},
         {"compatibility", Role::compatibility},
+        {"stream", Role::stream},
         {"network", Role::network},
         {"user", Role::users},
         {"storage", Role::storage},
         {"gpu", Role::gpu_driver},
         {"display-policy", Role::display_policy},
         {"device-policy", Role::device_policy},
+        {"audio", Role::audio},
+        {"audio-driver", Role::audio_driver},
+        {"usb-audio", Role::usb_audio_driver},
     };
 
     Role expected = argc == 4 ? Role::init : Role::none;

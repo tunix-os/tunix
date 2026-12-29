@@ -1,0 +1,252 @@
+{
+  "version": 1,
+  "name": "pipewire",
+  "package_name": "libpipewire-0.3-0t64",
+  "package_version": "1.6.12",
+  "source": {
+    "kind": "archive",
+    "url": "https://deb.debian.org/debian/pool/main/p/pipewire/pipewire_1.6.12.orig.tar.gz",
+    "sha256": "e6d93bbed347c5e341992cc1066b02fddd47965f9ccf121b52b718f2c31df0ad"
+  },
+  "build_system": "meson",
+  "host_tools": [
+    "meson",
+    "ninja",
+    "python3",
+    "gcc",
+    "pkg-config",
+    "install",
+    "patch",
+    "rm"
+  ],
+  "configure_args": [
+    "--buildtype=release",
+    "-Dauto_features=disabled",
+    "-Ddocs=disabled",
+    "-Dexamples=disabled",
+    "-Dtests=disabled",
+    "-Dsession-managers=[]",
+    "-Dpipewire-alsa=disabled",
+    "-Dpipewire-jack=enabled",
+    "-Djack-devel=true",
+    "-Dlibjack-path=lib",
+    "-Dpipewire-v4l2=disabled",
+    "-Dpw-cat=enabled",
+    "-Dsndfile=enabled",
+    "-Drlimits-install=false",
+    "-Dsystemd-user-service=disabled",
+    "-Dsystemd-system-service=disabled",
+    "-Dgstreamer=disabled",
+    "-Dgsettings-pulse-schema=disabled",
+    "-Ddbus=disabled",
+    "-Dflatpak=disabled",
+    "-Dvideoconvert=disabled",
+    "-Dvideotestsrc=disabled"
+  ],
+  "build_dependencies": [
+    "libm-dev",
+    "libsndfile1-dev",
+    "libintl-dev"
+  ],
+  "runtime_dependencies": [
+    "libintl8",
+    "libm",
+    "libspa-0.2-modules"
+  ],
+  "install_commands": [
+    [
+      "install",
+      "-Dm644",
+      "{source}/LICENSE",
+      "{destdir}/usr/share/licenses/libpipewire-0.3-0t64/LICENSE"
+    ],
+    [
+      "install",
+      "-Dm644",
+      "{source}/COPYING",
+      "{destdir}/usr/share/licenses/libpipewire-0.3-0t64/COPYING"
+    ],
+    [
+      "rm",
+      "-f",
+      "{destdir}/usr/bin/pipewire-avb",
+      "{destdir}/usr/bin/pipewire-aes67",
+      "{destdir}/usr/share/pipewire/pipewire-aes67.conf",
+      "{destdir}/usr/share/pipewire/pipewire-avb.conf"
+    ],
+    [
+      "install",
+      "-Dm644",
+      "{recipe}/pipewire.conf",
+      "{destdir}/usr/share/pipewire/pipewire.conf"
+    ],
+    [
+      "install",
+      "-Dm644",
+      "{recipe}/client.conf",
+      "{destdir}/usr/share/pipewire/client.conf.d/50-tunix.conf"
+    ],
+    [
+      "install",
+      "-Dm644",
+      "{recipe}/client.conf",
+      "{destdir}/usr/share/pipewire/jack.conf.d/50-tunix.conf"
+    ],
+    [
+      "{sdk}/bin/x86_64-unknown-tunix-cc",
+      "-Wall",
+      "-Wextra",
+      "-Werror",
+      "-Wl,-z,defs",
+      "-isystem",
+      "{destdir}/usr/include/pipewire-0.3",
+      "-isystem",
+      "{destdir}/usr/include/spa-0.2",
+      "-L{destdir}/usr/lib",
+      "-Wl,-rpath-link,{destdir}/usr/lib",
+      "-shared",
+      "-fPIC",
+      "{recipe}/module-tunix.c",
+      "-lpipewire-0.3",
+      "-ltunix-audio",
+      "-o",
+      "{destdir}/usr/lib/pipewire-0.3/libpipewire-module-tunix.so"
+    ],
+    [
+      "{sdk}/bin/x86_64-unknown-tunix-cc",
+      "-Wall",
+      "-Wextra",
+      "-Werror",
+      "-Wl,-z,defs",
+      "-isystem",
+      "{destdir}/usr/include/pipewire-0.3",
+      "-isystem",
+      "{destdir}/usr/include/spa-0.2",
+      "-L{destdir}/usr/lib",
+      "-Wl,-rpath-link,{destdir}/usr/lib",
+      "{recipe}/pw-tunix-microphone.c",
+      "-lpipewire-0.3",
+      "-ltunix-audio",
+      "-o",
+      "{destdir}/usr/bin/pw-tunix-microphone"
+    ],
+    [
+      "install",
+      "-Dm644",
+      "{recipe}/session",
+      "{destdir}/usr/libexec/pipewire-user-session"
+    ],
+    [
+      "install",
+      "-Dm755",
+      "{recipe}/session-run",
+      "{destdir}/usr/libexec/pipewire-session-run"
+    ],
+    [
+      "install",
+      "-Dm644",
+      "{recipe}/pw-tunix-microphone.1",
+      "{destdir}/usr/share/man/man1/pw-tunix-microphone.1"
+    ]
+  ],
+  "subpackages": {
+    "libspa-0.2-dev": {
+      "paths": [
+        "usr/include/spa-0.2",
+        "usr/lib/pkgconfig/libspa-0.2.pc"
+      ]
+    },
+    "libpipewire-0.3-dev": {
+      "paths": [
+        "usr/include/pipewire-0.3",
+        "usr/lib/libpipewire-0.3.so",
+        "usr/lib/pkgconfig/libpipewire-0.3.pc"
+      ],
+      "runtime_dependencies": [
+        "libpipewire-0.3-0t64",
+        "libspa-0.2-dev"
+      ]
+    },
+    "libspa-0.2-modules": {
+      "paths": [
+        "usr/lib/spa-0.2"
+      ],
+      "runtime_dependencies": [
+        "libm",
+        "libsndfile1"
+      ]
+    },
+    "libpipewire-0.3-modules": {
+      "paths": [
+        "usr/lib/pipewire-0.3"
+      ],
+      "runtime_dependencies": [
+        "libpipewire-0.3-0t64",
+        "libm",
+        "libsndfile1"
+      ]
+    },
+    "pipewire-jack": {
+      "globs": [
+        "usr/lib/libjack*.so.*"
+      ],
+      "paths": [
+        "usr/bin/pw-jack"
+      ],
+      "runtime_dependencies": [
+        "libpipewire-0.3-0t64",
+        "libpipewire-0.3-modules",
+        "libm"
+      ]
+    },
+    "pipewire-pulse": {
+      "paths": [
+        "usr/bin/pipewire-pulse"
+      ],
+      "runtime_dependencies": [
+        "pipewire-bin"
+      ]
+    },
+    "pipewire-bin": {
+      "globs": [
+        "usr/bin/spa-*",
+        "usr/bin/pw-[!j]*"
+      ],
+      "paths": [
+        "usr/bin/pipewire",
+        "usr/share/man/man1/pw-tunix-microphone.1"
+      ],
+      "runtime_dependencies": [
+        "libpipewire-0.3-modules",
+        "libpipewire-0.3-0t64",
+        "libm",
+        "libsndfile1",
+        "libintl8"
+      ]
+    },
+    "pipewire-jack-dev": {
+      "globs": [
+        "usr/lib/libjack*.so",
+        "usr/lib/pkgconfig/jack*.pc"
+      ],
+      "paths": [
+        "usr/include/jack"
+      ],
+      "runtime_dependencies": [
+        "pipewire-jack"
+      ]
+    },
+    "pipewire-audio": {
+      "paths": [
+        "usr/libexec/pipewire-user-session",
+        "usr/libexec/pipewire-session-run"
+      ],
+      "runtime_dependencies": [
+        "pipewire-pulse",
+        "pipewire-jack",
+        "runit",
+        "coreutils"
+      ]
+    }
+  }
+}

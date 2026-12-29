@@ -152,6 +152,21 @@ int main() {
         0x81, 2,    0x95, 5,    0x81, 1,    0x05, 1,    0x09, 0x30, 0x09, 0x31, 0x09,
         0x38, 0x15, 0x81, 0x25, 0x7f, 0x75, 8,    0x95, 3,    0x81, 6,    0xc0, 0xc0,
     };
+    // Consumer arrays may span all 16-bit usage IDs. Unrelated selections,
+    // including 1..3, release prior keys and never signal keyboard rollover.
+    const uint8_t media[] = {0x05, 0x0c, 0x09, 0x01, 0xa1, 1,    0x85, 1,    0x19, 0,    0x2a,
+                             0xff, 0xff, 0x15, 0,    0x26, 0xff, 0xff, 0x75, 16,   0x95, 1,
+                             0x81, 0,    0x85, 2,    0x09, 0xe2, 0x09, 0xe9, 0x09, 0xea, 0x25,
+                             1,    0x75, 1,    0x95, 3,    0x81, 2,    0xc0};
+    assert(keyboard->parse(media, sizeof(media)) && keyboard->has_keyboard());
+    uint8_t media_arr[] = {1, 0xe9, 0};
+    uint8_t media_bits[] = {2, 5};
+    assert(keyboard->report(media_arr, 3, keys) == Result::changed && keys.contains(0x80));
+    assert(keyboard->report(media_bits, 2, keys) == Result::changed && keys.contains(0x7f) &&
+           keys.contains(0x80) && keys.contains(0x81));
+    media_arr[1] = 2;
+    assert(keyboard->report(media_arr, 3, keys) == Result::changed && !keys.contains(0x80) &&
+           !keys.contains(2));
     assert(keyboard->parse(mouse, sizeof(mouse)) && keyboard->has_pointer() &&
            !keyboard->has_keyboard());
     PointerReport pointer;

@@ -5,6 +5,13 @@
 extern "C" const uint8_t tunix_rtl8169_elf_start[], tunix_rtl8169_elf_end[],
     tunix_rtl8169_record_start[], tunix_rtl8169_record_end[];
 
+#include <kernel/audio_policy.hpp>
+extern "C" const uint8_t tunix_usb_audio_start[], tunix_usb_audio_end[],
+    tunix_usb_audio_record_start[], tunix_usb_audio_record_end[];
+extern "C" const uint8_t tunix_hda_start[], tunix_hda_end[], tunix_hda_record_start[],
+    tunix_hda_record_end[];
+extern "C" const uint8_t tunix_sound_start[], tunix_sound_end[], tunix_sound_record_start[],
+    tunix_sound_record_end[];
 extern "C" const uint8_t tunix_virtio_net_elf_start[], tunix_virtio_net_elf_end[],
     tunix_virtio_net_record_start[], tunix_virtio_net_record_end[];
 
@@ -33,6 +40,8 @@ extern const uint8_t tunix_user_start[], tunix_user_end[];
 extern const uint8_t tunix_service_user_record_start[], tunix_service_user_record_end[];
 extern const uint8_t tunix_network_start[], tunix_network_end[];
 extern const uint8_t tunix_service_network_record_start[], tunix_service_network_record_end[];
+extern const uint8_t tunix_audio_start[], tunix_audio_end[];
+extern const uint8_t tunix_service_audio_record_start[], tunix_service_audio_record_end[];
 extern const uint8_t tunix_stream_start[], tunix_stream_end[];
 extern const uint8_t tunix_service_stream_record_start[], tunix_service_stream_record_end[];
 extern const uint8_t tunix_compat_start[], tunix_compat_end[];
@@ -59,6 +68,16 @@ struct Entry {
 };
 
 const Entry entries[] = {
+    {tunix_usb_audio_start, tunix_usb_audio_end, tunix_usb_audio_record_start,
+     tunix_usb_audio_record_end, Role::usb_audio_driver},
+    {tunix_hda_start, tunix_hda_end, tunix_hda_record_start, tunix_hda_record_end,
+     Role::audio_driver, &device::audio::ich6},
+    {tunix_hda_start, tunix_hda_end, tunix_hda_record_start, tunix_hda_record_end,
+     Role::audio_driver, &device::audio::ich9},
+    {tunix_sound_start, tunix_sound_end, tunix_sound_record_start, tunix_sound_record_end,
+     Role::audio_driver, &device::audio::virtio_policy},
+    {tunix_audio_start, tunix_audio_end, tunix_service_audio_record_start,
+     tunix_service_audio_record_end, Role::audio},
     {tunix_intel_gpu_start, tunix_intel_gpu_end, tunix_intel_gpu_record_start,
      tunix_intel_gpu_record_end, Role::gpu_driver, &device::intel_display::policy},
     {tunix_device_policy_start, tunix_device_policy_end, tunix_device_policy_record_start,
@@ -98,10 +117,13 @@ const Entry entries[] = {
 #include "catalog.inc"
 
 bool compatible(const Entry& entry) {
-    if (!entry.device_policy)
+    const auto* sdk = entry.device_policy                    ? entry.device_policy->sdk
+                      : entry.role == Role::usb_audio_driver ? "usb-audio"
+                                                             : nullptr;
+    if (!sdk)
         return true;
     for (const auto& contract : contracts)
-        if (contract_named(contract.name, entry.device_policy->sdk))
+        if (contract_named(contract.name, sdk))
             return matches_contract(entry.image, entry.end - entry.image, contract.bytes,
                                     contract.size);
     return false;

@@ -74,10 +74,11 @@ bool quiesce_endpoint(void*, ConfigWriter io, const Function& f) {
     const auto* provider = device::reviewed_provider(f);
     uint32_t command, msi_control, msix_control;
     if (!provider || !read(io, f, 4, 2, command) || !(command & 2) ||
-        (!provider->message_msix && !f.capabilities[msi]) || !f.capabilities[msix] ||
+        !(provider->message_msix ? f.capabilities[msix] : f.capabilities[msi]) ||
         (f.capabilities[msi] &&
          (!read(io, f, f.capabilities[msi] + 2, 2, msi_control) || (msi_control & 1))) ||
-        !read(io, f, f.capabilities[msix] + 2, 2, msix_control) || (msix_control & 0x8000)) {
+        (f.capabilities[msix] &&
+         (!read(io, f, f.capabilities[msix] + 2, 2, msix_control) || (msix_control & 0x8000)))) {
         return false;
     }
     if (provider->validate_transport) {

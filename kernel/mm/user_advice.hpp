@@ -170,6 +170,11 @@ long memory_advice(Space& space, uintptr_t address, size_t bytes, unsigned advic
         Guard guard(space, !(policy || discard || advice == TU_MADV_COLD));
         if (!space.regions.covered(address, end))
             return -TU_ENOMEM;
+        // A private or shared mmap may opt out of fork. SysV attachments
+        // have separate inherited accounting and must remain indivisible.
+        if ((advice == TU_MADV_DONTFORK || advice == TU_MADV_DOFORK) &&
+            !replaceable(space, address, end))
+            return -TU_EINVAL;
         for (auto* region = space.regions.find(address); region && region->begin < end;
              region = space.regions.lower_bound(region->end)) {
             if (region->kind != RegionKind::ordinary || region->code != CodeState::none ||
@@ -181,9 +186,6 @@ long memory_advice(Space& space, uintptr_t address, size_t bytes, unsigned advic
             if ((advice == TU_MADV_FREE || advice == TU_MADV_WIPEONFORK ||
                  advice == TU_MADV_KEEPONFORK) &&
                 !region->backing->anonymous)
-                return -TU_EINVAL;
-            if ((advice == TU_MADV_DONTFORK || advice == TU_MADV_DOFORK) &&
-                !region->backing->anonymous && !region->backing->file_source)
                 return -TU_EINVAL;
             if (prefault && (!(region->permissions & read) ||
                              (advice == TU_MADV_POPULATE_WRITE && !(region->permissions & write))))

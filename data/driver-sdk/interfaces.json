@@ -46,5 +46,21 @@
   "intel-display": {
     "revision": 4,
     "fingerprint": "14cf42a156cdde2015a10b1ca5276a9a82ad620862b9444954453b9580692287"
+  },
+  "audio": {
+    "revision": 1,
+    "fingerprint": "48c204ee02ab74fd21f6bbff218cbedf625e5678bb879ffdbdd937d32642622d"
+  },
+  "virtio-snd": {
+    "revision": 1,
+    "fingerprint": "f0b9aca0fb47a4455b3c7b4c5c2b90cdbe597b1105996279799e6be8d026d579"
+  },
+  "hda": {
+    "revision": 1,
+    "fingerprint": "39bbe511cd5892af5f5005047841289d17868271c44d85e2942d7e60380c22cd"
+  },
+  "usb-audio": {
+    "revision": 1,
+    "fingerprint": "658a138c6dbc6c39e0fc3016c76c2ed8c0385937b4c7d43a0c459036f1c84194"
   }
 }

@@ -3,6 +3,7 @@
 
 #include <kernel/device_provider.hpp>
 #include <kernel/nic_info.hpp>
+#include "virtio_modern.hpp"
 #include <new>
 #include <kernel/debug.hpp>
 #include <kernel/nic_policy.hpp>
@@ -14,63 +15,7 @@
 
 namespace kernel::device {
 namespace {
-// Modern-only QEMU provider. Acquisition verifies this layout before the first
-// MMIO write. All common-register selectors are serialized by the grant's
-// transition mutex; interrupt callbacks touch only ISR/message masking.
-volatile uint8_t& byte(volatile uint32_t* r, unsigned offset) {
-    return reinterpret_cast<volatile uint8_t*>(r)[offset];
-}
-
-volatile uint16_t& half(volatile uint32_t* r, unsigned offset) {
-    return reinterpret_cast<volatile uint16_t*>(r)[offset / 2];
-}
-
-void address(volatile uint32_t* r, unsigned offset, uint64_t value) {
-    r[offset / 4] = uint32_t(value);
-    r[offset / 4 + 1] = uint32_t(value >> 32);
-}
-
-bool quiescent(volatile uint32_t* r) {
-    const auto status = byte(r, 20);
-    return status != 255 && !(status & (4 | 64 | 128));
-}
-
-bool readback(volatile uint32_t* r) {
-    asm volatile("mfence" ::: "memory");
-    const auto value = byte(r, 20);
-    asm volatile("mfence" ::: "memory");
-    return value != 255;
-}
-
-bool drain(volatile uint32_t* r) {
-    byte(r, 20) = 0;
-    const auto deadline = clock::now() + 2000000000;
-    do {
-        if (!byte(r, 20))
-            return true; // Device reset acknowledgement retires DMA.
-        thread::sleep_until(clock::now() + 1000000);
-    } while (clock::now() < deadline);
-    return false;
-}
-
-uint64_t offered_features(volatile uint32_t* r) {
-    r[0] = 0;
-    const uint64_t low = r[1];
-    r[0] = 1;
-    return low | (uint64_t(r[1]) << 32);
-}
-
-bool accept_features(volatile uint32_t* r, uint64_t features) {
-    byte(r, 20) = 1;
-    byte(r, 20) = 3;
-    r[2] = 0;
-    r[3] = uint32_t(features);
-    r[2] = 1;
-    r[3] = uint32_t(features >> 32);
-    byte(r, 20) = 11;
-    return byte(r, 20) == 11;
-}
-
+using namespace virtio::modern_pci;
 namespace wire = tunix::virtio_net;
 constexpr unsigned control_depth = 2; // One command plus its status descriptor.
 constexpr auto control_ring = wire::RingLayout::for_depth(control_depth);
@@ -184,17 +129,6 @@ bool sanitize(volatile uint32_t* r, uint64_t control_frame, const QueueGeometry&
     return quiescent(r);
 }
 
-void noop(volatile uint32_t*) {}
-
-void ack(volatile uint32_t* r) {
-    const uint8_t value = byte(r, 0x1000);
-    (void)value;
-}
-
-bool pending(volatile uint32_t* r) {
-    return (byte(r, 0x1000) & 3) != 0;
-}
-
 bool start(volatile uint32_t* r, uint64_t control_frame, const QueueGeometry& geometry) {
     const auto& queues = *static_cast<const QueuePairs*>(geometry.transport);
     const unsigned count = queues.pairs;
@@ -276,7 +210,7 @@ bool validate_transport(const uint8_t (&config)[256], const virtio::Bar (&bars)[
                         unsigned msix_cap, const DevicePolicy& policy, void*) {
     virtio::Layout layout{};
     return virtio::parse(config, bars, layout, virtio::Function::network) &&
-           virtio::reviewed_net_layout(layout) &&
+           virtio::reviewed_modern_layout(layout) &&
            virtio::delegated_notify(layout, msix_cap, policy);
 }
 
@@ -284,21 +218,6 @@ bool describe_nic(volatile uint32_t* registers, const QueueGeometry& geometry,
                   tunix_device_request& info) {
     const auto& queues = *static_cast<const QueuePairs*>(geometry.transport);
     return nic::describe(identity(registers), queues.pairs, queues.rx_depth, queues.tx_depth, info);
-}
-
-bool emulator_bars(void*, const pci::Function& f, pci::Bar* bars, size_t& count) {
-    // Modern-only QEMU layout: MSI-X BAR1 and 64-bit prefetchable BAR4/5.
-    // Size probing below must agree with these complete acquired extents.
-    if (f.bars[0] || f.bars[2] || f.bars[3] || !f.bars[1] || (f.bars[1] & 15) ||
-        (f.bars[4] & 15) != 12)
-        return false;
-    const auto base = (uint64_t(f.bars[5]) << 32) | (f.bars[4] & ~15ull);
-    if (!base || base > UINT64_MAX - 16384)
-        return false;
-    bars[0] = {{f.bars[1], uint64_t(f.bars[1]) + 4096}, 1, false, false, false};
-    bars[1] = {{base, base + 16384}, 4, false, true, true};
-    count = 2;
-    return true;
 }
 
 const Provider provider{.driver_class = DriverClass::ethernet,
@@ -326,7 +245,7 @@ const Provider provider{.driver_class = DriverClass::ethernet,
                         .validate_transport = validate_transport,
                         .transport_bytes = sizeof(QueuePairs),
                         .transport_align = alignof(QueuePairs),
-                        .emulator_bars = emulator_bars};
+                        .emulator_bars = virtio_emulator_bars};
 }
 
 const Provider& virtio_net_provider() {

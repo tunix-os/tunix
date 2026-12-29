@@ -43,6 +43,33 @@ struct Local {
     bool range = false, have_maximum = false;
 };
 
+// Consumer Control and Keyboard/Keypad have distinct usage spaces. Fold
+// just the three audio keys into the standard keyboard IDs used by evdev.
+unsigned audio_key(unsigned usage) {
+    switch (usage) {
+    case 0xe2:
+        return 0x7f; // mute
+    case 0xe9:
+        return 0x80; // volume increment
+    case 0xea:
+        return 0x81; // volume decrement
+    default:
+        return 0;
+    }
+}
+
+bool audio_controls(const Local& l) {
+    if (l.range)
+        return !l.count && l.have_maximum &&
+               ((l.minimum <= 0xe2 && l.maximum >= 0xe2) ||
+                (l.minimum <= 0xea && l.maximum >= 0xe9 && l.minimum <= l.maximum));
+    if (!l.have_maximum)
+        for (unsigned i = 0; i < l.count; ++i)
+            if (audio_key(l.usages[i]))
+                return true;
+    return false;
+}
+
 int32_t signed_value(uint32_t value, unsigned bytes) {
     if (!bytes)
         return 0;
@@ -183,9 +210,16 @@ bool Keyboard::parse(const uint8_t* data, size_t bytes) {
                 const uint64_t end = uint64_t(offset) + uint64_t(global.size) * global.count;
                 if (end > limits::report_bits)
                     return false;
-                if (global.page == 7 && !(value & 1)) {
+                // Ignore unsupported consumer axes on a composite interface.
+                // Radios and absolute volume sliders are not momentary keys.
+                const bool consumer = !mouse && global.page == 0x0c && (value == 0 || value == 2) &&
+                                      global.size <= 16 && global.minimum == 0 &&
+                                      global.maximum > 0 && global.maximum <= 0xffff &&
+                                      (!(value & 2) || global.maximum == 1) &&
+                                      audio_controls(local);
+                if ((global.page == 7 && !(value & 1)) || consumer) {
                     if ((value & ~3u) || global.size > 16 || global.minimum != 0 ||
-                        global.maximum < 0 || global.maximum > 255 ||
+                        global.maximum < 0 || (!consumer && global.maximum > 255) ||
                         (local.range != local.have_maximum) ||
                         (local.range && (local.count || local.maximum < local.minimum)))
                         return false;
@@ -197,6 +231,7 @@ bool Keyboard::parse(const uint8_t* data, size_t bytes) {
                     field.bits = global.size;
                     field.id = global.id;
                     field.variable = value & 2;
+                    field.consumer = consumer;
                     field.maximum = global.maximum;
                     const unsigned usage_count =
                         local.range ? local.maximum - local.minimum + 1 : local.count;
@@ -330,21 +365,25 @@ Result Keyboard::report(const uint8_t* data, size_t bytes, Keys& output) {
             const auto value = bits(data, field.offset + n * field.bits, field.bits);
             if (!value)
                 continue;
+            unsigned usage;
             if (field.variable) {
                 if (value != 1)
                     return Result::malformed;
                 // HID repeats the last usage for extra variable elements.
-                current.set(field.usage(n < field.usage_count ? n : field.usage_count - 1));
+                usage = field.usage(n < field.usage_count ? n : field.usage_count - 1);
             } else {
                 // Array values are indices into the declared usage set, not
                 // universally raw usage IDs (the common boot layout is identity).
                 if (value > field.maximum || value >= field.usage_count)
                     return Result::malformed;
-                const auto usage = field.usage(value);
-                if (usage >= 1 && usage <= 3)
+                usage = field.usage(value);
+                if (!field.consumer && usage >= 1 && usage <= 3)
                     return Result::rollover;
-                current.set(usage);
             }
+            if (field.consumer)
+                usage = audio_key(usage);
+            if (usage)
+                current.set(usage);
         }
     }
     if (!relevant)

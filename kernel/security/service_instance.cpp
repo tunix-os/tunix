@@ -23,13 +23,17 @@ unsigned index(Role role) {
 const Ledger::DeviceCeiling* Ledger::device_ceiling(Role role) const {
     if (role == Role::nic_driver)
         return &nic_;
+    if (role == Role::audio_driver)
+        return &audio_;
     if (role == Role::gpu_driver)
         return &gpu_;
     return nullptr;
 }
 
-bool Ledger::prepare_devices(uint64_t epoch, size_t records, size_t nics, size_t gpus) {
-    if (catalog_epoch_ || !epoch || nics > records || gpus > records - nics)
+bool Ledger::prepare_devices(uint64_t epoch, size_t records, DeviceCounts counts) {
+    if (catalog_epoch_ || !epoch || counts.network > records ||
+        counts.display > records - counts.network ||
+        counts.audio > records - counts.network - counts.display)
         return false;
     const auto scale = [](Role role, size_t count, DeviceCeiling& ceiling) {
         const auto* profile = service_policy::lookup(role);
@@ -43,12 +47,14 @@ bool Ledger::prepare_devices(uint64_t epoch, size_t records, size_t nics, size_t
         }
         return true;
     };
-    DeviceCeiling nic, gpu;
-    if (!scale(Role::nic_driver, nics, nic) || !scale(Role::gpu_driver, gpus, gpu) ||
-        !devices_.allocate(records))
+    DeviceCeiling nic, gpu, audio;
+    if (!scale(Role::nic_driver, counts.network, nic) ||
+        !scale(Role::gpu_driver, counts.display, gpu) ||
+        !scale(Role::audio_driver, counts.audio, audio) || !devices_.allocate(records))
         return false;
     nic_ = nic;
     gpu_ = gpu;
+    audio_ = audio;
     catalog_epoch_ = epoch;
     return true;
 }

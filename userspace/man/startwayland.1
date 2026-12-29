@@ -35,6 +35,11 @@ Run one fullscreen terminal using the smaller twc compositor.
 Choose quickshell, waybar or none for this login.
 Overrides the saved panel selection.
 The default is Quickshell with Waybar as a fallback when available.
+.It Ev TVVT_PIPEWIRE
+With the pipewire-audio package installed, the launcher supervises a
+private PipeWire graph for this login.
+Set to 0 to skip it.
+Native audio and ALSA work independently.
 .It Ev TVVT_MONITOR_LAYOUT
 Choose row, column, row-reverse or column-reverse for the initial monitor
 arrangement.

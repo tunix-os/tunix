@@ -54,6 +54,11 @@ extern "C" const uint8_t tunix_busybox_start[], tunix_busybox_end[];
 extern "C" const uint8_t tunix_power_start[], tunix_power_end[];
 extern "C" const uint8_t tunix_process_start[], tunix_process_end[];
 extern "C" const uint8_t tunix_pci_ids_start[], tunix_pci_ids_end[];
+extern "C" const uint8_t tunix_sound_start[], tunix_sound_end[];
+extern "C" const uint8_t tunix_usb_audio_start[], tunix_usb_audio_end[];
+extern "C" const uint8_t tunix_hda_start[], tunix_hda_end[];
+extern "C" const uint8_t tunix_audio_start[], tunix_audio_end[], tunix_audioctl_start[],
+    tunix_audioctl_end[], tunix_audioso_start[], tunix_audioso_end[];
 extern "C" const uint8_t tunix_stream_start[], tunix_stream_end[];
 extern "C" const uint8_t tunix_network_start[], tunix_network_end[];
 extern "C" const uint8_t tunix_user_start[], tunix_user_end[];

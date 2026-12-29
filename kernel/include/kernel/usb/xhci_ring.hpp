@@ -71,6 +71,34 @@ private:
     uint32_t cycle_ = 1;
 };
 
+/// A streaming endpoint admits independent isochronous TDs. One TD per
+/// service interval, with a completion on every short read or batch boundary.
+class IsoRing {
+    Trb* ring_{};
+    uint64_t base_{};
+    unsigned head_{}, tail_{}, pending_{};
+    uint32_t cycle_ = 1;
+
+public:
+    static constexpr unsigned entries = 4096 / sizeof(Trb);
+    // A Link TRB and a spare slot distinguish a full ring from an empty one.
+    static constexpr unsigned capacity = entries - 2;
+    bool initialize(Trb*, uint64_t);
+    bool issue(uint64_t data, unsigned stride, const uint16_t* sizes, unsigned count,
+               unsigned packet, bool input);
+    /// Return how many TDs, including the event, have retired. Zero for
+    /// malformed, stale or out-of-order completions.
+    unsigned complete(uint64_t pointer);
+
+    unsigned pending() const {
+        return pending_;
+    }
+
+    bool contains(uint64_t pointer) const {
+        return pointer >= base_ && pointer - base_ < entries * sizeof(Trb) && !(pointer & 15);
+    }
+};
+
 // Event consumer over equal-sized, contiguous segments described by the ERST.
 // Caller updates ERDP/EHB after processing a batch.
 // Consumer never modifies hardware-owned TRBs. Controller stop and DMA drain

@@ -1,0 +1,122 @@
+{
+  "version": 1,
+  "name": "alsa-lib",
+  "package_name": "libasound2t64",
+  "package_version": "1.2.16.1",
+  "source": {
+    "kind": "archive",
+    "url": "https://www.alsa-project.org/files/pub/lib/alsa-lib-1.2.16.1.tar.bz2",
+    "sha256": "f740db7f488255944ffd4428416ee3390a96742856916433df468c281436480e"
+  },
+  "build_system": "configure-in-tree",
+  "host_tools": [
+    "make",
+    "patch",
+    "install",
+    "gcc",
+    "rm"
+  ],
+  "configure_args": [
+    "--disable-static",
+    "--without-versioned",
+    "--disable-old-symbols",
+    "--disable-seq",
+    "--disable-topology",
+    "--disable-ucm",
+    "--disable-rawmidi",
+    "--disable-hwdep",
+    "--disable-python",
+    "--with-pthread",
+    "--with-libdl",
+    "--with-pcm-plugins=copy,linear,route,mulaw,alaw,adpcm,rate,plug,multi,file,null,empty,asym,softvol,lfloat,extplug,ioplug,mmap_emul",
+    "--with-ctl-plugins=ext,remap"
+  ],
+  "build_dependencies": [
+    "libm-dev"
+  ],
+  "runtime_dependencies": [
+    "libm",
+    "libasound2-data"
+  ],
+  "install_commands": [
+    [
+      "install",
+      "-Dm644",
+      "{source}/COPYING",
+      "{destdir}/usr/share/licenses/libasound2t64/COPYING"
+    ],
+    [
+      "rm",
+      "-f",
+      "{destdir}/usr/lib/libasound.la"
+    ],
+    [
+      "rm",
+      "-r",
+      "{destdir}/usr/share/alsa"
+    ],
+    [
+      "install",
+      "-Dm644",
+      "{recipe}/alsa.conf",
+      "{destdir}/usr/share/alsa/alsa.conf"
+    ],
+    [
+      "install",
+      "-d",
+      "{destdir}/usr/lib/alsa-lib"
+    ],
+    [
+      "{sdk}/bin/x86_64-unknown-tunix-cc",
+      "-fPIC",
+      "-DPIC",
+      "-Wall",
+      "-Wextra",
+      "-Werror",
+      "-shared",
+      "-Wl,-z,defs",
+      "-I{destdir}/usr/include",
+      "-L{destdir}/usr/lib",
+      "{recipe}/pcm_tunix.c",
+      "-lasound",
+      "-ltunix-audio",
+      "-o",
+      "{destdir}/usr/lib/alsa-lib/libasound_module_pcm_tunix.so"
+    ],
+    [
+      "{sdk}/bin/x86_64-unknown-tunix-cc",
+      "-fPIC",
+      "-DPIC",
+      "-Wall",
+      "-Wextra",
+      "-Werror",
+      "-shared",
+      "-Wl,-z,defs",
+      "-I{destdir}/usr/include",
+      "-L{destdir}/usr/lib",
+      "{recipe}/ctl_tunix.c",
+      "-lasound",
+      "-ltunix-audio",
+      "-o",
+      "{destdir}/usr/lib/alsa-lib/libasound_module_ctl_tunix.so"
+    ]
+  ],
+  "subpackages": {
+    "libasound2-dev": {
+      "paths": [
+        "usr/include",
+        "usr/lib/libasound.so",
+        "usr/lib/pkgconfig",
+        "usr/share/aclocal"
+      ],
+      "runtime_dependencies": [
+        "libasound2t64"
+      ]
+    },
+    "libasound2-data": {
+      "paths": [
+        "usr/share/alsa"
+      ]
+    }
+  }
+}

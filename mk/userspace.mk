@@ -15,6 +15,7 @@ USER_ELFS += $(addprefix $(BUILD_DIR)/userspace/,device-srv.elf devctl.elf libtu
 USER_ELFS += $(BUILD_DIR)/userspace/libloader.so $(BUILD_DIR)/userspace/libtunix-observe.so
 USER_ELFS += $(BUILD_DIR)/userspace/process.elf $(BUILD_DIR)/userspace/power.elf
 USER_ELFS += $(BUILD_DIR)/userspace/login.elf $(BUILD_DIR)/userspace/user-srv.elf $(BUILD_DIR)/userspace/storage-srv.elf
+USER_ELFS += $(addprefix $(BUILD_DIR)/userspace/,audio-srv.elf usb-audio-drv.elf hda-drv.elf virtio-snd-drv.elf audioctl.elf libtunix-audio.so.1)
 USER_ELFS += $(BUILD_DIR)/userspace/stream-srv.elf $(BUILD_DIR)/userspace/network-srv.elf
 USER_ELFS += $(BUILD_DIR)/userspace/compat-srv.elf $(BUILD_DIR)/userspace/compat-run.elf
 USER_ELFS += $(BUILD_DIR)/userspace/terminal-srv.elf $(BUILD_DIR)/userspace/input-srv.elf $(BUILD_DIR)/userspace/display-srv.elf
@@ -165,10 +166,23 @@ $(BUILD_DIR)/userspace/edu-drv.elf: $(BUILD_DIR)/userspace/services/edu/main.o $
 $(BUILD_DIR)/userspace/service-demo.elf: $(BUILD_DIR)/userspace/services/demo/main.o $(USER_SERVICE_OBJECTS) $(USER_COMMON)
 	+$(USER_LD) -z shstk -pie --no-dynamic-linker -z now -z relro --gc-sections -o "$@" $(filter %.o,$^)
 -include $(BUILD_DIR)/userspace/services/demo/main.d
-SERVICE_SIGN_FILES := $(addprefix $(BUILD_DIR)/service-signing/,trust.bin virtio-net.record rtl8169.record init.record edu.record nic.record terminal.record input.record compat.record stream.record network.record user.record storage.record gpu.record intel-gpu.record display-policy.record device-policy.record)
+# Each pair links a record identity to its executable, independent of
+# the signed role number. Drive dependencies and arguments from one list.
+SERVICE_IMAGES := init:init edu:edu-drv nic:e1000e-drv virtio-net:virtio-net-drv \
+  rtl8169:rtl8169-drv terminal:terminal-srv input:input-srv compat:compat-srv \
+  stream:stream-srv network:network-srv user:user-srv storage:storage-srv \
+  gpu:virtio-gpu-drv intel-gpu:intel-gpu-drv display-policy:display-srv \
+  device-policy:device-srv audio:audio-srv virtio-snd:virtio-snd-drv hda:hda-drv \
+  usb-audio:usb-audio-drv
+service_record = $(firstword $(subst :, ,$1))
+service_image = $(BUILD_DIR)/userspace/$(lastword $(subst :, ,$1)).elf
+SERVICE_SIGN_FILES := $(addprefix $(BUILD_DIR)/service-signing/,trust.bin \
+  $(foreach pair,$(SERVICE_IMAGES),$(call service_record,$(pair)).record))
 .PHONY: force-service-signing
-$(SERVICE_SIGN_FILES) &: $(BUILD_DIR)/userspace/device-srv.elf $(BUILD_DIR)/userspace/intel-gpu-drv.elf $(BUILD_DIR)/userspace/virtio-net-drv.elf $(BUILD_DIR)/userspace/rtl8169-drv.elf $(BUILD_DIR)/userspace/init.elf $(BUILD_DIR)/userspace/edu-drv.elf $(BUILD_DIR)/userspace/e1000e-drv.elf $(BUILD_DIR)/userspace/terminal-srv.elf $(BUILD_DIR)/userspace/input-srv.elf $(BUILD_DIR)/userspace/compat-srv.elf $(BUILD_DIR)/userspace/stream-srv.elf $(BUILD_DIR)/userspace/network-srv.elf $(BUILD_DIR)/userspace/user-srv.elf $(BUILD_DIR)/userspace/storage-srv.elf $(BUILD_DIR)/userspace/virtio-gpu-drv.elf $(BUILD_DIR)/userspace/display-srv.elf tools/sign_services.py force-service-signing
-	$(PYTHON) tools/sign_services.py --device-policy "$(BUILD_DIR)/userspace/device-srv.elf" --intel-gpu "$(BUILD_DIR)/userspace/intel-gpu-drv.elf" --output "$(BUILD_DIR)/service-signing" --init "$(BUILD_DIR)/userspace/init.elf" --edu "$(BUILD_DIR)/userspace/edu-drv.elf" --virtio-net "$(BUILD_DIR)/userspace/virtio-net-drv.elf" --rtl8169 "$(BUILD_DIR)/userspace/rtl8169-drv.elf" --nic "$(BUILD_DIR)/userspace/e1000e-drv.elf" --terminal "$(BUILD_DIR)/userspace/terminal-srv.elf" --input "$(BUILD_DIR)/userspace/input-srv.elf" --compatibility "$(BUILD_DIR)/userspace/compat-srv.elf" --stream "$(BUILD_DIR)/userspace/stream-srv.elf" --network "$(BUILD_DIR)/userspace/network-srv.elf" --user "$(BUILD_DIR)/userspace/user-srv.elf" --storage "$(BUILD_DIR)/userspace/storage-srv.elf" --gpu "$(BUILD_DIR)/userspace/virtio-gpu-drv.elf" --display-policy "$(BUILD_DIR)/userspace/display-srv.elf"
+$(SERVICE_SIGN_FILES) &: $(foreach pair,$(SERVICE_IMAGES),$(call service_image,$(pair))) \
+    tools/sign_services.py force-service-signing
+	$(PYTHON) tools/sign_services.py --output "$(BUILD_DIR)/service-signing" \
+	  $(foreach pair,$(SERVICE_IMAGES),--$(call service_record,$(pair)) "$(call service_image,$(pair))")
 
 BOOT_CHECKERS := $(addprefix $(BUILD_DIR)/userspace/,boot-e2fsck boot-fsck.fat)
 BOOT_CHECKERS_DIR := $(BUILD_DIR)/boot-checkers
@@ -203,6 +217,16 @@ $(DISPLAY_RECOVERY_OBJECTS): $(BUILD_DIR)/userspace/display-recovery-flags
 $(DISPLAY_RECOVERY_OBJECTS): private CPPFLAGS += -DTUNIX_DISPLAY_DISK_ONLY_TEST=$(DISPLAY_DISK_ONLY_TEST)
 
 $(BUILD_DIR)/kernel/arch/x86_64/user_images.o: private CPPFLAGS += \
+  -DTUNIX_USB_AUDIO_ELF='"$(abspath $(BUILD_DIR)/userspace/usb-audio-drv.elf)"' \
+  -DTUNIX_USB_AUDIO_RECORD='"$(abspath $(BUILD_DIR)/service-signing/usb-audio.record)"' \
+  -DTUNIX_HDA_ELF='"$(abspath $(BUILD_DIR)/userspace/hda-drv.elf)"' \
+  -DTUNIX_HDA_RECORD='"$(abspath $(BUILD_DIR)/service-signing/hda.record)"' \
+  -DTUNIX_SOUND_ELF='"$(abspath $(BUILD_DIR)/userspace/virtio-snd-drv.elf)"' \
+  -DTUNIX_SOUND_RECORD='"$(abspath $(BUILD_DIR)/service-signing/virtio-snd.record)"' \
+  -DTUNIX_AUDIO_ELF='"$(abspath $(BUILD_DIR)/userspace/audio-srv.elf)"' \
+  -DTUNIX_AUDIO_RECORD='"$(abspath $(BUILD_DIR)/service-signing/audio.record)"' \
+  -DTUNIX_AUDIOCTL_ELF='"$(abspath $(BUILD_DIR)/userspace/audioctl.elf)"' \
+  -DTUNIX_AUDIO_SO='"$(abspath $(BUILD_DIR)/userspace/libtunix-audio.so.1)"' \
   -DTUNIX_DEVICE_POLICY_ELF='"$(abspath $(BUILD_DIR)/userspace/device-srv.elf)"' \
   -DTUNIX_DEVICE_POLICY_RECORD='"$(abspath $(BUILD_DIR)/service-signing/device-policy.record)"' \
   -DTUNIX_DEVCTL_ELF='"$(abspath $(BUILD_DIR)/userspace/devctl.elf)"' \

@@ -4,7 +4,7 @@
 cmake_minimum_required(VERSION 3.22)
 project(tunix_appearance LANGUAGES CXX C)
 set(CMAKE_CXX_STANDARD 20)
-find_package(Qt6 6.11 REQUIRED COMPONENTS Widgets)
+find_package(Qt6 6.11 REQUIRED COMPONENTS Widgets Concurrent)
 find_program(WAYLAND_SCANNER wayland-scanner REQUIRED)
 qt_standard_project_setup(REQUIRES 6.6)
 
@@ -27,8 +27,8 @@ client_binding(shell "${data}/tunix-wayland/tvvt-shell-v1.xml")
 client_binding(appearance "${data}/tunix-wayland/tunix-appearance-v1.xml")
 find_package(Freetype REQUIRED)
 find_package(Fontconfig REQUIRED)
-add_executable(tunix-appearance appearance.cpp fonts.cpp admin_grant.cpp time_page.cpp users_page.cpp session.c
+add_executable(tunix-appearance appearance.cpp sound_model.cpp sound_model.hpp fonts.cpp admin_grant.cpp time_page.cpp users_page.cpp session.c
     shell.h shell.c appearance.h appearance.c)
 target_include_directories(tunix-appearance PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
-target_link_libraries(tunix-appearance PRIVATE xkbcommon Qt6::Widgets wayland-client
+target_link_libraries(tunix-appearance PRIVATE xkbcommon Qt6::Widgets Qt6::Concurrent tunix-audio wayland-client
     Freetype::Freetype Fontconfig::Fontconfig)

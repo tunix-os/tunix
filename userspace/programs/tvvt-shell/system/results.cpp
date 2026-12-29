@@ -36,6 +36,8 @@ void settings(QList<Entry>& entries) {
                         "timezone clock sync ntp sntp 12h 24h");
     entries.emplaceBack(Kind::Setting, "User Management", "Local accounts and administrators",
                         "system-users", "users", "password sudo login useradd admin");
+    entries.emplaceBack(Kind::Setting, "Sound", "Playback and recording devices", "audio-card",
+                        "sound", "audio microphone speakers mixer volume mute input output");
 }
 
 void power(QList<Entry>& entries) {

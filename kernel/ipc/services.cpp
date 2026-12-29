@@ -11,9 +11,11 @@
 #include <kernel/heap.hpp>
 #include <kernel/ipc_name.hpp>
 #include <kernel/usb/seat.hpp>
+#include <kernel/usb/audio.hpp>
 #include "../proc/user_internal.hpp"
 #include <new>
 #include <tunix/service.h>
+#include <tunix/audio_protocol.h>
 
 namespace kernel::ipc {
 namespace {
@@ -45,6 +47,9 @@ struct Scope {
 // while its listener is registered. Clients capture an incarnation at exec.
 SpinLock account_lock;
 vfs::File* account_scope = nullptr;
+// Only the signed mixer publishes this root. Each connect snapshots the
+// provider incarnation. Replacing a root never retargets an existing stream.
+vfs::File* audio_scope = nullptr;
 
 struct Directory {
     SpinLock lock;
@@ -263,9 +268,13 @@ long get_scope(int descriptor, uint64_t rights, vfs::File*& file,
             if (display_grant)
                 *display_grant = directory.display_grant;
             if (delegated) {
-                const auto flags = directory.recipient_role == service_image::Role::none
-                                       ? TUNIX_SERVICE_PEER_DISPLAY
-                                       : TUNIX_SERVICE_PEER_DELEGATED;
+                const auto flags =
+                    directory.recipient_role == service_image::Role::none
+                        ? TUNIX_SERVICE_PEER_DISPLAY
+                    : (directory.recipient_role == service_image::Role::audio_driver ||
+                       directory.recipient_role == service_image::Role::usb_audio_driver)
+                        ? TUNIX_SERVICE_PEER_AUDIO
+                        : TUNIX_SERVICE_PEER_DELEGATED;
                 *delegated = {uint32_t(directory.recipient_role), flags, recipient.incarnation,
                               directory.recipient_image, 0};
             }
@@ -627,7 +636,54 @@ bool worker_scope(const vfs::File& file) {
     return file.operations == &scope_operations;
 }
 
+struct ImagePin {
+    user::Process* process = nullptr;
+
+    ~ImagePin() {
+        if (process)
+            process->image_lock.unlock();
+    }
+};
+
+// A driver may discover additional pins or interfaces after entering
+// capability mode. Bind one lookup descriptor while the namespace is
+// accessible. No directory mutation can redirect it to a later mixer.
+static long audio_driver_directory(user::Process& process) {
+    process.image_lock.lock();
+    ImagePin image{&process};
+    const auto role = user::active_service_role(process);
+    if (user::capability_mode(process) || (role != service_image::Role::audio_driver &&
+                                           role != service_image::Role::usb_audio_driver))
+        return -TU_EPERM;
+    vfs::File* snapshot;
+    {
+        LockedIrq guard(account_lock);
+        snapshot = audio_scope;
+        if (!snapshot)
+            return -TU_ECONNREFUSED;
+        vfs::retain_file(*snapshot);
+    }
+    vfs::File* file;
+    if (auto error = make_directory(delegation_operations, file)) {
+        vfs::put(snapshot);
+        return error;
+    }
+    auto& directory = *static_cast<Directory*>(file->context);
+    directory.current = snapshot;
+    directory.recipient = process.pid;
+    directory.recipient_incarnation = process.incarnation;
+    directory.recipient_image = process.image_epoch;
+    directory.recipient_role = role;
+    const auto descriptor = vfs::install_reference(*process.files, *file, true, TU_RIGHT_LOOKUP);
+    vfs::put(file);
+    return descriptor;
+}
+
 long service_scope(unsigned flags) {
+    if ((flags & ~TU_O_CLOEXEC) == TU_USB_AUDIO_SCOPE)
+        return usb::audio::directory();
+    if ((flags & ~TU_O_CLOEXEC) == TU_AUDIO_DRIVER_SCOPE)
+        return audio_driver_directory(*user::current_task()->process);
     if (flags & ~TU_O_CLOEXEC)
         return -TU_EINVAL;
     auto& process = *user::current_task()->process;
@@ -745,13 +801,15 @@ long service_listen(int descriptor, uintptr_t address, unsigned type, unsigned b
             return true;
         },
         &publish);
-    if (installed >= 0 && publish.result >= 0 && scope.role == service_image::Role::users) {
+    if (installed >= 0 && publish.result >= 0 &&
+        (scope.role == service_image::Role::users || scope.role == service_image::Role::audio)) {
         vfs::File* previous;
         {
             LockedIrq guard(account_lock);
-            previous = account_scope;
+            auto& current = scope.role == service_image::Role::users ? account_scope : audio_scope;
+            previous = current;
             __atomic_add_fetch(&scope_file->references, 1u, __ATOMIC_RELAXED);
-            account_scope = scope_file;
+            current = scope_file;
         }
         vfs::put(previous);
     }
@@ -800,7 +858,7 @@ uint64_t account_incarnation() {
     return account_scope ? static_cast<Scope*>(account_scope->context)->incarnation : 0;
 }
 
-void retire_account_scope(user::Process& p) {
+void retire_public_scope(user::Process& p) {
     vfs::File* retired = nullptr;
     {
         LockedIrq guard(account_lock);
@@ -808,6 +866,10 @@ void retire_account_scope(user::Process& p) {
             static_cast<Scope*>(account_scope->context)->incarnation == p.incarnation) {
             retired = account_scope;
             account_scope = nullptr;
+        } else if (audio_scope &&
+                   static_cast<Scope*>(audio_scope->context)->incarnation == p.incarnation) {
+            retired = audio_scope;
+            audio_scope = nullptr;
         }
     }
     vfs::put(retired);
@@ -858,7 +920,19 @@ long service_connect(int descriptor, uintptr_t address, unsigned flags) {
     vfs::File* scope_file;
     tunix_service_peer delegated{};
     uint64_t display_grant = 0;
-    if (descriptor == TU_RENDER_SCOPE) {
+    if (descriptor == TU_AUDIO_SCOPE || descriptor == TU_AUDIO_SEAT_SCOPE) {
+        const auto role = user::active_service_role(process);
+        if (user::capability_mode(process) || role != service_image::Role::none ||
+            !matches(name, TU_AUDIO_SERVICE))
+            return -TU_EPERM;
+        LockedIrq guard(account_lock);
+        if (!audio_scope)
+            return -TU_ECONNREFUSED;
+        scope_file = audio_scope;
+        vfs::retain_file(*scope_file);
+        delegated = {uint32_t(role), TUNIX_SERVICE_PEER_AUDIO, process.incarnation,
+                     process.image_epoch, 0};
+    } else if (descriptor == TU_RENDER_SCOPE) {
         if (user::capability_mode(process) ||
             user::active_service_role(process) != service_image::Role::none)
             return -TU_EPERM;
@@ -898,14 +972,7 @@ long service_connect(int descriptor, uintptr_t address, unsigned flags) {
 
     // A delegated connection cannot wait on provider backlog while holding the
     // image gate. Explicit nonblocking setup permits bounded caller retries.
-    struct ImagePin {
-        user::Process* process = nullptr;
-
-        ~ImagePin() {
-            if (process)
-                process->image_lock.unlock();
-        }
-    } image;
+    ImagePin image;
 
     if (delegated.flags) {
         if (!(flags & TU_O_NONBLOCK)) {
@@ -916,11 +983,28 @@ long service_connect(int descriptor, uintptr_t address, unsigned flags) {
         caller.image_lock.lock();
         image.process = &caller;
         if (__atomic_load_n(&caller.dying, __ATOMIC_ACQUIRE) ||
-            (delegated.flags == TUNIX_SERVICE_PEER_RENDER && user::capability_mode(caller)) ||
+            ((delegated.flags == TUNIX_SERVICE_PEER_RENDER ||
+              (delegated.flags == TUNIX_SERVICE_PEER_AUDIO && descriptor < 0)) &&
+             user::capability_mode(caller)) ||
             caller.image_epoch != delegated.image ||
             uint32_t(user::active_service_role(caller)) != delegated.role) {
             vfs::put(scope_file);
             return -TU_EPERM;
+        }
+        if (descriptor == TU_AUDIO_SCOPE && user::confinement::active(caller))
+            delegated.flags |= TUNIX_SERVICE_PEER_AUDIO_PLAY_ONLY;
+        if (descriptor == TU_AUDIO_SEAT_SCOPE) {
+            tunix_login_peer peer{};
+            user::login_peer_snapshot(caller, peer);
+            // Authority only on a connection made for the active physical
+            // login. Ordinary playback remains independent of VT switches.
+            if (peer.uid == peer.real_uid && peer.uid == peer.login.uid)
+                display_grant = usb::seat::desktop_epoch(peer.login.identity, peer.uid);
+            if (display_grant) {
+                delegated.flags |= TUNIX_SERVICE_PEER_AUDIO_SEAT;
+                if (usb::seat::active_login_epoch(caller) == display_grant)
+                    delegated.flags |= TUNIX_SERVICE_PEER_AUDIO_REVIEW;
+            }
         }
     }
     auto& scope = *static_cast<Scope*>(scope_file->context);
@@ -985,18 +1069,23 @@ long service_connect(int descriptor, uintptr_t address, unsigned flags) {
             set_service_peer(*endpoints[1], delegated, display_grant);
             if (ordinary_account || delegated.flags)
                 bind_service_transport(*endpoints[0]);
-            if (delegated.flags == TUNIX_SERVICE_PEER_RENDER)
-                bind_display_transport(*endpoints[0], process, sizeof(tunix_render_completion));
-            else if (delegated.flags == TUNIX_SERVICE_PEER_DISPLAY) {
-                bind_display_transport(*endpoints[0], process, 0);
-                if (!track_scanout(*endpoints[0], display_grant)) {
+            // A recording or output connection may be withdrawn with the
+            // seat. Register both lifetimes together before publishing the
+            // endpoint. Audio gets no display scope or render completion ABI.
+            const bool render = delegated.flags == TUNIX_SERVICE_PEER_RENDER;
+            if (render || delegated.flags == TUNIX_SERVICE_PEER_DISPLAY ||
+                (delegated.flags & TUNIX_SERVICE_PEER_AUDIO)) {
+                const auto bytes = render ? sizeof(tunix_render_completion) : 0;
+                const auto binding = (delegated.flags & TUNIX_SERVICE_PEER_AUDIO_SEAT)
+                                         ? SeatBinding::active_login
+                                         : SeatBinding::scanout;
+                if (!bind_live_transport(*endpoints[0], process, bytes, display_grant, binding)) {
                     vfs::put(endpoints[0]);
                     vfs::put(endpoints[1]);
                     result = -TU_ESTALE;
                     break;
                 }
-            }
-            if (ordinary_account || (delegated.flags & TUNIX_SERVICE_PEER_REMOTE_AUTH))
+            } else if (ordinary_account || (delegated.flags & TUNIX_SERVICE_PEER_REMOTE_AUTH))
                 bind_image_transport(*endpoints[0], delegated);
         }
         if (listener->scope->publisher) {

@@ -37,6 +37,26 @@ def wait_for_document(desktop):
     raise RuntimeError('Firefox did not paint the final document')
 
 
+def audio(d):
+    # A real pointer click supplies transient activation without weakening
+    # autoplay policy. The result is verified outside the VM after shutdown.
+    d.keyboard.type_text(
+        'mkdir profile; TUNIX_FIREFOX_TRACE=1 firefox -no-remote -profile "$PWD/profile" '
+        'file:///usr/share/firefox-test/audio.html > ~/.apps 2>&1; echo browser:$? >> ~/.apps; '
+        'audioctl stats >> ~/.apps; ' + marker(135) + '\n')
+    try:
+        d.expect((37, 66, 119), timeout=75, minimum=16000)
+        width, height, _ = d.frame()
+        d.move_to(width // 2, height // 2)
+        d.button('left')
+        d.expect((38, 132, 70), timeout=12, minimum=16000)
+        capture(d, 'audio')
+    except RuntimeError:
+        capture(d, 'audio-failure')
+    d.keyboard.key('ctrl-w')
+    d.expect((18, 201, 135), timeout=18, minimum=256)
+
+
 def exercise(desktop):
     # A browser that exits during a suite must not leave the last successful
     # run's measurements beside this run's screenshots and VM log.

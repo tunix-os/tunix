@@ -1,0 +1,291 @@
+Subject: Use ioplug and control_ext without the Linux kernel card, timer and SIGIO backends
+
+--- a/include/sound/type_compat.h
++++ b/include/sound/type_compat.h
+@@ -22,7 +22,7 @@
+ #define __cpu_to_le16 LE_16(x)
+ #define __cpu_to_be16 BE_16(x)
+ #else
+-#include <sys/endian.h>
++#include <endian.h>
+ #if __BYTE_ORDER == __LITTLE_ENDIAN
+ #define __cpu_to_le32(x) (x)
+ #define __cpu_to_be32(x) bswap_32(x)
+--- a/include/type_compat.h
++++ b/include/type_compat.h
+@@ -29,6 +29,8 @@
+ #define ESTRPIPE ESPIPE
+ #endif
+ 
++#include "sound/type_compat.h"
++
+ #ifndef __u16
+ #define __u16	uint16_t
+ #endif
+--- a/include/local.h
++++ b/include/local.h
+@@ -87,7 +87,7 @@
+ #define dirent64 dirent
+ #define readdir64 readdir
+ #define scandir64 scandir
+-#define versionsort64 versionsort
++#define versionsort64 alphasort
+ #define alphasort64 alphasort
+ #define ino64_t ino_t
+ #define fstat64 fstat
+--- a/src/pcm/mask_inline.h
++++ b/src/pcm/mask_inline.h
+@@ -111,7 +111,7 @@
+ 	assert(!snd_mask_empty(mask));
+ 	for (i = 0; i < MASK_SIZE; i++) {
+ 		if (mask->bits[i])
+-			return ffs(mask->bits[i]) - 1 + (i << 5);
++			return __builtin_ffs(mask->bits[i]) - 1 + (i << 5);
+ 	}
+ 	return 0;
+ }
+--- a/src/pcm/pcm_mmap.c
++++ b/src/pcm/pcm_mmap.c
+@@ -340,7 +340,7 @@
+ 		size = page_align(size);
+ 		switch (i->type) {
+ 		case SND_PCM_AREA_MMAP:
+-			ptr = mmap(NULL, size, PROT_READ|PROT_WRITE, MAP_FILE|MAP_SHARED, i->u.mmap.fd, i->u.mmap.offset);
++			ptr = mmap(NULL, size, PROT_READ|PROT_WRITE, MAP_SHARED, i->u.mmap.fd, i->u.mmap.offset);
+ 			if (ptr == MAP_FAILED) {
+ 				snd_errornum(PCM, "mmap failed");
+ 				return -errno;
+--- a/src/pcm/pcm.c
++++ b/src/pcm/pcm.c
+@@ -857,7 +857,7 @@
+ 
+ 	assert(pcm);
+ 	if (sig == 0)
+-		sig = SIGIO;
++		return -ENOSYS; /* No asynchronous SIGIO. Use poll. */
+ 	if (pid == 0)
+ 		pid = getpid();
+ 
+--- a/src/control/control.c
++++ b/src/control/control.c
+@@ -294,7 +294,7 @@
+ {
+ 	assert(ctl);
+ 	if (sig == 0)
+-		sig = SIGIO;
++		return -ENOSYS; /* No asynchronous SIGIO. Use poll. */
+ 	if (pid == 0)
+ 		pid = getpid();
+ 	return ctl->ops->async(ctl, sig, pid);
+--- a/src/timer/timer.c
++++ b/src/timer/timer.c
+@@ -429,7 +429,7 @@
+ {
+ 	assert(timer);
+ 	if (sig == 0)
+-		sig = SIGIO;
++		return -ENOSYS; /* No asynchronous SIGIO. Use poll. */
+ 	if (pid == 0)
+ 		pid = getpid();
+ 	return timer->ops->async(timer, sig, pid);
+--- a/src/async.c
++++ b/src/async.c
+@@ -28,6 +28,30 @@
+ #include "control/control_local.h"
+ #include <signal.h>
+ 
++#ifdef __tunix__
++/* This port uses the shared stream plugin. No native ALSA device nodes. */
++int snd_async_add_handler(snd_async_handler_t **handler, int fd,
++			  snd_async_callback_t callback, void *private_data)
++{
++	return -ENOSYS;
++}
++int snd_async_del_handler(snd_async_handler_t *handler)
++{
++	return -ENOSYS;
++}
++int snd_async_handler_get_signo(snd_async_handler_t *handler)
++{
++	return -ENOSYS;
++}
++int snd_async_handler_get_fd(snd_async_handler_t *handler)
++{
++	return -ENOSYS;
++}
++void *snd_async_handler_get_callback_private(snd_async_handler_t *handler)
++{
++	return NULL;
++}
++#else
+ static struct sigaction previous_action;
+ #ifndef DOC_HIDDEN
+ #define MAX_SIG_FUNCTION_CODE 10 /* i.e. SIG_DFL SIG_IGN SIG_HOLD et al */
+@@ -234,4 +258,4 @@
+ 	assert(handler);
+ 	return handler->private_data;
+ }
+-
++#endif
+--- a/src/pcm/pcm_hw.c
++++ b/src/pcm/pcm_hw.c
+@@ -28,6 +28,38 @@
+  */
+ 
+ #include "pcm_local.h"
++#ifdef __tunix__
++/* This port uses the shared stream plugin. No native ALSA device nodes. */
++struct timespec snd_pcm_hw_fast_tstamp(snd_pcm_t *pcm)
++{
++	return (struct timespec){0};
++}
++snd_pcm_chmap_query_t **
++snd_pcm_query_chmaps_from_hw(int card, int dev, int subdev,
++			     snd_pcm_stream_t stream)
++{
++	return NULL;
++}
++int snd_pcm_hw_open_fd(snd_pcm_t **pcmp, const char *name, int fd,
++		       int sync_ptr_ioctl)
++{
++	return -ENODEV;
++}
++int snd_pcm_hw_open(snd_pcm_t **pcmp, const char *name,
++		    int card, int device, int subdevice,
++		    snd_pcm_stream_t stream, int mode,
++		    int mmap_emulation ATTRIBUTE_UNUSED,
++		    int sync_ptr_ioctl)
++{
++	return -ENODEV;
++}
++int _snd_pcm_hw_open(snd_pcm_t **pcmp, const char *name,
++		     snd_config_t *root ATTRIBUTE_UNUSED, snd_config_t *conf,
++		     snd_pcm_stream_t stream, int mode)
++{
++	return -ENODEV;
++}
++#else
+ #include "../control/control_local.h"
+ #include "../timer/timer_local.h"
+ #include <stdio.h>
+@@ -2161,3 +2193,4 @@
+ 	params->cmask |= cmask;
+ 	return res;
+ }
++#endif
+--- a/src/control/control_hw.c
++++ b/src/control/control_hw.c
+@@ -27,6 +27,17 @@
+  */
+ 
+ #include "control_local.h"
++#ifdef __tunix__
++/* This port uses the shared stream plugin. No native ALSA device nodes. */
++int snd_ctl_hw_open(snd_ctl_t **handle, const char *name, int card, int mode)
++{
++	return -ENODEV;
++}
++int _snd_ctl_hw_open(snd_ctl_t **handlep, char *name, snd_config_t *root ATTRIBUTE_UNUSED, snd_config_t *conf, int mode)
++{
++	return -ENODEV;
++}
++#else
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <unistd.h>
+@@ -550,3 +561,4 @@
+ #ifndef DOC_HIDDEN
+ SND_DLSYM_BUILD_VERSION(_snd_ctl_hw_open, SND_CONTROL_DLSYM_VERSION);
+ #endif
++#endif
+--- a/src/timer/timer_hw.c
++++ b/src/timer/timer_hw.c
+@@ -21,6 +21,19 @@
+ 
+ #include "timer_local.h"
+ 
++#ifdef __tunix__
++/* This port uses the shared stream plugin. No native ALSA device nodes. */
++int snd_timer_hw_open(snd_timer_t **handle, const char *name, int dev_class, int dev_sclass, int card, int device, int subdevice, int mode)
++{
++	return -ENODEV;
++}
++int _snd_timer_hw_open(snd_timer_t **timer, char *name,
++		       snd_config_t *root ATTRIBUTE_UNUSED,
++		       snd_config_t *conf, int mode)
++{
++	return -ENODEV;
++}
++#else
+ #ifndef PIC
+ /* entry for static linking */
+ const char *_snd_module_timer_hw = "";
+@@ -333,3 +346,4 @@
+ 	return snd_timer_hw_open(timer, name, dev_class, dev_sclass, card, device, subdevice, mode);
+ }
+ SND_DLSYM_BUILD_VERSION(_snd_timer_hw_open, SND_TIMER_DLSYM_VERSION);
++#endif
+--- a/src/timer/timer_query_hw.c
++++ b/src/timer/timer_query_hw.c
+@@ -21,6 +21,19 @@
+ 
+ #include "timer_local.h"
+ 
++#ifdef __tunix__
++/* This port uses the shared stream plugin. No native ALSA device nodes. */
++int snd_timer_query_hw_open(snd_timer_query_t **handle, const char *name, int mode)
++{
++	return -ENODEV;
++}
++int _snd_timer_query_hw_open(snd_timer_query_t **timer, char *name,
++			     snd_config_t *root ATTRIBUTE_UNUSED,
++			     snd_config_t *conf, int mode)
++{
++	return -ENODEV;
++}
++#else
+ #ifndef PIC
+ /* entry for static linking */
+ const char *_snd_module_timer_query_hw = "";
+@@ -136,3 +149,4 @@
+ 	return snd_timer_query_hw_open(timer, name, mode);
+ }
+ SND_DLSYM_BUILD_VERSION(_snd_timer_query_hw_open, SND_TIMER_QUERY_DLSYM_VERSION);
++#endif
+--- a/src/control/cards.c
++++ b/src/control/cards.c
+@@ -41,6 +41,11 @@
+ 
+ static int snd_card_load2(const char *control)
+ {
++#ifdef __tunix__
++	/* The Tunix PCM plugin presents logical endpoints. */
++	(void)control;
++	return -ENODEV;
++#else
+ 	int open_dev;
+ 	snd_ctl_card_info_t info;
+ 
+@@ -56,6 +61,7 @@
+ 	} else {
+ 		return -errno;
+ 	}
++#endif
+ }
+ 
+ static int snd_card_load1(int card)
+--- a/include/alsa-symbols.h
++++ b/include/alsa-symbols.h
+@@ -54,7 +54,11 @@
+ 		default_symbol_version(real, name, version)
+ #else
+ #define use_symbol_version(real, name, version) /* nothing */
+-#if defined(__alpha__) || defined(__mips__)
++#ifdef __tunix__
++/* Make the alias visible to LTO instead of relying on a post-LTO .set. */
++#define use_default_symbol_version(real, name, version) \
++        extern __typeof__(real) name __attribute__((weak, alias(#real), visibility("default")))
++#elif defined(__alpha__) || defined(__mips__)
+ #define use_default_symbol_version(real, name, version) \
+ 	__asm__ (".weak " ASM_NAME(#name)); \
+ 	__asm__ (ASM_NAME(#name) " = " ASM_NAME(#real))

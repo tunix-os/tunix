@@ -19,6 +19,8 @@
 #include <sys/file.h>
 #include <sys/inotify.h>
 #include <sys/eventfd.h>
+#include <sys/signalfd.h>
+#include <sys/timerfd.h>
 #include <tunix/file_attributes.h>
 #include <tunix/login.h>
 #include <tunix/sysctl.h>
@@ -1244,6 +1246,25 @@ int fallocate(int fd, int mode, off_t offset, off_t length) {
 
 int posix_fallocate(int fd, off_t offset, off_t length) {
     return -int(tunix_syscall6(TU_FALLOCATE, fd, offset, length, 0, 0, 0));
+}
+
+static_assert(sizeof(signalfd_siginfo) == 128 && offsetof(signalfd_siginfo, ssi_ptr) == 48);
+static_assert(sizeof(itimerspec) == sizeof(tunix_itimerspec));
+
+int signalfd(int fd, const sigset_t* mask, int flags) {
+    return call(TU_SIGNALFD4, fd, pointer(mask), sizeof(*mask), unsigned(flags));
+}
+
+int timerfd_create(int clock, int flags) {
+    return call(TU_TIMERFD_CREATE, clock, unsigned(flags));
+}
+
+int timerfd_settime(int fd, int flags, const itimerspec* value, itimerspec* previous) {
+    return call(TU_TIMERFD_SETTIME, fd, unsigned(flags), pointer(value), pointer(previous));
+}
+
+int timerfd_gettime(int fd, itimerspec* value) {
+    return call(TU_TIMERFD_GETTIME, fd, pointer(value));
 }
 
 int eventfd(unsigned int initial, int flags) {

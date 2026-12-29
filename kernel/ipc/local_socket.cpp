@@ -827,35 +827,43 @@ long option(int fd, int level, int option, uintptr_t value, uintptr_t length, bo
             notify_writers(socket);
         return 0;
     }
+    auto result = [&](const auto& record) -> long {
+        uint32_t size;
+        if (!user::copy_from(space, &size, length, sizeof(size)))
+            return -TU_EFAULT;
+        if (size > sizeof(record))
+            size = sizeof(record);
+        return (!size || user::copy_to(space, value, &record, size)) &&
+                       user::copy_to(space, length, &size, sizeof(size))
+                   ? 0
+                   : -TU_EFAULT;
+    };
     if (option == TU_SO_STREAM_INFO && socket.type == TU_SOCK_STREAM) {
         auto* connection = lane(socket);
         if (!connection)
             return -TU_ENOTCONN;
         tunix_unix_stream_info info{};
         ipc::direct::inspect(*connection, info);
-        uint32_t bytes;
-        if (!user::copy_from(space, &bytes, length, sizeof(bytes)))
-            return -TU_EFAULT;
-        if (bytes > sizeof(info))
-            bytes = sizeof(info);
-        return (!bytes || user::copy_to(space, value, &info, bytes)) &&
-                       user::copy_to(space, length, &bytes, sizeof(bytes))
-                   ? 0
-                   : -TU_EFAULT;
+        return result(info);
+    }
+    if (option == TUNIX_SO_LOGIN_PEER && socket.type != TU_SOCK_DGRAM) {
+        // A session daemon can distinguish two concurrent logins by the
+        // same user. Only an accepted lane has a connecting peer snapshot.
+        // Do not disclose unrelated accounts' login records or infer a
+        // listener's identity from the connecting end of its own transport.
+        if (!socket.accepted)
+            return -TU_EPERM;
+        const auto& peer = ipc::transport_login_peer(*socket.lane);
+        if (peer.uid != user::credentials(caller()).user.effective)
+            return -TU_EPERM;
+        return result(peer);
     }
     if (option == TU_SO_PEERCRED && socket.type != TU_SOCK_DGRAM) {
         auto* connection = lane(socket);
         if (!connection)
             return -TU_ENOTCONN;
         const auto& identity = ipc::transport_peer(*connection);
-        uint32_t capacity;
-        if (!user::copy_from(space, &capacity, length, sizeof(capacity)))
-            return -TU_EFAULT;
-        const uint32_t size = capacity < sizeof(identity) ? capacity : sizeof(identity);
-        return (!size || user::copy_to(space, value, &identity, size)) &&
-                       user::copy_to(space, length, &size, sizeof(size))
-                   ? 0
-                   : -TU_EFAULT;
+        return result(identity);
     }
     {
         LockedIrq guard(socket.lock);
@@ -889,15 +897,7 @@ long option(int fd, int level, int option, uintptr_t value, uintptr_t length, bo
             return -TU_ENOPROTOOPT;
         }
     }
-    uint32_t size;
-    if (!user::copy_from(space, &size, length, sizeof(size)))
-        return -TU_EFAULT;
-    if (size > sizeof(state))
-        size = sizeof(state);
-    return (!size || user::copy_to(space, value, &state, size)) &&
-                   user::copy_to(space, length, &size, sizeof(size))
-               ? 0
-               : -TU_EFAULT;
+    return result(state);
 }
 
 long stream_peer(int fd, tunix_login_peer& peer, uint64_t& image) {

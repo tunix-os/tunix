@@ -114,7 +114,7 @@ Error submit(void* context, const block::Request& request, const void* source,
         return online(&disk) ? Error::busy : Error::io;
     }
     auto& c = disk.controller;
-    __atomic_add_fetch(&c.storage_work, uint64_t(1), __ATOMIC_RELEASE);
+    __atomic_add_fetch(&c.service_work, uint64_t(1), __ATOMIC_RELEASE);
     c.wake.wake_one();
     return Error::none;
 }

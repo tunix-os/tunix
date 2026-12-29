@@ -1,0 +1,61 @@
+{
+  "version": 1,
+  "name": "libsndfile",
+  "package_name": "libsndfile1",
+  "package_version": "1.2.2",
+  "source": {
+    "kind": "archive",
+    "url": "https://deb.debian.org/debian/pool/main/libs/libsndfile/libsndfile_1.2.2.orig.tar.gz",
+    "sha256": "ffe12ef8add3eaca876f04087734e6e8e029350082f3251f565fa9da55b52121"
+  },
+  "build_system": "cmake",
+  "host_tools": [
+    "cmake",
+    "make",
+    "gcc",
+    "pkg-config",
+    "install",
+    "patch"
+  ],
+  "configure_args": [
+    "-DCMAKE_POLICY_VERSION_MINIMUM=3.5",
+    "-DCMAKE_BUILD_TYPE=Release",
+    "-DBUILD_SHARED_LIBS=ON",
+    "-DBUILD_PROGRAMS=OFF",
+    "-DBUILD_EXAMPLES=OFF",
+    "-DBUILD_TESTING=OFF",
+    "-DENABLE_CPACK=OFF",
+    "-DENABLE_CPU_CLIP=OFF",
+    "-DCPU_CLIPS_POSITIVE=0",
+    "-DCPU_CLIPS_NEGATIVE=0",
+    "-DENABLE_EXTERNAL_LIBS=OFF",
+    "-DENABLE_MPEG=OFF"
+  ],
+  "build_dependencies": [
+    "libm-dev"
+  ],
+  "runtime_dependencies": [
+    "libm"
+  ],
+  "install_commands": [
+    [
+      "install",
+      "-Dm644",
+      "{source}/COPYING",
+      "{destdir}/usr/share/licenses/libsndfile1/COPYING"
+    ]
+  ],
+  "subpackages": {
+    "libsndfile1-dev": {
+      "paths": [
+        "usr/include",
+        "usr/lib/libsndfile.so",
+        "usr/lib/pkgconfig",
+        "usr/lib/cmake"
+      ],
+      "runtime_dependencies": [
+        "libsndfile1"
+      ]
+    }
+  }
+}

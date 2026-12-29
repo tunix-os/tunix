@@ -50,6 +50,8 @@ def check_workers(log, *, jit_allowed=True):
                  if pid == parent_pid and rights == mask}
         if not roles or bool(int(jit)) != (jit_allowed and roles == {'tab'}):
             raise RuntimeError(f'unexpected Firefox worker pid={pid} roles={roles} jit={jit}')
+        if bool(int(rights, 16) & (1 << 15)) != (roles == {'tab'}):
+            raise RuntimeError(f'unexpected audio policy for {roles}')
         tiers = events.get(pid, set())
         if not int(jit) and tiers - {'portable', 'portable-entry'}:
             raise RuntimeError(f'native engine in denied worker pid={pid}: {tiers}')
@@ -68,21 +70,26 @@ def check_workers(log, *, jit_allowed=True):
                 content_jit_events={pid: sorted(tiers) for pid, tiers in content.items()})
 
 
-def desktop(base, overlay, renderer, vendor):
+def desktop(base, overlay, renderer, vendor, audio=False):
     vm = base / renderer
     with tempfile.TemporaryDirectory(dir=vm) as temp:
         image = Path(temp) / 'root.img'
         root_image.create(image, vm / 'userspace', 'busybox', login='firstboot',
                           packages=overlay, workload_mb=640)
+        suite = 'firefox-audio' if audio else 'firefox'
+        results = vm / (vendor + '-' + suite + '-results' if audio else vendor + '-results')
         subprocess.run([
             sys.executable, '-B', ROOT / 'tools/ahci_test.py', '--profile', 'root',
             '--shell', '--shell-kind', 'busybox', '--one-disk', '--login-fixture',
             '--wayland-login', '--tvvt-native', renderer, '--tvvt-native-panel', 'quickshell',
-            '--tvvt-suite', 'firefox', '--uefi', '--memory-mib', '8192', '--vendor', vendor,
+            '--tvvt-suite', suite, '--uefi', '--memory-mib', '8192', '--vendor', vendor,
             '--root-source', image, '--disk', vm / 'images/tvvt-native.img',
-            '--executables', vm / 'userspace', '--output', vm / (vendor + '-results')
+            '--executables', vm / 'userspace', '--output', results
         ], check=True)
-        check_workers((vm / (vendor + '-results') / 'firefox.log').read_text(errors='replace'))
+        check_workers((results / (suite + '.log')).read_text(errors='replace'))
+        if audio:
+            from audio_fixture import check_pcm
+            check_pcm(results / 'browser.wav')
 
 
 def endpoints(log):
@@ -177,7 +184,7 @@ def report(results, benchmark, package, args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('base', type=Path)
-    parser.add_argument('suite', choices=['all', 'benchmark', 'desktop', 'webgl', 'runtime',
+    parser.add_argument('suite', choices=['all', 'benchmark', 'desktop', 'audio', 'webgl', 'runtime',
                                            'loopback', 'headless', 'https', 'network', 'upstream'])
     parser.add_argument('--source', type=Path, help='matching Firefox tree for the upstream suite')
     parser.add_argument('--cpus', type=int, default=4)
@@ -188,7 +195,7 @@ def main():
     if args.suite == 'upstream' and not args.source:
         parser.error('FIREFOX_SUITE=upstream requires FIREFOX_SOURCE=/path/to/firefox-source')
     base = args.base.resolve()
-    graphical = args.suite in ('desktop', 'webgl')
+    graphical = args.suite in ('desktop', 'audio', 'webgl')
     vm = base / (args.renderer if graphical else 'vm')
     package = verify.check(vm / 'ports-root', tests=True)
     os.environ.pop('FIREFOX_WEBGL_SOURCE', None)
@@ -220,7 +227,7 @@ def main():
             subprocess.run([sys.executable, '-B', Path(__file__).with_name('upstream.py'),
                             args.source, overlay], check=True)
         if graphical:
-            desktop(base, overlay, args.renderer, args.vendor)
+            desktop(base, overlay, args.renderer, args.vendor, args.suite == 'audio')
             return
         suites = (('runtime', 'headless', 'loopback', 'https', 'network')
                   if args.suite == 'all' else [args.suite])

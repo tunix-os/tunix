@@ -142,12 +142,20 @@ bool worker_scope(const vfs::File&);
 
 /// Allow a byte pipe for stdio, or an anonymous packet pair for the PTY relay.
 bool account_transport(const vfs::File&, bool relay);
-void retire_account_scope(user::Process&);
-void bind_display_transport(vfs::File& unpublished, user::Process& owner, unsigned reply_bytes);
+void retire_public_scope(user::Process&);
+/// Scanout remains live through a cooperative handoff. An active-login
+/// channel expires as soon as the login loses the physical seat.
+enum class SeatBinding { scanout, active_login };
+
+/** Tie an unpublished transport to a running image and optionally a seat
+ * epoch. False if the epoch was withdrawn. A zero epoch cannot fail.
+ * reply_bytes is zero unless the provider uses fixed-size replies.
+ */
+bool bind_live_transport(vfs::File& unpublished, user::Process& owner, unsigned reply_bytes,
+                         uint64_t seat_epoch = 0, SeatBinding binding = SeatBinding::scanout);
 void bind_seat_transport(vfs::File& unpublished, user::Process& owner);
-bool track_scanout(vfs::File& unpublished, uint64_t grant);
-void withdraw_stale_scanouts();
-void retire_render_transports(user::Process& owner);
+void withdraw_stale_seat_transports(SeatBinding binding = SeatBinding::scanout);
+void retire_image_transports(user::Process& owner);
 /// Prevent a different process or a later image from using this control channel.
 /// Remote-auth connections additionally require the caller's active profile.
 void bind_image_transport(vfs::File& unpublished, const tunix_service_peer&);

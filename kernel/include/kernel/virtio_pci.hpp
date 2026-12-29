@@ -26,7 +26,7 @@ struct Layout {
     uint64_t host_base{}, host_bytes{};
 };
 
-enum class Function : uint16_t { network = 0x1041, gpu = 0x1050 };
+enum class Function : uint16_t { network = 0x1041, gpu = 0x1050, sound = 0x1059 };
 
 inline bool parse(const uint8_t (&config)[256], const Bar (&bars)[6], Layout& output,
                   Function function = Function::network) {
@@ -106,7 +106,7 @@ inline bool parse(const uint8_t (&config)[256], const Bar (&bars)[6], Layout& ou
                     result.isr = region;
                 else {
                     if (region.bytes < (function == Function::gpu ? 16u : 12u))
-                        return false; // GPU config or network MAC/status/queue pairs.
+                        return false; // GPU, network or sound device configuration.
                     result.device = region;
                 }
                 found |= 1u << type;
@@ -145,7 +145,7 @@ inline bool parse(const uint8_t (&config)[256], const Bar (&bars)[6], Layout& ou
 
 /** Exact modern QEMU register layout admitted by the initial handoff provider.
  * Call only after parse() proved capability chains and complete BAR bounds. */
-inline bool reviewed_net_layout(const Layout& layout) {
+inline bool reviewed_modern_layout(const Layout& layout) {
     return layout.common.bar == 4 && !layout.common.offset && layout.common.bytes <= 4096 &&
            layout.isr.bar == 4 && layout.isr.offset == 0x1000 && layout.isr.bytes <= 4096 &&
            layout.device.bar == 4 && layout.device.offset == 0x2000 &&

@@ -3,6 +3,7 @@
 
 #include <kernel/service_policy.hpp>
 #include <kernel/edu_policy.hpp>
+#include <kernel/audio_policy.hpp>
 #include <kernel/nic_policy.hpp>
 #include <kernel/virtio_gpu_policy.hpp>
 #include <kernel/intel_display_policy.hpp>
@@ -14,8 +15,13 @@ namespace {
 constexpr Role init_launches[]{Role::edu_driver, Role::nic_driver,     Role::terminal,
                                Role::input,      Role::compatibility,  Role::stream,
                                Role::network,    Role::users,          Role::storage,
-                               Role::gpu_driver, Role::display_policy, Role::device_policy};
+                               Role::gpu_driver, Role::display_policy, Role::device_policy,
+                               Role::audio,      Role::audio_driver,   Role::usb_audio_driver};
 constexpr DeviceRule edu_devices[]{{&device::edu::policy, device::edu::policy.limits}};
+constexpr DeviceRule audio_devices[]{
+    {&device::audio::virtio_policy, device::audio::virtio_policy.limits},
+    {&device::audio::ich6, device::audio::ich6.limits},
+    {&device::audio::ich9, device::audio::ich9.limits}};
 constexpr DeviceRule gpu_devices[]{
     {&device::gpu::virtio_policy, device::gpu::virtio_policy.limits},
     {&device::intel_display::policy, device::intel_display::policy.limits}};
@@ -38,6 +44,12 @@ template <size_t Count> constexpr Budget driver_budget(const DeviceRule (&device
 // the two privileged policy services run as root without sharing a role.
 namespace id = tunix::accounts::core;
 constexpr Launch launches[]{
+    {Role::usb_audio_driver, id::sound, id::sound, 0077, "/usr/libexec/drivers/usb-audio-drv",
+     "--service-bootstrap", "--service-provider", "usb-audio", 0},
+    {Role::audio_driver, id::sound, id::sound, 0077, "", "--service-bootstrap", "--service-device",
+     "sound", 0},
+    {Role::audio, id::audio, id::audio, 0077, "/sbin/audio-srv", "--service-bootstrap",
+     "--service-provider", "audio", 0},
     {Role::device_policy, id::device, id::device, 0077, "/sbin/device-srv", "--service-bootstrap",
      "--service-provider", "devices", 0},
     {Role::display_policy, id::root, id::root, 0077, "/sbin/display-srv",
@@ -69,6 +81,21 @@ constexpr Launch launches[]{
 #endif
 };
 constexpr Profile profiles[]{
+    {Role::usb_audio_driver,
+     service_image::policy_abi,
+     1,
+     {},
+     {},
+     nullptr,
+     0,
+     nullptr,
+     0,
+     nullptr,
+     0},
+    {Role::audio_driver, service_image::policy_abi, 1, driver_budget(audio_devices),
+     driver_budget(audio_devices), nullptr, 0, audio_devices,
+     sizeof(audio_devices) / sizeof(*audio_devices), nullptr, 0},
+    {Role::audio, service_image::policy_abi, 1, {}, {}, nullptr, 0, nullptr, 0, nullptr, 0},
     // Inventory reconciliation only. PID 1 retains launches and private
     // connection directories. This role has no hardware or publication grant.
     {Role::device_policy, service_image::policy_abi, 1, {}, {}, nullptr, 0, nullptr, 0, nullptr, 0},
@@ -352,10 +379,10 @@ static bool check_launch(const Profile& profile, const Launch& entry, bool regis
         endpoint.name[i] = entry.endpoint[i];
     }
     const bool account_owner = profile.role == Role::users || profile.role == Role::display_policy;
-    // A graphics registration carries credentials and endpoint policy. The
+    // A device-selected registration carries credentials and endpoint policy. The
     // discovered device supplies the executable and device rule before launch.
-    const bool unresolved = registration && profile.role == Role::gpu_driver &&
-                            !entry.device_policy && !entry.executable[0];
+    const bool unresolved =
+        registration && profile.device_count && !entry.device_policy && !entry.executable[0];
     if (!valid_profile(profile) || entry.role != profile.role || entry.role == Role::init ||
         entry.uid >= tunix::accounts::system_min || entry.gid >= tunix::accounts::system_min ||
         (account_owner ? (entry.uid || entry.gid) : (!entry.uid || !entry.gid)) ||
@@ -375,7 +402,8 @@ static bool check_launch(const Profile& profile, const Launch& entry, bool regis
                 profile.role == Role::compatibility || profile.role == Role::stream ||
                 profile.role == Role::network || profile.role == Role::users ||
                 profile.role == Role::storage || profile.role == Role::display_policy ||
-                profile.role == Role::device_policy);
+                profile.role == Role::device_policy || profile.role == Role::audio ||
+                profile.role == Role::usb_audio_driver);
     for (size_t i = 0; i < profile.device_count; ++i) {
         if (profile.devices[i].policy->id == entry.device_policy) {
             return true;

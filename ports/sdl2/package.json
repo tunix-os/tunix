@@ -3,7 +3,7 @@
   "name": "sdl2",
   "package_name": "libsdl2-2.0-0",
   "package_version": "2.32.10",
-  "package_revision": 1,
+  "package_revision": 2,
   "build_system": "cmake",
   "source": {
     "kind": "archive",
@@ -41,6 +41,7 @@
     "-DSDL_PTHREADS=ON",
     "-DSDL_OPENGLES=ON",
     "-DSDL_SHARED=ON",
+    "-DSDL_TUNIX_AUDIO=ON",
     "-DSDL_ALSA=OFF",
     "-DSDL_ARTS=OFF",
     "-DSDL_DBUS=OFF",

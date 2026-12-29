@@ -1,0 +1,111 @@
+{
+  "version": 1,
+  "name": "pulseaudio",
+  "package_name": "libpulse0",
+  "package_version": "17.0+dfsg1",
+  "source": {
+    "kind": "archive",
+    "url": "https://deb.debian.org/debian/pool/main/p/pulseaudio/pulseaudio_17.0+dfsg1.orig.tar.xz",
+    "sha256": "24a25d3cf8fcede801f6b3d05ca6d22b0a43ad2f710a4fbf2ec251debc9cff5b"
+  },
+  "build_system": "meson",
+  "host_tools": [
+    "meson",
+    "ninja",
+    "python3",
+    "gcc",
+    "pkg-config",
+    "install",
+    "patch",
+    "rm"
+  ],
+  "configure_args": [
+    "--buildtype=release",
+    "-Dauto_features=disabled",
+    "-Ddaemon=false",
+    "-Dclient=true",
+    "-Dman=false",
+    "-Ddoxygen=false",
+    "-Dtests=false",
+    "-Dglib=enabled",
+    "-Ddatabase=simple",
+    "-Dipv6=true"
+  ],
+  "build_dependencies": [
+    "libm-dev",
+    "libsndfile1-dev",
+    "libintl-dev",
+    "libglib2.0-dev"
+  ],
+  "runtime_dependencies": [
+    "libm",
+    "libsndfile1",
+    "libintl8"
+  ],
+  "install_commands": [
+    [
+      "install",
+      "-Dm644",
+      "{source}/LICENSE",
+      "{destdir}/usr/share/licenses/libpulse0/LICENSE"
+    ],
+    [
+      "install",
+      "-Dm644",
+      "{source}/GPL",
+      "{destdir}/usr/share/licenses/libpulse0/GPL"
+    ],
+    [
+      "install",
+      "-Dm644",
+      "{source}/LGPL",
+      "{destdir}/usr/share/licenses/libpulse0/LGPL"
+    ],
+    [
+      "rm",
+      "-f",
+      "{destdir}/usr/bin/pa-info"
+    ]
+  ],
+  "subpackages": {
+    "libpulse-mainloop-glib0": {
+      "globs": [
+        "usr/lib/libpulse-mainloop-glib.so.*"
+      ],
+      "runtime_dependencies": [
+        "libpulse0",
+        "libglib2.0-0t64"
+      ]
+    },
+    "libpulse-dev": {
+      "paths": [
+        "usr/include",
+        "usr/lib/cmake",
+        "usr/lib/pkgconfig",
+        "usr/share/vala"
+      ],
+      "globs": [
+        "usr/lib/libpulse.so",
+        "usr/lib/libpulse-simple.so",
+        "usr/lib/libpulse-mainloop-glib.so"
+      ],
+      "runtime_dependencies": [
+        "libpulse0",
+        "libpulse-mainloop-glib0",
+        "libglib2.0-dev"
+      ]
+    },
+    "pulseaudio-utils": {
+      "paths": [
+        "usr/bin",
+        "usr/share/bash-completion",
+        "usr/share/zsh"
+      ],
+      "runtime_dependencies": [
+        "libpulse0",
+        "libsndfile1",
+        "libintl8"
+      ]
+    }
+  }
+}

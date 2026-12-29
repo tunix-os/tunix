@@ -1073,7 +1073,7 @@ class NativeDesktopFixture(GraphicalLoginFixture):
             delay = 'TUNIX_TEST_SLOW_FOLLOWERS=1 ' if self.delay_followers else ''
             if self.bus:
                 delay += 'TUNIX_W9_TRACE=1 '
-            if self.panel not in ('quickshell', 'waybar') or self.suite == 'settings':
+            if self.panel not in ('quickshell', 'waybar') or self.suite in ('settings','sound'):
                 delay += 'TVVT_LOCK_STYLE=console '
             if self.suite and self.suite.startswith('launcher'):
                 sync += 'TVVT_LOCK_STYLE=console TUNIX_LAUNCHER_TRACE=1 '

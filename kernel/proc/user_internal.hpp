@@ -43,7 +43,7 @@ struct Volume;
 
 namespace kernel::ipc {
 struct PosixQueueNotification;
-struct RenderLease;
+struct TransportLease;
 struct SemaphoreUndo;
 }
 
@@ -312,7 +312,7 @@ struct Process {
     Actions* actions = nullptr;
     RealTimer real_timer;
     Files* files = nullptr;
-    ipc::RenderLease* render_leases = nullptr;
+    ipc::TransportLease* transport_leases = nullptr;
     ipc::PosixQueueNotification* queue_notifications = nullptr;
     ipc::SemaphoreUndo* semaphore_undo = nullptr; ///< Process-owned SEM_UNDO memberships.
     thread::Mutex timer_gate;                     ///< Process-local timer ID publication.
@@ -497,7 +497,7 @@ long generated_code(unsigned operation, uintptr_t address, size_t bytes);
 long capability_profile_control(x86::InterruptFrame&, unsigned, uintptr_t);
 long service_control(uint64_t operation, uint64_t role, uintptr_t output, uint64_t scope);
 /// Boot only, before publishing device workers or service processes.
-bool prepare_service_devices(uint64_t epoch, size_t records, size_t nics, size_t gpus);
+bool prepare_service_devices(uint64_t epoch, size_t records, service_instance::DeviceCounts counts);
 
 /// Service-policy admission and physical workload funding are independent.
 /// Both stay pinned through retirement, including hardware quarantine.

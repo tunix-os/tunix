@@ -5,7 +5,6 @@
 #include "../proc/user_internal.hpp"
 #include "../proc/worker.hpp"
 #include "../proc/linux_signal.hpp"
-#include "../proc/linux_events.hpp"
 #include <kernel/clock.hpp>
 #include <kernel/cpu.hpp>
 #include <kernel/ipc.hpp>
@@ -14,6 +13,7 @@
 #include <kernel/futex_wait.hpp>
 #include <tunix/event.h>
 #include <tunix/eventfd.h>
+#include <tunix/event_files.h>
 #include <tunix/socket_options.h>
 #include <tunix/service_peer.h>
 #include <tunix/login.h>
@@ -356,23 +356,7 @@ long dispatch_linux(Task& task, x86::InterruptFrame& frame) {
         return translated(TU_PSELECT, a, b, c, d, frame.r8, mask.address);
     }
     case LinuxCall::timerfd_create:
-    case LinuxCall::timerfd_settime:
-    case LinuxCall::timerfd_gettime: {
-        if (!admitted(*task.process, TU_POSIX_TIMER))
-            return -TU_EPERM;
-        if (LinuxCall(frame.rax) == LinuxCall::timerfd_gettime)
-            return linux_events::get_timer(int(a), b);
-        if (LinuxCall(frame.rax) == LinuxCall::timerfd_settime)
-            return linux_events::set_timer(int(a), unsigned(b), c, d);
-        return linux_events::timer_file(a == boot_clock ? TU_CLOCK_MONOTONIC : int(a), unsigned(b));
-    }
-    case LinuxCall::signalfd:
-    case LinuxCall::signalfd4: {
-        if (!admitted(*task.process, TU_SIGTIMEDWAIT))
-            return -TU_EPERM;
-        return linux_events::signal_file(
-            int(a), b, c, LinuxCall(frame.rax) == LinuxCall::signalfd4 ? unsigned(d) : 0);
-    }
+        return translated(TU_TIMERFD_CREATE, a == boot_clock ? TU_CLOCK_MONOTONIC : int(a), b);
     case LinuxCall::epoll_create:
         return int(a) <= 0 ? -TU_EINVAL : translated(TU_EVENT_SET_CREATE);
     case LinuxCall::epoll_create1:

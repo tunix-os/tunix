@@ -3,8 +3,8 @@
 Tunix is a UNIX-like x86-64 operating system for modern desktop hardware,
 written primarily in C++20. Its kernel handles processes, virtual memory, VFS,
 filesystems and block I/O. Userspace services handle networking, terminal
-processing and input. Selected devices run under userspace drivers with scoped
-MMIO, DMA and interrupt access. Shared memory carries traffic between services.
+processing, input, display and audio. Userspace drivers run with scoped MMIO,
+DMA and interrupt access. Shared memory carries traffic between services.
 See the [architecture overview](docs/architecture-overview.md) and
 [project priorities](docs/design.md#project-priorities).
 
@@ -21,7 +21,7 @@ sudo apt install build-essential libssl-dev binutils openssl grub-common grub-pc
   grub-efi-amd64-bin ovmf dosfstools mtools e2fsprogs python3 python3-venv \
   python3-mako python3-packaging python3-yaml meson ninja-build bison flex \
   curl xz-utils zstd lzip texinfo pkg-config libglib2.0-dev libpixman-1-dev \
-  libgtk-3-dev gettext gperf sassc cmake libwayland-dev libexpat1-dev libdbus-1-dev \
+  libgtk-3-dev libpulse-dev libpipewire-0.3-dev gettext gperf sassc cmake libwayland-dev libexpat1-dev libdbus-1-dev \
   shared-mime-info gtk-update-icon-cache
 git submodule update --init -- busybox qemu
 make qemu-build
@@ -52,6 +52,7 @@ Run `man tunix` for a task index or try `man ip`, `man devctl` and
 | Task | How |
 | --- | --- |
 | Open a terminal, [Files](docs/file-manager.md) or the [launcher](docs/launcher.md) | **Super+Enter**, **Super+E** or **Super+Space** |
+| Set volume, choose a sound device or review microphone access | Open **TVVT Settings → Sound**. See [Audio](docs/audio.md) for terminal commands and QEMU options. |
 | Change themes, fonts and shortcuts | Open **TVVT Settings** from the clock menu or run `tvvt-settings`. |
 | Manage accounts and time | Open **User Management** or **Date & Time** and unlock that page. See [administrator setup](docs/multi-user.md#add-a-desktop-administrator). |
 | Connect over SSH | Create a regular user with `useradd -m alice` and `passwd alice`. On the host use `ssh -p 2222 alice@127.0.0.1`. See [SSH](docs/openssh.md). |

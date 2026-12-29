@@ -11,6 +11,7 @@ Use this map to find the code responsible for a change. For the reasons behind t
 | Files and storage | kernel/fs, kernel/block, kernel/drivers | Owning paths/descriptions outlive names; buffers outlive confirmed I/O retirement. |
 | Hardware authority | kernel/device, kernel/iommu, kernel/firmware | Whole-group admission, reviewed handoff and retained fault containment precede DMA. |
 | Services | kernel/ipc, kernel/tty, userspace/services | Kernel controls identity and mappings; providers implement bounded protocols. |
+| [Audio](audio.md) | userspace/audio, userspace/services/audio, userspace/drivers | The mixer handles streams and routes. Driver processes bridge hardware clocks to shared queues. The kernel retains device assignment and DMA retirement. |
 | Application runtime | userspace/libc, userspace/ldso, include/tunix | Native ABI and explicit source-port adapters preserve syscall authority. |
 
 ## Rules that cross subsystem boundaries

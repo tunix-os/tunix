@@ -21,6 +21,8 @@ bool descriptor(Controller& c, Controller::Device& d, uint16_t value, unsigned l
 bool has_driver(const Configuration& config, Speed speed, bool persistent) {
     for (size_t i = 0; i < config.alternate_count; ++i) {
         const auto& alt = config.alternates[i];
+        if (persistent && streaming(alt) && (speed == Speed::full || speed == Speed::high))
+            return true;
         if (!alt.initial)
             continue;
         if (speed != Speed::super && alt.device_class == 9 && alt.protocol <= 2)
@@ -161,6 +163,12 @@ bool probe_device(Controller& c, DeviceRoute route, Speed rate, unsigned depth, 
     KLOG(info, "xhci", "USB device port=%u slot=%u vendor=%x product=%x config-bytes=%u route=%x",
          uint64_t(d.port), uint64_t(slot), uint64_t(vendor), uint64_t(product), uint64_t(total),
          uint64_t(route.route));
+    // Preserve class descriptors before another control transfer reuses
+    // the staging area. Publication waits for the complete composite device.
+    if (c.persistent &&
+        !prepare_audio(c, d, configuration_data, total > 4096 ? page(c, c.payload_page) : data,
+                       total, vendor, product))
+        return false;
     if (rate != Speed::super && !hub_probe(c, d, configuration_data, depth, count))
         return false;
     if (c.persistent) {
@@ -175,6 +183,8 @@ bool probe_device(Controller& c, DeviceRoute route, Speed rate, unsigned depth, 
             return false;
         devtree::change(d.tree, TU_DEV_F_READY | (d.hub ? TU_DEV_F_HUB : 0), TU_DEV_READY);
         d.published = true;
+        if (d.audio_device)
+            audio::publish(*d.audio_device);
         return true;
     }
     if (!report_probe(c, d, configuration_data))

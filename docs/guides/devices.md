@@ -18,7 +18,8 @@ does not authorize device access; follow the provider and retirement contracts.
 - @subpage md_data_2driver-sdk_2nic-transport "Writing a NIC driver with the SDK"
 - @subpage md_docs_2rtl8169 "Realtek RTL8168H driver"
 
-## Input and system power
+## Input, audio and system power
 
-- @subpage md_docs_2usb "USB, input and storage"
+- @subpage md_docs_2usb "USB, input, audio and storage"
+- @subpage md_docs_2audio "Audio"
 - @subpage md_docs_2power "Reboot and shutdown"

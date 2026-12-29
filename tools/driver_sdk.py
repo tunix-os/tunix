@@ -20,6 +20,11 @@ COMMON = ['abi.h', 'service.h', 'device.h', 'event.h']
 INTERFACES = {
     'launch': [INCLUDE / f for f in COMMON] +
               [ROOT / 'userspace/include/tunix' / f for f in ('capability.h', 'ipc.h')],
+    'audio': [INCLUDE / name for name in ('audio.h', 'audio_protocol.h', 'audio_device.h')] +
+             [DATA / 'include/tunix/driver/audio_queue.hpp', DATA / 'include/tunix/driver/directional_event.hpp'],
+    'usb-audio': [INCLUDE / 'usb_audio.h'],
+    'hda': [INCLUDE / 'hardware/hda.hpp'],
+    'virtio-snd': [INCLUDE / 'virtio_sound_layout.hpp', INCLUDE / 'virtio_ring_layout.hpp'],
     'e1000e': [INCLUDE / 'e1000_queue_layout.hpp'],
     'rtl8169': [INCLUDE / 'hardware/rtl8169.hpp'],
     'virtio-net': [INCLUDE / 'virtio_net_layout.hpp', INCLUDE / 'virtio_ring_layout.hpp'],
@@ -45,6 +50,9 @@ CLASSES = {'edu': ['launch'], 'nic': ['launch', 'nic'], 'gpu': ['launch', 'gpu']
 
 CLASSES['display'] = ['launch', 'display', 'regions']
 CLASSES['render'] = ['launch', 'render']
+CLASSES['usb-audio'] = ['launch', 'audio', 'usb-audio']
+CLASSES['hda'] = ['launch', 'audio', 'regions', 'hda']
+CLASSES['virtio-snd'] = ['launch', 'audio', 'regions', 'virtio-snd']
 CLASSES['intel-gpu'] = [*CLASSES['display'], 'intel-display']
 CLASSES['virtio-gpu'] = [*CLASSES['display'], 'render', 'virtio-gpu', 'virgl']
 
@@ -74,6 +82,20 @@ def fingerprints():
     return result
 
 
+def driver_class(profile, interfaces):
+    # A USB class driver shares the mixer's protocol with PCI drivers.
+    # Its launch role and signing scope follow USB ownership instead.
+    if 'usb-audio' in interfaces:
+        return 'usb-audio'
+    if 'audio' in interfaces:
+        return 'audio'
+    if 'nic' in interfaces:
+        return 'nic'
+    if 'display' in interfaces or 'render' in interfaces:
+        return 'gpu'
+    return profile
+
+
 def generate(output, release):
     revisions = json.loads((DATA / 'interfaces.json').read_text())
     actual = fingerprints()
@@ -84,8 +106,8 @@ def generate(output, release):
     constants = []
     for name, interfaces in CLASSES.items():
         contract = dict(format=1, target='x86_64-unknown-tunix', api=release,
-                        driver_class=('nic' if 'nic' in interfaces else 'gpu'
-                                      if 'display' in interfaces or 'render' in interfaces else name), interfaces={i: revisions[i] for i in interfaces})
+                        driver_class=driver_class(name, interfaces),
+                        interfaces={i: revisions[i] for i in interfaces})
         descriptor = json.dumps(contract, separators=(',', ':'), sort_keys=True).encode()
         write_if_changed(output / (name + '.json'), descriptor + b'\n')
         identifier = name.replace('-', '_')

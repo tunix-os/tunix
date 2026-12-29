@@ -1,0 +1,8 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Tunix contributors
+
+# A single graph serves both protocols. Never auto-start microphone sharing.
+unset WAYLAND_SOCKET TUNIX_COMPAT_FD TUNIX_ETHERNET_FD TUNIX_GREETER_FD
+unset TUNIX_LOGIN_NOTIFY_FD TUNIX_STORAGE_FD TUNIX_USER_FD
+exec /usr/bin/pipewire

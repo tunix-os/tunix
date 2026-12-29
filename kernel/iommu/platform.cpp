@@ -299,8 +299,8 @@ void initialize(void*) {
         device::intel_display::enroll(engines, takeover, inventory, config);
     const auto& catalog = pci::platform_catalog();
     if (!bindings && device::retained_displays.count() &&
-        !user::prepare_service_devices(catalog.epoch, catalog.count, 0,
-                                       device::retained_displays.count()))
+        !user::prepare_service_devices(catalog.epoch, catalog.count,
+                                       {.display = device::retained_displays.count()}))
         return;
     if (bindings && !device::initialize(owners.data, domains.data, io, functions.data,
                                         device_mmio.data, bindings)) {

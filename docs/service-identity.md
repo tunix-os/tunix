@@ -42,11 +42,14 @@ conventionally end in `d` (for example, `sshd`); that convention is advisory.
 | `storage-srv` | Authenticated scoped disk grants and layout sessions | 10 |
 | `display-srv` | Seat, output ownership and compositor handoff | 12 |
 | `device-srv` | [Device discovery, devfs policy and driver preferences](device-management.md) | 13 |
+| `audio-srv` | [PCM streams, mixing, routes and recording consent](audio.md) | 14 |
 | `edu-drv` | EDU device qualification driver | 2 |
 | `e1000e-drv`, `virtio-net-drv` | Intel and virtio NIC drivers | 3 |
 | `rtl8169-drv` | Reviewed Realtek NIC driver | 3 |
 | `virtio-gpu-drv` | Protected virtio display control queue and scanout | 11 |
 | `intel-gpu-drv` | Intel display modesetting and scanout | 11 |
+| `virtio-snd-drv`, `hda-drv` | PCI sound devices | 15 |
+| `usb-audio-drv` | USB AudioStreaming interfaces | 16 |
 
 **Signed roles and [Unix accounts](multi-user.md) have separate numbers.**
 For example, `device-srv` has role 13 and runs as UID/GID 12. Assigning

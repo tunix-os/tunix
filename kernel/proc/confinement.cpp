@@ -3,7 +3,9 @@
 
 #include "user_internal.hpp"
 #include "worker.hpp"
+#include <tunix/audio_protocol.h>
 #include <tunix/eventfd.h>
+#include <tunix/event_files.h>
 #include <tunix/file_attributes.h>
 #include <tunix/inotify.h>
 #include <tunix/ioctl.h>
@@ -104,6 +106,8 @@ bool admit(const Process& p, const x86::InterruptFrame& frame) {
     case TU_SERVICE_CONTROL:
         return service(p, a, b);
     case TU_SERVICE_CONNECT:
+        if (int(a) == TU_AUDIO_SCOPE)
+            return allows(p, TU_ALLOW_PLAYBACK);
         if (int(a) == TU_RENDER_SCOPE)
             return allows(p, TU_ALLOW_RENDER);
         return int(a) >= 0 && allows(p, TU_ALLOW_SERVICES);
@@ -143,6 +147,11 @@ bool admit(const Process& p, const x86::InterruptFrame& frame) {
     case TU_SIGPROCMASK:
     case TU_SIGRETURN:
     case TU_SIGPENDING:
+    case TU_SIGNALFD:
+    case TU_SIGNALFD4:
+    case TU_TIMERFD_CREATE:
+    case TU_TIMERFD_GETTIME:
+    case TU_TIMERFD_SETTIME:
     case TU_SIGTIMEDWAIT:
     case TU_SIGALTSTACK:
     case TU_SIGSUSPEND:

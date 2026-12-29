@@ -55,6 +55,7 @@ policy and the independent capability mode apply. Both must permit a request.
 | `MUTATE_PATHS` | Allow writes, metadata edits and namespace changes by ambient path. Also needs `PATHS`. With lookup alone, new ambient file and directory FDs carry no mutation rights. A separately delegated directory may still authorize writes beneath it. |
 | `LOCAL_NAMES` | Unix socket pathname lookup needs `PATHS`. Binding also needs `MUTATE_PATHS`. |
 | `NAMED_IPC` | POSIX named shared memory, message queues and System V IPC. |
+| `PLAYBACK` | Open [playback streams](audio.md). Drop it with `confine --no-audio`. Confined clients cannot open microphones or change system mixing controls. |
 | `NETWORK` | Create network sockets on the selected provider. |
 | `RESOLVE` | Resolve names with that provider. Neither client permission allows changing providers or administering the network. |
 | `SERVICES` | Use private service scopes and discovery. |

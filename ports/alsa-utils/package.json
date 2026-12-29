@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "name": "alsa-utils",
+  "package_version": "1.2.16",
+  "source": {
+    "kind": "archive",
+    "url": "https://www.alsa-project.org/files/pub/utils/alsa-utils-1.2.16.tar.bz2",
+    "sha256": "092399d5e8749a1d5e188e393157521cec4b75693b60ebb79bbce728cff2232c"
+  },
+  "host_tools": ["gcc","install","make","patch","pkg-config"],
+  "build_system": "configure-in-tree",
+  "build_dependencies": ["libasound2-dev", "libm-dev"],
+  "runtime_dependencies": ["libasound2t64", "libm"],
+  "configure_args": [
+    "--disable-alsatest", "--disable-alsaconf", "--disable-alsamixer", "--disable-alsaloop",
+    "--disable-bat", "--disable-xmlto", "--disable-nls", "--disable-rpath"
+  ],
+  "make_args": ["SUBDIRS=include amixer aplay"],
+  "install_args": ["SUBDIRS=include amixer aplay"],
+  "install_commands": [
+    ["install", "-Dm644", "{source}/COPYING", "{destdir}/usr/share/licenses/alsa-utils/COPYING"]
+  ]
+}

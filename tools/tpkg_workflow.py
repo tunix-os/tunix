@@ -62,7 +62,7 @@ def artifact_record(manifest, checksum):
 
 def runtime_sdk(build):
     sysroot = build.sdk / 'sysroot'
-    paths = ['lib/ld-tunix.so', 'lib/libc.so.1', 'usr/share/licenses/tunix-runtime']
+    paths = [f'lib/{name}' for name in tpkg_abi.RUNTIME_FILES] + ['usr/share/licenses/tunix-runtime']
     return {name: ports.digest(sysroot / name) for name in paths if (sysroot / name).exists()}
 
 

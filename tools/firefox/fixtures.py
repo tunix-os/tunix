@@ -110,7 +110,7 @@ def prepare(cc, packages, output, desktop):
     source = os.environ.get('FIREFOX_WEBGL_SOURCE') if desktop else None
     certificates(data, 'IP:127.0.0.1,DNS:localhost' if source else 'IP:127.0.0.1')
     for name in ('engine.js', 'wasm.js', 'compute.js', 'jit.js', 'bailout.js', 'debugger.js',
-                 'concurrent.js', 'desktop.sh', 'filter.html', 'scene.js', 'headless.sh'):
+                 'concurrent.js', 'desktop.sh', 'audio.html', 'filter.html', 'scene.js', 'headless.sh'):
         shutil.copyfile(TESTS / name, data / name)
     shutil.copyfile(TESTS / 'desktop.html', output / 'usr/share/firefox-test.html')
 

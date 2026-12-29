@@ -681,6 +681,18 @@ def run(args):
             resolution = 'xres=1920,yres=1080' if args.wayland_login else 'xres=1280,yres=800'
             command += ['-vga', 'none', '-device', 'pcie-root-port,id=gpurp,bus=pcie.0,addr=2,chassis=1',
                         '-device', graphics_device('virtio-vga', resolution)]
+        # Capture uses QEMU's silence source exclusively. Never open a host
+        # microphone to validate guest permissions or application playback.
+        audio = args.tvvt_suite in ('sound', 'firefox-audio')
+        if audio:
+            backend = 'none,id=snd'
+            if args.tvvt_suite == 'firefox-audio':
+                path = (args.output / 'browser.wav').resolve()
+                path.unlink(missing_ok=True)
+                backend = f'wav,id=snd,path={path},out.frequency=48000'
+            command += ['-audiodev', backend + ',timer-period=2000',
+                        '-device', 'pcie-root-port,id=soundport,bus=pcie.0,addr=7,chassis=7,hotplug=off',
+                        '-device', 'virtio-sound-pci,bus=soundport,addr=0,audiodev=snd,iommu_platform=on']
         if args.tvvt_hotplug and args.tvvt_native == 'pixman':
             command += ['-vnc', f'unix:{work}/graphics.sock',
                         '-vnc', f'unix:{work}/side.sock,display=testdisplay,head=1']
@@ -693,6 +705,8 @@ def run(args):
             command += ['-device', 'pcie-root-port,id=usbrp,bus=pcie.0,addr=6,chassis=6',
                         '-device', 'qemu-xhci,id=usb,bus=usbrp,addr=0,msi=on,msix=off',
                         '-device', 'usb-mouse,bus=usb.0,port=1']
+        if args.tvvt_suite == 'sound':
+            command += ['-device', 'usb-kbd,bus=usb.0,port=2']
         if args.linux_render or args.native_product in ('qt6-egl', 'quickshell-egl') or args.mesa_virgl or args.wayland_egl or args.wayland_latency or args.tvvt_native == 'egl':
             command[command.index('-display') + 1] = 'egl-headless'
             command += ['-vga', 'none', '-device', 'pcie-root-port,id=gpurp,bus=pcie.0,addr=2,chassis=1',
@@ -789,7 +803,7 @@ def run(args):
                 storage_ports = (5, 6) if args.multi_controller else (5,)
                 usb_port = (6,) if args.wayland_seat or args.wayland_greeter or args.tvvt_native else ()
                 evidence = pci_group_fixture.configure(qtest, args.profile != 'group-denied',
-                                                       ports=gpu_port + ((4,) if args.wayland_second_gpu else ()) + nic_port + storage_ports + usb_port)
+                                                       ports=gpu_port + ((4,) if args.wayland_second_gpu else ()) + nic_port + storage_ports + usb_port + ((7,) if audio else ()))
                 (args.output / (label + '.acs.json')).write_text(json.dumps(evidence, indent=2))
                 affinity = None
                 if (args.scheduler_probe or args.httpget_profile or args.sdk_benchmark or
@@ -1738,7 +1752,7 @@ if __name__ == '__main__':
     parser.add_argument('--wayland-disk-driver', action='store_true')
     parser.add_argument('--tvvt-native', choices=('pixman', 'egl'))
     parser.add_argument('--tvvt-native-panel', choices=('none', 'gtk', 'waybar', 'quickshell'), default='none')
-    parser.add_argument('--tvvt-suite', choices=('accounts', 'settings', 'settings-demo', 'firefox',
+    parser.add_argument('--tvvt-suite', choices=('accounts', 'settings', 'settings-demo', 'firefox', 'firefox-audio', 'sound',
                                                   'files', 'files-benchmark', 'launcher',
                                                   'launcher-benchmark', 'platform-benchmark'))
     parser.add_argument('--tvvt-guard', action='store_true')
@@ -1954,7 +1968,7 @@ if __name__ == '__main__':
                           or args.tvvt_suite == 'platform-benchmark')
     if topology_benchmark:
         args.build_cpus = len(args.vcpu_pins)
-    if args.build_cpus != 2 and not (topology_benchmark or args.native_build or args.native_product in ('rust', 'firefox') or args.app_bench or args.scheduler_probe or args.sdk_pressure or args.fsbench):
+    if args.build_cpus != 2 and not (topology_benchmark or args.native_build or args.native_product in ('rust', 'firefox', 'driver-sdk') or args.app_bench or args.scheduler_probe or args.sdk_pressure or args.fsbench):
         parser.error('custom CPU counts require a native build, benchmark, scheduler probe or pressure fixture')
     if sum((args.sdk_pressure, args.sdk_benchmark, args.coreutils, args.utilities, args.utilities_benchmark, args.terminal_tools, args.bash_tools, args.vim)) > 1:
         parser.error('pressure, startup benchmarking, coreutils and utilities use separate fixtures')

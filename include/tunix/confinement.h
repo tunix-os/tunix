@@ -40,7 +40,10 @@ enum tunix_confinement_operation {
 #define TU_ALLOW_SIGNAL_CHILDREN (UINT64_C(1) << 13)
 /** List processes in the worker's private domain. Never selects the host. */
 #define TU_ALLOW_DOMAIN_INFO (UINT64_C(1) << 14)
-#define TU_ALLOW_ALL ((UINT64_C(1) << 15) - 1)
+/** Native output and playback inventory only. Stream setup also requires
+ * TU_ALLOW_RECEIVE_FDS. Never permits recording, control or device grants. */
+#define TU_ALLOW_PLAYBACK (UINT64_C(1) << 15)
+#define TU_ALLOW_ALL ((UINT64_C(1) << 16) - 1)
 
 struct tunix_confinement {
     uint32_t version, size;

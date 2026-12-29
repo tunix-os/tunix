@@ -4,6 +4,7 @@
 
 set -eu
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin
+export MAKEFLAGS="-j$(nproc)"
 tpkg add /tmp/driver-dev.tpkg
 cd /tmp
 printf '%s\n' '#include <tunix/driver/nic_transport.hpp>' \
@@ -33,4 +34,30 @@ make CC=gcc CXX=g++
 strip linear-render-drv
 driverctl sign signer/private.pem linear-render-drv linear-render-drv gpu 1234:1111 render.record
 driverctl verify signer/public.pem linear-render-drv linear-render-drv gpu 1234:1111 render.record
+# The USB and PCI audio drivers share a PCM client but have separate
+# launch contracts. Build both from the same source against installed headers.
+cat > sound.cpp <<'EOF'
+#include <tunix/driver/audio_port.hpp>
+#include <tunix/usb_audio.h>
+#include <tunix/virtio_sound_layout.hpp>
+int main() {
+    tunix::audio::driver::Port p;
+    return p.publish(-1) != EBADF;
+}
+EOF
+for spec in 'usb-audio usb-audio usb:01:02' 'audio virtio-snd 1af4:1059' 'audio hda 8086:293e'; do
+    set -- $spec
+    drv=$2-drv
+    printf '%s\n' "DRIVER = $drv" "DRIVER_CLASS = $1" "DRIVER_PROFILE = $2" \
+        'CXXFLAGS += -std=c++20 -fno-exceptions' 'DRIVER_OBJECTS = sound.o' \
+        'include /usr/share/tunix/driver-sdk/driver.mk' > Makefile
+    make CC=gcc CXX=g++
+    strip "$drv"
+    driverctl sign signer/private.pem "$drv" "$drv" "$1" "$3" sound.record
+    driverctl verify signer/public.pem "$drv" "$drv" "$1" "$3" sound.record
+    driverctl select "$3" "$drv"
+    test "$(driverctl selected "$3")" = "$drv"
+    driverctl select "$3" default
+    test "$(driverctl selected "$3")" = default
+done
 echo 'Native driver SDK qualification passed'

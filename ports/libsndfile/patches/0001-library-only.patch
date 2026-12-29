@@ -1,0 +1,13 @@
+Subject: Request just the C compiler when building the C library
+
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -35,7 +35,7 @@
+ 	list (APPEND VCPKG_MANIFEST_FEATURES "regtest")
+ endif ()
+ 
+-project(libsndfile VERSION 1.2.2)
++project(libsndfile VERSION 1.2.2 LANGUAGES C)
+ 
+ #
+ # Variables

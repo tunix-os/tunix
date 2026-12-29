@@ -18,7 +18,7 @@ export TPKG_CACHE_DIR
 include mk/demo-ports.mk
 PORTS ?= $(if $(filter demo live-usb,$(MAKECMDGOALS)),$(DEMO_PORTS))
 .PHONY: sdk ports-list ports-plan port-fetch port-build port-test ports-stage test-ports
-sdk: native-libc device-library $(BUILD_DIR)/userspace/ld.so $(BUILD_DIR)/userspace/libc.so.1
+sdk: native-libc device-library audio-library $(BUILD_DIR)/userspace/ld.so $(BUILD_DIR)/userspace/libc.so.1
 	$(PYTHON) tools/sdk.py --build-dir "$(BUILD_DIR)" --output "$(SDK_DIR)" --cc "$(CC)" --ar "$(USER_AR)" --ranlib "$(USER_RANLIB)"
 ports-list:
 	$(PYTHON) tools/ports.py list
@@ -296,14 +296,14 @@ driver-sdk-package:
 DRIVER_SIGN_DIR := $(BUILD_DIR)/driver-signing
 .PHONY: driver-sign
 DRIVER_SIGN_KEY ?= $(if $(DRIVER_RELEASE_PUBLIC_KEY),,$(DRIVER_TRUST_DIR)/development.pem)
-driver-sign: $(DRIVER_TRUST_DIR)/release.der $(addprefix $(BUILD_DIR)/userspace/,edu-drv.elf virtio-net-drv.elf e1000e-drv.elf rtl8169-drv.elf virtio-gpu-drv.elf intel-gpu-drv.elf)
+driver-sign: $(DRIVER_TRUST_DIR)/release.der $(addprefix $(BUILD_DIR)/userspace/,edu-drv.elf usb-audio-drv.elf hda-drv.elf virtio-snd-drv.elf virtio-net-drv.elf e1000e-drv.elf rtl8169-drv.elf virtio-gpu-drv.elf intel-gpu-drv.elf)
 	@test -n "$(DRIVER_SIGN_KEY)" || { echo "set DRIVER_SIGN_KEY to an Ed25519 private key" >&2; exit 1; }
 	@mkdir -p "$(DRIVER_SIGN_DIR)"
 	@set -e; export TUNIX_DRIVER_SDK="$(DRIVER_CONTRACT_DIR)"; \
 	trusted=$$(mktemp); trap 'rm -f "$$trusted"' EXIT; \
 	openssl pkey -in "$(DRIVER_SIGN_KEY)" -pubout -outform DER -out "$$trusted"; \
 	cmp "$$trusted" "$(DRIVER_TRUST_DIR)/release.der"; \
-	for spec in 'edu-drv edu 1234:11e8' 'e1000e-drv nic 8086:10d3' 'virtio-net-drv nic 1af4:1041' \
+	for spec in 'usb-audio-drv usb-audio usb:01:02' 'hda-drv audio 8086:2668,8086:293e' 'virtio-snd-drv audio 1af4:1059' 'edu-drv edu 1234:11e8' 'e1000e-drv nic 8086:10d3' 'virtio-net-drv nic 1af4:1041' \
 	            'rtl8169-drv nic 10ec:8168' 'virtio-gpu-drv gpu 1af4:1050' \
 	            'intel-gpu-drv gpu 8086:46d0,8086:46d1,8086:46d2,8086:46d3,8086:46d4'; do \
 	  set -- $$spec; data/driver-sdk/driverctl sign "$(DRIVER_SIGN_KEY)" \
@@ -312,17 +312,18 @@ driver-sign: $(DRIVER_TRUST_DIR)/release.der $(addprefix $(BUILD_DIR)/userspace/
 
 # Reuse a populated native toolchain root; never bootstrap GCC for this test.
 DRIVER_TEST_ROOT ?= $(DEMO_BUILD_DIR)
+DRIVER_TEST_CPUS ?= 2
 .PHONY: test-driver-sdk
 test-driver-sdk: driver-sdk-package
 	+$(MAKE) disk root-programs BUILD_DIR="$(BUILD_DIR)/driver-test" ROOT_DISK=1 ROOT_TRANSPORT=ahci \
 	  ROOT_BOOT_TEST=1 BUSYBOX=1 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0
-	$(PYTHON) tools/driver_sdk_fixture.py "$(DRIVER_TEST_ROOT)" "$(BUILD_DIR)/driver-test" \
+	$(PYTHON) tools/driver_sdk_fixture.py --cpus "$(DRIVER_TEST_CPUS)" "$(DRIVER_TEST_ROOT)" "$(BUILD_DIR)/driver-test" \
 	  "$(BUILD_DIR)/driver-packages/tunix-driver-dev-$(TUNIX_BASE_VERSION).tpkg"
 
 .PHONY: test-driver-contract
 test-driver-contract: driver-sign
 	$(HOST_CXX) -std=c++20 -Iinclude -Ikernel/include tests/driver-sdk/contract.cpp -o "$(DRIVER_SIGN_DIR)/contract-test"
-	@set -e; for spec in 'edu-drv edu' 'virtio-net-drv virtio-net' 'e1000e-drv e1000e' 'rtl8169-drv rtl8169' 'virtio-gpu-drv virtio-gpu' 'intel-gpu-drv intel-gpu'; do \
+	@set -e; for spec in 'edu-drv edu' 'usb-audio-drv usb-audio' 'hda-drv hda' 'virtio-snd-drv virtio-snd' 'virtio-net-drv virtio-net' 'e1000e-drv e1000e' 'rtl8169-drv rtl8169' 'virtio-gpu-drv virtio-gpu' 'intel-gpu-drv intel-gpu'; do \
 	  set -- $$spec; "$(DRIVER_SIGN_DIR)/contract-test" "$(BUILD_DIR)/userspace/$$1.elf" "$(DRIVER_CONTRACT_DIR)/$$2.json"; \
 	done
 root-programs: driver-sign

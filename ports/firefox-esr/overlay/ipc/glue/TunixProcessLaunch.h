@@ -35,6 +35,9 @@ inline bool WorkerPolicy(GeckoProcessType aType, uint64_t& aAllowed) {
       aAllowed |= TU_ALLOW_RENDER;
       return true;
     case GeckoProcessType_Content:
+      // The cubeb backend needs playback only. It receives a private PCM
+      // queue and cannot control routes, approve capture or map a device.
+      aAllowed |= TU_ALLOW_PLAYBACK;
       // Elect this child only when the launcher can publish fresh code.
       // Without the grant SpiderMonkey keeps its portable interpreter.
       if (tunix_jit_available()) {

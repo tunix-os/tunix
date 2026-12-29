@@ -9,6 +9,8 @@
 #include <tunix/userfs.h>
 #include <kernel/userfs.hpp>
 #include <tunix/eventfd.h>
+#include <tunix/event_files.h>
+#include "../proc/event_files.hpp"
 #include <tunix/file_attributes.h>
 #include <tunix/xattr.h>
 #include <tunix_build_version.h>
@@ -588,6 +590,15 @@ long dispatch_native(x86::InterruptFrame& frame) {
         if (b != 8)
             return -TU_EINVAL;
         return signal_pending(a);
+    case TU_SIGNALFD:
+    case TU_SIGNALFD4:
+        return event_files::signal_file(int(a), b, c, frame.rax == TU_SIGNALFD ? 0 : unsigned(d));
+    case TU_TIMERFD_CREATE:
+        return event_files::timer_file(int(a), unsigned(b));
+    case TU_TIMERFD_SETTIME:
+        return event_files::set_timer(int(a), unsigned(b), c, d);
+    case TU_TIMERFD_GETTIME:
+        return event_files::get_timer(int(a), b);
     case TU_SIGTIMEDWAIT:
         return signal_accept(a, b, c, d);
     case TU_SIGALTSTACK:

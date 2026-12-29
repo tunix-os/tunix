@@ -58,6 +58,16 @@ reference documentation includes the [glibc long-option contract](https://source
 [musl source](https://git.musl-libc.org/cgit/musl/tree/src), and
 [FreeBSD SIMD interfaces](https://man.freebsd.org/cgi/man.cgi?query=simd&sektion=7).
 
+## Descriptor-based event loops
+
+Use these interfaces with `poll` or `epoll`. Both support nonblocking and
+close-on-exec creation. An empty nonblocking read reports `EAGAIN`.
+
+| Interface | Read semantics |
+| --- | --- |
+| `<sys/signalfd.h>` | Block the selected signals in every relevant thread. Each read consumes one or more whole `signalfd_siginfo` records from pending signals visible to the reader. After fork, the inherited descriptor observes the child's pending set. |
+| `<sys/timerfd.h>` | Arm a monotonic or realtime timer. Each read returns a 64-bit count of elapsed intervals. A discontinuous clock change cancels a realtime timer armed with `TFD_TIMER_ABSTIME \| TFD_TIMER_CANCEL_ON_SET`. The next read reports `ECANCELED`. |
+
 ## Vectored I/O and signal-aware waits
 
 `<sys/uio.h>` provides `readv`, `writev`, `preadv` and `pwritev`. The kernel copies

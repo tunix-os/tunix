@@ -63,6 +63,8 @@ decorations and terminal. Waybar's stylesheet setting affects Waybar only.
 | CPU, memory, network or clock | Open the dashboard for usage, available space, live interfaces and addresses. Smaller displays move details into the dashboard. |
 | Tray icon | Click for the primary action, middle-click for the secondary action or right-click for a menu when supplied. |
 | Notifications | See recent messages in the bar. Open the dashboard for actions and dismissal. |
+| Speaker | Click to mute or unmute the default output. Scroll to change volume in five percent steps. The dashboard also shows the selected device. |
+| Microphone | Appears during recording. Click to revoke microphone access for this login. See [Sound settings and permissions](audio.md). |
 | Media player | Use the dashboard for MPRIS play/pause, previous and next where the player supports them. |
 | USB filesystem | Use the dashboard to request read-only, writable or unmount. Confirm the compositor prompt with **Alt+Y** or cancel with **Escape**. |
 | Run, Terminal, Tile | Open the launcher, start a terminal or toggle stacking and binary tiling. |
