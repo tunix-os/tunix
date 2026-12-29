@@ -1,8 +1,8 @@
 {
   "version": 1,
   "name": "glmark2",
-  "package_name": "glmark2-es2-wayland",
   "package_version": "2023.01",
+  "package_revision": 2,
   "source": {
     "kind": "archive",
     "url": "https://codeload.github.com/glmark2/glmark2/tar.gz/refs/tags/2023.01",
@@ -11,17 +11,41 @@
   "host_tools": ["meson", "ninja", "pkg-config", "wayland-scanner", "gcc", "patch", "install"],
   "build_system": "meson",
   "cxx": true,
-  "configure_args": ["--buildtype=release", "-Dflavors=wayland-glesv2"],
+  "configure_args": ["--buildtype=release", "-Dflavors=wayland-glesv2,x11-gl,x11-glesv2,x11-gl-egl"],
   "build_dependencies": [
-    "libwayland-dev", "wayland-protocols", "mesa-dev", "libjpeg62-turbo-dev",
-    "libpng-dev", "libstdc++-15-dev", "libm-dev"
+    "libwayland-dev", "wayland-protocols", "libx11-dev", "mesa-dev>=0:26.3.1-4",
+    "libjpeg62-turbo-dev", "libpng-dev", "libstdc++-15-dev", "libm-dev"
   ],
   "runtime_dependencies": [
-    "libwayland-client0", "libwayland-cursor0", "libwayland-egl1",
-    "libegl-mesa0", "libgles2", "libjpeg62-turbo", "libpng16-16t64", "libstdc++6", "libm"
+    "glmark2-data", "libx11-6", "libgl1>=0:26.3.1-4",
+    "libjpeg62-turbo", "libpng16-16t64", "libstdc++6", "libm"
   ],
-  "install_commands": [
-    ["install", "-Dm644", "{source}/COPYING", "{destdir}/usr/share/licenses/glmark2-es2-wayland/COPYING"],
-    ["install", "-Dm644", "{source}/COPYING.SGI", "{destdir}/usr/share/licenses/glmark2-es2-wayland/COPYING.SGI"]
-  ]
+  "subpackages": {
+    "glmark2-data": {
+      "paths": ["usr/share/glmark2"],
+      "breaks": ["glmark2-es2-wayland<0:2023.01-2"],
+      "replaces_files": ["glmark2-es2-wayland<0:2023.01-2"]
+    },
+    "glmark2-es2-wayland": {
+      "paths": ["usr/bin/glmark2-es2-wayland", "usr/share/man/man1/glmark2-es2-wayland.1"],
+      "runtime_dependencies": [
+        "glmark2-data", "libwayland-client0", "libwayland-cursor0", "libwayland-egl1",
+        "libegl-mesa0", "libgles2", "libjpeg62-turbo", "libpng16-16t64", "libstdc++6", "libm"
+      ]
+    },
+    "glmark2-egl": {
+      "paths": ["usr/bin/glmark2-egl", "usr/share/man/man1/glmark2-egl.1"],
+      "runtime_dependencies": [
+        "glmark2-data", "libx11-6", "libgl1", "libegl-mesa0>=0:26.3.1-4",
+        "libjpeg62-turbo", "libpng16-16t64", "libstdc++6", "libm"
+      ]
+    },
+    "glmark2-es2": {
+      "paths": ["usr/bin/glmark2-es2", "usr/share/man/man1/glmark2-es2.1"],
+      "runtime_dependencies": [
+        "glmark2-data", "libx11-6", "libgles2", "libegl-mesa0>=0:26.3.1-4",
+        "libjpeg62-turbo", "libpng16-16t64", "libstdc++6", "libm"
+      ]
+    }
+  }
 }

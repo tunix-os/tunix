@@ -1,0 +1,128 @@
+diff --git a/config.sub b/config.sub
+index 2c6a07a..f25681e 100755
+--- a/config.sub
++++ b/config.sub
+@@ -1764,7 +1764,7 @@ case $os in
+ 	     | os2* | vos* | palmos* | uclinux* | nucleus* | morphos* \
+ 	     | scout* | superux* | sysv* | rtmk* | tpf* | windiss* \
+ 	     | powermax* | dnix* | nx6 | nx7 | sei* | dragonfly* \
+-	     | skyos* | haiku* | rdos* | toppers* | drops* | es* \
++	     | skyos* | tunix* | haiku* | rdos* | toppers* | drops* | es* \
+ 	     | onefs* | tirtos* | phoenix* | fuchsia* | redox* | bme* \
+ 	     | midnightbsd* | amdhsa* | unleashed* | emscripten* | wasi* \
+ 	     | nsk* | powerunix* | genode* | zvmoe* | qnx* | emx* | zephyr* \
+diff --git a/configure b/configure
+index 5810649..3078379 100755
+--- a/configure
++++ b/configure
+@@ -6332,7 +6332,7 @@ irix5* | irix6* | nonstopux*)
+   ;;
+ 
+ # This must be glibc/ELF.
+-linux* | k*bsd*-gnu | kopensolaris*-gnu | gnu*)
++tunix* | linux* | k*bsd*-gnu | kopensolaris*-gnu | gnu*)
+   lt_cv_deplibs_check_method=pass_all
+   ;;
+ 
+@@ -9552,7 +9552,7 @@ lt_prog_compiler_static=
+       lt_prog_compiler_static='-non_shared'
+       ;;
+ 
+-    linux* | k*bsd*-gnu | kopensolaris*-gnu | gnu*)
++    tunix* | linux* | k*bsd*-gnu | kopensolaris*-gnu | gnu*)
+       case $cc_basename in
+       # old Intel for x86_64, which still supported -KPIC.
+       ecc*)
+@@ -12116,6 +12116,19 @@ linux*android*)
+   ;;
+ 
+ # This must be glibc/ELF.
++tunix*)
++  version_type=linux
++  need_lib_prefix=no
++  need_version=no
++  library_names_spec='$libname$release$shared_ext$versuffix $libname$release$shared_ext$major $libname$shared_ext'
++  soname_spec='$libname$release$shared_ext$major'
++  dynamic_linker='Tunix native ELF loader'
++  shlibpath_var=LD_LIBRARY_PATH
++  shlibpath_overrides_runpath=no
++  hardcode_libdir_flag_spec=
++  hardcode_into_libs=no
++  ;;
++
+ linux* | k*bsd*-gnu | kopensolaris*-gnu | gnu*)
+   version_type=linux # correct to gnu/linux during the next big refactor
+   need_lib_prefix=no
+@@ -12600,7 +12613,7 @@ lt_prog_compiler_static=
+       lt_prog_compiler_static='-non_shared'
+       ;;
+ 
+-    linux* | k*bsd*-gnu | kopensolaris*-gnu | gnu*)
++    tunix* | linux* | k*bsd*-gnu | kopensolaris*-gnu | gnu*)
+       case $cc_basename in
+       # old Intel for x86_64, which still supported -KPIC.
+       ecc*)
+diff --git a/src/xshmfence_alloc.c b/src/xshmfence_alloc.c
+index 77f968c..8a2a89c 100644
+--- a/src/xshmfence_alloc.c
++++ b/src/xshmfence_alloc.c
+@@ -48,7 +48,7 @@ static int memfd_create(const char *name,
+ 
+ #if HAVE_MEMFD_H
+ #include <sys/memfd.h>
+-#else
++#elif !defined(__tunix__)
+ /* flags for memfd_create(2) (unsigned int) */
+ #define MFD_CLOEXEC		0x0001U
+ #define MFD_ALLOW_SEALING	0x0002U
+@@ -118,6 +118,14 @@ xshmfence_alloc_shm(void)
+             close(fd);
+             return -1;
+         }
++#ifdef __tunix__
++        /* A peer must be able to map and signal the fence for its whole
++         * lifetime, even after the creator closes its own descriptor. */
++        if (fcntl(fd, F_ADD_SEALS, F_SEAL_SHRINK | F_SEAL_GROW) < 0) {
++            close(fd);
++            return -1;
++        }
++#endif
+         xshmfence_init(fd);
+ 	return fd;
+ }
+@@ -136,7 +144,7 @@ xshmfence_map_shm(int fd)
+ 	struct xshmfence *addr;
+ 	addr = mmap (NULL, sizeof (struct xshmfence) , PROT_READ|PROT_WRITE, MAP_SHARED, fd, 0);
+ 	if (addr == MAP_FAILED) {
+-		close (fd);
++		/* The descriptor remains owned by the caller. */
+ 		return 0;
+ 	}
+ 	return addr;
+diff --git a/src/xshmfence_futex.h b/src/xshmfence_futex.h
+index 4476038..c4a18cf 100644
+--- a/src/xshmfence_futex.h
++++ b/src/xshmfence_futex.h
+@@ -26,7 +26,21 @@
+ 
+ #include <errno.h>
+ 
+-#ifdef HAVE_UMTX
++#if defined(__tunix__)
++#include <limits.h>
++#include <tunix.h>
++
++/* Both endpoints map the same memfd at unrelated addresses. Use the
++ * object-relative key, including for processes with a single thread. */
++static inline int futex_wake(int32_t *addr) {
++    return futex((uint32_t *)addr, TU_FUTEX_WAKE, INT_MAX, NULL);
++}
++
++static inline int futex_wait(int32_t *addr, int32_t value) {
++    return futex((uint32_t *)addr, TU_FUTEX_WAIT, value, NULL);
++}
++
++#elif defined(HAVE_UMTX)
+ 
+ #include <sys/types.h>
+ #include <sys/umtx.h>

@@ -32,8 +32,11 @@ template <class Driver> class RenderObjects {
     };
 
     struct Binding {
-        Node node, by_allocation;
-        uint32_t name, context;
+        // A device attachment is unique per (context, allocation). Each
+        // import owns a separately retiring name, even if Mesa is still
+        // sampling an earlier view of the same immutable snapshot.
+        Node first_name, by_allocation;
+        uint32_t references, context;
         Texture* texture;
         int leaf;
         tunix_render_layout layout;
@@ -97,8 +100,20 @@ public:
         const auto& info = request.allocation;
         if (issued == UINT32_MAX)
             return EOVERFLOW;
-        if (attached_.find(key(context, info.allocation)))
-            return EEXIST;
+        if (auto* attached = attached_.find(key(context, info.allocation))) {
+            auto& entry = *static_cast<Binding*>(attached->object);
+            if (!immutable || !entry.texture->immutable ||
+                entry.layout.rights != TU_RENDER_SAMPLE || info.layout.rights != TU_RENDER_SAMPLE)
+                return EEXIST;
+            auto* alias = static_cast<Node*>(calloc(1, sizeof(Node)));
+            if (!alias)
+                return ENOMEM;
+            name = ++issued;
+            if (!names_.insert(*alias, key(context, name), &entry))
+                _exit(1);
+            ++entry.references; // Bounded by the monotonically issued name count.
+            return 0;
+        }
         auto* entry = static_cast<Binding*>(calloc(1, sizeof(Binding)));
         if (!entry)
             return ENOMEM;
@@ -132,10 +147,11 @@ public:
             texture->written = {context, sequence};
         }
         entry->context = context;
-        entry->name = name = ++issued;
+        entry->references = 1;
+        name = ++issued;
         entry->texture = texture;
         entry->layout = info.layout;
-        if (!names_.insert(entry->node, key(context, name), entry) ||
+        if (!names_.insert(entry->first_name, key(context, name), entry) ||
             !attached_.insert(entry->by_allocation, key(context, info.allocation), entry))
             _exit(1);
         return 0;
@@ -146,8 +162,14 @@ public:
         if (!node)
             return ENOENT;
         auto* entry = static_cast<Binding*>(node->object);
+        if (!names_.remove(*node))
+            _exit(1);
+        if (node != &entry->first_name)
+            free(node);
+        if (--entry->references)
+            return 0;
         driver_.render_resource(gpu_cmd::detach_resource, context, entry->texture->handle);
-        if (!names_.remove(entry->node) || !attached_.remove(entry->by_allocation))
+        if (!attached_.remove(entry->by_allocation))
             _exit(1);
         close(entry->leaf);
         free(entry);
@@ -448,7 +470,7 @@ public:
             auto& entry = *static_cast<Binding*>(node->object);
             if (entry.context != context)
                 break;
-            drop(context, entry.name);
+            drop(context, uint32_t(node->key));
         }
     }
 

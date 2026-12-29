@@ -7,6 +7,41 @@
 
 /* Run the same probes on both guests. Read back GPU results rather than
  * accepting a version string, an extension bit or a successful submit. */
+static int probe_small_uploads(void) {
+    // Repeated uploads can move from the deferred path to rotating DMA
+    // slots. Reuse and overwrite the CPU buffer immediately, revisit each
+    // strip, then check the last writer of every pixel without glFinish.
+    enum { width = 131, rows = 13, strips = 23, words = width * rows };
+
+    GLuint source[words], texture, fb;
+    GLuint* result = malloc(strips * sizeof(source));
+    CHECK(result);
+    glGenTextures(1, &texture);
+    glBindTexture(GL_TEXTURE_2D, texture);
+    glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, width, rows * strips);
+    for (GLuint pass = 0; pass < 4; ++pass) {
+        for (GLuint strip = 0; strip < strips; ++strip) {
+            for (GLuint i = 0; i < words; ++i)
+                source[i] = 0xff000000u | ((pass * strips + strip) * words + i);
+            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, strip * rows, width, rows, GL_RGBA,
+                            GL_UNSIGNED_BYTE, source);
+        }
+        glFlush();
+    }
+    glGenFramebuffers(1, &fb);
+    glBindFramebuffer(GL_FRAMEBUFFER, fb);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
+    CHECK(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
+    glReadPixels(0, 0, width, rows * strips, GL_RGBA, GL_UNSIGNED_BYTE, result);
+    CHECK(glGetError() == GL_NO_ERROR);
+    for (GLuint i = 0; i < strips * words; ++i)
+        CHECK(result[i] == (0xff000000u | (3 * strips * words + i)));
+    glDeleteFramebuffers(1, &fb);
+    glDeleteTextures(1, &texture);
+    free(result);
+    return 0;
+}
+
 static int probe_layers(GLenum target) {
     GLuint tex, fb;
     glGenTextures(1, &tex);
@@ -368,6 +403,8 @@ static int probe_features(int es, GLint samples) {
     glGetIntegerv(GL_MAJOR_VERSION, &major);
     glGetIntegerv(GL_MINOR_VERSION, &minor);
     if (es) {
+        CHECK(!probe_small_uploads());
+        puts("VA repeated texture uploads passed");
         CHECK(!probe_layers(GL_TEXTURE_3D));
         CHECK(!probe_layers(GL_TEXTURE_2D_ARRAY));
         puts("VA layers passed");

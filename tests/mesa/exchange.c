@@ -204,6 +204,16 @@ static int sample(struct screen* s, int leaf, uint64_t layouts, unsigned frame) 
     CHECK(image && (s->renderer.imports & layouts & tunix_render_snapshot_layout(&view)));
     CHECK(view.image.width == width && view.image.height == height &&
           view.image.provider == s->renderer.provider);
+    // A window manager can keep two views of one immutable allocation
+    // during a flip. Either view can retire first. Sample the survivor.
+    EGLImage second = eglImportTunixSnapshotTUNIX(s->display, leaf, NULL);
+    CHECK(second && second != image);
+    if (frame % 2) {
+        CHECK(eglDestroyImage(s->display, second));
+    } else {
+        CHECK(eglDestroyImage(s->display, image));
+        image = second;
+    }
     GLuint textures[2], framebuffer;
     glGenTextures(2, textures);
     glBindTexture(GL_TEXTURE_2D, textures[0]);

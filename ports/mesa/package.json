@@ -2,7 +2,7 @@
   "version": 1,
   "name": "mesa",
   "package_version": "26.3.1",
-  "package_revision": 3,
+  "package_revision": 4,
   "source": {
     "kind": "archive",
     "url": "https://archive.mesa3d.org/mesa-26.3.1.tar.xz",
@@ -11,7 +11,8 @@
   "host_tools": ["meson", "ninja", "python3", "bison", "flex", "wayland-scanner", "pkg-config", "patch", "install"],
   "build_system": "meson",
   "cxx": true,
-  "build_dependencies": ["libstdc++-15-dev", "libm-dev", "zlib1g-dev", "libwayland-dev", "tunix-wayland-protocols"],
+  "build_dependencies": ["libstdc++-15-dev", "libm-dev", "zlib1g-dev", "libwayland-dev", "tunix-wayland-protocols",
+    "libx11-xcb-dev", "libxext-dev", "libxfixes-dev", "libxcb-glx0-dev", "libxcb-shm0-dev", "libxcb-present0-dev"],
   "runtime_dependencies": ["libgcc", "libstdcxx", "libm", "zlib1g"],
   "features": {
     "devices": {
@@ -22,10 +23,11 @@
   },
   "configure_args": [
     "--buildtype=release",
-    "-Dplatforms=wayland",
+    "-Dplatforms=wayland,x11",
+    "-Degl-native-platform=surfaceless",
     "-Dvulkan-drivers=",
     "-Degl=enabled",
-    "-Dglx=disabled",
+    "-Dglx=dri",
     "-Dgbm=disabled",
     "-Dllvm=disabled",
     "-Dexpat=disabled",
@@ -43,26 +45,32 @@
     ["install", "-Dm644", "{source}/include/EGL/egltunix_render.h", "{destdir}/usr/include/EGL/egltunix_render.h"]
   ],
   "package_name": "mesa-libgallium",
+  "breaks": ["libegl-mesa0<0:26.3.1-4", "libgl1<0:26.3.1-4"],
   "subpackages": {
     "libegl-mesa0": {
       "globs": ["usr/lib/libEGL.so.*"],
-      "runtime_dependencies": ["mesa-libgallium", "libwayland-client0"]
+      "runtime_dependencies": ["mesa-libgallium=0:26.3.1-4", "libwayland-client0", "libx11-6", "libx11-xcb1",
+        "libxcb1", "libxcb-shm0", "libxcb-dri3-0", "libxcb-present0"]
     },
     "libgles2": {
       "globs": ["usr/lib/libGLESv2.so.*"],
-      "runtime_dependencies": ["mesa-libgallium"]
+      "runtime_dependencies": ["mesa-libgallium=0:26.3.1-4"]
     },
     "libgl1": {
       "globs": ["usr/lib/libGL.so.*"],
-      "runtime_dependencies": ["mesa-libgallium"]
+      "runtime_dependencies": ["mesa-libgallium=0:26.3.1-4", "libx11-6", "libx11-xcb1", "libxext6",
+        "libxcb1", "libxcb-glx0", "libxcb-shm0", "libxcb-dri3-0", "libxcb-present0"]
     },
     "libopengl0": {
       "globs": ["usr/lib/libOpenGL.so.*"],
-      "runtime_dependencies": ["mesa-libgallium"]
+      "runtime_dependencies": ["mesa-libgallium=0:26.3.1-4"]
     },
     "mesa-dev": {
       "paths": ["usr/include", "usr/lib/pkgconfig", "usr/lib/libEGL.so", "usr/lib/libGLESv2.so", "usr/lib/libGL.so", "usr/lib/libOpenGL.so"],
-      "runtime_dependencies": ["libegl-mesa0", "libgles2", "libgl1", "libopengl0"]
+      "runtime_dependencies": [
+        "libegl-mesa0=0:26.3.1-4", "libgles2=0:26.3.1-4", "libgl1=0:26.3.1-4",
+        "libopengl0=0:26.3.1-4", "libx11-xcb-dev",
+        "libxext-dev", "libxfixes-dev", "libxcb-glx0-dev", "libxcb-shm0-dev", "libxcb-present0-dev"]
     }
   }
 }

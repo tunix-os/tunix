@@ -22,19 +22,27 @@ def main():
     parser.add_argument("kernel", type=Path)
     parser.add_argument("initrd", type=Path)
     parser.add_argument("results", type=Path)
+    parser.add_argument("--uefi", nargs=2, type=Path, metavar=("CODE", "VARS"),
+                        help="boot through OVMF with a disposable variable store")
     parser.add_argument("--vendor", choices=("amd", "intel"), default="amd")
     parser.add_argument("--pins", default="1,2")
     parser.add_argument("--match-topology", action="store_true",
                         help="expose the LLC/core/SMT shape of the pinned CPUs to the guest")
     parser.add_argument("--helpers", default="0,8,16,24")
     parser.add_argument("--load", choices=("idle", "cpu", "io", "gpu"))
-    parser.add_argument("--samples", type=int, default=1000)
+    parser.add_argument("--xwayland", action="store_true",
+                        help="run the X11 and Wayland pair with the Xwayland initrd")
+    parser.add_argument("--samples", type=int)
     parser.add_argument("--keys", choices=("paced", "burst"))
     parser.add_argument("--seed", type=int, default=1)
     args = parser.parse_args()
+    if args.samples is None:
+        args.samples = 160 if args.xwayland else 1000
     pins, helpers = [list(map(int, value.split(","))) for value in (args.pins, args.helpers)]
-    if args.samples < 1 or (not args.load and args.samples != 1000):
-        parser.error("a variable sample count requires a W9 load case")
+    if args.xwayland and (args.load or args.keys):
+        parser.error("Xwayland comparison runs its own workloads")
+    if not 1 <= args.samples <= 2**32 - 66 or (not args.load and not args.xwayland and args.samples != 1000):
+        parser.error("a variable sample count requires a W9 load case or Xwayland comparison")
     if args.keys and not args.load:
         parser.error("key latency requires an explicit load case")
     workers = len(pins) if args.load == "cpu" else int(args.load in ("io", "gpu"))
@@ -49,6 +57,8 @@ def main():
             boot_args += f" w9.load={args.load} w9.samples={args.samples} w9.workers={workers}"
         if args.keys:
             boot_args += " i8042.direct w9.keys=1"
+        if args.xwayland:
+            boot_args += f" xw.samples={args.samples}"
         cmd = [*renderer_environment(), "taskset", "-c", ",".join(map(str, helpers)), "build/tools/qemu-build/qemu-system-x86_64",
                "-machine", "q35,kernel-irqchip=split", "-accel", "kvm",
                *native_wait_args("host,migratable=off", native_wait_profile()),
@@ -62,6 +72,10 @@ def main():
                "-kernel", str(args.kernel), "-initrd", str(args.initrd),
                "-append", boot_args, "-no-reboot",
                "-qmp", f"unix:{qmp},server=on,wait=off", "-S"]
+        if args.uefi:
+            code, variables = args.uefi
+            cmd += ["-drive", f"if=pflash,format=raw,unit=0,readonly=on,file={code}",
+                    "-drive", f"if=pflash,format=raw,unit=1,snapshot=on,file={variables}"]
         if args.match_topology:
             configure_topology(cmd, pins)
         if args.load == "io":
@@ -80,12 +94,16 @@ def main():
             monitor = Qmp(qmp, process)
             placement = pin_vcpus(monitor, process, pins, helpers, place_render_helpers=True)
             monitor.command("cont")
-            deadline = time.monotonic() + 25
+
+            def wait_for(marker, timeout):
+                deadline = time.monotonic() + timeout
+                while not serial.exists() or marker not in serial.read_bytes():
+                    if process.poll() is not None or time.monotonic() >= deadline:
+                        raise RuntimeError(f"Missing {marker!r} from Linux client, see {serial}")
+                    time.sleep(.1)
+
             ready = b"Key latency ready" if args.keys else b"Wayland latency ready"
-            while not serial.exists() or ready not in serial.read_bytes():
-                if process.poll() is not None or time.monotonic() >= deadline:
-                    raise RuntimeError(f"Linux client did not start; see {serial}")
-                time.sleep(.1)
+            wait_for(b"XW_BENCH_READY" if args.xwayland else ready, 25)
             boot = serial.read_text(errors="replace")
             if not re.search(r"1920x1080@60\.0[^\n]*current", boot) or "GL renderer: virgl" not in boot:
                 raise RuntimeError("Weston did not select 1080p60 with VirGL")
@@ -94,7 +112,21 @@ def main():
                 placement["warmup_moves"] = pin_helpers(process, placement)
                 placement["measurement_start"] = verify_affinity(process, placement)
 
-            if args.keys:
+            if args.xwayland:
+                from xwayland_fixture import collect_x11_benchmark, measure_keys
+
+                # PID 1 runs the pair consecutively, without a desktop shell
+                # prompt. Each final, unmeasured key retires one probe.
+                def start(name, _command):
+                    wait_for(b"XW_KEYS" if name == "x11" else ready, 90)
+
+                def retire(_name):
+                    monitor.command("send-key", {"keys": [{"type": "qcode", "data": "a"}]})
+
+                placed()
+                measure_keys(args.results, rfb, args.samples, start, retire)
+                collect_x11_benchmark(serial.read_text(errors="replace").replace("\r", ""), args.results)
+            elif args.keys:
                 from wayland_key_latency import inject
                 placed()
                 order = inject(monitor, args.samples, args.keys, args.seed)
@@ -108,7 +140,7 @@ def main():
             (args.results / "affinity.json").write_text(json.dumps(placement, indent=2))
             # One final, unmeasured key asks the probe to exit. PID 1 then
             # powers down this disposable Linux initramfs.
-            if not args.keys:
+            if not args.keys and not args.xwayland:
                 monitor.command("send-key", {"keys": [{"type": "qcode", "data": "a"}]})
             monitor.close()
             if process.wait(timeout=45 if args.keys else 10) or b"W4_CLIENT_EXIT_OK" not in serial.read_bytes():

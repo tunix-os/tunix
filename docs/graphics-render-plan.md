@@ -49,8 +49,12 @@ The patches in `tools/virgl/` cover shader image unbinding, multisample
 indexing, sampler anisotropy, geometry shader outputs, fragment output
 locations, layered blits and texture transfers. For scattered backing the
 renderer can copy tightly packed rows in one pass even when the attachment
-is larger than the image. Rebuild QEMU after updating the patches. An
-existing emulator keeps its own renderer.
+is larger than the image.
+
+Rebuild QEMU after updating the patches. An existing emulator keeps its own
+renderer. If guest `glxinfo -B` reports 1024 times the host's video memory,
+check that QEMU uses the current renderer. It converts the host NVX query
+from KiB to MiB before publishing the VirGL memory size.
 
 Mesa and the renderer negotiate byte-accurate buffer texture ranges. Older
 renderers use whole texels, so Mesa requests stricter alignment there. Set
@@ -61,14 +65,14 @@ renderers use whole texels, so Mesa requests stricter alignment there. Set
 | `QEMU_VIRGL=1` | The accelerated guest uses `virtio-vga-gl`. The default `QEMU_GPU_HOSTMEM=1G` reserves a PCI address window. Host-visible buffer memory is allocated on demand. |
 | `QEMU_GPU_HOSTMEM=256M` | Select a smaller power-of-two window, specified in MiB (`M`) or GiB (`G`). Apply the same choice to comparison guests. |
 | `QEMU_GPU_HOSTMEM=0` | Exercise hardware rendering without persistent coherent storage. A capable host can still offer GL 4.3 and GLES 3.2. |
-| `QEMU_VIRGL=0` | Use the software desktop. Surfaceless applications can use Mesa softpipe. |
+| `QEMU_VIRGL=0` | Use the software desktop. Mesa softpipe supports surfaceless, Wayland and X11 clients. |
 
 With a suitable host and a usable blob window, Mesa can expose **OpenGL 4.6
 core, GLSL 4.60 and OpenGL ES 3.2**. Always query the actual context.
 Neither a particular host GPU nor a window size guarantees these versions.
-Use the [Mesa packages](ports.md) and EGL on Wayland or a surfaceless display.
-The accelerated path does not require GLX, guest DRM device nodes or a
-Linux ABI process.
+The [Mesa packages](ports.md) provide EGL on Wayland, X11 and surfaceless
+displays. [Xwayland](xwayland.md) also supports direct GLX. These are native
+Tunix paths with no dependency on guest DRM device nodes.
 
 ### Verification
 
@@ -84,6 +88,7 @@ Run guests sequentially. Select the virtual IOMMU with
 | `make -j32 test-virgl-pressure` | Fill the aperture, verify staged vertex uploads and check client death and reuse. Exercise connection loss, reset notification and a fresh EGL context. Restrict new guest mappings and read back maximum-width integer texture rows. |
 | `make -j32 test-virgl-cts` | Builds pinned Khronos GL CTS sources with the Tunix cross toolchain. Runs selected GL and GLES groups in a disposable guest. Requires CMake and Ninja. |
 | `make -j32 test-wayland-egl` | The window-system path, including resizing, compositor sampling, fullscreen and native display. |
+| `make -j32 test-xwayland-desktop TVVT_NATIVE_RENDERER=egl` | X11 window presentation, including Glamor, GLX, EGL, direct flips and recovery. |
 | `make -j32 test-firefox-webgl` | [Firefox WebRender and WebGL](firefox.md) in a real TVVT login. |
 
 Set `VIRGL_CTS_GROUPS` to one of these files or supply a file with one

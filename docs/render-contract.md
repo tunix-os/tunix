@@ -86,8 +86,11 @@ transfers only. Neither form exposes a CPU address or an IOVA.
 
 A producer completes the write, then exports a sample-only snapshot with its
 exact ready point. The consumer validates the leaf, layout and provider even
-when the sender negotiated a compatible mask. Only the following exchanges
-are defined for the current EGL and Wayland path.
+when the sender negotiated a compatible mask. EGL, Wayland and
+[Xwayland](xwayland.md#graphics-objects-and-lifetime) share these contracts.
+Two imports of one immutable allocation can have independent lifetimes.
+Releasing either view leaves the other usable. This does not grant write
+access or change the ready point.
 
 | Bit | Accepted layout |
 | --- | --- |

@@ -49,6 +49,13 @@ as native Wayland windows.
 An X server restart disconnects its old clients.
 The next application can start a fresh server.
 .Pp
+On a GPU desktop, Xwayland can accelerate X drawing with Glamor.
+Direct GLX and EGL clients can present through DRI3.
+Run
+.Ic glxinfo -B
+from the mesa-utils package to identify the renderer.
+Check the renderer string, since software Mesa also supports direct rendering.
+.Pp
 Clients on one X display share the X11 trust model.
 Keep the session's authority file private.
 .Bl -tag -width XAUTHORITY
@@ -56,6 +63,11 @@ Keep the session's authority file private.
 Local X display selected by the compositor.
 .It Ev XAUTHORITY
 Path to the login's private authorization file under XDG_RUNTIME_DIR.
+.It Ev LIBGL_ALWAYS_SOFTWARE
+Set to 1 when launching a client to request software rendering.
+.It Ev XWAYLAND_NO_GLAMOR
+Set to 1 before starting the desktop to disable Glamor and DRI3 for
+the session's X server.
 .El
 .Sh DEFAULT KEYS
 .Bl -tag -width Ds

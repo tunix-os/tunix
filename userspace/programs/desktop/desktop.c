@@ -86,6 +86,10 @@ int main(int argc, char** argv) {
     const struct sigaction child = {.sa_handler = SIG_DFL};
     sigset_t blocked;
     sigemptyset(&blocked);
+    // At shutdown the session leader can exit before we dispatch TERM.
+    // Treat the resulting terminal hangup as a normal logout too, so the
+    // compositor can withdraw its X listeners and unlink the login cookie.
+    sigaddset(&blocked, SIGHUP);
     sigaddset(&blocked, SIGINT);
     sigaddset(&blocked, SIGTERM);
     sigaddset(&blocked, SIGCHLD);
@@ -104,7 +108,7 @@ int main(int argc, char** argv) {
     if (!desktop.display)
         return 1;
     struct wl_event_loop* loop = wl_display_get_event_loop(desktop.display);
-    struct wl_event_source *interrupt = NULL, *terminate = NULL, *children = NULL;
+    struct wl_event_source *hangup = NULL, *interrupt = NULL, *terminate = NULL, *children = NULL;
     bool key_trace_ready = true;
     const char* limit = direct ? getenv("TUNIX_KEY_TRACE") : NULL;
     if (limit) {
@@ -209,7 +213,8 @@ int main(int argc, char** argv) {
         !wl_global_create(desktop.display, &tunix_appearance_v1_interface, 2, &desktop,
                           bind_appearance))
         goto done;
-    if (!(interrupt = wl_event_loop_add_signal(loop, SIGINT, stop, desktop.display)) ||
+    if (!(hangup = wl_event_loop_add_signal(loop, SIGHUP, stop, desktop.display)) ||
+        !(interrupt = wl_event_loop_add_signal(loop, SIGINT, stop, desktop.display)) ||
         !(terminate = wl_event_loop_add_signal(loop, SIGTERM, stop, desktop.display)) ||
         !(children = wl_event_loop_add_signal(loop, SIGCHLD, reap, &desktop)) ||
         setenv("WAYLAND_DISPLAY", socket, 1) || setenv("XDG_CURRENT_DESKTOP", "TVVT", 1) ||
@@ -248,6 +253,8 @@ done:
         wl_event_source_remove(terminate);
     if (interrupt)
         wl_event_source_remove(interrupt);
+    if (hangup)
+        wl_event_source_remove(hangup);
     if (desktop.panel_retry)
         wl_event_source_remove(desktop.panel_retry);
     close_launcher(&desktop);

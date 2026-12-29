@@ -3507,11 +3507,16 @@ test-xwayland: check-qemu
 	  --root-source "$(BUILD_DIR)/xwayland/root.img" --disk "$(BUILD_DIR)/xwayland/images/tunix-uefi.img" \
 	  --executables "$(BUILD_DIR)/xwayland/userspace" --output "$(BUILD_DIR)/xwayland/results"
 
-.PHONY: test-xwayland-desktop
-test-xwayland-desktop:
-	+$(MAKE) test-tvvt-native TVVT_NATIVE_PANEL=quickshell TVVT_SUITE=xwayland LTO_DEFAULT=1 \
+.PHONY: test-xwayland-desktop benchmark-xwayland
+benchmark-xwayland: override TVVT_NATIVE_RENDERER = egl
+test-xwayland-desktop benchmark-xwayland:
+	+$(MAKE) test-tvvt-native TVVT_NATIVE_PANEL=quickshell LTO_DEFAULT=1 \
+	  TVVT_NATIVE_RENDERER="$(TVVT_NATIVE_RENDERER)" \
+	  TVVT_SUITE=$(if $(filter benchmark-%,$@),xwayland-benchmark,xwayland) \
 	  TVVT_NATIVE_DIR="$(BUILD_DIR)/xwayland-$(TVVT_NATIVE_RENDERER)" TVVT_NATIVE_ROOT_SIZE_MB=1536 \
-	  TVVT_NATIVE_EXTRA_PORTS="xterm xprop $(TVVT_NATIVE_EXTRA_PORTS)"
+	  TVVT_NATIVE_EXTRA_PORTS="mesa-utils \
+	    $(if $(filter benchmark-%,$@),xwayland-benchmark wayland-scene-test,xterm xprop xwayland-render-test) \
+	    $(TVVT_NATIVE_EXTRA_PORTS)"
 
 .PHONY: test-tvvt-desktop
 test-tvvt-desktop: check-qemu
@@ -3660,7 +3665,7 @@ tvvt-native-images: check-qemu
 	  BUSYBOX=1 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0 USB_BOOT=1 \
 	  $(if $(strip $(TVVT_KEY_PATTERN)$(TVVT_GAME)$(TVVT_DOOM)$(filter 1,$(TVVT_PROFILE_TRACE))),SCHED_WAKE_PROFILE=1 KEY_LATENCY_PROFILE=1 KASLR=0) \
 	  PORTS="tvvt-desktop-probe $(if $(TVVT_GEANY),geany-benchmark) $(if $(TVVT_DOOM),chocolate-doom) \
-	    $(if $(filter glmark,$(TVVT_GEANY) $(TVVT_W9_LOADS)),glmark2) \
+	    $(if $(filter glmark,$(TVVT_GEANY) $(TVVT_W9_LOADS)),glmark2-es2-wayland) \
 	    $(if $(filter 1,$(TVVT_TEST_APPS)),htop) $(if $(filter egl,$(TVVT_NATIVE_RENDERER)),glfw-interop) \
 	    $(if $(filter gtk,$(TVVT_NATIVE_PANEL)),tvvt-gtk-probe) \
 	    $(if $(filter waybar,$(TVVT_NATIVE_PANEL)),waybar tunix-appearance) $(if $(filter quickshell,$(TVVT_NATIVE_PANEL)),tvvt-shell) \
@@ -3759,8 +3764,8 @@ $(BUILD_DIR)/tests/mesa-affinity-guard.so: tools/mesa_affinity_guard.c
 	@mkdir -p "$(@D)"
 	$(HOST_CC) -O2 -shared -fPIC "$<" -ldl -o "$@"
 
-benchmark-virgl benchmark-virgl-linux: $(BUILD_DIR)/tests/mesa-affinity-guard.so
-benchmark-virgl benchmark-virgl-linux: export TUNIX_TEST_MESA_AFFINITY_GUARD ?= $(abspath $(BUILD_DIR)/tests/mesa-affinity-guard.so)
+benchmark-virgl benchmark-virgl-linux benchmark-xwayland: $(BUILD_DIR)/tests/mesa-affinity-guard.so
+benchmark-virgl benchmark-virgl-linux benchmark-xwayland: export TUNIX_TEST_MESA_AFFINITY_GUARD ?= $(abspath $(BUILD_DIR)/tests/mesa-affinity-guard.so)
 .PHONY: virgl-linux-mesa benchmark-virgl-linux
 # The two clients include the same workload and use the same CPU and LTO
 # settings. Keep the guest OS and its native Mesa winsys as the variables.
@@ -3820,7 +3825,7 @@ test-tvvt-native: tvvt-native-images
 	$(PYTHON) tools/ahci_test.py --profile root --shell --shell-kind busybox --one-disk --login-fixture \
 	  --wayland-login $(if $(filter 1,$(TVVT_CAPTURE_TEST)),--tvvt-capture) $(if $(filter 1,$(TVVT_GUARD_TEST)),--tvvt-guard) $(if $(filter 1,$(TVVT_EXTENDED)),--tvvt-extended) $(if $(filter 1,$(TVVT_HOTPLUG)),--tvvt-hotplug) --tvvt-native "$(TVVT_NATIVE_RENDERER)" --tvvt-native-panel "$(TVVT_NATIVE_PANEL)" \
 	  $(if $(filter 1,$(TVVT_TEST_APPS)),--tvvt-apps) $(if $(filter 1,$(TVVT_BUS)),--tvvt-bus) \
-	  $(if $(filter platform-benchmark,$(TVVT_SUITE)),--vcpu-pins "$(USERLAND_BENCH_VCPUS)" --helper-cpus "$(USERLAND_BENCH_HELPERS)" --memory-mib "$(PLATFORM_MEMORY_MIB)") \
+	  $(if $(filter platform-benchmark xwayland-benchmark,$(TVVT_SUITE)),--vcpu-pins "$(USERLAND_BENCH_VCPUS)" --helper-cpus "$(USERLAND_BENCH_HELPERS)" --memory-mib "$(PLATFORM_MEMORY_MIB)") \
 	  $(if $(TVVT_SUITE),--tvvt-suite "$(TVVT_SUITE)") \
 	  $(foreach load,$(TVVT_W9_LOADS),--tvvt-w9-load "$(load)") $(if $(filter 1,$(TVVT_W9_TRACE)),--tvvt-w9-trace) \
 	  $(if $(filter 1,$(TVVT_FORCE_COMPOSE)),--tvvt-force-compose) \

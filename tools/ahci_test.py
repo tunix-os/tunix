@@ -716,6 +716,7 @@ def run(args):
                         # WebGL runs can submit millions of draws. The browser
                         # verifies its renderer, presents and pixels separately.
                         *([] if args.wayland_latency or args.tvvt_native_latency or webgl or
+                            args.tvvt_suite == 'xwayland-benchmark' or
                             (args.sdk_benchmark and args.mesa_virgl) else [
                             '-trace', 'enable=virtio_gpu_cmd_ctx_submit',
                             '-trace', 'enable=virtio_gpu_cmd_res_xfer_toh_2d',
@@ -741,7 +742,8 @@ def run(args):
             if 'AuthenticAMD' in Path('/proc/cpuinfo').read_text():
                 command[command.index('-cpu') + 1] += ',topoext=on'
             command[command.index('-machine') + 1] += ',smp-cache.0.cache=l3,smp-cache.0.topology=die'
-        if (args.linux_benchmark or args.scheduler_probe or args.tvvt_native_latency or args.tvvt_suite == 'platform-benchmark'
+        if (args.linux_benchmark or args.scheduler_probe or args.tvvt_native_latency
+                or args.tvvt_suite in ('platform-benchmark', 'xwayland-benchmark')
                 or (args.sdk_benchmark and args.native_product in ('userfs', 'platform', 'rust'))):
             import interactive_fixture
             interactive_fixture.configure_topology(command, args.vcpu_pins)
@@ -1755,7 +1757,7 @@ if __name__ == '__main__':
     parser.add_argument('--tvvt-native', choices=('pixman', 'egl'))
     parser.add_argument('--tvvt-native-panel', choices=('none', 'gtk', 'waybar', 'quickshell'), default='none')
     parser.add_argument('--tvvt-suite', choices=('accounts', 'settings', 'settings-demo', 'firefox', 'firefox-audio', 'sound',
-                                                  'xwayland', 'files', 'files-benchmark', 'launcher',
+                                                  'xwayland', 'xwayland-benchmark', 'files', 'files-benchmark', 'launcher',
                                                   'launcher-benchmark', 'platform-benchmark'))
     parser.add_argument('--tvvt-guard', action='store_true')
     parser.add_argument('--tvvt-capture', action='store_true')
@@ -1967,7 +1969,7 @@ if __name__ == '__main__':
     if args.app_bench and args.app_bench_samples < 1:
         parser.error('--app-bench-samples must be positive')
     topology_benchmark = (args.sdk_benchmark and args.native_product in ('userfs', 'platform', 'rust')
-                          or args.tvvt_suite == 'platform-benchmark')
+                          or args.tvvt_suite in ('platform-benchmark', 'xwayland-benchmark'))
     if topology_benchmark:
         args.build_cpus = len(args.vcpu_pins)
     if args.build_cpus != 2 and not (topology_benchmark or args.native_build or args.native_product in ('rust', 'firefox', 'driver-sdk') or args.app_bench or args.scheduler_probe or args.sdk_pressure or args.fsbench):

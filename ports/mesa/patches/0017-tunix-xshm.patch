@@ -1,0 +1,352 @@
+diff --git a/src/egl/drivers/dri2/platform_x11.c b/src/egl/drivers/dri2/platform_x11.c
+index c7e5fd2..88f67fa 100644
+--- a/src/egl/drivers/dri2/platform_x11.c
++++ b/src/egl/drivers/dri2/platform_x11.c
+@@ -1027,6 +1027,17 @@ x11_present(void *opaque, struct pipe_resource *texture, const struct pipe_box *
+    struct dri2_egl_surface *surface = opaque;
+    tunix_x11_present(surface->x11_native, texture, damage, surface->base.SwapInterval);
+ }
++
++static bool
++x11_upload(void *opaque, int fd, unsigned offset, unsigned stride,
++           int x, int y, unsigned w, unsigned h)
++{
++   struct dri2_egl_surface *surface = opaque;
++   struct dri2_egl_display *display = dri2_egl_display(surface->base.Resource.Display);
++   return tunix_x11_upload(display->conn, surface->drawable, surface->swapgc,
++                           surface->depth, surface->bytes_per_pixel, fd, offset,
++                           stride, x, y, w, h);
++}
+ #endif
+ 
+ static const struct dri_loader_funcs swrast_loader_funcs = {
+@@ -1041,8 +1052,11 @@ static const struct dri_loader_funcs swrast_loader_shm_funcs = {
+    .image_lookup = &image_lookup_extension,
+ #ifdef __tunix__
+    .tunix_present = x11_present,
+-#endif
++   .tunix_upload = x11_upload,
++   .swrast = &swrast_loader_extension,
++#else
+    .swrast = &swrast_loader_shm_extension,
++#endif
+ };
+ 
+ static int
+diff --git a/src/gallium/frontends/dri/drisw.c b/src/gallium/frontends/dri/drisw.c
+index 0972fb4..7379a0a 100644
+--- a/src/gallium/frontends/dri/drisw.c
++++ b/src/gallium/frontends/dri/drisw.c
+@@ -91,6 +91,16 @@ drisw_put_image_shm(struct dri_drawable *drawable, int shmid, char *shmaddr,
+ {
+    const __DRIswrastLoaderExtension *loader = drawable->screen->loader.swrast;
+ 
++#ifdef __tunix__
++   if (drawable->screen->loader.tunix_upload) {
++      if (!drawable->screen->loader.tunix_upload(drawable->loaderPrivate, shmid,
++                                                 offset, stride, x, y, width, height))
++         drisw_put_image2(drawable, shmaddr + offset + offset_x,
++                          x, y, width, height, stride);
++      return;
++   }
++#endif
++
+    /* if we have the newer interface, don't have to add the offset_x here. */
+    if (loader->putImageShm2)
+      loader->putImageShm2(drawable, __DRI_SWRAST_IMAGE_OP_SWAP,
+@@ -542,7 +552,11 @@ drisw_init_screen(struct dri_screen *screen, bool driver_name_is_inferred)
+ 
+    screen->swrast_no_present = debug_get_option_swrast_no_present();
+ 
++#ifdef __tunix__
++   if (screen->loader.tunix_upload)
++#else
+    if (loader->putImageShm)
++#endif
+       lf = &drisw_shm_lf;
+ 
+    bool success = false;
+diff --git a/src/gallium/include/mesa_interface.h b/src/gallium/include/mesa_interface.h
+index 1ee610d..3984d8f 100644
+--- a/src/gallium/include/mesa_interface.h
++++ b/src/gallium/include/mesa_interface.h
+@@ -779,6 +779,9 @@ struct dri_loader_funcs {
+    /* Internal to one Mesa build. An X loader without a matching server
+     * uses local software surfaces even if another provider is available. */
+    void (*tunix_present)(void *, struct pipe_resource *, const struct pipe_box *);
++   /* Software upload. The borrowed fd may be written again on return. */
++   bool (*tunix_upload)(void *, int fd, unsigned offset, unsigned stride,
++                        int x, int y, unsigned width, unsigned height);
+ #endif
+ };
+ 
+diff --git a/src/gallium/winsys/sw/dri/dri_sw_winsys.c b/src/gallium/winsys/sw/dri/dri_sw_winsys.c
+index ceef0ce..3f08f71 100644
+--- a/src/gallium/winsys/sw/dri/dri_sw_winsys.c
++++ b/src/gallium/winsys/sw/dri/dri_sw_winsys.c
+@@ -27,6 +27,10 @@
+  **************************************************************************/
+ 
+ #ifdef HAVE_SYS_SHM_H
++#ifdef __tunix__
++#include <fcntl.h>
++#include <unistd.h>
++#endif
+ #include <sys/ipc.h>
+ #include <sys/shm.h>
+ #endif
+@@ -60,6 +64,8 @@ struct dri_sw_displaytarget
+    unsigned stride;
+ 
+    unsigned map_flags;
++   /* Private loader token. On Tunix this holds the memfd owned by this
++    * display target and must never be exported as a System V ID. */
+    int shmid;
+    void *data;
+    void *mapped;
+@@ -104,6 +110,26 @@ dri_sw_is_displaytarget_format_supported( struct sw_winsys *ws,
+ static char *
+ alloc_shm(struct dri_sw_displaytarget *dri_sw_dt, unsigned size)
+ {
++#ifdef __tunix__
++   /* A segment marked IPC_RMID cannot be attached later. Keep our one
++    * producer mapping and hand MIT-SHM a read-only, size-stable view. */
++   int fd = memfd_create("Mesa X11 image", MFD_ALLOW_SEALING | MFD_CLOEXEC);
++   if (fd < 0)
++      return NULL;
++   if (!ftruncate(fd, size)) {
++      void *map = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
++      if (map != MAP_FAILED) {
++         if (!fcntl(fd, F_ADD_SEALS, F_SEAL_SHRINK | F_SEAL_GROW |
++                                     F_SEAL_FUTURE_WRITE | F_SEAL_SEAL)) {
++            dri_sw_dt->shmid = fd;
++            return map;
++         }
++         munmap(map, size);
++      }
++   }
++   close(fd);
++   return NULL;
++#else
+    char *addr;
+ 
+    /* 0600 = user read+write */
+@@ -123,6 +149,7 @@ alloc_shm(struct dri_sw_displaytarget *dri_sw_dt, unsigned size)
+    }
+ 
+    return addr;
++#endif
+ }
+ #endif
+ 
+@@ -152,6 +179,9 @@ dri_sw_displaytarget_create(struct sw_winsys *winsys,
+    dri_sw_dt->stride = align(format_stride, alignment);
+ 
+    nblocksy = util_format_get_nblocksy(format, height);
++   if (!nblocksy || dri_sw_dt->stride < format_stride ||
++       dri_sw_dt->stride > UINT_MAX / nblocksy)
++      goto no_data;
+    size = dri_sw_dt->stride * nblocksy;
+    dri_sw_dt->size = size;
+ 
+@@ -228,7 +258,10 @@ dri_sw_displaytarget_destroy(struct sw_winsys *ws,
+          ws->displaytarget_unmap(ws, dt);
+       close(dri_sw_dt->fd);
+    } else if (dri_sw_dt->shmid >= 0) {
+-#ifdef HAVE_SYS_SHM_H
++#ifdef __tunix__
++      munmap(dri_sw_dt->data, dri_sw_dt->size);
++      close(dri_sw_dt->shmid);
++#elif defined(HAVE_SYS_SHM_H)
+       shmdt(dri_sw_dt->data);
+       shmctl(dri_sw_dt->shmid, IPC_RMID, NULL);
+ #endif
+@@ -337,12 +370,14 @@ dri_sw_displaytarget_get_handle(struct sw_winsys *winsys,
+ {
+    struct dri_sw_displaytarget *dri_sw_dt = dri_sw_displaytarget(dt);
+ 
++#ifndef __tunix__
+    if (whandle->type == WINSYS_HANDLE_TYPE_SHMID) {
+       if (dri_sw_dt->shmid < 0)
+          return false;
+       whandle->handle = dri_sw_dt->shmid;
+       return true;
+    }
++#endif
+ 
+    return false;
+ }
+diff --git a/src/glx/drisw_glx.c b/src/glx/drisw_glx.c
+index 40843ef..317436b 100644
+--- a/src/glx/drisw_glx.c
++++ b/src/glx/drisw_glx.c
+@@ -433,10 +433,26 @@ drisw_present(void *opaque, struct pipe_resource *texture, const struct pipe_box
+    struct drisw_drawable *pdp = opaque;
+    tunix_x11_present(pdp->native, texture, damage, pdp->swapInterval);
+ }
++
++static bool
++drisw_upload(void *opaque, int fd, unsigned offset, unsigned stride,
++             int x, int y, unsigned w, unsigned h)
++{
++   struct drisw_drawable *pdp = opaque;
++   return tunix_x11_upload(XGetXCBConnection(pdp->base.psc->dpy),
++                           pdp->base.xDrawable, XGContextFromGC(pdp->gc),
++                           pdp->xDepth, pdp->xDepth > 16 ? 4 : 2,
++                           fd, offset, stride, x, y, w, h);
++}
+ #endif
+ 
+ static const struct dri_loader_funcs loader_funcs_shm = {
++#ifdef __tunix__
++   .tunix_upload = drisw_upload,
++   .swrast = &swrastLoaderExtension,
++#else
+    .swrast = &swrastLoaderExtension_shm,
++#endif
+    .kopper = &kopperLoaderExtension,
+ #ifdef __tunix__
+    .tunix_present = drisw_present,
+diff --git a/src/x11/tunix_x11.c b/src/x11/tunix_x11.c
+index 4ba95df..6094050 100644
+--- a/src/x11/tunix_x11.c
++++ b/src/x11/tunix_x11.c
+@@ -16,6 +16,7 @@
+ #include <unistd.h>
+ #include <xcb/dri3.h>
+ #include <xcb/present.h>
++#include <xcb/shm.h>
+ 
+ struct tunix_x11_drawable {
+    xcb_connection_t *conn;
+@@ -46,6 +47,34 @@ accepted(xcb_connection_t *conn, xcb_void_cookie_t request)
+    return false;
+ }
+ 
++bool
++tunix_x11_upload(xcb_connection_t *conn, xcb_drawable_t target, xcb_gcontext_t gc,
++                 unsigned depth, unsigned cpp, int fd, unsigned offset,
++                 unsigned stride, int x, int y, unsigned w, unsigned h)
++{
++   if (!cpp || stride % cpp || stride / cpp > UINT16_MAX || h > UINT16_MAX ||
++       x < 0 || x > INT16_MAX || y < 0 || y > INT16_MAX ||
++       (unsigned)x > stride / cpp || w > stride / cpp - x)
++      return false;
++   int transfer = fcntl(fd, F_DUPFD_CLOEXEC, 0);
++   if (transfer < 0)
++      return false;
++
++   /* Attach, read and release in one request batch. Never retain a mapping
++    * keyed by an fd number which a later buffer could reuse. The final
++    * checked request acts as the consumption barrier for this producer. */
++   xcb_shm_seg_t seg = xcb_generate_id(conn);
++   xcb_void_cookie_t attach = xcb_shm_attach_fd_checked(conn, seg, transfer, true);
++   xcb_void_cookie_t put = xcb_shm_put_image_checked(
++      conn, target, gc, stride / cpp, h, x, 0, w, h, x, y, depth,
++      XCB_IMAGE_FORMAT_Z_PIXMAP, false, seg, offset);
++   xcb_void_cookie_t release = xcb_shm_detach_checked(conn, seg);
++   bool retired = accepted(conn, release);
++   bool consumed = accepted(conn, put);
++   bool attached = accepted(conn, attach);
++   return retired && consumed && attached;
++}
++
+ bool
+ tunix_x11_discover(xcb_connection_t *conn, xcb_window_t root,
+                    struct tunix_render_provider *out)
+@@ -92,6 +121,17 @@ tunix_x11_discover(xcb_connection_t *conn, xcb_window_t root,
+    return ok;
+ }
+ 
++bool
++tunix_x11_matches(const struct tunix_render_provider *peer,
++                  const struct tunix_render_provider *local)
++{
++   return local->provider == peer->provider &&
++          local->protocol == peer->protocol &&
++          local->revision == peer->revision &&
++          (local->flags & TU_RENDER_ACCELERATED) &&
++          (local->exports & peer->imports);
++}
++
+ static void
+ dispatch(struct tunix_x11_drawable *d, xcb_generic_event_t *event)
+ {
+@@ -124,17 +164,6 @@ drain(struct tunix_x11_drawable *d)
+    d->failed |= xcb_connection_has_error(d->conn) != 0;
+ }
+ 
+-bool
+-tunix_x11_matches(const struct tunix_render_provider *peer,
+-                  const struct tunix_render_provider *local)
+-{
+-   return local->provider == peer->provider &&
+-          local->protocol == peer->protocol &&
+-          local->revision == peer->revision &&
+-          (local->flags & TU_RENDER_ACCELERATED) &&
+-          (local->exports & peer->imports);
+-}
+-
+ static void
+ discard_checks(struct tunix_x11_drawable *d)
+ {
+diff --git a/src/x11/tunix_x11.h b/src/x11/tunix_x11.h
+index 25f2495..534af32 100644
+--- a/src/x11/tunix_x11.h
++++ b/src/x11/tunix_x11.h
+@@ -30,6 +30,9 @@ void tunix_x11_destroy(struct tunix_x11_drawable *);
+ void tunix_x11_geometry(struct tunix_x11_drawable *, int *x, int *y, int *w, int *h);
+ void tunix_x11_present(struct tunix_x11_drawable *, struct pipe_resource *,
+                        const struct pipe_box *, int interval);
++bool tunix_x11_upload(xcb_connection_t *, xcb_drawable_t, xcb_gcontext_t,
++                      unsigned depth, unsigned cpp, int fd, unsigned offset,
++                      unsigned stride, int x, int y, unsigned w, unsigned h);
+ bool tunix_x11_live(struct tunix_x11_drawable *);
+ 
+ #endif
+diff --git a/src/x11/x11_display.c b/src/x11/x11_display.c
+index 9ec881d..ca119e3 100644
+--- a/src/x11/x11_display.c
++++ b/src/x11/x11_display.c
+@@ -30,6 +30,9 @@
+ 
+ #ifdef HAVE_SYS_SHM_H
+ #include <xcb/shm.h>
++#ifdef __tunix__
++#include <sys/socket.h>
++#endif
+ #include <sys/shm.h>
+ #endif
+ 
+@@ -58,6 +61,24 @@ x11_xlib_display_is_thread_safe(Display *dpy)
+ bool
+ x11_xcb_display_supports_xshm(xcb_connection_t *con, int *xshm_opcode)
+ {
++#ifdef __tunix__
++   /* Only a local connection with MIT-SHM 1.2 can receive a descriptor. */
++   struct sockaddr_storage addr;
++   socklen_t size = sizeof(addr);
++   if (getsockname(xcb_get_file_descriptor(con), (struct sockaddr *)&addr, &size) ||
++       addr.ss_family != AF_UNIX)
++      return false;
++   const xcb_query_extension_reply_t *ext = xcb_get_extension_data(con, &xcb_shm_id);
++   if (!ext || !ext->present)
++      return false;
++   xcb_shm_query_version_reply_t *version =
++      xcb_shm_query_version_reply(con, xcb_shm_query_version(con), NULL);
++   bool ok = version && version->major_version == 1 && version->minor_version >= 2;
++   free(version);
++   if (ok && xshm_opcode)
++      *xshm_opcode = ext->major_opcode;
++   return ok;
++#else
+    xcb_generic_error_t *error;
+    xcb_query_extension_cookie_t shm_cookie;
+    xcb_query_extension_reply_t *shm_reply;
+@@ -131,5 +152,6 @@ check_xshm_cleanup:
+    shmctl(shmid, IPC_RMID, NULL);
+ 
+    return ret;
++#endif
+ }
+ #endif

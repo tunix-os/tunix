@@ -2,6 +2,7 @@
   "version": 1,
   "name": "xwayland",
   "package_version": "26.1.0",
+  "package_revision": 2,
   "source": {
     "kind": "archive",
     "url": "https://xorg.freedesktop.org/releases/individual/xserver/xwayland-26.1.0.tar.xz",
@@ -17,7 +18,7 @@
   "host_tools": ["meson", "ninja", "python3", "pkg-config", "install", "patch", "wayland-scanner"],
   "build_system": "meson",
   "configure_args": [
-    "--buildtype=release", "-Dglamor=false", "-Dglx=false", "-Dglx_dri=false", "-Ddri3=false", "-Ddrm=false",
+    "--buildtype=release", "-Dglamor=true", "-Dglx=true", "-Dglx_dri=false", "-Ddri3=true", "-Ddrm=false",
     "-Dxvfb=false", "-Dipv6=false", "-Dxdmcp=false", "-Dxdm-auth-1=false", "-Dxwayland_ei=false",
     "-Dmitshm=true", "-Dsha1=libcrypto", "-Dxkb_bin_dir=/usr/bin", "-Dxkb_dir=/usr/share/X11/xkb",
     "-Ddefault_font_path=/usr/share/fonts/X11/misc,built-ins", "-Ddocs=false", "-Ddevel-docs=false",
@@ -25,9 +26,12 @@
   ],
   "build_dependencies": [
     "libwayland-dev>=1.26.0", "wayland-protocols", "xtrans-dev", "libx11-dev", "libxkbfile-dev",
-    "libxfont-dev", "libxcvt-dev", "libdrm-dev", "libssl-dev", "libpixman-1-dev", "libm-dev"
+    "libxfont-dev", "libxcvt-dev", "libdrm-dev", "libxshmfence-dev",
+    "libepoxy-dev", "mesa-dev>=0:26.3.1-4", "tunix-wayland-protocols", "libssl-dev", "libpixman-1-dev", "libm-dev"
   ],
-  "runtime_dependencies": ["libwayland-client0>=1.26.0", "libxau6", "libxkbfile1", "libxfont2", "libxcvt0", "libssl3t64", "libpixman-1-0", "libm", "xkbcomp", "xkb-data", "xfonts-base"],
+  "runtime_dependencies": ["libwayland-client0>=1.26.0", "libxau6", "libxkbfile1", "libxfont2", "libxcvt0",
+    "libxshmfence1", "libepoxy0", "libegl-mesa0>=0:26.3.1-4", "libgl1>=0:26.3.1-4",
+    "libssl3t64", "libpixman-1-0", "libm", "xkbcomp", "xkb-data", "xfonts-base"],
   "install_commands": [
     ["install", "-Dm644", "{source}/hw/xwayland/tunix-evdev-codes.h", "{destdir}/usr/share/licenses/xwayland/input-event-codes.h"]
   ]

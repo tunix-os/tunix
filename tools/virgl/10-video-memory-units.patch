@@ -1,0 +1,26 @@
+Subject: vrend: publish the NVX fallback for max_video_memory in MiB
+
+Gallium's pipe_caps.video_memory and GLX_MESA_query_renderer use MiB.
+With an EGL host the fallback reads GL_NVX_gpu_memory_info in KiB instead,
+inflating the guest's GLX query by 1024. Keep the detailed memory-info
+queries in their original units.
+
+--- a/src/vrend/vrend_renderer.c
++++ b/src/vrend/vrend_renderer.c
+@@ -13669,9 +13669,13 @@
+ static uint32_t vrend_renderer_get_video_memory(void)
+ {
+-   GLint video_memory = vrend_winsys_query_video_memory();
++   uint32_t video_memory = vrend_winsys_query_video_memory();
+ 
+-   if (!video_memory && has_feature(feat_nvx_gpu_memory_info))
+-      glGetIntegerv(GL_GPU_MEMORY_INFO_DEDICATED_VIDMEM_NVX, &video_memory);
++   if (!video_memory && has_feature(feat_nvx_gpu_memory_info)) {
++      GLint kib = 0;
++      glGetIntegerv(GL_GPU_MEMORY_INFO_DEDICATED_VIDMEM_NVX, &kib);
++      if (kib > 0)
++         video_memory = (uint32_t)kib / 1024;
++   }
+ 
+    return video_memory;
+ }

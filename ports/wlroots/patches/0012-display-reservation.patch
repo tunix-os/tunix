@@ -1,0 +1,178 @@
+diff --git a/include/wlr/xwayland/server.h b/include/wlr/xwayland/server.h
+index 27772ef..18b6e56 100644
+--- a/include/wlr/xwayland/server.h
++++ b/include/wlr/xwayland/server.h
+@@ -55,6 +55,7 @@ struct wlr_xwayland_server {
+ 	struct {
+ 		struct wl_listener client_destroy;
+ 		struct wl_listener display_destroy;
++		int display_lock_fd; // Held across lazy server stops and restarts
+ 	} WLR_PRIVATE;
+ };
+ 
+diff --git a/xwayland/server.c b/xwayland/server.c
+index 69e1916..03194b1 100644
+--- a/xwayland/server.c
++++ b/xwayland/server.c
+@@ -198,6 +198,8 @@ static void server_finish_display(struct wlr_xwayland_server *server) {
+ 	server->x_fd[0] = server->x_fd[1] = -1;
+ 
+ 	unlink_display_sockets(server->display);
++	safe_close(server->display_lock_fd);
++	server->display_lock_fd = -1;
+ 	server->display = -1;
+ 	server->display_name[0] = '\0';
+ }
+@@ -354,7 +356,7 @@ static bool server_start_display(struct wlr_xwayland_server *server,
+ 	server->display_destroy.notify = handle_display_destroy;
+ 	wl_display_add_destroy_listener(wl_display, &server->display_destroy);
+ 
+-	server->display = open_display_sockets(server->x_fd);
++	server->display = open_display_sockets(server->x_fd, &server->display_lock_fd);
+ 	if (server->display < 0) {
+ 		server_finish_display(server);
+ 		return false;
+diff --git a/xwayland/sockets.c b/xwayland/sockets.c
+index a9e66a0..12cb902 100644
+--- a/xwayland/sockets.c
++++ b/xwayland/sockets.c
+@@ -8,6 +8,7 @@
+ #include <stdint.h>
+ #include <stdio.h>
+ #include <stdlib.h>
++#include <sys/file.h>
+ #include <sys/socket.h>
+ #include <sys/stat.h>
+ #include <sys/types.h>
+@@ -160,7 +161,65 @@ void unlink_display_sockets(int display) {
+ 	unlink(sun_path);
+ }
+ 
+-int open_display_sockets(int socks[2]) {
++// A persisted PID can name a new process after a reboot. A datagram
++// connect distinguishes a stale inode (ECONNREFUSED) from a bound X
++// stream (EPROTOTYPE) without accepting a stream or waking a lazy server.
++static bool abandoned_socket(const char *format, int display, bool *found) {
++	struct sockaddr_un addr = { .sun_family = AF_UNIX };
++	size_t len = snprintf(addr.sun_path, sizeof(addr.sun_path), format, display);
++	struct stat st;
++	if (lstat(addr.sun_path, &st) < 0) {
++		return errno == ENOENT;
++	}
++	if (!S_ISSOCK(st.st_mode) || st.st_uid != geteuid()) {
++		return false;
++	}
++	int fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0);
++	if (fd < 0) {
++		return false;
++	}
++	*found = true;
++	bool stale = connect(fd, (struct sockaddr *)&addr,
++		offsetof(struct sockaddr_un, sun_path) + len + 1) < 0 && errno == ECONNREFUSED;
++	close(fd);
++	return stale;
++}
++
++static bool reclaim_display(int fd, const char *name, int display) {
++	struct stat st, current;
++	if (fstat(fd, &st) < 0 || !S_ISREG(st.st_mode) || st.st_uid != geteuid() ||
++			st.st_size != 11 || flock(fd, LOCK_EX | LOCK_NB) < 0) {
++		return false;
++	}
++	// A concurrent cleanup may already have replaced this lock. Keep
++	// the open description locked until both sockets and the name retire.
++	if (lstat(name, &current) < 0 || st.st_dev != current.st_dev ||
++			st.st_ino != current.st_ino || !check_socket_dir()) {
++		return false;
++	}
++	char pid[12] = {0}, *end;
++	if (read(fd, pid, sizeof(pid) - 1) != sizeof(pid) - 1 || pid[10] != '\n') {
++		return false;
++	}
++	long owner = strtol(pid, &end, 10);
++	if (owner <= 0 || owner > INT32_MAX || end != pid + 10) {
++		return false;
++	}
++
++	bool found = false;
++	if (!abandoned_socket(socket_fmt, display, &found) ||
++			!abandoned_socket(socket_fmt2, display, &found)) {
++		return false;
++	}
++	// A different X server can publish its PID before binding a socket.
++	if (!found && (kill((pid_t)owner, 0) == 0 || errno != ESRCH)) {
++		return false;
++	}
++	unlink_display_sockets(display);
++	return access(name, F_OK) < 0 && errno == ENOENT;
++}
++
++int open_display_sockets(int socks[2], int *display_lock_fd) {
+ 	int lock_fd, display;
+ 	char lock_name[64];
+ 
+@@ -168,7 +227,7 @@ int open_display_sockets(int socks[2]) {
+ 	for (display = 0; display < 65536 - X_TCP_PORT; display++) {
+ 		snprintf(lock_name, sizeof(lock_name), lock_fmt, display);
+ 		if ((lock_fd = open(lock_name, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0444)) >= 0) {
+-			if (!open_sockets(socks, display)) {
++			if (flock(lock_fd, LOCK_EX | LOCK_NB) < 0 || !open_sockets(socks, display)) {
+ 				int saved = errno;
+ 				unlink(lock_name);
+ 				close(lock_fd);
+@@ -186,7 +245,7 @@ int open_display_sockets(int socks[2]) {
+ 				close(lock_fd);
+ 				return -1;
+ 			}
+-			close(lock_fd);
++			*display_lock_fd = lock_fd;
+ 			break;
+ 		}
+ 
+@@ -197,31 +256,10 @@ int open_display_sockets(int socks[2]) {
+ 			continue;
+ 		}
+ 
+-		char pid[12] = { 0 }, *end_pid;
+-		ssize_t bytes = read(lock_fd, pid, sizeof(pid) - 1);
+-		close(lock_fd);
+-
+-		if (bytes != sizeof(pid) - 1) {
+-			continue;
+-		}
+-		long int read_pid;
+-		read_pid = strtol(pid, &end_pid, 10);
+-		if (read_pid <= 0 || read_pid > INT32_MAX || end_pid != pid + sizeof(pid) - 2) {
+-			continue;
+-		}
+-		errno = 0;
+-		if (kill((pid_t)read_pid, 0) != 0 && errno == ESRCH) {
+-			// Reap only our own dead session. Release its lock last.
+-			struct stat st;
+-			if (lstat(lock_name, &st) < 0 || st.st_uid != geteuid()) {
+-				continue;
+-			}
+-			unlink_display_sockets(display);
+-			if (access(lock_name, F_OK) && errno == ENOENT) {
+-				display--;
+-			}
+-			continue;
++		if (reclaim_display(lock_fd, lock_name, display)) {
++			display--;
+ 		}
++		close(lock_fd);
+ 	}
+ 
+ 	if (display >= 65536 - X_TCP_PORT) {
+diff --git a/xwayland/sockets.h b/xwayland/sockets.h
+index b068dff..87247f1 100644
+--- a/xwayland/sockets.h
++++ b/xwayland/sockets.h
+@@ -4,6 +4,6 @@
+ #include <stdbool.h>
+ 
+ void unlink_display_sockets(int display);
+-int open_display_sockets(int socks[2]);
++int open_display_sockets(int socks[2], int *display_lock_fd);
+ 
+ #endif

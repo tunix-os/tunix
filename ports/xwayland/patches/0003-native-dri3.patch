@@ -1,0 +1,864 @@
+diff --git a/dri3/dri3.c b/dri3/dri3.c
+index f9c5172..c383a56 100644
+--- a/dri3/dri3.c
++++ b/dri3/dri3.c
+@@ -36,6 +36,9 @@ dri3_close_screen(ScreenPtr screen)
+ 
+     unwrap(screen_priv, screen, CloseScreen);
+ 
++    for (int i = 0; i < screen_priv->num_formats; ++i)
++        free(screen_priv->formats[i].modifiers);
++    free(screen_priv->formats);
+     free(screen_priv);
+     return (*screen->CloseScreen) (screen);
+ }
+diff --git a/dri3/dri3_request.c b/dri3/dri3_request.c
+index 020d5cc..573fd12 100644
+--- a/dri3/dri3_request.c
++++ b/dri3/dri3_request.c
+@@ -27,6 +27,10 @@
+ #include "../Xext/syncsdk.h"
+ #include <protocol-versions.h>
+ #include <drm_fourcc.h>
++#ifdef __tunix__
++#include <sys/ioctl.h>
++#include <tunix/render_image.h>
++#endif
+ #include "randrstr_priv.h"
+ 
+ static Bool
+@@ -219,6 +223,20 @@ proc_dri3_pixmap_from_buffer(ClientPtr client)
+     if (fd < 0)
+         return BadValue;
+ 
++    CARD64 modifier = DRM_FORMAT_MOD_INVALID;
++#ifdef __tunix__
++    /* DRI3 1.0 carries a byte count but no layout modifier. Derive the
++     * latter from the same immutable leaf as a 1.2 Buffers request. */
++    struct tunix_render_single view = {
++        .image = { .version = TU_RENDER_IMAGE_VERSION, .size = sizeof(view) }
++    };
++    if (ioctl(fd, TU_RENDER_DESCRIBE_IMAGE, &view) ||
++        view.image.bytes != stuff->size) {
++        close(fd);
++        return BadMatch;
++    }
++    modifier = view.image.modifier;
++#endif
+     offset = 0;
+     stride = stuff->stride;
+     rc = dri3_pixmap_from_fds(&pixmap,
+@@ -226,7 +244,7 @@ proc_dri3_pixmap_from_buffer(ClientPtr client)
+                               stuff->width, stuff->height,
+                               &stride, &offset,
+                               stuff->depth, stuff->bpp,
+-                              DRM_FORMAT_MOD_INVALID);
++                              modifier);
+     close (fd);
+     if (rc != Success)
+         return rc;
+diff --git a/dri3/dri3_screen.c b/dri3/dri3_screen.c
+index 06a50ec..09dede6 100644
+--- a/dri3/dri3_screen.c
++++ b/dri3/dri3_screen.c
+@@ -282,8 +282,10 @@ int dri3_import_syncobj(ClientPtr client, ScreenPtr screen, XID id, int fd)
+     const dri3_screen_info_rec *info = dri3_screen_priv(screen)->info;
+     struct dri3_syncobj *syncobj = NULL;
+ 
+-    if (info->version < 4 || !info->import_syncobj)
++    if (!info || info->version < 4 || !info->import_syncobj) {
++        close(fd);
+         return BadImplementation;
++    }
+ 
+     syncobj = info->import_syncobj(client, screen, id, fd);
+     close(fd);
+diff --git a/glamor/glamor.c b/glamor/glamor.c
+index 817105e..f6cb77e 100644
+--- a/glamor/glamor.c
++++ b/glamor/glamor.c
+@@ -243,7 +243,19 @@ glamor_create_pixmap(ScreenPtr screen, int w, int h, int depth,
+         glamor_check_fbo_size(glamor_priv, w, h))
+     {
+         glamor_init_pixmap_private_small(pixmap, pixmap_priv);
+-        fbo = glamor_create_fbo(glamor_priv, pixmap, w, h, usage);
++#ifdef __tunix__
++        if (usage == GLAMOR_CREATE_DEFERRED && glamor_priv->next_deferred) {
++            fbo = glamor_priv->next_deferred;
++            glamor_priv->next_deferred = NULL;
++            if (fbo->width != w || fbo->height != h ||
++                glamor_priv->deferred_depth != depth) {
++                glamor_destroy_fbo(glamor_priv, fbo);
++                fbo = NULL;
++            }
++        }
++#endif
++        if (!fbo)
++            fbo = glamor_create_fbo(glamor_priv, pixmap, w, h, usage);
+     } else {
+         int tile_size = glamor_priv->max_fbo_size;
+         DEBUGF("Create LARGE pixmap %p width %d height %d, tile size %d\n",
+@@ -262,10 +274,47 @@ glamor_create_pixmap(ScreenPtr screen, int w, int h, int depth,
+     return pixmap;
+ }
+ 
++#ifdef __tunix__
++void
++glamor_defer_pixmap(PixmapPtr pixmap, void (*resolve)(PixmapPtr, Bool))
++{
++    glamor_get_screen_private(pixmap->drawable.pScreen)->deferred_count++;
++    glamor_get_pixmap_private(pixmap)->resolve = resolve;
++}
++
++/* Adjacent flips overlap. Hand one still-unused reservation to the next
++ * import instead of creating and destroying a texture every frame. Never
++ * retain a texture that held client pixels, or pin a spare after the last
++ * deferred import retires. This is independent of the number of clients. */
++void
++glamor_finish_deferred(PixmapPtr pixmap, glamor_pixmap_private *priv, Bool access)
++{
++    glamor_screen_private *screen = glamor_get_screen_private(pixmap->drawable.pScreen);
++    void (*resolve)(PixmapPtr, Bool) = priv->resolve;
++    priv->resolve = NULL;
++    if (--screen->deferred_count == 0) {
++        if (screen->next_deferred) {
++            glamor_destroy_fbo(screen, screen->next_deferred);
++            screen->next_deferred = NULL;
++        }
++    } else if (!access && !screen->next_deferred) {
++        screen->deferred_depth = pixmap->drawable.depth;
++        screen->next_deferred = glamor_pixmap_detach_fbo(priv);
++    }
++    resolve(pixmap, access);
++}
++#endif
++
+ Bool
+ glamor_destroy_pixmap(PixmapPtr pixmap)
+ {
+     if (pixmap->refcnt == 1) {
++#ifdef __tunix__
++        glamor_pixmap_private *priv =
++            dixLookupPrivate(&pixmap->devPrivates, &glamor_pixmap_private_key);
++        if (priv && priv->resolve)
++            glamor_finish_deferred(pixmap, priv, FALSE);
++#endif
+         glamor_pixmap_destroy_fbo(pixmap);
+     }
+ 
+@@ -820,14 +869,16 @@ glamor_init(ScreenPtr screen, unsigned int flags)
+     if (!glamor_font_init(screen))
+         goto fail;
+ 
+-    glamor_priv->saved_procs.block_handler = screen->BlockHandler;
+-    screen->BlockHandler = _glamor_block_handler;
+-
+     if (!glamor_composite_glyphs_init(screen)) {
+         ErrorF("Failed to initialize composite masks\n");
+         goto fail;
+     }
+ 
++    /* Publish the hook only after the last fallible initialization.
++     * A fallback screen must not call back into a discarded GL context. */
++    glamor_priv->saved_procs.block_handler = screen->BlockHandler;
++    screen->BlockHandler = _glamor_block_handler;
++
+     glamor_priv->saved_procs.create_gc = screen->CreateGC;
+     screen->CreateGC = glamor_create_gc;
+ 
+@@ -920,6 +971,12 @@ glamor_close_screen(ScreenPtr screen)
+     PictureScreenPtr ps = GetPictureScreenIfSet(screen);
+ 
+     glamor_priv = glamor_get_screen_private(screen);
++#ifdef __tunix__
++    if (glamor_priv->next_deferred) {
++        glamor_destroy_fbo(glamor_priv, glamor_priv->next_deferred);
++        glamor_priv->next_deferred = NULL;
++    }
++#endif
+     glamor_sync_close(screen);
+     glamor_composite_glyphs_fini(screen);
+     glamor_set_glvnd_vendor(screen, NULL);
+diff --git a/glamor/glamor.h b/glamor/glamor.h
+index f5634b7..6ffe942 100644
+--- a/glamor/glamor.h
++++ b/glamor/glamor.h
+@@ -110,6 +110,13 @@ extern _X_EXPORT Bool glamor_close_screen(ScreenPtr screen);
+ 
+ extern _X_EXPORT uint32_t glamor_get_pixmap_texture(PixmapPtr pixmap);
+ 
++#ifdef __tunix__
++/* Defer sampling an immutable import until the first X access. The
++ * adapter receives FALSE instead if the pixmap is simply retired. */
++#define GLAMOR_CREATE_DEFERRED 0x108
++extern _X_EXPORT void glamor_defer_pixmap(PixmapPtr, void (*)(PixmapPtr, Bool));
++#endif
++
+ extern _X_EXPORT Bool glamor_set_pixmap_texture(PixmapPtr pixmap,
+                                                 unsigned int tex);
+ 
+diff --git a/glamor/glamor_priv.h b/glamor/glamor_priv.h
+index 4c10551..fd1b9c4 100644
+--- a/glamor/glamor_priv.h
++++ b/glamor/glamor_priv.h
+@@ -249,6 +249,11 @@ typedef struct glamor_screen_private {
+     Bool can_copyplane;
+     Bool use_gpu_shader4;
+     int max_fbo_size;
++#ifdef __tunix__
++    struct glamor_pixmap_fbo *next_deferred;
++    unsigned int deferred_count;
++    int deferred_depth;
++#endif
+     Bool enable_gradient_shader;
+ 
+     /**
+@@ -436,9 +441,15 @@ typedef struct glamor_pixmap_private {
+     glamor_pixmap_fbo **fbo_array;
+ 
+     Bool is_cbcr;
++#ifdef __tunix__
++    void (*resolve)(PixmapPtr, Bool);
++#endif
+ } glamor_pixmap_private;
+ 
+ extern DevPrivateKeyRec glamor_pixmap_private_key;
++#ifdef __tunix__
++void glamor_finish_deferred(PixmapPtr pixmap, glamor_pixmap_private *priv, Bool access);
++#endif
+ 
+ static inline glamor_pixmap_private *
+ glamor_get_pixmap_private(PixmapPtr pixmap)
+@@ -446,7 +457,13 @@ glamor_get_pixmap_private(PixmapPtr pixmap)
+     if (pixmap == NULL)
+         return NULL;
+ 
+-    return dixLookupPrivate(&pixmap->devPrivates, &glamor_pixmap_private_key);
++    glamor_pixmap_private *priv =
++        dixLookupPrivate(&pixmap->devPrivates, &glamor_pixmap_private_key);
++#ifdef __tunix__
++    if (priv && priv->resolve)
++        glamor_finish_deferred(pixmap, priv, TRUE);
++#endif
++    return priv;
+ }
+ 
+ /*
+diff --git a/hw/xwayland/meson.build b/hw/xwayland/meson.build
+index 54ac12c..d6ec62b 100644
+--- a/hw/xwayland/meson.build
++++ b/hw/xwayland/meson.build
+@@ -114,7 +114,7 @@ if build_xwayland_glamor
+     if build_xwayland_tunix
+         native_protocol = dependency('tunix-wayland-protocols')
+         buffer_xml = native_protocol.get_variable(pkgconfig: 'pkgdatadir') / 'tunix-buffer-v1.xml'
+-        srcs += ['xwayland-glamor-tunix.c', 'xwayland-glamor-tunix.h']
++        srcs += ['xwayland-glamor-tunix.c', 'xwayland-glamor-tunix.h', 'xwayland-dri3-tunix.c']
+         srcs += client_header.process(buffer_xml)
+         srcs += code.process(buffer_xml)
+         xwayland_dep += [dependency('egl'), dependency('gl')]
+diff --git a/hw/xwayland/xwayland-dri3-tunix.c b/hw/xwayland/xwayland-dri3-tunix.c
+new file mode 100644
+index 0000000..8367cf4
+--- /dev/null
++++ b/hw/xwayland/xwayland-dri3-tunix.c
+@@ -0,0 +1,379 @@
++/* SPDX-License-Identifier: MIT
++ * Copyright (c) 2026 Tunix contributors
++ *
++ * DRI3 1.2 for Tunix. Each client opens its own authenticated render
++ * stream. Only immutable, completed images cross the X connection.
++ */
++#include <xwayland-config.h>
++#define EGL_NO_X11
++#define MESA_EGL_NO_X11_HEADERS
++#include <epoxy/gl.h>
++#include <EGL/egl.h>
++#include <EGL/egltunix_render.h>
++#include <fcntl.h>
++#include <sys/ioctl.h>
++#include <sys/mman.h>
++#include <unistd.h>
++#include <tunix/render_image.h>
++#include <glamor.h>
++#include "xwayland-screen.h"
++#include "tunix-buffer-v1-client-protocol.h"
++
++struct xwl_snapshot {
++    int fd;
++};
++
++static DevPrivateKeyRec snapshot_key;
++
++static struct xwl_snapshot *
++snapshot_of(PixmapPtr pixmap)
++{
++    return dixLookupPrivate(&pixmap->devPrivates, &snapshot_key);
++}
++
++static int
++open_provider(ScreenPtr screen, RRProviderPtr provider, int *fd)
++{
++    struct xwl_tunix *backend = xwl_screen_get(screen)->tunix;
++    /* Reuse the SDK description with no live context or reply. Imports
++     * name only contracts which both X and the compositor can consume. */
++    struct tunix_render_provider description = backend->renderer;
++    description.result = (struct tunix_render_completion) { 0 };
++    description.context = 0;
++    description.imports &= backend->layouts;
++    description.exports &= backend->layouts;
++
++    int info = memfd_create("DRI3 provider", MFD_ALLOW_SEALING | MFD_CLOEXEC);
++    if (info < 0)
++        return BadAlloc;
++    if (write(info, &description, sizeof(description)) != sizeof(description) ||
++        fcntl(info, F_ADD_SEALS, F_SEAL_SHRINK | F_SEAL_GROW |
++              F_SEAL_WRITE | F_SEAL_SEAL) < 0) {
++        close(info);
++        return BadAlloc;
++    }
++    *fd = info;
++    return Success;
++}
++
++/* Use texelFetch, never a framebuffer blit from a sample-only image.
++ * Preserve the caller's state since Glamor can request the pixmap in
++ * the middle of preparing a composite operation. */
++static Bool
++sample_into(struct xwl_tunix *backend, GLuint target, int width, int height,
++            EGLImage source)
++{
++    GLint program, vao, unit, texture, draw, viewport[4];
++    GLboolean mask[4], blend, scissor, logic;
++
++    glGetIntegerv(GL_CURRENT_PROGRAM, &program);
++    glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &vao);
++    glGetIntegerv(GL_VIEWPORT, viewport);
++    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &draw);
++    glGetIntegerv(GL_ACTIVE_TEXTURE, &unit);
++    glActiveTexture(GL_TEXTURE0);
++    glGetIntegerv(GL_TEXTURE_BINDING_2D, &texture);
++    glGetBooleanv(GL_COLOR_WRITEMASK, mask);
++    blend = glIsEnabled(GL_BLEND);
++    scissor = glIsEnabled(GL_SCISSOR_TEST);
++    logic = epoxy_is_desktop_gl() && glIsEnabled(GL_COLOR_LOGIC_OP);
++
++    GLuint from = 0, to = 0;
++    glGenTextures(1, &from);
++    glBindTexture(GL_TEXTURE_2D, from);
++    glEGLImageTargetTexture2DOES(GL_TEXTURE_2D, source);
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
++    glGenFramebuffers(1, &to);
++    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, to);
++    glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
++                           GL_TEXTURE_2D, target, 0);
++    Bool ok = glCheckFramebufferStatus(GL_DRAW_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
++    if (ok) {
++        glDisable(GL_BLEND);
++        glDisable(GL_SCISSOR_TEST);
++        if (logic)
++            glDisable(GL_COLOR_LOGIC_OP);
++        glColorMask(TRUE, TRUE, TRUE, TRUE);
++        glViewport(0, 0, width, height);
++        glUseProgram(backend->copy_program);
++        glBindVertexArray(backend->copy_vao);
++        glDrawArrays(GL_TRIANGLES, 0, 3);
++        ok = glGetError() == GL_NO_ERROR;
++    }
++    glBindVertexArray(vao);
++    glUseProgram(program);
++    glViewport(viewport[0], viewport[1], viewport[2], viewport[3]);
++    glColorMask(mask[0], mask[1], mask[2], mask[3]);
++    if (blend)
++        glEnable(GL_BLEND);
++    if (scissor)
++        glEnable(GL_SCISSOR_TEST);
++    if (logic)
++        glEnable(GL_COLOR_LOGIC_OP);
++    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, draw);
++    glBindTexture(GL_TEXTURE_2D, texture);
++    glActiveTexture(unit);
++    glDeleteFramebuffers(1, &to);
++    glDeleteTextures(1, &from);
++    return ok;
++}
++
++static void
++resolve_pixmap(PixmapPtr pixmap, Bool access)
++{
++    struct xwl_screen *screen = xwl_screen_get(pixmap->drawable.pScreen);
++    struct xwl_snapshot *snapshot = snapshot_of(pixmap);
++    dixSetPrivate(&pixmap->devPrivates, &snapshot_key, NULL);
++    if (access) {
++        xwl_glamor_egl_make_current(screen);
++        /* Only an X read or mutation needs the image in our own GPU
++         * context. A direct flip merely passes the original leaf on. */
++        EGLImage image = eglImportTunixSnapshotTUNIX(screen->egl_display,
++                                                      snapshot->fd, NULL);
++        if (!image ||
++            !sample_into(screen->tunix, glamor_get_pixmap_texture(pixmap),
++                         pixmap->drawable.width, pixmap->drawable.height, image)) {
++            ErrorF("Xwayland: cannot resolve DRI3 image; clearing pixmap\n");
++            glamor_clear_pixmap(pixmap);
++        }
++        if (image)
++            eglDestroyImage(screen->egl_display, image);
++        if (!screen->tunix->resolved++ && getenv("TUNIX_DESKTOP_PROFILE"))
++            ErrorF("Xwayland: first DRI3 private resolve\n");
++    }
++    close(snapshot->fd);
++    free(snapshot);
++}
++
++static PixmapPtr
++from_fds(ScreenPtr screen, CARD8 count, const int *fds, CARD16 width,
++         CARD16 height, const CARD32 *strides, const CARD32 *offsets,
++         CARD8 depth, CARD8 bpp, CARD64 modifier)
++{
++    struct xwl_screen *xwl = xwl_screen_get(screen);
++    struct tunix_render_single view = {
++        .image = { .version = TU_RENDER_IMAGE_VERSION, .size = sizeof(view) }
++    };
++    if (count != 1 || (depth != 24 && depth != 32) || bpp != 32)
++        return NULL;
++
++    /* Inspect the immutable kernel object, never a description supplied by
++     * the peer. Global discovery alone grants no access. Each actual
++     * consumer imports independently and waits on the producer point. */
++    if (ioctl(fds[0], TU_RENDER_DESCRIBE_IMAGE, &view) ||
++        view.image.provider != xwl->tunix->provider ||
++        !(tunix_render_snapshot_layout(&view) & xwl->tunix->renderer.imports &
++          xwl->tunix->layouts) ||
++        view.image.width != width || view.image.height != height ||
++        view.plane.offset != offsets[0] || view.plane.stride != strides[0] ||
++        view.image.modifier != modifier ||
++        (depth == 32 && view.image.format != TU_RENDER_ARGB8888 &&
++                        view.image.format != TU_RENDER_ABGR8888))
++        return NULL;
++
++    /* Reserve writable storage now, while BadAlloc can still be returned.
++     * A normal Present flip and retirement need no GPU copy into it. */
++    PixmapPtr pixmap = screen->CreatePixmap(screen, width, height, depth,
++                                             GLAMOR_CREATE_DEFERRED);
++    if (!pixmap)
++        return NULL;
++    if (glamor_get_pixmap_texture(pixmap)) {
++        struct xwl_snapshot *snapshot = malloc(sizeof(*snapshot));
++        if (snapshot) {
++            snapshot->fd = fcntl(fds[0], F_DUPFD_CLOEXEC, 0);
++            if (snapshot->fd >= 0) {
++                dixSetPrivate(&pixmap->devPrivates, &snapshot_key, snapshot);
++                glamor_defer_pixmap(pixmap, resolve_pixmap);
++                return pixmap;
++            }
++            free(snapshot);
++        }
++    }
++    screen->DestroyPixmap(pixmap);
++    return NULL;
++}
++
++Bool
++xwl_tunix_can_flip(PixmapPtr pixmap)
++{
++    return dixPrivateKeyRegistered(&snapshot_key) && snapshot_of(pixmap);
++}
++
++struct wl_buffer *
++xwl_tunix_flip(PixmapPtr pixmap)
++{
++    struct xwl_tunix *backend = xwl_screen_get(pixmap->drawable.pScreen)->tunix;
++    if (!xwl_tunix_can_flip(pixmap))
++        return NULL;
++    struct wl_buffer *buffer =
++        tunix_buffer_manager_v1_create_buffer(backend->manager, snapshot_of(pixmap)->fd);
++    if (buffer && !backend->direct++ && getenv("TUNIX_DESKTOP_PROFILE"))
++        ErrorF("Xwayland: first direct DRI3 Present\n");
++    return buffer;
++}
++
++static int
++export_pixmap(ScreenPtr screen, PixmapPtr pixmap, struct tunix_render_single *view)
++{
++    if (pixmap->drawable.depth != 24 && pixmap->drawable.depth != 32)
++        return -1;
++    struct xwl_snapshot *snapshot = snapshot_of(pixmap);
++    int fd = snapshot ? fcntl(snapshot->fd, F_DUPFD_CLOEXEC, 0)
++                      : xwl_tunix_export(xwl_screen_get(screen), pixmap);
++    if (fd < 0)
++        return -1;
++    view->image.version = TU_RENDER_IMAGE_VERSION;
++    view->image.size = sizeof(*view);
++    if (ioctl(fd, TU_RENDER_DESCRIBE_IMAGE, view) < 0 ||
++        !tunix_render_snapshot_layout(view)) {
++        close(fd);
++        return -1;
++    }
++    return fd;
++}
++
++static int
++to_fd(ScreenPtr screen, PixmapPtr pixmap, CARD16 *stride, CARD32 *size)
++{
++    struct tunix_render_single view = {0};
++    int fd = export_pixmap(screen, pixmap, &view);
++    if (fd < 0)
++        return -1;
++    if (view.plane.offset || view.plane.stride > UINT16_MAX ||
++        view.image.bytes > UINT32_MAX) {
++        close(fd);
++        return -1;
++    }
++    *stride = view.plane.stride;
++    *size = view.image.bytes;
++    return fd;
++}
++
++static int
++to_fds(ScreenPtr screen, PixmapPtr pixmap, int *fds, uint32_t *strides,
++       uint32_t *offsets, uint64_t *modifier)
++{
++    struct tunix_render_single view = {0};
++    int fd = export_pixmap(screen, pixmap, &view);
++    if (fd < 0)
++        return 0;
++    if (view.plane.stride > UINT32_MAX || view.plane.offset > UINT32_MAX) {
++        close(fd);
++        return 0;
++    }
++    fds[0] = fd;
++    strides[0] = view.plane.stride;
++    offsets[0] = view.plane.offset;
++    *modifier = view.image.modifier;
++    return 1;
++}
++
++static int
++formats(ScreenPtr screen, CARD32 *count, CARD32 **list)
++{
++    const CARD32 supported[] = { TU_RENDER_XRGB8888, TU_RENDER_ARGB8888 };
++    *list = malloc(sizeof(supported));
++    if (!*list)
++        return FALSE;
++    memcpy(*list, supported, sizeof(supported));
++    *count = ARRAY_SIZE(supported);
++    return TRUE;
++}
++
++static int
++modifiers(ScreenPtr screen, uint32_t format, uint32_t *count, uint64_t **list)
++{
++    struct xwl_tunix *backend = xwl_screen_get(screen)->tunix;
++    uint64_t layouts = backend->layouts & backend->renderer.imports;
++    *count = 0;
++    *list = NULL;
++    if (format != TU_RENDER_XRGB8888 && format != TU_RENDER_ARGB8888)
++        return TRUE;
++    static const struct {
++        uint64_t layout, modifier;
++    } contracts[] = {
++        { TU_RENDER_BGRA8_V1, TU_RENDER_MOD_PRIVATE },
++        { TU_RENDER_LINEAR_V2, TU_RENDER_MOD_LINEAR },
++    };
++    *list = calloc(ARRAY_SIZE(contracts), sizeof(**list));
++    if (!*list)
++        return FALSE;
++    for (unsigned i = 0; i < ARRAY_SIZE(contracts); ++i)
++        if (layouts & contracts[i].layout)
++            (*list)[(*count)++] = contracts[i].modifier;
++    return TRUE;
++}
++
++static int
++drawable_modifiers(DrawablePtr draw, uint32_t format, uint32_t *count,
++                   uint64_t **list)
++{
++    return modifiers(draw->pScreen, format, count, list);
++}
++
++static const dri3_screen_info_rec native_dri3 = {
++    .version = 2,
++    .open = open_provider,
++    .pixmap_from_fds = from_fds,
++    .fd_from_pixmap = to_fd,
++    .fds_from_pixmap = to_fds,
++    .get_formats = formats,
++    .get_modifiers = modifiers,
++    .get_drawable_modifiers = drawable_modifiers,
++};
++
++static Bool
++attach_shader(GLuint program, GLenum type, const char *body)
++{
++    const char *sources[] = {
++        epoxy_is_desktop_gl() ? "#version 140\n" :
++                                "#version 300 es\nprecision highp float;\nprecision highp int;\n",
++        body
++    };
++    GLint compiled = GL_FALSE;
++    GLuint shader = glCreateShader(type);
++    glShaderSource(shader, ARRAY_SIZE(sources), sources, NULL);
++    glCompileShader(shader);
++    glGetShaderiv(shader, GL_COMPILE_STATUS, &compiled);
++    if (compiled)
++        glAttachShader(program, shader);
++    glDeleteShader(shader);
++    return compiled;
++}
++
++Bool
++xwl_tunix_dri3_init(struct xwl_screen *screen)
++{
++    struct xwl_tunix *backend = screen->tunix;
++    if (!(backend->renderer.imports & backend->layouts &
++          (TU_RENDER_BGRA8_V1 | TU_RENDER_LINEAR_V2)) ||
++        !dixRegisterPrivateKey(&snapshot_key, PRIVATE_PIXMAP, 0))
++        return FALSE;
++
++    GLint linked = GL_FALSE;
++    GLuint program = glCreateProgram();
++    if (attach_shader(program, GL_VERTEX_SHADER,
++                      "void main() { vec2 p = vec2((gl_VertexID << 1) & 2,"
++                      "gl_VertexID & 2); gl_Position = vec4(p*2.-1.,0.,1.); }") &&
++        attach_shader(program, GL_FRAGMENT_SHADER,
++                      "uniform sampler2D src; out vec4 color;"
++                      "void main() { color = texelFetch(src,ivec2(gl_FragCoord.xy),0); }")) {
++        glLinkProgram(program);
++        glGetProgramiv(program, GL_LINK_STATUS, &linked);
++    }
++    /* Publish DRI3 only after we can also honor a non-flipping Present.
++     * Both GL objects belong to the screen's private EGL context. */
++    GLuint vao = 0;
++    if (linked)
++        glGenVertexArrays(1, &vao);
++    if (!vao || !dri3_screen_init(screen->screen, &native_dri3)) {
++        if (vao)
++            glDeleteVertexArrays(1, &vao);
++        glDeleteProgram(program);
++        return FALSE;
++    }
++    backend->copy_program = program;
++    backend->copy_vao = vao;
++    return TRUE;
++}
+diff --git a/hw/xwayland/xwayland-glamor-tunix.c b/hw/xwayland/xwayland-glamor-tunix.c
+index 2f5f47b..f9595eb 100644
+--- a/hw/xwayland/xwayland-glamor-tunix.c
++++ b/hw/xwayland/xwayland-glamor-tunix.c
+@@ -67,9 +67,11 @@ xwl_tunix_finish(struct xwl_screen *screen)
+     }
+     if (screen->tunix) {
+         if (getenv("TUNIX_DESKTOP_PROFILE"))
+-            ErrorF("Xwayland: Glamor snapshots=%llu staged=%llu\n",
++            ErrorF("Xwayland: Glamor snapshots=%llu staged=%llu direct=%llu resolved=%llu\n",
+                    (unsigned long long) screen->tunix->snapshots,
+-                   (unsigned long long) screen->tunix->staged);
++                   (unsigned long long) screen->tunix->staged,
++                   (unsigned long long) screen->tunix->direct,
++                   (unsigned long long) screen->tunix->resolved);
+         tunix_buffer_manager_v1_destroy(screen->tunix->manager);
+         free(screen->tunix);
+         screen->tunix = NULL;
+@@ -125,6 +127,8 @@ fail:
+ void
+ xwl_tunix_init_screen(struct xwl_screen *screen)
+ {
++    if (!xwl_tunix_dri3_init(screen))
++        ErrorF("Xwayland: no compatible native DRI3 exchange\n");
+     ErrorF("Xwayland: Tunix EGL Glamor, provider %llu, %s\n",
+            (unsigned long long) screen->tunix->provider, glGetString(GL_RENDERER));
+ }
+@@ -164,8 +168,8 @@ stage_pixmap(PixmapPtr pixmap)
+     return buffer;
+ }
+ 
+-static int
+-export_texture(struct xwl_screen *screen, PixmapPtr pixmap)
++int
++xwl_tunix_export(struct xwl_screen *screen, PixmapPtr pixmap)
+ {
+     GLuint texture = glamor_get_pixmap_texture(pixmap);
+     if (!texture)
+@@ -188,7 +192,7 @@ struct wl_buffer *
+ xwl_glamor_pixmap_get_wl_buffer(PixmapPtr pixmap)
+ {
+     struct xwl_screen *screen = xwl_screen_get(pixmap->drawable.pScreen);
+-    int fd = export_texture(screen, pixmap);
++    int fd = xwl_tunix_export(screen, pixmap);
+     if (fd < 0) {
+         screen->tunix->staged++;
+         return stage_pixmap(pixmap);
+diff --git a/hw/xwayland/xwayland-glamor-tunix.h b/hw/xwayland/xwayland-glamor-tunix.h
+index 1c8e20e..efa80c1 100644
+--- a/hw/xwayland/xwayland-glamor-tunix.h
++++ b/hw/xwayland/xwayland-glamor-tunix.h
+@@ -12,9 +12,15 @@ struct xwl_tunix {
+     struct tunix_buffer_manager_v1 *manager;
+     struct tunix_render_provider renderer;
+     uint64_t provider, layouts;
+-    uint64_t snapshots, staged;
++    uint64_t snapshots, staged, direct, resolved;
++    unsigned int copy_program, copy_vao;
+ };
+ 
++Bool xwl_tunix_dri3_init(struct xwl_screen *screen);
++int xwl_tunix_export(struct xwl_screen *screen, PixmapPtr pixmap);
++Bool xwl_tunix_can_flip(PixmapPtr pixmap);
++struct wl_buffer *xwl_tunix_flip(PixmapPtr pixmap);
++
+ Bool xwl_tunix_init_egl(struct xwl_screen *screen);
+ void xwl_tunix_init_screen(struct xwl_screen *screen);
+ void xwl_tunix_finish(struct xwl_screen *screen);
+diff --git a/hw/xwayland/xwayland-present.c b/hw/xwayland/xwayland-present.c
+index 356a7eb..c123f74 100644
+--- a/hw/xwayland/xwayland-present.c
++++ b/hw/xwayland/xwayland-present.c
+@@ -312,7 +312,13 @@ xwl_present_release_pixmap(struct xwl_present_event *event)
+     if (!event->pixmap)
+         return;
+ 
+-    xwl_pixmap_del_buffer_release_cb(event->pixmap);
++#ifdef XWL_HAS_TUNIX
++    if (event->snapshot) {
++        wl_buffer_destroy(event->snapshot);
++        event->snapshot = NULL;
++    } else
++#endif
++        xwl_pixmap_del_buffer_release_cb(event->pixmap);
+     dixDestroyPixmap(event->pixmap, event->pixmap->drawable.id);
+     event->pixmap = NULL;
+ }
+@@ -768,11 +774,14 @@ xwl_present_check_flip(RRCrtcPtr crtc,
+ 
+ #ifdef XWL_HAS_TUNIX
+     /* A snapshot is minted only when a flip actually goes ahead. */
+-    if (xwl_window->xwl_screen->glamor)
+-        return FALSE;
++    if (xwl_window->xwl_screen->glamor) {
++        if (!xwl_tunix_can_flip(pixmap) ||
++            !xwl_glamor_check_flip(present_window, pixmap))
++            return FALSE;
++    } else
+ #endif
+-    if (!xwl_pixmap_get_wl_buffer(pixmap))
+-        return FALSE;
++        if (!xwl_pixmap_get_wl_buffer(pixmap))
++            return FALSE;
+ 
+     /* Window must be same region as toplevel window */
+     if ( !RegionEqual(&present_window->winSize, &toplvl_window->winSize) )
+@@ -863,6 +872,18 @@ xwl_present_clear_window_flip(WindowPtr window)
+     /* xwl_present_cleanup cleaned up everything */
+ }
+ 
++#ifdef XWL_HAS_TUNIX
++static void
++snapshot_released(void *data, struct wl_buffer *buffer)
++{
++    /* A distinct immutable reference per event, even on repeat presents
++     * of one pixmap. Cancelling the event destroys its own proxy. */
++    xwl_present_buffer_release(data);
++}
++
++static const struct wl_buffer_listener snapshot_listener = { snapshot_released };
++#endif
++
+ static Bool
+ xwl_present_flip(present_vblank_ptr vblank, RegionPtr damage)
+ {
+@@ -880,7 +901,16 @@ xwl_present_flip(present_vblank_ptr vblank, RegionPtr damage)
+         xwl_window->awaiting_initial_configure_event)
+         return FALSE;
+ 
+-    buffer = xwl_pixmap_get_wl_buffer(pixmap);
++#ifdef XWL_HAS_TUNIX
++    if (xwl_window->xwl_screen->glamor) {
++        event->snapshot = buffer = xwl_tunix_flip(pixmap);
++        if (!buffer)
++            return FALSE;
++        wl_buffer_add_listener(buffer, &snapshot_listener, event);
++        implicit_sync = FALSE;
++    } else
++#endif
++        buffer = xwl_pixmap_get_wl_buffer(pixmap);
+     if (!buffer) {
+         ErrorF("present: Error getting buffer\n");
+         return FALSE;
+diff --git a/hw/xwayland/xwayland-present.h b/hw/xwayland/xwayland-present.h
+index 5272339..4fae6f5 100644
+--- a/hw/xwayland/xwayland-present.h
++++ b/hw/xwayland/xwayland-present.h
+@@ -65,6 +65,9 @@ struct xwl_present_event {
+ 
+     PixmapPtr pixmap;
+     Bool copy_executed;
++#ifdef XWL_HAS_TUNIX
++    struct wl_buffer *snapshot;
++#endif
+ 
+     uint32_t options;
+     uint64_t divisor;
+diff --git a/hw/xwayland/xwayland-screen.c b/hw/xwayland/xwayland-screen.c
+index 6139f8f..920ea16 100644
+--- a/hw/xwayland/xwayland-screen.c
++++ b/hw/xwayland/xwayland-screen.c
+@@ -566,6 +566,7 @@ registry_global(void *data, struct wl_registry *registry, uint32_t id,
+             wl_registry_bind(registry, id, &zxdg_output_manager_v1_interface, version);
+         xwl_screen_init_xdg_output(xwl_screen);
+     }
++#ifndef XWL_HAS_TUNIX
+     else if (strcmp(interface, wp_drm_lease_device_v1_interface.name) == 0) {
+         if (xwl_screen->screen->root == NULL) {
+             struct xwl_queued_drm_lease_device *queued = malloc(sizeof(struct xwl_queued_drm_lease_device));
+@@ -579,6 +580,7 @@ registry_global(void *data, struct wl_registry *registry, uint32_t id,
+             xwl_screen_add_drm_lease_device(xwl_screen, id);
+         }
+     }
++#endif
+     else if (strcmp(interface, wp_viewporter_interface.name) == 0) {
+         xwl_screen->viewporter = wl_registry_bind(registry, id, &wp_viewporter_interface, 1);
+     }
+diff --git a/include/meson.build b/include/meson.build
+index 291e191..ae67953 100644
+--- a/include/meson.build
++++ b/include/meson.build
+@@ -90,7 +90,7 @@ conf_data.set('HAVE_LIBBSD', libbsd_dep.found() ? '1' : false)
+ # Note: this symbol is used by libXtrans.
+ conf_data.set('HAVE_SYSTEMD_DAEMON', build_systemd ? '1' : false)
+ conf_data.set('HAVE_XSHMFENCE', xshmfence_dep.found() ? '1' : false)
+-conf_data.set('WITH_LIBDRM', libdrm_required ? '1' : false)
++conf_data.set('WITH_LIBDRM', libdrm_required and host_machine.system() != 'tunix' ? '1' : false)
+ conf_data.set('HAVE_LIBXCVT', libxcvt_dep.found() ? '1' : false)
+ conf_data.set('HAVE_GBM', gbm_dep.found() ? '1' : false)
+ conf_data.set('HAVE_EPOXY', epoxy_dep.found() ? '1' : false)
+diff --git a/miext/sync/misyncshm.c b/miext/sync/misyncshm.c
+index daed724..632d7b4 100644
+--- a/miext/sync/misyncshm.c
++++ b/miext/sync/misyncshm.c
+@@ -26,6 +26,7 @@
+ 
+ #include <fcntl.h>
+ #include <sys/mman.h>
++#include <sys/stat.h>
+ #include <unistd.h>
+ #include <X11/xshmfence.h>
+ 
+@@ -248,6 +249,17 @@ miSyncShmCreateFenceFromFd(ScreenPtr pScreen, SyncFence *pFence, int fd, Bool in
+ 
+     miSyncInitFence(pScreen, pFence, initially_triggered);
+ 
++#ifdef __tunix__
++    /* The server is about to rely on a shared futex word. Check the
++     * size after the seal, never an earlier, shrinkable file length. */
++    struct stat st;
++    int seals = fcntl(fd, F_GET_SEALS);
++    if (seals < 0 || !(seals & F_SEAL_SHRINK) ||
++        fstat(fd, &st) < 0 || st.st_size < sizeof(int32_t)) {
++        close(fd);
++        return BadValue;
++    }
++#endif
+     fd = os_move_fd(fd);
+     pPriv->fence = xshmfence_map_shm(fd);
+     if (pPriv->fence) {

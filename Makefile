@@ -95,6 +95,9 @@ help:
 	  'make test-launcher       Exercise search, activation, multiple outputs, lock and recovery' \
 	  'make benchmark-launcher  Measure warm and cold activation, query latency and memory' \
 	  'make test-tvvt-desktop   Check nested Wayland window management, clipboard and shell controls' \
+	  'make test-xwayland       Check X11 startup, input, data transfers and server lifetime' \
+	  'make test-xwayland-desktop  Exercise GLX and EGL-X11 (TVVT_NATIVE_RENDERER=egl or pixman)' \
+	  'make benchmark-xwayland  Compare X11 and Wayland rendering and key-to-pixel latency' \
 	  'make test-tvvt-upgrade TVVT_UPGRADE_FROM=DIR   Check migration from earlier packages' \
 	  'make test-tvvt-guard     Test lock, authentication and compositor recovery' \
 	  'make test-settings-tvvt  Check graphical authorization, date and time, and desktop fonts' \

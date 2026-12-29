@@ -121,9 +121,27 @@ def damage_region(socket_path, box):
             rfb.close()
 
 
+def locate_patch(rfb):
+    """Find a pre-painted client at its window manager's chosen position."""
+    pixels = bytearray(rfb.width * rfb.height * 4)
+    # XRGB and ARGB surfaces may have different padding bytes.
+    padding = bytes(rfb.width * rfb.height)
+    until = time.monotonic() + 10
+    while time.monotonic() < until:
+        rfb.update((0, 0, rfb.width, rfb.height), pixels, incremental=False)
+        pixels[3::4] = padding
+        at = pixels.find(bytes((128, 32, 64, 0)) * 32)
+        if at >= 0 and at % 4 == 0:
+            return at // 4 % rfb.width + 15, at // 4 // rfb.width
+        time.sleep(.05)
+    raise RuntimeError("latency client never painted its sample patch")
+
+
 def observe(sock, x, y, samples, seed, output, before_tail=None, after_warmup=None,
             begin_batch=None, end_batch=None):
     rfb = Rfb(sock)
+    if x is None and y is None:
+        x, y = locate_patch(rfb)
     pixel = bytearray(4)
 
     def update(incremental):

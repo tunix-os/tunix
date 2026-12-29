@@ -1081,7 +1081,7 @@ class NativeDesktopFixture(GraphicalLoginFixture):
             if self.suite and self.suite.endswith('-benchmark'):
                 sync += 'TUNIX_PANEL_PROFILE=1 TUNIX_PANEL_IDLE_S=3 '
             if self.suite == 'xwayland':
-                from desktop_apps_fixture import prepare_xwayland
+                from xwayland_fixture import prepare_xwayland
                 prepare_xwayland(self)
             if self.panel == 'quickshell':
                 self.keyboard.type_text(

@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "name": "xwayland-render-test",
+  "package_version": "1",
+  "source": {"kind": "local", "path": "tests/xwayland-render"},
+  "host_tools": ["make", "pkg-config"],
+  "build_system": "make",
+  "build_dependencies": ["mesa-dev>=0:26.3.1-4", "libx11-dev", "libxcb-present0-dev", "libxshmfence-dev"],
+  "runtime_dependencies": ["libegl-mesa0>=0:26.3.1-4", "libgl1>=0:26.3.1-4", "libx11-6", "libgles2", "libxcb1", "libxcb-present0", "libxcb-dri3-0", "libxcb-sync1", "libxshmfence1"],
+  "subpackages": {
+    "xwayland-benchmark": {
+      "paths": ["usr/bin/x11-roundtrip", "usr/bin/x11-benchmark"],
+      "runtime_dependencies": [
+        "libxcb1", "x11perf", "glmark2>=0:2023.01-2", "glmark2-egl", "glmark2-es2", "glmark2-es2-wayland"
+      ]
+    }
+  },
+  "install_files": [
+    {"from": "x11-roundtrip", "to": "usr/bin/x11-roundtrip", "mode": "755"},
+    {"from": "bench.sh", "to": "usr/bin/x11-benchmark", "mode": "755"},
+    {"from": "x11-gl", "to": "usr/bin/x11-gl", "mode": "755"},
+    {"from": "x11-present", "to": "usr/bin/x11-present", "mode": "755"}
+  ]
+}

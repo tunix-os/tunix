@@ -4,6 +4,8 @@
 // Run real native clients against a real Wayland connection. The capture is
 // made by the outer compositor, independently of the X server's own readback.
 #include "checks.h"
+#include <sys/file.h>
+#include <sys/un.h>
 #include <xkbcommon/xkbcommon-x11.h>
 
 void pause_tick(void) {
@@ -95,6 +97,54 @@ static void start_desktop(bool with_x11) {
         pause_tick();
     CHECK(!access("session", F_OK));
     CHECK(!setenv("WAYLAND_DISPLAY", "desktop", 1));
+}
+
+// Model a disk boot that reused the PID recorded by an earlier session.
+// In this isolated guest :0 still has a listener, :1 is reserved during
+// teardown and :2 is abandoned. Only the last display may be reclaimed.
+static void test_reservations(void) {
+    int locks[3], listener = -1;
+    for (unsigned i = 0; i < 3; ++i) {
+        char lock[64];
+        snprintf(lock, sizeof(lock), "/tmp/.X%u-lock", i);
+        locks[i] = open(lock, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0444);
+        CHECK(locks[i] >= 0 && dprintf(locks[i], "%10d\n", getpid()) == 11);
+        if (i == 1)
+            CHECK(!flock(locks[i], LOCK_EX | LOCK_NB));
+        for (unsigned j = 0; j < 2; ++j) {
+            struct sockaddr_un addr = {.sun_family = AF_UNIX};
+            snprintf(addr.sun_path, sizeof(addr.sun_path), "/tmp/.X11-unix/X%u%s", i, j ? "_" : "");
+            int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+            CHECK(fd >= 0 && !bind(fd, (struct sockaddr*)&addr, sizeof(addr)));
+            if (!i && !j) {
+                CHECK(!listen(fd, 1));
+                listener = fd;
+            } else {
+                close(fd);
+            }
+        }
+    }
+    start_desktop(true);
+    FILE* file = fopen("session", "r");
+    char name[32];
+    CHECK(file && fgets(name, sizeof(name), file) && !fclose(file) && !strcmp(name, ":2\n"));
+    CHECK(accept(listener, NULL, NULL) < 0 && errno == EAGAIN);
+    close(listener);
+    int fd = open("/tmp/.X2-lock", O_RDONLY | O_CLOEXEC);
+    CHECK(fd >= 0 && flock(fd, LOCK_EX | LOCK_NB) < 0 && errno == EAGAIN);
+    close(fd);
+    for (unsigned i = 0; i < 2; ++i) {
+        char path[64];
+        snprintf(path, sizeof(path), "/tmp/.X11-unix/X%u", i);
+        CHECK(!unlink(path));
+        strcat(path, "_");
+        CHECK(!unlink(path));
+        snprintf(path, sizeof(path), "/tmp/.X%u-lock", i);
+        CHECK(!unlink(path));
+    }
+    for (unsigned i = 0; i < 3; ++i)
+        close(locks[i]);
+    puts("Xwayland active, reserved and abandoned displays passed");
 }
 
 // A rootful server chooses its display number. Authorize this disposable
@@ -310,9 +360,16 @@ static void rootless(void) {
     render();
     CHECK(xserver() > 0);
     puts("Xwayland idle retirement and reactivation passed");
-    stop_child(&desktop);
+    // Losing the login's controlling terminal must follow the same
+    // retirement path as logout, even with a running X server.
+    CHECK(!kill(desktop, SIGHUP));
+    int status;
+    CHECK(waitpid(desktop, &status, 0) == desktop && WIFEXITED(status) && !WEXITSTATUS(status));
+    desktop = -1;
     char listener[128];
     snprintf(listener, sizeof(listener), "/tmp/.X11-unix/X%s", display + 1);
+    CHECK(access(listener, F_OK) && errno == ENOENT);
+    snprintf(listener, sizeof(listener), "/tmp/.X%s-lock", display + 1);
     CHECK(access(listener, F_OK) && errno == ENOENT);
     CHECK(access(path, F_OK) && errno == ENOENT);
     close(control);
@@ -331,7 +388,7 @@ int main(void) {
     }
     CHECK(geteuid() && !atexit(cleanup));
     start_parent();
-    start_desktop(true);
+    test_reservations();
     rootful();
     render();
     expect_refusal();

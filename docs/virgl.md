@@ -79,7 +79,12 @@ can arrive out of order. Each completed descriptor becomes reusable immediately,
 while the command bytes and timelines advance in submission order. Synchronous
 resource transitions drain earlier submissions before taking over staging.
 
-**Pixel transfers** use a per-connection window.
+**Pixel transfers** can use a per-connection DMA window. Mesa starts with
+the ordinary command lane. A large transfer can fund a window immediately.
+On providers offering queued uploads, repeated smaller texture writes also
+qualify once their total fills a lane. At that point tightly packed updates
+can use the same rotating slots as large uploads. If allocation fails, Mesa
+keeps using the ordinary lane and retries growth on increased demand.
 
 | Request | When the CPU can reuse the bytes |
 | --- | --- |

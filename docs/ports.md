@@ -357,16 +357,22 @@ produces the following packages. Demo includes `mesa-dev` and its runtimes.
 | Package | Interface |
 | --- | --- |
 | `mesa-libgallium` | Shared dispatch and the softpipe and VirGL backends |
-| `libegl-mesa0` | EGL 1.5 with Wayland and surfaceless displays |
+| `libegl-mesa0` | EGL 1.5 with Wayland, X11 and surfaceless displays |
 | `libgles2` | OpenGL ES entry points in `libGLESv2.so.2` |
-| `libgl1`, `libopengl0` | Desktop GL in `libGL.so.1` and `libOpenGL.so.0`. Create contexts with EGL. GLX is unavailable. |
-| `mesa-dev` | Headers, linker symlinks and pkg-config files for `egl`, `glesv2`, `gl` and `opengl` |
+| `libgl1` | Desktop GL and direct GLX in `libGL.so.1` for [X11 applications](xwayland.md) |
+| `libopengl0` | Desktop GL in `libOpenGL.so.0` for EGL clients |
+| `mesa-dev` | Headers, linker symlinks and pkg-config files for `egl`, `glesv2`, `gl`, `glx` and `opengl` |
+
+Upgrade the Mesa runtimes together. The EGL and GLX loaders share a private
+interface with the matching Gallium build. Applications link against the
+public libraries and can keep their binaries across compatible updates.
+The separate `mesa-utils` package supplies `glxinfo` and `glxgears`.
 
 The native `EGL/egltunix_render.h` header exposes [provider selection and
 image exchange](render-contract.md). See [VirGL setup and testing](graphics-render-plan.md#virgl-qualification)
 for accelerated QEMU guests.
-The application should request a profile and query the current context for
-its actual version, supported formats and limits.
+Request a profile and query the current context for its supported formats,
+versions and limits.
 
 If a version manager or virtual environment takes precedence over the distro
 Python, check the build interpreter with `python3 -c 'import mako, packaging, yaml'`.

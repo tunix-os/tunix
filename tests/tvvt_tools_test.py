@@ -16,6 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
 import run_qemu
 import tvvt_wc_report as wc
 import wayland_w9
+import xwayland_fixture
 from firefox import desktop as browser
 from virgl import stats as virgl
 
@@ -130,6 +131,34 @@ class SessionTests(unittest.TestCase):
 
 
 class ReportTests(unittest.TestCase):
+    @patch('builtins.print')
+    def test_x11_comparison(self, _print):
+        # The client must keep the same accelerated renderer and window size
+        # when switching between GLX, EGL on X11 and EGL on Wayland.
+        report = ('direct rendering: Yes\n    Accelerated: yes\nOpenGL renderer string: GPU\n'
+                  'XCB GetGeometry n=10 p50=3 p95=6 p99=9 ns\n'
+                  'XCB create+destroy n=10 mean=12 ns\n'
+                  '32 reps @ 0.1 msec ( 10000.0/sec): PutImage 100x100 square\n'
+                  '32 reps @ 0.2 msec ( 5000.0/sec): ShmPutImage 100x100 square\n')
+        for name in ('glmark2', 'glmark2-egl', 'glmark2-es2', 'glmark2-es2-wayland'):
+            report += (f'Begin {name}\nGL_RENDERER: GPU\nSurface Size: 640x480 windowed\n'
+                       '[build] duration=2: FPS: 100 FrameTime: 10.00 ms Frames: 200\n'
+                       '[texture] duration=2: FPS: 200 FrameTime: 5.00 ms Frames: 400\n'
+                       f'End {name}\n')
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            xwayland_fixture.collect_x11_benchmark(report, root)
+            results = json.loads((root / 'xwayland.json').read_text())
+            self.assertEqual(results['uploads']['PutImage']['count'], 32)
+            self.assertEqual(results['scenes']['glmark2-egl']['results'][1]['frames'], 400)
+            for old, new in [('Accelerated: yes', 'Accelerated: no'), ('p95=6', 'p95=10'),
+                             ('32 reps', '16 reps'), ('ShmPutImage', 'PutImage'),
+                             ('GL_RENDERER: GPU', 'GL_RENDERER: CPU'), ('640x480', '800x600'),
+                             ('Frames: 200', 'Frames: 0'), ('End glmark2-egl', ''),
+                             ('[texture]', '[build]')]:
+                with self.subTest(old=old), self.assertRaises(RuntimeError):
+                    xwayland_fixture.collect_x11_benchmark(report.replace(old, new, 1), root)
+
     @patch('builtins.print')
     def test_webgl_counts(self, _print):
         one = 'Firefox WebGL CTS 1/52/6835/0/0\n'

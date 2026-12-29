@@ -1,0 +1,81 @@
+diff --git a/src/gallium/winsys/virgl/vtest/virgl_tunix_wire.c b/src/gallium/winsys/virgl/vtest/virgl_tunix_wire.c
+index dae5b8b..0430b8e 100644
+--- a/src/gallium/winsys/virgl/vtest/virgl_tunix_wire.c
++++ b/src/gallium/winsys/virgl/vtest/virgl_tunix_wire.c
+@@ -260,13 +260,13 @@ acquire_pixels(struct virgl_vtest_winsys *ws, uint64_t sequence)
+    return exchange(ws, &req, NULL, NULL, -1);
+ }
+ 
+-/* Allocate on the first multi-tile transfer, never on texture creation.
++/* Allocate once demand fills the command lane, never on texture creation.
+  * If pressure prevents a full slice, try smaller extents and retain the
+  * ordinary command lane as the guaranteed small-transfer fallback. */
+ static int
+ prepare_pixels(struct virgl_vtest_winsys *ws, uint64_t slice, bool upload)
+ {
+-   if (ws->read_mapped || slice <= ws->lane_bytes || !ws->timeline ||
++   if (ws->read_mapped || slice < ws->lane_bytes || !ws->timeline ||
+        !(ws->features & TU_VIRGL_TRANSFER_LANE))
+       return 0;
+    const uint64_t page = getpagesize();
+@@ -428,7 +428,17 @@ virgl_tunix_transfer(struct virgl_vtest_winsys *ws, struct virgl_hw_res *res,
+       return -EINVAL;
+ 
+    mtx_lock(&ws->wire_mutex);
+-   int error = prepare_pixels(ws, (uint64_t)row * rows, upload);
++   /* Repeated small texture writes can saturate the synchronous lane
++    * just as a single large upload can. Promote after one lane of traffic
++    * and keep the existing allocation-pressure backoff. No DMA storage is
++    * reserved for an idle stream or a few isolated updates. */
++   uint64_t demand = (uint64_t)row * rows;
++   if (upload && !buffer && demand <= ws->lane_bytes &&
++       !ws->pixel_target[1] && (ws->features & TU_VIRGL_QUEUE_UPLOAD)) {
++      ws->texture_traffic = MIN2(ws->lane_bytes, ws->texture_traffic + demand);
++      demand = ws->texture_traffic;
++   }
++   int error = prepare_pixels(ws, demand, upload);
+    mtx_unlock(&ws->wire_mutex);
+    if (error)
+       return error;
+diff --git a/src/gallium/winsys/virgl/vtest/virgl_vtest_winsys.c b/src/gallium/winsys/virgl/vtest/virgl_vtest_winsys.c
+index 9b85a47..5ba69cd 100644
+--- a/src/gallium/winsys/virgl/vtest/virgl_vtest_winsys.c
++++ b/src/gallium/winsys/virgl/vtest/virgl_vtest_winsys.c
+@@ -95,11 +95,11 @@ virgl_tunix_upload_texture(struct virgl_winsys *vws, struct virgl_hw_res *res,
+        box->width <= 0 || box->height <= 0 || res->dt || res->window)
+       return false;
+ 
+-   /* Keep small transfers on Gallium's deferred path, which can batch
+-    * them alongside other work. Only offload complete tightly packed rows. */
++   /* Keep small transfers on Gallium's deferred path until repeated
++    * uploads have funded a DMA window. Only offload tightly packed rows. */
+    unsigned row = util_format_get_stride(res->format, box->width);
+    uint64_t bytes = (uint64_t)row * util_format_get_nblocksy(res->format, box->height);
+-   if (stride != row || bytes <= ws->lane_bytes || bytes > res->size)
++   if (stride != row || bytes > res->size)
+       return false;
+ 
+    /* A previous upload still owns its source tile, not the next tile.
+@@ -107,6 +107,10 @@ virgl_tunix_upload_texture(struct virgl_winsys *vws, struct virgl_hw_res *res,
+     * before reusing a tile in acquire_pixels(), and preserve the normal
+     * resource wait for other uses (draws, copies and shader access). */
+    mtx_lock(&ws->wire_mutex);
++   if (bytes <= ws->lane_bytes && (!ws->pixels || !(ws->features & TU_VIRGL_QUEUE_UPLOAD))) {
++      mtx_unlock(&ws->wire_mutex);
++      return false;
++   }
+    uint64_t prior = __atomic_load_n(&res->submitted, __ATOMIC_ACQUIRE);
+    bool pending_upload = prior == ws->pixel_busy[0] || prior == ws->pixel_busy[1];
+    mtx_unlock(&ws->wire_mutex);
+diff --git a/src/gallium/winsys/virgl/vtest/virgl_vtest_winsys.h b/src/gallium/winsys/virgl/vtest/virgl_vtest_winsys.h
+index acea152..ca37616 100644
+--- a/src/gallium/winsys/virgl/vtest/virgl_vtest_winsys.h
++++ b/src/gallium/winsys/virgl/vtest/virgl_vtest_winsys.h
+@@ -56,6 +56,7 @@ struct virgl_vtest_winsys {
+    size_t lane_bytes;
+    void *pixels;
+    size_t pixel_bytes;
++   size_t texture_traffic;
+    /* High-water byte requirements of readback and upload, respectively. */
+    uint32_t pixel_target[2];
+    uint64_t pixel_id;

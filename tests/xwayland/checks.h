@@ -32,6 +32,12 @@
         }                                                                                          \
     } while (0)
 
+static inline uint64_t monotonic_ns(void) {
+    struct timespec ts;
+    CHECK(!clock_gettime(CLOCK_MONOTONIC, &ts));
+    return (uint64_t)ts.tv_sec * 1000000000 + ts.tv_nsec;
+}
+
 void pause_tick(void);
 void inject(unsigned kind, int a, int b);
 void stop_child(pid_t* child);

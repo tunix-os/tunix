@@ -1,0 +1,1222 @@
+diff --git a/meson.build b/meson.build
+index 53341c8..9d9300c 100644
+--- a/meson.build
++++ b/meson.build
+@@ -2361,6 +2361,10 @@ if with_platform_x11
+     dep_xshmfence = dependency('xshmfence', version : dep_xshmfence_version)
+     pre_args += '-DHAVE_X11_DRM'
+   endif
++  if host_machine.system() == 'tunix'
++    dep_xcb_dri3 = dependency('xcb-dri3', version : dep_xcb_dri3_version)
++    dep_xcb_present = dependency('xcb-present', version : dep_xcb_present_version)
++  endif
+   if with_glx == 'dri'
+     dep_glproto = dependency('glproto', version : dep_glproto_version)
+     if with_dri_platform == 'drm' or with_dri_platform == 'pseudo-drm'
+diff --git a/src/egl/drivers/dri2/egl_dri2.h b/src/egl/drivers/dri2/egl_dri2.h
+index 5288e5e..50cfc64 100644
+--- a/src/egl/drivers/dri2/egl_dri2.h
++++ b/src/egl/drivers/dri2/egl_dri2.h
+@@ -33,6 +33,9 @@
+ 
+ #ifdef HAVE_X11_PLATFORM
+ #include <X11/Xlib-xcb.h>
++#ifdef __tunix__
++#include "tunix_x11.h"
++#endif
+ #include <xcb/randr.h>
+ #include <xcb/xcb.h>
+ #include <xcb/xfixes.h>
+@@ -256,6 +259,9 @@ struct dri2_egl_display {
+ #ifdef HAVE_X11_PLATFORM
+    xcb_connection_t *conn;
+    xcb_screen_t *screen;
++#ifdef __tunix__
++   struct tunix_render_provider x11_peer;
++#endif
+    bool swap_available;
+ #ifdef HAVE_LIBDRM
+    struct loader_screen_resources screen_resources;
+@@ -312,6 +318,9 @@ struct dri2_egl_surface {
+ 
+ #ifdef HAVE_X11_PLATFORM
+    xcb_drawable_t drawable;
++#ifdef __tunix__
++   struct tunix_x11_drawable *x11_native;
++#endif
+    xcb_xfixes_region_t region;
+    int depth;
+    int bytes_per_pixel;
+diff --git a/src/egl/drivers/dri2/platform_x11.c b/src/egl/drivers/dri2/platform_x11.c
+index 292931c..c7e5fd2 100644
+--- a/src/egl/drivers/dri2/platform_x11.c
++++ b/src/egl/drivers/dri2/platform_x11.c
+@@ -57,6 +57,11 @@
+ #include "kopper_interface.h"
+ #include "loader.h"
+ #include "platform_x11.h"
++#ifdef __tunix__
++#include <tunix/render_selection.h>
++#include "dri_screen.h"
++#include "pipe/p_screen.h"
++#endif
+ #include "drm-uapi/drm_fourcc.h"
+ #include "dri_util.h"
+ 
+@@ -116,6 +121,12 @@ x11_get_drawable_info(struct dri_drawable *draw, int *x, int *y, int *w, int *h,
+    struct dri2_egl_display *dri2_dpy =
+       dri2_egl_display(dri2_surf->base.Resource.Display);
+ 
++#ifdef __tunix__
++   if (dri2_surf->x11_native) {
++      tunix_x11_geometry(dri2_surf->x11_native, x, y, w, h);
++      return tunix_x11_live(dri2_surf->x11_native);
++   }
++#endif
+    xcb_get_geometry_cookie_t cookie;
+    xcb_get_geometry_reply_t *reply;
+    xcb_generic_error_t *error;
+@@ -477,6 +488,17 @@ dri2_x11_create_surface(_EGLDisplay *disp, EGLint type, _EGLConfig *conf,
+    if (type == EGL_PBUFFER_BIT) {
+       dri2_surf->depth = conf->BufferSize;
+    }
++#ifdef __tunix__
++   if (dri2_dpy->x11_peer.provider) {
++      dri2_surf->x11_native =
++         tunix_x11_create(dri2_dpy->conn, dri2_dpy->screen->root, dri2_surf->drawable,
++                          type == EGL_WINDOW_BIT, &dri2_dpy->x11_peer);
++      if (!dri2_surf->x11_native) {
++         _eglError(EGL_BAD_MATCH, "Tunix X11 drawable");
++         goto cleanup_dri_drawable;
++      }
++   }
++#endif
+    swrastCreateDrawable(dri2_dpy, dri2_surf);
+ 
+    return &dri2_surf->base;
+@@ -537,6 +559,9 @@ dri2_x11_destroy_surface(_EGLDisplay *disp, _EGLSurface *surf)
+ 
+    driDestroyDrawable(dri2_surf->dri_drawable);
+ 
++#ifdef __tunix__
++   tunix_x11_destroy(dri2_surf->x11_native);
++#endif
+    if (dri2_dpy->swrast)
+       swrastDestroyDrawable(dri2_dpy, dri2_surf);
+ 
+@@ -710,6 +735,10 @@ dri2_x11_swap_buffers(_EGLDisplay *disp, _EGLSurface *draw,
+ {
+    struct dri2_egl_surface *dri2_surf = dri2_egl_surface(draw);
+    driSwapBuffers(dri2_surf->dri_drawable, numRects, rects);
++#ifdef __tunix__
++   if (!tunix_x11_live(dri2_surf->x11_native))
++      return _eglError(EGL_BAD_SURFACE, "Tunix Present");
++#endif
+    return EGL_TRUE;
+ }
+ 
+@@ -991,13 +1020,28 @@ static const struct dri_loader_funcs kopper_loader_funcs = {
+    .kopper = &kopper_loader_extension,
+ };
+ 
++#ifdef __tunix__
++static void
++x11_present(void *opaque, struct pipe_resource *texture, const struct pipe_box *damage)
++{
++   struct dri2_egl_surface *surface = opaque;
++   tunix_x11_present(surface->x11_native, texture, damage, surface->base.SwapInterval);
++}
++#endif
++
+ static const struct dri_loader_funcs swrast_loader_funcs = {
+    .image_lookup = &image_lookup_extension,
++#ifdef __tunix__
++   .tunix_present = x11_present,
++#endif
+    .swrast = &swrast_loader_extension,
+ };
+ 
+ static const struct dri_loader_funcs swrast_loader_shm_funcs = {
+    .image_lookup = &image_lookup_extension,
++#ifdef __tunix__
++   .tunix_present = x11_present,
++#endif
+    .swrast = &swrast_loader_shm_extension,
+ };
+ 
+@@ -1092,7 +1136,18 @@ platform_x11_finalize(_EGLDisplay *disp, bool force_zink)
+    if (!dri2_create_screen(disp))
+       return false;
+ 
++#ifdef __tunix__
++   if (dri2_dpy->x11_peer.provider) {
++      struct pipe_screen *pipe = dri2_dpy->dri_screen_render_gpu->base.screen;
++      if (!pipe->tunix.provider)
++         dri2_dpy->x11_peer.provider = 0;
++      else if (!tunix_x11_matches(&dri2_dpy->x11_peer, &pipe->tunix))
++         return false;
++   }
++   if (!dri2_dpy->x11_peer.provider && !dri2_setup_device(disp, true)) {
++#else
+    if (!dri2_setup_device(disp, disp->Options.ForceSoftware || force_zink)) {
++#endif
+       _eglError(EGL_NOT_INITIALIZED, "DRI2: failed to setup EGLDevice");
+       return false;
+    }
+@@ -1100,7 +1155,7 @@ platform_x11_finalize(_EGLDisplay *disp, bool force_zink)
+    dri2_setup_screen(disp);
+ 
+    if (!dri2_dpy->swrast) {
+-#ifdef HAVE_WAYLAND_PLATFORM
++#if defined(HAVE_WAYLAND_PLATFORM) && !defined(__tunix__)
+       if (dri2_dpy->kopper) {
+          free(dri2_dpy->device_name);
+          dri2_dpy->device_name = strdup("zink");
+@@ -1118,6 +1173,10 @@ platform_x11_finalize(_EGLDisplay *disp, bool force_zink)
+          dri2_set_WL_bind_wayland_display(disp);
+ #endif
+    }
++#ifdef __tunix__
++   if (dri2_dpy->x11_peer.provider)
++      dri2_setup_swap_interval(disp, 1);
++#endif
+    disp->Extensions.ANGLE_sync_control_rate = EGL_TRUE;
+    disp->Extensions.EXT_buffer_age = EGL_TRUE;
+    disp->Extensions.EXT_swap_buffers_with_damage = EGL_TRUE;
+@@ -1156,7 +1215,16 @@ dri2_initialize_x11_swrast(_EGLDisplay *disp)
+       dri2_dpy->loader_funcs = &swrast_loader_funcs;
+    }
+ 
+-   if (!platform_x11_finalize(disp, false))
++#ifdef __tunix__
++   if (!disp->Options.ForceSoftware && !debug_get_bool_option("LIBGL_DRI3_DISABLE", false))
++      tunix_x11_discover(dri2_dpy->conn, dri2_dpy->screen->root, &dri2_dpy->x11_peer);
++   uint64_t saved = tunix_render_select(dri2_dpy->x11_peer.provider);
++#endif
++   bool initialized = platform_x11_finalize(disp, false);
++#ifdef __tunix__
++   tunix_render_select(saved);
++#endif
++   if (!initialized)
+       return EGL_FALSE;
+ 
+    /* Fill vtbl last to prevent accidentally calling virtual function during
+@@ -1251,8 +1319,14 @@ dri2_initialize_x11(_EGLDisplay *disp)
+    if (dri2_dpy->kopper)
+       return dri2_initialize_x11_kopper(disp, force_zink);
+ 
++#ifdef __tunix__
++   /* DRI_SCREEN_SWRAST is the node-free Gallium frontend. The selected
++    * render provider, rather than an fd from the server, runs the GPU. */
++   return dri2_initialize_x11_swrast(disp);
++#else
+    if (disp->Options.ForceSoftware)
+       return dri2_initialize_x11_swrast(disp);
++#endif
+ 
+ #ifdef HAVE_LIBDRM
+    if (dri2_initialize_x11_dri3(disp))
+diff --git a/src/egl/main/egldisplay.c b/src/egl/main/egldisplay.c
+index ef653aa..daa35b2 100644
+--- a/src/egl/main/egldisplay.c
++++ b/src/egl/main/egldisplay.c
+@@ -143,6 +143,11 @@ _eglNativePlatformDetectNativeDisplay(void *nativeDisplay)
+       if (first_pointer == &wl_display_interface)
+          return _EGL_PLATFORM_WAYLAND;
+ #endif
++#if defined(__tunix__) && defined(HAVE_X11_PLATFORM)
++      /* A non-default native display not identified as Wayland is an
++       * Xlib Display. XCB uses its explicit platform entry point. */
++      return _EGL_PLATFORM_X11;
++#endif
+ 
+ #ifdef HAVE_DRM_PLATFORM
+       /* gbm has a pointer to its constructor as first element. */
+diff --git a/src/egl/meson.build b/src/egl/meson.build
+index 7a1f4d2..e07f7d2 100644
+--- a/src/egl/meson.build
++++ b/src/egl/meson.build
+@@ -97,7 +97,7 @@ if with_dri
+     if with_dri_platform == 'drm' or with_dri_platform == 'pseudo-drm'
+       files_egl += files('drivers/dri2/platform_x11_dri3.c')
+     endif
+-    deps_for_egl += [dep_x11_xcb, dep_xcb_xrandr, dep_xcb_xfixes, dep_xcb_shm]
++    deps_for_egl += [dep_x11_xcb, dep_xcb_xrandr, dep_xcb_xfixes, dep_xcb_shm, dep_xcb_dri3, dep_xcb_present]
+   endif
+   if with_gbm and not with_platform_android
+     files_egl += files('drivers/dri2/platform_drm.c')
+@@ -242,7 +242,9 @@ else
+     version : meson.project_version(),
+     libraries : libegl,
+     libraries_private: gl_priv_libs,
+-    requires_private : gl_priv_reqs,
++    # The Tunix loader is shared. X11 dependencies are private to the
++    # implementation. EGL header users can target Wayland alone.
++    requires_private : host_machine.system() == 'tunix' ? [] : gl_priv_reqs,
+     extra_cflags : gl_pkgconfig_c_flags,
+   )
+ endif
+diff --git a/src/gallium/auxiliary/pipe-loader/pipe_loader.h b/src/gallium/auxiliary/pipe-loader/pipe_loader.h
+index eda16a7..ba769aa 100644
+--- a/src/gallium/auxiliary/pipe-loader/pipe_loader.h
++++ b/src/gallium/auxiliary/pipe-loader/pipe_loader.h
+@@ -145,6 +145,9 @@ pipe_loader_release(struct pipe_loader_device **devs, int ndev);
+ bool
+ pipe_loader_sw_probe_dri(struct pipe_loader_device **devs,
+                          const struct drisw_loader_funcs *drisw_lf);
++#ifdef __tunix__
++void pipe_loader_sw_local(struct pipe_loader_device *);
++#endif
+ 
+ /**
+  * Initialize vk dri device give the drisw_loader_funcs.
+diff --git a/src/gallium/auxiliary/pipe-loader/pipe_loader_sw.c b/src/gallium/auxiliary/pipe-loader/pipe_loader_sw.c
+index f57bf55..a06d902 100644
+--- a/src/gallium/auxiliary/pipe-loader/pipe_loader_sw.c
++++ b/src/gallium/auxiliary/pipe-loader/pipe_loader_sw.c
+@@ -148,6 +148,14 @@ pipe_loader_vk_probe_init_common(struct pipe_loader_sw_device *sdev)
+ #endif
+ 
+ #ifdef HAVE_DRI
++#ifdef __tunix__
++void
++pipe_loader_sw_local(struct pipe_loader_device *dev)
++{
++   pipe_loader_sw_device(dev)->ws->tunix_local = true;
++}
++#endif
++
+ bool
+ pipe_loader_sw_probe_dri(struct pipe_loader_device **devs, const struct drisw_loader_funcs *drisw_lf)
+ {
+diff --git a/src/gallium/auxiliary/target-helpers/inline_sw_helper.h b/src/gallium/auxiliary/target-helpers/inline_sw_helper.h
+index e34fac2..03e682e 100644
+--- a/src/gallium/auxiliary/target-helpers/inline_sw_helper.h
++++ b/src/gallium/auxiliary/target-helpers/inline_sw_helper.h
+@@ -74,7 +74,7 @@ sw_screen_create_vk(struct sw_winsys *winsys, bool sw_vk)
+ {
+    UNUSED bool only_sw = debug_get_bool_option("LIBGL_ALWAYS_SOFTWARE", false);
+ #ifdef __tunix__
+-   if (!sw_vk) {
++   if (!sw_vk && !(winsys && winsys->tunix_local)) {
+       struct pipe_screen *screen = tunix_screen_create(
+          winsys, debug_get_option("GALLIUM_DRIVER", ""), only_sw);
+       if (screen || tunix_render_selected())
+diff --git a/src/gallium/auxiliary/target-helpers/sw_helper.h b/src/gallium/auxiliary/target-helpers/sw_helper.h
+index b9add31..cc60576 100644
+--- a/src/gallium/auxiliary/target-helpers/sw_helper.h
++++ b/src/gallium/auxiliary/target-helpers/sw_helper.h
+@@ -78,7 +78,7 @@ sw_screen_create_vk(struct sw_winsys *winsys, const struct pipe_screen_config *c
+ {
+    UNUSED bool only_sw = debug_get_bool_option("LIBGL_ALWAYS_SOFTWARE", false);
+ #ifdef __tunix__
+-   if (!sw_vk) {
++   if (!sw_vk && !(winsys && winsys->tunix_local)) {
+       struct pipe_screen *screen = tunix_screen_create(
+          winsys, debug_get_option("GALLIUM_DRIVER", ""), only_sw);
+       if (screen || tunix_render_selected())
+diff --git a/src/gallium/frontends/dri/drisw.c b/src/gallium/frontends/dri/drisw.c
+index 47e5dc1..0972fb4 100644
+--- a/src/gallium/frontends/dri/drisw.c
++++ b/src/gallium/frontends/dri/drisw.c
+@@ -44,6 +44,9 @@
+ #include "dri_query_renderer.h"
+ 
+ #include "util/libsync.h"
++#ifdef __tunix__
++#include <tunix/render_selection.h>
++#endif
+ 
+ #ifdef HAVE_LIBDRM
+ #include <xf86drm.h>
+@@ -161,6 +164,16 @@ drisw_get_image(struct dri_drawable *drawable,
+    get_image2(drawable, x, y, draw_w, draw_h, stride, data);
+ }
+ 
++static inline bool
++native_present(struct dri_screen *screen)
++{
++#ifdef __tunix__
++   return screen->loader.tunix_present && screen->base.screen->tunix.provider;
++#else
++   return false;
++#endif
++}
++
+ static inline void
+ drisw_present_texture(struct pipe_context *pipe, struct dri_drawable *drawable,
+                       struct pipe_resource *ptex, unsigned nrects, struct pipe_box *sub_box)
+@@ -170,6 +183,16 @@ drisw_present_texture(struct pipe_context *pipe, struct dri_drawable *drawable,
+    if (screen->swrast_no_present)
+       return;
+ 
++#ifdef __tunix__
++   if (native_present(screen)) {
++      /* Queue all writes, including the MSAA resolve, before the ordered
++       * snapshot request. The provider publishes only completed images. */
++      pipe->flush(pipe, NULL, 0);
++      screen->loader.tunix_present(drawable->loaderPrivate, ptex,
++                                   nrects ? sub_box : NULL);
++      return;
++   }
++#endif
+    screen->base.screen->flush_frontbuffer(screen->base.screen, pipe, ptex, 0, 0, drawable, nrects, sub_box);
+ }
+ 
+@@ -226,7 +249,7 @@ drisw_swap_buffers(struct dri_drawable *drawable, int nrects, const int *rects)
+       if (ctx->hud)
+          hud_run(ctx->hud, ctx->st->cso_context, ptex);
+ 
+-      st_context_flush(ctx->st, ST_FLUSH_FRONT, &fence, NULL, NULL);
++      st_context_flush(ctx->st, ST_FLUSH_FRONT, native_present(screen) ? NULL : &fence, NULL, NULL);
+ 
+       if (drawable->stvis.samples > 1) {
+          /* Resolve the back buffer. */
+@@ -235,9 +258,11 @@ drisw_swap_buffers(struct dri_drawable *drawable, int nrects, const int *rects)
+                        drawable->msaa_textures[ST_ATTACHMENT_BACK_LEFT]);
+       }
+ 
+-      screen->base.screen->fence_finish(screen->base.screen, ctx->st->pipe,
+-                                        fence, OS_TIMEOUT_INFINITE);
+-      screen->base.screen->fence_reference(screen->base.screen, &fence, NULL);
++      if (fence) {
++         screen->base.screen->fence_finish(screen->base.screen, ctx->st->pipe,
++                                           fence, OS_TIMEOUT_INFINITE);
++         screen->base.screen->fence_reference(screen->base.screen, &fence, NULL);
++      }
+       drisw_copy_to_front(ctx->st->pipe, drawable, ptex, 0, NULL);
+       drawable->buffer_age = 1;
+ 
+@@ -267,11 +292,13 @@ drisw_copy_sub_buffer(struct dri_drawable *drawable, int x, int y,
+ 
+       struct pipe_fence_handle *fence = NULL;
+ 
+-      st_context_flush(ctx->st, ST_FLUSH_FRONT, &fence, NULL, NULL);
++      st_context_flush(ctx->st, ST_FLUSH_FRONT, native_present(screen) ? NULL : &fence, NULL, NULL);
+ 
+-      screen->base.screen->fence_finish(screen->base.screen, ctx->st->pipe,
+-                                        fence, OS_TIMEOUT_INFINITE);
+-      screen->base.screen->fence_reference(screen->base.screen, &fence, NULL);
++      if (fence) {
++         screen->base.screen->fence_finish(screen->base.screen, ctx->st->pipe,
++                                           fence, OS_TIMEOUT_INFINITE);
++         screen->base.screen->fence_reference(screen->base.screen, &fence, NULL);
++      }
+ 
+       if (drawable->stvis.samples > 1) {
+          /* Resolve the back buffer. */
+@@ -396,7 +423,8 @@ drisw_allocate_textures(struct dri_context *stctx,
+          dri_drawable_get_format(drawable, statts[i], &format, &bind);
+ 
+          /* if we don't do any present, no need for display targets */
+-         if (statts[i] != ST_ATTACHMENT_DEPTH_STENCIL && !screen->swrast_no_present)
++         if (statts[i] != ST_ATTACHMENT_DEPTH_STENCIL &&
++             !screen->swrast_no_present && !native_present(screen))
+             bind |= PIPE_BIND_DISPLAY_TARGET;
+ 
+          if (format == PIPE_FORMAT_NONE)
+@@ -407,9 +435,16 @@ drisw_allocate_textures(struct dri_context *stctx,
+          templ.nr_samples = 0;
+          templ.nr_storage_samples = 0;
+ 
++         /* Tunix X11 publishes front-buffer updates explicitly from
++          * drisw_flush_frontbuffer, including for software contexts.
++          * Softpipe keeps its tile map beyond nested glReadPixels and
++          * even drawable teardown. A map callback would reload stale X
++          * pixels or write back to a pixmap that no longer exists. */
+          if (statts[i] == ST_ATTACHMENT_FRONT_LEFT &&
+-                    screen->base.screen->resource_create_front &&
+-                    loader->getImage2) {
++#ifdef __tunix__
++             !screen->loader.tunix_present &&
++#endif
++             screen->base.screen->resource_create_front && loader->getImage2) {
+             drawable->textures[statts[i]] =
+                screen->base.screen->resource_create_front(screen->base.screen, &templ, (const void *)drawable);
+          } else
+@@ -518,6 +553,10 @@ drisw_init_screen(struct dri_screen *screen, bool driver_name_is_inferred)
+    if (!success)
+       success = pipe_loader_sw_probe_dri(&screen->dev, lf);
+ 
++#ifdef __tunix__
++   if (success && screen->loader.tunix_present && !tunix_render_selected())
++      pipe_loader_sw_local(screen->dev);
++#endif
+    if (success)
+       pscreen = pipe_loader_create_screen(screen->dev, driver_name_is_inferred);
+ 
+diff --git a/src/gallium/include/frontend/sw_winsys.h b/src/gallium/include/frontend/sw_winsys.h
+index 9c916f8..ed321b9 100644
+--- a/src/gallium/include/frontend/sw_winsys.h
++++ b/src/gallium/include/frontend/sw_winsys.h
+@@ -63,6 +63,9 @@ struct sw_displaytarget;
+  */
+ struct sw_winsys
+ {
++#ifdef __tunix__
++   bool tunix_local;
++#endif
+    void 
+    (*destroy)( struct sw_winsys *ws );
+ 
+diff --git a/src/gallium/include/mesa_interface.h b/src/gallium/include/mesa_interface.h
+index c55024f..1ee610d 100644
+--- a/src/gallium/include/mesa_interface.h
++++ b/src/gallium/include/mesa_interface.h
+@@ -766,12 +766,20 @@ typedef struct {
+ 
+ struct __DRIkopperLoaderExtensionRec;
+ 
++struct pipe_resource;
++struct pipe_box;
++
+ struct dri_loader_funcs {
+    const __DRIimageLookupExtension *image_lookup;
+    const __DRIimageLoaderExtension *image;
+    const __DRIswrastLoaderExtension *swrast;
+    const __DRImutableRenderBufferLoaderExtension *mutable_render_buffer;
+    const struct __DRIkopperLoaderExtensionRec *kopper;
++#ifdef __tunix__
++   /* Internal to one Mesa build. An X loader without a matching server
++    * uses local software surfaces even if another provider is available. */
++   void (*tunix_present)(void *, struct pipe_resource *, const struct pipe_box *);
++#endif
+ };
+ 
+ /* Mesa-internal interface between the GLX, GBM, and EGL DRI driver loaders, and
+diff --git a/src/glx/drisw_glx.c b/src/glx/drisw_glx.c
+index b7baa94..40843ef 100644
+--- a/src/glx/drisw_glx.c
++++ b/src/glx/drisw_glx.c
+@@ -47,6 +47,11 @@
+ #include "mesa/glapi/glapi/glapi.h"
+ #include "dispatch.h"
+ #include "x11_display.h"
++#ifdef __tunix__
++#include <tunix/render_selection.h>
++#include "dri_screen.h"
++#include "pipe/p_screen.h"
++#endif
+ 
+ static int xshm_error = 0;
+ static int xshm_opcode = -1;
+@@ -132,6 +137,9 @@ XCreateDrawable(struct drisw_drawable * pdp, int shmid, Display * dpy)
+ static void
+ XDestroyDrawable(struct drisw_drawable * pdp, Display * dpy, XID drawable)
+ {
++#ifdef __tunix__
++   tunix_x11_destroy(pdp->native);
++#endif
+    if (pdp->ximage)
+       XDestroyImage(pdp->ximage);
+ 
+@@ -158,6 +166,12 @@ get_drawable_geometry(struct dri_drawable * draw,
+    Window root;
+    unsigned uw, uh, bw, depth;
+ 
++#ifdef __tunix__
++   if (pdp->native) {
++      tunix_x11_geometry(pdp->native, x, y, w, h);
++      return;
++   }
++#endif
+    drawable = pdraw->xDrawable;
+ 
+    uw = uh = 0;
+@@ -412,14 +426,29 @@ static const __DRIkopperLoaderExtension kopperLoaderExtension = {
+     .GetDrawableInfo        = kopperGetDrawableInfo,
+ };
+ 
++#ifdef __tunix__
++static void
++drisw_present(void *opaque, struct pipe_resource *texture, const struct pipe_box *damage)
++{
++   struct drisw_drawable *pdp = opaque;
++   tunix_x11_present(pdp->native, texture, damage, pdp->swapInterval);
++}
++#endif
++
+ static const struct dri_loader_funcs loader_funcs_shm = {
+    .swrast = &swrastLoaderExtension_shm,
+    .kopper = &kopperLoaderExtension,
++#ifdef __tunix__
++   .tunix_present = drisw_present,
++#endif
+ };
+ 
+ static const struct dri_loader_funcs loader_funcs_noshm = {
+    .swrast = &swrastLoaderExtension,
+    .kopper = &kopperLoaderExtension,
++#ifdef __tunix__
++   .tunix_present = drisw_present,
++#endif
+ };
+ 
+ /**
+@@ -522,6 +551,17 @@ driswCreateDrawable(struct glx_screen *base, XID xDrawable,
+    }
+ 
+    pdp->swapInterval = dri_get_initial_swap_interval(psc->base.frontend_screen);
++#ifdef __tunix__
++   if (psc->peer.provider) {
++      pdp->native = tunix_x11_create(conn, RootWindow(dpy, base->scr), xDrawable,
++                                      type & GLX_WINDOW_BIT, &psc->peer);
++      if (!pdp->native) {
++         XDestroyDrawable(pdp, dpy, xDrawable);
++         free(pdp);
++         return NULL;
++      }
++   }
++#endif
+    /* Create a new drawable */
+    pdp->base.dri_drawable = dri_create_drawable(psc->base.frontend_screen, config->driConfig, !(type & GLX_WINDOW_BIT), pdp);
+    if (psc->kopper)
+@@ -581,7 +621,13 @@ driswKopperSetSwapInterval(__GLXDRIdrawable *pdraw, int interval)
+    if (!dri_valid_swap_interval(psc->base.frontend_screen, interval))
+       return GLX_BAD_VALUE;
+ 
+-   kopperSetSwapInterval(pdp->base.dri_drawable, interval);
++#ifdef __tunix__
++   if (pdp->native) {
++      if (interval < 0 || interval > 1)
++         return GLX_BAD_VALUE;
++   } else
++#endif
++      kopperSetSwapInterval(pdp->base.dri_drawable, interval);
+    pdp->swapInterval = interval;
+ 
+    return 0;
+@@ -638,7 +684,32 @@ driswCreateScreen(int screen, struct glx_display *priv, enum glx_driver glx_driv
+       loader_funcs = &loader_funcs_shm;
+    priv->driver = glx_driver ? GLX_DRIVER_ZINK_YES : GLX_DRIVER_SW;
+ 
+-   if (!dri_screen_init(&psc->base, priv, screen, -1, loader_funcs, driver_name_is_inferred)) {
++#ifdef __tunix__
++   if (!debug_get_bool_option("LIBGL_ALWAYS_SOFTWARE", false) &&
++       !debug_get_bool_option("LIBGL_DRI3_DISABLE", false))
++      tunix_x11_discover(XGetXCBConnection(priv->dpy), RootWindow(priv->dpy, screen),
++                         &psc->peer);
++   uint64_t saved = tunix_render_select(psc->peer.provider);
++#endif
++   bool initialized = dri_screen_init(&psc->base, priv, screen, -1, loader_funcs,
++                                      driver_name_is_inferred);
++#ifdef __tunix__
++   tunix_render_select(saved);
++   if (initialized && psc->peer.provider) {
++      struct pipe_screen *pipe = psc->base.frontend_screen->base.screen;
++      if (!pipe->tunix.provider)
++         psc->peer.provider = 0;
++      else if (!tunix_x11_matches(&psc->peer, &pipe->tunix))
++         goto handle_error;
++      else {
++         free(psc->base.driverName);
++         psc->base.driverName = strdup("tunix");
++         if (!psc->base.driverName)
++            goto handle_error;
++      }
++   }
++#endif
++   if (!initialized) {
+       if (!glx_driver || !driver_name_is_inferred)
+          ErrorMessageF("glx: failed to create drisw screen\n");
+       goto handle_error;
+@@ -653,6 +724,13 @@ driswCreateScreen(int screen, struct glx_display *priv, enum glx_driver glx_driv
+    if (!glx_driver)
+       psp->copySubBuffer = drisw_copy_sub_buffer;
+ 
++#ifdef __tunix__
++   if (psc->peer.provider) {
++      psp->setSwapInterval = driswKopperSetSwapInterval;
++      psp->getSwapInterval = kopperGetSwapInterval;
++      psp->maxSwapInterval = 1;
++   }
++#endif
+    if (psc->kopper) {
+       /* The NVIDIA X server claims a window for its own GLX as soon as a
+        * GLX window is created for it, after which a Vulkan swapchain can no
+@@ -675,6 +753,10 @@ driswCreateScreen(int screen, struct glx_display *priv, enum glx_driver glx_driv
+  handle_error:
+ 
+    glx_screen_cleanup(&psc->base);
++#ifdef __tunix__
++   if (psc->base.frontend_screen)
++      driDestroyScreen(psc->base.frontend_screen);
++#endif
+    free(psc);
+ 
+    if (glx_driver & GLX_DRIVER_ZINK_YES && !driver_name_is_inferred)
+diff --git a/src/glx/drisw_priv.h b/src/glx/drisw_priv.h
+index e853c32..5267412 100644
+--- a/src/glx/drisw_priv.h
++++ b/src/glx/drisw_priv.h
+@@ -28,6 +28,9 @@
+ 
+ #include <X11/extensions/XShm.h>
+ #include "kopper_interface.h"
++#ifdef __tunix__
++#include "tunix_x11.h"
++#endif
+ 
+ struct drisw_display
+ {
+@@ -38,6 +41,9 @@ struct drisw_screen
+    struct glx_screen base;
+ 
+    bool kopper;
++#ifdef __tunix__
++   struct tunix_render_provider peer;
++#endif
+ };
+ 
+ struct drisw_drawable
+@@ -50,6 +56,9 @@ struct drisw_drawable
+    XShmSegmentInfo shminfo;
+    int xDepth;
+    int swapInterval;
++#ifdef __tunix__
++   struct tunix_x11_drawable *native;
++#endif
+ };
+ 
+ #endif
+diff --git a/src/glx/glx_pbuffer.c b/src/glx/glx_pbuffer.c
+index 8c09d4b..289c2d6 100644
+--- a/src/glx/glx_pbuffer.c
++++ b/src/glx/glx_pbuffer.c
+@@ -303,9 +303,13 @@ __glXQueryDrawable(Display * dpy, GLXDrawable drawable,
+ 
+       psc = pdraw->psc;
+ 
++      *value = 0;
++#ifdef GLX_USE_DRM
+       if (psc->display->driver == GLX_DRIVER_DRI3)
+          *value = dri3_get_buffer_age(pdraw);
+-      else if (psc->display->driver == GLX_DRIVER_ZINK_YES)
++      else
++#endif
++      if (psc->display->driver == GLX_DRIVER_ZINK_YES)
+          *value = kopper_get_buffer_age(pdraw);
+ 
+       return 1;
+diff --git a/src/glx/glxcmds.c b/src/glx/glxcmds.c
+index d207266..0418ecc 100644
+--- a/src/glx/glxcmds.c
++++ b/src/glx/glxcmds.c
+@@ -22,7 +22,7 @@
+ #include "apple/apple_glx.h"
+ #include "util/u_debug.h"
+ #else
+-#ifndef GLX_USE_WINDOWSGL
++#if !defined(GLX_USE_WINDOWSGL) && !defined(__tunix__)
+ #include <X11/extensions/xf86vmode.h>
+ #endif /* GLX_USE_WINDOWSGL */
+ #endif
+@@ -1838,7 +1838,7 @@ GLboolean
+ __glxGetMscRate(struct glx_screen *psc,
+       int32_t * numerator, int32_t * denominator)
+ {
+-#if !defined(GLX_USE_WINDOWSGL)
++#if !defined(GLX_USE_WINDOWSGL) && !defined(__tunix__)
+    XF86VidModeModeLine mode_line;
+    int dot_clock;
+    int i;
+diff --git a/src/glx/glxext.c b/src/glx/glxext.c
+index 1764f30..6ee6614 100644
+--- a/src/glx/glxext.c
++++ b/src/glx/glxext.c
+@@ -749,6 +749,13 @@ bind_extensions(struct glx_screen *psc, const char *driverName)
+       return;
+ #endif
+ 
++#ifdef __tunix__
++   if (psc->display->driver == GLX_DRIVER_SW && psc->driScreen.setSwapInterval) {
++      __glXEnableDirectExtension(psc, "GLX_EXT_swap_control");
++      __glXEnableDirectExtension(psc, "GLX_SGI_swap_control");
++      __glXEnableDirectExtension(psc, "GLX_MESA_swap_control");
++   }
++#endif
+    if (psc->display->driver != GLX_DRIVER_SW) {
+       __glXEnableDirectExtension(psc, "GLX_EXT_buffer_age");
+       __glXEnableDirectExtension(psc, "GLX_EXT_swap_control");
+diff --git a/src/glx/meson.build b/src/glx/meson.build
+index 6ac1a0b..505fb76 100644
+--- a/src/glx/meson.build
++++ b/src/glx/meson.build
+@@ -135,14 +135,23 @@ libgl = shared_library(
+   link_args : [ld_args_bsymbolic, ld_args_gc_sections, extra_ld_args_libgl],
+   dependencies : [
+     dep_libdrm, dep_dl, dep_m, dep_thread, dep_x11, dep_xcb_glx, dep_xcb,
+-    dep_x11_xcb, dep_xext, dep_xxf86vm, dep_xcb_shm, extra_deps_libgl,
++    dep_x11_xcb, dep_xext, dep_xxf86vm, dep_xcb_shm, dep_xcb_dri3, dep_xcb_present, extra_deps_libgl,
+   ],
+   version : gl_lib_version,
+   darwin_versions : '4.0.0',
+   install : true,
+ )
+ 
+-if not with_glvnd
++if host_machine.system() == 'tunix'
++  # Publish the transport-specific build inputs only to GLX clients.
++  pkg.generate(
++    name : 'glx',
++    description : 'Mesa GLX Library',
++    version : meson.project_version(),
++    requires : ['gl', 'x11'],
++    variables : ['glx_tls=yes'],
++  )
++elif not with_glvnd
+   pkg.generate(
+     name : 'glx',
+     description : 'Mesa GLX Library',
+diff --git a/src/mesa/glapi/tunix/meson.build b/src/mesa/glapi/tunix/meson.build
+index c4d256b..37eb5fb 100644
+--- a/src/mesa/glapi/tunix/meson.build
++++ b/src/mesa/glapi/tunix/meson.build
+@@ -1,7 +1,7 @@
+ # SPDX-License-Identifier: MIT
+ # Copyright (c) 2026 Tunix contributors
+ 
+-# No GLX, DRI or second dispatch table. Both desktop entry libraries share
++# Both the GLX and standalone OpenGL entry libraries share
+ # Mesa's per-thread dispatch with libEGL and libGLESv2 in libgallium.
+ foreach gl : [['GL', '1'], ['OpenGL', '0']]
+   api = gl[0].to_lower()
+@@ -13,6 +13,18 @@ foreach gl : [['GL', '1'], ['OpenGL', '0']]
+     depend_files : glapi_xml_py_deps + files('../mapi_abi.py', '../new/gen_gldispatch_mapi.py'),
+     capture : true,
+   )
++  if api == 'gl' and with_glx == 'dri'
++    # Preserve all Tunix desktop symbols and their existing dispatch slots.
++    # GLX links this bridge into the same libGL.so.1.
++    libglapi_bridge = static_library(
++      'tunix_glapi_bridge', ['desktop.c', entries],
++      c_args : [gcc_lto_quirk, '-DTUNIX_GL_ENTRIES="gl_tunix.h"'],
++      gnu_symbol_visibility : 'hidden',
++      include_directories : [inc_mesa, inc_src, inc_include],
++      dependencies : [dep_thread, idep_mesautilc11],
++    )
++    continue
++  endif
+   lib = shared_library(
+     gl[0],
+     ['desktop.c', entries],
+diff --git a/src/meson.build b/src/meson.build
+index ed1a44a..24922f1 100644
+--- a/src/meson.build
++++ b/src/meson.build
+@@ -164,7 +164,7 @@ if with_egl
+   subdir('egl')
+ endif
+ if with_gallium
+-  if with_glx == 'dri' or with_platform_x11
++  if (with_glx == 'dri' or with_platform_x11) and host_machine.system() != 'tunix'
+     subdir('gallium/targets/dril')
+   endif
+ endif
+@@ -175,7 +175,15 @@ endif
+ 
+ # This must be after at least mesa, glx, and gallium, since libgl will be
+ # defined in one of those subdirs depending on the glx provider.
+-if with_glx != 'disabled' and not with_glvnd
++if with_glx != 'disabled' and host_machine.system() == 'tunix'
++  pkg.generate(
++    name : 'gl',
++    description : 'Mesa desktop OpenGL for EGL',
++    version : meson.project_version(),
++    libraries : libgl,
++    libraries_private : gl_priv_libs,
++  )
++elif with_glx != 'disabled' and not with_glvnd
+   pkg.generate(
+     name : 'gl',
+     description : 'Mesa OpenGL Library',
+diff --git a/src/x11/meson.build b/src/x11/meson.build
+index 5955a29..13ad139 100644
+--- a/src/x11/meson.build
++++ b/src/x11/meson.build
+@@ -11,11 +11,15 @@ if with_dri_platform == 'drm' or with_dri_platform == 'pseudo-drm'
+   loader_x11_files += files('x11_dri3.c')
+ endif
+ 
++if host_machine.system() == 'tunix'
++  loader_x11_files += files('tunix_x11.c')
++endif
++
+ libloader_x11 = static_library(
+   'loader_x11',
+   loader_x11_files,
+   gnu_symbol_visibility : 'hidden',
+-  include_directories : [inc_include, inc_src],
++  include_directories : [inc_include, inc_src, include_directories('../gallium/include')],
+   dependencies : [
+     idep_mesautil,
+     dep_libdrm, dep_xcb_dri3, dep_xcb_present, dep_xcb_sync, dep_xshmfence,
+diff --git a/src/x11/tunix_x11.c b/src/x11/tunix_x11.c
+new file mode 100644
+index 0000000..4ba95df
+--- /dev/null
++++ b/src/x11/tunix_x11.c
+@@ -0,0 +1,322 @@
++/* SPDX-License-Identifier: MIT
++ * Copyright (c) 2026 Tunix contributors
++ *
++ * Common GLX and EGL-X11 window transport. DRI3 buffers are completed
++ * snapshots. The client owns its render target continuously, and can start
++ * the next draw as soon as it queues Present. No dma-buf or DRM node.
++ */
++#include "tunix_x11.h"
++#include "pipe/p_screen.h"
++#include "pipe/p_state.h"
++#include "frontend/winsys_handle.h"
++#include <tunix/render_image.h>
++#include <fcntl.h>
++#include <stdlib.h>
++#include <sys/ioctl.h>
++#include <unistd.h>
++#include <xcb/dri3.h>
++#include <xcb/present.h>
++
++struct tunix_x11_drawable {
++   xcb_connection_t *conn;
++   xcb_window_t root;
++   xcb_drawable_t target;
++   uint64_t provider, layouts;
++   uint16_t width, height;
++   int16_t x, y;
++   uint8_t depth;
++   bool failed;
++
++   /* Only window drawables have an event subscription. One outstanding
++    * Present per drawable bounds queued latency, not drawable count. */
++   xcb_special_event_t *queue;
++   xcb_present_event_t event;
++   uint32_t serial;
++   bool pending, async, checks;
++   xcb_void_cookie_t create, post, release;
++};
++
++static bool
++accepted(xcb_connection_t *conn, xcb_void_cookie_t request)
++{
++   xcb_generic_error_t *error = xcb_request_check(conn, request);
++   if (!error)
++      return !xcb_connection_has_error(conn);
++   free(error);
++   return false;
++}
++
++bool
++tunix_x11_discover(xcb_connection_t *conn, xcb_window_t root,
++                   struct tunix_render_provider *out)
++{
++   const xcb_query_extension_reply_t *dri = xcb_get_extension_data(conn, &xcb_dri3_id);
++   const xcb_query_extension_reply_t *present = xcb_get_extension_data(conn, &xcb_present_id);
++   if (!dri || !dri->present || !present || !present->present)
++      return false;
++
++   xcb_dri3_query_version_cookie_t version = xcb_dri3_query_version(conn, 1, 2);
++   xcb_present_query_version_cookie_t events = xcb_present_query_version(conn, 1, 2);
++   xcb_dri3_query_version_reply_t *a = xcb_dri3_query_version_reply(conn, version, NULL);
++   xcb_present_query_version_reply_t *b = xcb_present_query_version_reply(conn, events, NULL);
++   bool ready = a && a->major_version == 1 && a->minor_version >= 2 &&
++                b && b->major_version == 1;
++   free(a);
++   free(b);
++   if (!ready)
++      return false;
++
++   xcb_dri3_open_reply_t *reply =
++      xcb_dri3_open_reply(conn, xcb_dri3_open(conn, root, XCB_NONE), NULL);
++   if (!reply)
++      return false;
++
++   int *fds = xcb_dri3_open_reply_fds(conn, reply);
++   struct tunix_render_provider description;
++   bool ok = false;
++   if (reply->nfd == 1 && !reply->length) {
++      const int required = F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_WRITE | F_SEAL_SEAL;
++      int seals = fcntl(fds[0], F_GET_SEALS);
++      ok = seals >= 0 && (seals & required) == required &&
++           pread(fds[0], &description, sizeof(description), 0) == sizeof(description) &&
++           description.version == TU_RENDER_PROVIDER_VERSION &&
++           description.size == sizeof(description) && !description.context &&
++           description.provider && description.protocol && description.imports &&
++           (description.flags & TU_RENDER_ACCELERATED);
++   }
++   for (int i = 0; i < reply->nfd; ++i)
++      close(fds[i]);
++   free(reply);
++   if (ok)
++      *out = description;
++   return ok;
++}
++
++static void
++dispatch(struct tunix_x11_drawable *d, xcb_generic_event_t *event)
++{
++   xcb_present_generic_event_t *generic = (void *)event;
++   if (generic->evtype == XCB_PRESENT_CONFIGURE_NOTIFY) {
++      xcb_present_configure_notify_event_t *e = (void *)event;
++      /* PresentWindowDestroyed in the Present ConfigureNotify wire ABI. */
++      if (e->pixmap_flags & 1)
++         d->failed = true;
++      d->width = e->width;
++      d->height = e->height;
++      d->x = e->x;
++      d->y = e->y;
++   } else if (generic->evtype == XCB_PRESENT_COMPLETE_NOTIFY) {
++      xcb_present_complete_notify_event_t *e = (void *)event;
++      if (e->kind == XCB_PRESENT_COMPLETE_KIND_PIXMAP && e->serial == d->serial)
++         d->pending = false;
++   }
++   free(event);
++}
++
++static void
++drain(struct tunix_x11_drawable *d)
++{
++   if (!d->queue)
++      return;
++   xcb_generic_event_t *event;
++   while ((event = xcb_poll_for_special_event(d->conn, d->queue)))
++      dispatch(d, event);
++   d->failed |= xcb_connection_has_error(d->conn) != 0;
++}
++
++bool
++tunix_x11_matches(const struct tunix_render_provider *peer,
++                  const struct tunix_render_provider *local)
++{
++   return local->provider == peer->provider &&
++          local->protocol == peer->protocol &&
++          local->revision == peer->revision &&
++          (local->flags & TU_RENDER_ACCELERATED) &&
++          (local->exports & peer->imports);
++}
++
++static void
++discard_checks(struct tunix_x11_drawable *d)
++{
++   if (d->checks) {
++      xcb_discard_reply(d->conn, d->create.sequence);
++      xcb_discard_reply(d->conn, d->post.sequence);
++      xcb_discard_reply(d->conn, d->release.sequence);
++      d->checks = false;
++   }
++}
++
++static bool
++pace(struct tunix_x11_drawable *d)
++{
++   drain(d);
++   if (!d->pending || d->failed) {
++      /* A Complete on this private queue proves the server accepted this
++       * frame. Do not add a synchronous request to the normal fast path. */
++      discard_checks(d);
++      return !d->failed;
++   }
++
++   /* No event yet. Check the last request first so one sequence barrier
++    * covers the whole batch. A rejected pixmap will never signal Present. */
++   bool ok = accepted(d->conn, d->release);
++   ok &= accepted(d->conn, d->post);
++   ok &= accepted(d->conn, d->create);
++   d->checks = false;
++   d->failed |= !ok;
++   while (d->pending && !d->failed) {
++      xcb_generic_event_t *event = xcb_wait_for_special_event(d->conn, d->queue);
++      if (!event)
++         d->failed = true;
++      else
++         dispatch(d, event);
++   }
++   return !d->failed;
++}
++
++void
++tunix_x11_destroy(struct tunix_x11_drawable *d)
++{
++   if (!d)
++      return;
++   discard_checks(d);
++   if (d->queue) {
++      /* The application may already have destroyed the X window. Avoid
++       * delivering a cleanup error to an unrelated Xlib event handler. */
++      xcb_void_cookie_t stop =
++         xcb_present_select_input_checked(d->conn, d->event, d->target, 0);
++      xcb_discard_reply(d->conn, stop.sequence);
++      xcb_unregister_for_special_event(d->conn, d->queue);
++   }
++   free(d);
++}
++
++struct tunix_x11_drawable *
++tunix_x11_create(xcb_connection_t *conn, xcb_window_t root, xcb_drawable_t target,
++                 bool window, const struct tunix_render_provider *peer)
++{
++   struct tunix_x11_drawable *d = calloc(1, sizeof(*d));
++   if (!d)
++      return NULL;
++   d->conn = conn;
++   d->root = root;
++   d->target = target;
++   d->provider = peer->provider;
++   d->layouts = peer->imports;
++   if (window) {
++      d->event = xcb_generate_id(conn);
++      d->queue = xcb_register_for_special_xge(conn, &xcb_present_id, d->event, NULL);
++      if (!d->queue)
++         goto fail;
++      if (!accepted(conn, xcb_present_select_input_checked(
++              conn, d->event, target, XCB_PRESENT_EVENT_MASK_CONFIGURE_NOTIFY |
++                                      XCB_PRESENT_EVENT_MASK_COMPLETE_NOTIFY)))
++         goto fail;
++      xcb_present_query_capabilities_reply_t *caps =
++         xcb_present_query_capabilities_reply(
++            conn, xcb_present_query_capabilities(conn, target), NULL);
++      d->async = caps && (caps->capabilities & XCB_PRESENT_CAPABILITY_ASYNC);
++      free(caps);
++   }
++
++   xcb_get_geometry_reply_t *geometry =
++      xcb_get_geometry_reply(conn, xcb_get_geometry(conn, target), NULL);
++   if (!geometry)
++      goto fail;
++   d->width = geometry->width;
++   d->height = geometry->height;
++   d->x = geometry->x;
++   d->y = geometry->y;
++   d->depth = geometry->depth;
++   free(geometry);
++   if (d->depth != 24 && d->depth != 32)
++      goto fail;
++   return d;
++fail:
++   tunix_x11_destroy(d);
++   return NULL;
++}
++
++bool
++tunix_x11_live(struct tunix_x11_drawable *d)
++{
++   return !d || (!d->failed && !xcb_connection_has_error(d->conn));
++}
++
++void
++tunix_x11_geometry(struct tunix_x11_drawable *d, int *x, int *y, int *w, int *h)
++{
++   drain(d);
++   *x = d->x;
++   *y = d->y;
++   *w = d->width;
++   *h = d->height;
++}
++
++void
++tunix_x11_present(struct tunix_x11_drawable *d, struct pipe_resource *texture,
++                  const struct pipe_box *region, int interval)
++{
++   struct pipe_screen *screen = texture->screen;
++   if (!pace(d))
++      return;
++   if (texture->width0 != d->width || texture->height0 != d->height)
++      return; /* Configure overtook drawing. The next validation resizes. */
++
++   struct winsys_handle handle = {
++      .type = WINSYS_HANDLE_TYPE_TUNIX_LEAF,
++      .tunix_layouts = screen->tunix.exports & d->layouts
++   };
++   if (!handle.tunix_layouts || d->provider != screen->tunix.provider ||
++       !screen->resource_get_handle ||
++       !screen->resource_get_handle(screen, NULL, texture, &handle, 0)) {
++      d->failed = true;
++      return;
++   }
++   int fd = handle.handle;
++   struct tunix_render_single view = {
++      .image = {.version = TU_RENDER_IMAGE_VERSION, .size = sizeof(view)}
++   };
++   if (ioctl(fd, TU_RENDER_DESCRIBE_IMAGE, &view) ||
++       !(tunix_render_snapshot_layout(&view) & handle.tunix_layouts) ||
++       view.image.provider != d->provider || view.image.width != d->width ||
++       view.image.height != d->height || view.plane.offset > UINT32_MAX ||
++       view.plane.stride > UINT32_MAX) {
++      close(fd);
++      d->failed = true;
++      return;
++   }
++
++   xcb_connection_t *conn = d->conn;
++   xcb_pixmap_t pixmap = xcb_generate_id(conn);
++   /* XCB consumes fd. Both X and Wayland retain independent references if
++    * we free the XID immediately after posting or exit before completion. */
++   d->create = xcb_dri3_pixmap_from_buffers_checked(
++      conn, pixmap, d->root, 1, d->width, d->height,
++      view.plane.stride, view.plane.offset, 0, 0, 0, 0, 0, 0, d->depth, 32,
++      view.image.modifier, &fd);
++   if (d->queue && !region) {
++      uint32_t options = !interval && d->async ? XCB_PRESENT_OPTION_ASYNC : 0;
++      d->post = xcb_present_pixmap_checked(conn, d->target, pixmap, ++d->serial,
++                       XCB_NONE, XCB_NONE, 0, 0, XCB_NONE, XCB_NONE, XCB_NONE,
++                       options, 0, 0, 0, 0, NULL);
++      d->release = xcb_free_pixmap_checked(conn, pixmap);
++      /* XCB sequence numbers can wrap to zero on a busy display. */
++      d->checks = true;
++      d->pending = true;
++      d->failed |= xcb_flush(conn) <= 0;
++   } else {
++      /* Pixmaps and GLX_MESA_copy_sub_buffer require X copy semantics. */
++      int x = region ? region->x : 0, y = region ? region->y : 0;
++      xcb_gcontext_t gc = xcb_generate_id(conn);
++      xcb_create_gc(conn, gc, d->target, XCB_GC_GRAPHICS_EXPOSURES, &(uint32_t){0});
++      d->post = xcb_copy_area_checked(conn, pixmap, d->target, gc, x, y, x, y,
++                                      region ? region->width : d->width,
++                                      region ? region->height : d->height);
++      xcb_free_gc(conn, gc);
++      d->release = xcb_free_pixmap_checked(conn, pixmap);
++      d->failed |= !accepted(conn, d->release);
++      d->failed |= !accepted(conn, d->post);
++      d->failed |= !accepted(conn, d->create);
++   }
++}
+diff --git a/src/x11/tunix_x11.h b/src/x11/tunix_x11.h
+new file mode 100644
+index 0000000..25f2495
+--- /dev/null
++++ b/src/x11/tunix_x11.h
+@@ -0,0 +1,35 @@
++/* SPDX-License-Identifier: MIT
++ * Copyright (c) 2026 Tunix contributors
++ */
++#ifndef TUNIX_X11_H
++#define TUNIX_X11_H
++
++#include <stdbool.h>
++#include <stdint.h>
++#include <xcb/xcb.h>
++#include <tunix/render_provider.h>
++
++struct pipe_resource;
++struct pipe_box;
++struct tunix_x11_drawable;
++
++/* Discovery only. The caller still has to open and match the selected
++ * renderer through its own Tunix credentials and render scope. */
++bool tunix_x11_discover(xcb_connection_t *, xcb_window_t root,
++                        struct tunix_render_provider *);
++
++/* Check the independently opened device against the server's description
++ * before passing any target to the native presentation callbacks. */
++bool tunix_x11_matches(const struct tunix_render_provider *peer,
++                       const struct tunix_render_provider *local);
++
++struct tunix_x11_drawable *
++tunix_x11_create(xcb_connection_t *, xcb_window_t root, xcb_drawable_t drawable,
++                 bool window, const struct tunix_render_provider *);
++void tunix_x11_destroy(struct tunix_x11_drawable *);
++void tunix_x11_geometry(struct tunix_x11_drawable *, int *x, int *y, int *w, int *h);
++void tunix_x11_present(struct tunix_x11_drawable *, struct pipe_resource *,
++                       const struct pipe_box *, int interval);
++bool tunix_x11_live(struct tunix_x11_drawable *);
++
++#endif

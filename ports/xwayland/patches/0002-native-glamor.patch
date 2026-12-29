@@ -1,0 +1,670 @@
+diff --git a/glamor/glamor.c b/glamor/glamor.c
+index 1f96bc2..817105e 100644
+--- a/glamor/glamor.c
++++ b/glamor/glamor.c
+@@ -580,8 +580,15 @@ glamor_setup_formats(ScreenPtr screen)
+         glamor_add_format(screen, 32, PICT_a8r8g8b8,
+                           GL_BGRA, GL_BGRA, GL_UNSIGNED_BYTE, TRUE);
+     } else {
++        /* X11 depth 24 leaves the high byte undefined. Use an opaque
++         * backing texture when the allocation becomes an ARGB snapshot. */
+         glamor_add_format(screen, 24, PICT_x8r8g8b8,
+-                          GL_RGBA, GL_BGRA, GL_UNSIGNED_INT_8_8_8_8_REV, TRUE);
++#ifdef __tunix__
++                          GL_RGB8,
++#else
++                          GL_RGBA,
++#endif
++                          GL_BGRA, GL_UNSIGNED_INT_8_8_8_8_REV, TRUE);
+         glamor_add_format(screen, 32, PICT_a8r8g8b8,
+                           GL_RGBA, GL_BGRA, GL_UNSIGNED_INT_8_8_8_8_REV, TRUE);
+     }
+diff --git a/hw/xwayland/meson.build b/hw/xwayland/meson.build
+index 5855aca..54ac12c 100644
+--- a/hw/xwayland/meson.build
++++ b/hw/xwayland/meson.build
+@@ -110,13 +110,23 @@ endif
+ 
+ xwayland_glamor = []
+ if build_xwayland_glamor
+-    srcs += [
+-              'xwayland-glamor.c',
++    srcs += 'xwayland-glamor.c'
++    if build_xwayland_tunix
++        native_protocol = dependency('tunix-wayland-protocols')
++        buffer_xml = native_protocol.get_variable(pkgconfig: 'pkgdatadir') / 'tunix-buffer-v1.xml'
++        srcs += ['xwayland-glamor-tunix.c', 'xwayland-glamor-tunix.h']
++        srcs += client_header.process(buffer_xml)
++        srcs += code.process(buffer_xml)
++        xwayland_dep += [dependency('egl'), dependency('gl')]
++    else
++        xwayland_dep += gbm_dep
++        srcs += [
+               'xwayland-dmabuf.h',
+               'xwayland-dmabuf.c',
+               'xwayland-glamor-gbm.c',
+               'xwayland-glamor-gbm.h'
+             ]
++    endif
+ 
+     if build_xv
+         srcs += 'xwayland-glamor-xv.c'
+@@ -124,7 +134,6 @@ if build_xwayland_glamor
+ 
+     srcs += client_header.process('drm.xml')
+     srcs += code.process('drm.xml')
+-    xwayland_dep += gbm_dep
+     xwayland_glamor += glamor
+ endif
+ 
+diff --git a/hw/xwayland/xwayland-glamor-tunix.c b/hw/xwayland/xwayland-glamor-tunix.c
+new file mode 100644
+index 0000000..2f5f47b
+--- /dev/null
++++ b/hw/xwayland/xwayland-glamor-tunix.c
+@@ -0,0 +1,203 @@
++/* SPDX-License-Identifier: MIT
++ * Copyright (c) 2026 Tunix contributors
++ *
++ * Keep the X backing pixmap private to Glamor. A Wayland attachment names
++ * a completed generation, never a writable texture or a Linux render node.
++ */
++#include <xwayland-config.h>
++#define EGL_NO_X11
++#define MESA_EGL_NO_X11_HEADERS
++#include <EGL/egl.h>
++#include <EGL/eglext.h>
++#include <EGL/egltunix_render.h>
++#include <GL/gl.h>
++#include <glamor.h>
++#include "tunix-buffer-v1-client-protocol.h"
++#include "xwayland-screen.h"
++#include "xwayland-pixmap.h"
++#include "xwayland-shm.h"
++
++static void
++device(void *data, struct tunix_buffer_manager_v1 *manager,
++       uint32_t high, uint32_t low, uint32_t formats)
++{
++    struct xwl_screen *screen = data;
++    struct xwl_tunix *backend = screen->tunix;
++
++    backend->provider = ((uint64_t) high << 32) | low;
++    backend->layouts = formats;
++    screen->expecting_event--;
++}
++
++static const struct tunix_buffer_manager_v1_listener feedback = { device };
++
++void
++xwl_glamor_init_wl_registry(struct xwl_screen *screen, struct wl_registry *registry,
++                            uint32_t id, const char *interface, uint32_t version)
++{
++    if (version < 2 || screen->tunix ||
++        strcmp(interface, tunix_buffer_manager_v1_interface.name))
++        return;
++    struct xwl_tunix *backend = calloc(1, sizeof(*backend));
++    if (!backend)
++        return;
++    backend->manager = wl_registry_bind(registry, id, &tunix_buffer_manager_v1_interface, 2);
++    if (!backend->manager) {
++        free(backend);
++        return;
++    }
++    if (tunix_buffer_manager_v1_add_listener(backend->manager, &feedback, screen) < 0) {
++        tunix_buffer_manager_v1_destroy(backend->manager);
++        free(backend);
++        return;
++    }
++    screen->tunix = backend;
++    screen->expecting_event++;
++}
++
++void
++xwl_tunix_finish(struct xwl_screen *screen)
++{
++    if (screen->egl_display) {
++        eglMakeCurrent(screen->egl_display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
++        if (screen->egl_context)
++            eglDestroyContext(screen->egl_display, screen->egl_context);
++        eglTerminate(screen->egl_display);
++        screen->egl_display = screen->egl_context = NULL;
++    }
++    if (screen->tunix) {
++        if (getenv("TUNIX_DESKTOP_PROFILE"))
++            ErrorF("Xwayland: Glamor snapshots=%llu staged=%llu\n",
++                   (unsigned long long) screen->tunix->snapshots,
++                   (unsigned long long) screen->tunix->staged);
++        tunix_buffer_manager_v1_destroy(screen->tunix->manager);
++        free(screen->tunix);
++        screen->tunix = NULL;
++    }
++}
++
++static Bool
++bind_context(struct xwl_screen *screen, EGLenum api, const EGLint *attributes)
++{
++    EGLDisplay dpy = screen->egl_display;
++    if (!eglBindAPI(api))
++        return FALSE;
++    EGLContext context = eglCreateContext(dpy, EGL_NO_CONFIG_KHR, EGL_NO_CONTEXT, attributes);
++    if (!context)
++        return FALSE;
++    if (!eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, context)) {
++        eglDestroyContext(dpy, context);
++        return FALSE;
++    }
++    screen->egl_context = context;
++    return TRUE;
++}
++
++Bool
++xwl_tunix_init_egl(struct xwl_screen *screen)
++{
++    struct xwl_tunix *backend = screen->tunix;
++    if (!backend || !backend->provider || !backend->layouts ||
++        (screen->depth != 24 && screen->depth != 32))
++        return FALSE;
++
++    screen->egl_display = eglGetPlatformDisplay(EGL_PLATFORM_WAYLAND_KHR, screen->display, NULL);
++    if (!screen->egl_display || !eglInitialize(screen->egl_display, NULL, NULL) ||
++        !eglQueryTunixRendererTUNIX(screen->egl_display, &backend->renderer) ||
++        backend->renderer.provider != backend->provider ||
++        !(backend->renderer.flags & TU_RENDER_ACCELERATED))
++        goto fail;
++    backend->layouts &= backend->renderer.exports;
++    if (!backend->layouts)
++        goto fail;
++
++    /* A backend may support only GLES. Never infer the API from a vendor ID. */
++    const EGLint gl[] = { EGL_CONTEXT_MAJOR_VERSION, 3, EGL_CONTEXT_MINOR_VERSION, 1, EGL_NONE };
++    const EGLint es[] = { EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE };
++    if (((screen->glamor & XWL_GLAMOR_GL) && bind_context(screen, EGL_OPENGL_API, gl)) ||
++        ((screen->glamor & XWL_GLAMOR_GLES) && bind_context(screen, EGL_OPENGL_ES_API, es)))
++        return TRUE;
++fail:
++    xwl_tunix_finish(screen);
++    return FALSE;
++}
++
++void
++xwl_tunix_init_screen(struct xwl_screen *screen)
++{
++    ErrorF("Xwayland: Tunix EGL Glamor, provider %llu, %s\n",
++           (unsigned long long) screen->tunix->provider, glGetString(GL_RENDERER));
++}
++
++/* A release only retires a Wayland proxy. The provider owns the exported
++ * storage until the last importer lets go, even if the X pixmap goes away. */
++static void
++retire(void *data, struct wl_buffer *buffer)
++{
++    wl_buffer_destroy(buffer);
++}
++
++static const struct wl_buffer_listener release = { retire };
++
++static void
++release_shm(void *data)
++{
++    xwl_shm_destroy_pixmap(data);
++}
++
++static struct wl_buffer *
++stage_pixmap(PixmapPtr pixmap)
++{
++    DrawablePtr draw = &pixmap->drawable;
++    ScreenPtr screen = draw->pScreen;
++    PixmapPtr copy = xwl_shm_create_pixmap(screen, draw->width, draw->height, draw->depth,
++                                           CREATE_PIXMAP_USAGE_BACKING_PIXMAP);
++    if (!copy)
++        return NULL;
++    struct wl_buffer *buffer = xwl_shm_pixmap_get_wl_buffer(copy);
++    if (!buffer || !xwl_pixmap_set_buffer_release_cb(copy, release_shm, copy)) {
++        xwl_shm_destroy_pixmap(copy);
++        return NULL;
++    }
++    screen->GetImage(draw, 0, 0, draw->width, draw->height, ZPixmap,
++                     ~0UL, copy->devPrivate.ptr);
++    return buffer;
++}
++
++static int
++export_texture(struct xwl_screen *screen, PixmapPtr pixmap)
++{
++    GLuint texture = glamor_get_pixmap_texture(pixmap);
++    if (!texture)
++        return -1;
++    xwl_glamor_egl_make_current(screen);
++    glFlush();
++    const EGLAttrib attributes[] = { EGL_IMAGE_PRESERVED, EGL_TRUE, EGL_NONE };
++    EGLImage image = eglCreateImage(screen->egl_display, screen->egl_context,
++                                    EGL_GL_TEXTURE_2D, (EGLClientBuffer) (uintptr_t) texture,
++                                    attributes);
++    if (!image)
++        return -1;
++    int fd = eglExportTunixImageForLayoutsTUNIX(screen->egl_display, image,
++                                               screen->tunix->layouts);
++    eglDestroyImage(screen->egl_display, image);
++    return fd;
++}
++
++struct wl_buffer *
++xwl_glamor_pixmap_get_wl_buffer(PixmapPtr pixmap)
++{
++    struct xwl_screen *screen = xwl_screen_get(pixmap->drawable.pScreen);
++    int fd = export_texture(screen, pixmap);
++    if (fd < 0) {
++        screen->tunix->staged++;
++        return stage_pixmap(pixmap);
++    }
++    if (!screen->tunix->snapshots++ && getenv("TUNIX_DESKTOP_PROFILE"))
++        ErrorF("Xwayland: first native GPU snapshot\n");
++    struct wl_buffer *buffer = tunix_buffer_manager_v1_create_buffer(screen->tunix->manager, fd);
++    close(fd);
++    if (buffer)
++        wl_buffer_add_listener(buffer, &release, NULL);
++    return buffer;
++}
+diff --git a/hw/xwayland/xwayland-glamor-tunix.h b/hw/xwayland/xwayland-glamor-tunix.h
+new file mode 100644
+index 0000000..1c8e20e
+--- /dev/null
++++ b/hw/xwayland/xwayland-glamor-tunix.h
+@@ -0,0 +1,20 @@
++/* SPDX-License-Identifier: MIT
++ * Copyright (c) 2026 Tunix contributors
++ */
++#pragma once
++
++#include "xwayland-types.h"
++#include <tunix/render_provider.h>
++
++/* The compositor selects the render incarnation. No screen or FD here
++ * conveys permission to take over an output. */
++struct xwl_tunix {
++    struct tunix_buffer_manager_v1 *manager;
++    struct tunix_render_provider renderer;
++    uint64_t provider, layouts;
++    uint64_t snapshots, staged;
++};
++
++Bool xwl_tunix_init_egl(struct xwl_screen *screen);
++void xwl_tunix_init_screen(struct xwl_screen *screen);
++void xwl_tunix_finish(struct xwl_screen *screen);
+diff --git a/hw/xwayland/xwayland-glamor.c b/hw/xwayland/xwayland-glamor.c
+index b7f98d3..5ab6b77 100644
+--- a/hw/xwayland/xwayland-glamor.c
++++ b/hw/xwayland/xwayland-glamor.c
+@@ -42,7 +42,7 @@
+ 
+ #include "xwayland-dmabuf.h"
+ #include "xwayland-glamor.h"
+-#include "xwayland-glamor-gbm.h"
++
+ #include "xwayland-present.h"
+ #include "xwayland-screen.h"
+ #include "xwayland-window.h"
+@@ -111,6 +111,7 @@ xwl_glamor_check_flip(WindowPtr present_window, PixmapPtr pixmap)
+     return TRUE;
+ }
+ 
++#ifdef XWL_HAS_GBM
+ void
+ xwl_glamor_init_wl_registry(struct xwl_screen *xwl_screen,
+                             struct wl_registry *registry,
+@@ -137,6 +138,8 @@ xwl_glamor_has_wl_interfaces(struct xwl_screen *xwl_screen)
+     return TRUE;
+ }
+ 
++#endif
++
+ static Bool
+ xwl_glamor_create_screen_resources(ScreenPtr screen)
+ {
+@@ -174,6 +177,7 @@ glamor_egl_fd_name_from_pixmap(ScreenPtr screen,
+     return 0;
+ }
+ 
++#ifdef XWL_HAS_GBM
+ int
+ xwl_glamor_get_fence(struct xwl_screen *xwl_screen)
+ {
+@@ -222,6 +226,8 @@ xwl_glamor_wait_fence(struct xwl_screen *xwl_screen, int fence_fd)
+     }
+ }
+ 
++#endif
++
+ Bool
+ xwl_glamor_init(struct xwl_screen *xwl_screen)
+ {
+@@ -234,6 +240,10 @@ xwl_glamor_init(struct xwl_screen *xwl_screen)
+         return FALSE;
+     }
+ 
++#ifdef XWL_HAS_TUNIX
++    if (!xwl_tunix_init_egl(xwl_screen))
++        return FALSE;
++#else
+     if (!xwl_glamor_has_wl_interfaces(xwl_screen)) {
+         ErrorF("Xwayland glamor: GBM Wayland interfaces not available\n");
+         return FALSE;
+@@ -244,16 +254,28 @@ xwl_glamor_init(struct xwl_screen *xwl_screen)
+         return FALSE;
+     }
+ 
++#endif
++
+     if (!glamor_init(xwl_screen->screen, GLAMOR_USE_EGL_SCREEN)) {
+         ErrorF("Failed to initialize glamor\n");
++#ifdef XWL_HAS_TUNIX
++        /* The software GLX config provider needs no Wayland EGL context. */
++        xwl_screen->glamor_ctx = NULL;
++        xwl_tunix_finish(xwl_screen);
++#endif
+         return FALSE;
+     }
+ 
++#ifdef XWL_HAS_TUNIX
++    xwl_tunix_init_screen(xwl_screen);
++#else
+     if (!xwl_glamor_gbm_init_screen(xwl_screen)) {
+         ErrorF("EGL backend init_screen() failed, disabling glamor\n");
+         return FALSE;
+     }
+ 
++#endif
++
+     xwl_screen->CreateScreenResources = screen->CreateScreenResources;
+     screen->CreateScreenResources = xwl_glamor_create_screen_resources;
+ 
+diff --git a/hw/xwayland/xwayland-glamor.h b/hw/xwayland/xwayland-glamor.h
+index ef312a8..c0d51cf 100644
+--- a/hw/xwayland/xwayland-glamor.h
++++ b/hw/xwayland/xwayland-glamor.h
+@@ -34,7 +34,11 @@
+ #include <xf86drm.h>
+ 
+ #include "xwayland-types.h"
++#ifdef XWL_HAS_TUNIX
++#include "xwayland-glamor-tunix.h"
++#else
+ #include "xwayland-glamor-gbm.h"
++#endif
+ #include "dri3.h"
+ 
+ typedef enum _xwl_glamor_mode_flags{
+diff --git a/hw/xwayland/xwayland-present.c b/hw/xwayland/xwayland-present.c
+index f349f71..356a7eb 100644
+--- a/hw/xwayland/xwayland-present.c
++++ b/hw/xwayland/xwayland-present.c
+@@ -328,7 +328,7 @@ xwl_present_free_event(struct xwl_present_event *event)
+ static void
+ xwl_present_free_idle_vblank(present_vblank_ptr vblank)
+ {
+-#if defined(XWL_HAS_GLAMOR) && defined(DRI3)
++#if defined(XWL_HAS_GBM) && defined(DRI3)
+     if (vblank->release_syncobj) {
+         /* transfer implicit fence to release syncobj */
+         int fence_fd = xwl_glamor_dmabuf_export_sync_file(vblank->pixmap);
+@@ -508,7 +508,7 @@ xwl_present_buffer_release(void *data)
+ 
+     vblank = &event->vblank;
+ 
+-#if defined(XWL_HAS_GLAMOR) && defined(DRI3)
++#if defined(XWL_HAS_GBM) && defined(DRI3)
+     if (vblank->release_syncobj) {
+         /* transfer implicit fence to release syncobj */
+         int fence_fd = xwl_glamor_dmabuf_export_sync_file(vblank->pixmap);
+@@ -717,7 +717,7 @@ static int
+ xwl_present_flush_fenced(WindowPtr window)
+ {
+     int fence = -1;
+-#ifdef XWL_HAS_GLAMOR
++#ifdef XWL_HAS_GBM
+     struct xwl_screen *xwl_screen = xwl_screen_get(window->drawable.pScreen);
+     fence = xwl_glamor_get_fence(xwl_screen);
+ #endif /* XWL_HAS_GLAMOR */
+@@ -766,6 +766,11 @@ xwl_present_check_flip(RRCrtcPtr crtc,
+         pixmap->drawable.height != window_pixmap->drawable.height)
+         return FALSE;
+ 
++#ifdef XWL_HAS_TUNIX
++    /* A snapshot is minted only when a flip actually goes ahead. */
++    if (xwl_window->xwl_screen->glamor)
++        return FALSE;
++#endif
+     if (!xwl_pixmap_get_wl_buffer(pixmap))
+         return FALSE;
+ 
+@@ -792,7 +797,7 @@ xwl_present_check_flip(RRCrtcPtr crtc,
+     if (!RegionEqual(&xwl_window->toplevel->winSize, &present_window->winSize))
+         return FALSE;
+ 
+-#ifdef XWL_HAS_GLAMOR
++#ifdef XWL_HAS_GBM
+     if (!xwl_glamor_supports_implicit_sync(xwl_window->xwl_screen) &&
+         !xwl_window->xwl_screen->explicit_sync)
+         return FALSE;
+@@ -887,7 +892,7 @@ xwl_present_flip(present_vblank_ptr vblank, RegionPtr damage)
+ 
+     event->pixmap = pixmap;
+ 
+-#if defined(XWL_HAS_GLAMOR) && defined(DRI3)
++#if defined(XWL_HAS_GBM) && defined(DRI3)
+     if (vblank->acquire_syncobj && vblank->release_syncobj) {
+         if (xwl_window->xwl_screen->explicit_sync) {
+             xwl_glamor_dri3_syncobj_passthrough(xwl_window,
+@@ -956,7 +961,7 @@ xwl_present_flip(present_vblank_ptr vblank, RegionPtr damage)
+     return TRUE;
+ }
+ 
+-#if defined(XWL_HAS_GLAMOR) && defined(DRI3)
++#if defined(XWL_HAS_GBM) && defined(DRI3)
+ static void
+ xwl_present_acquire_fence_avail(int fd, int xevents, void *data)
+ {
+@@ -974,7 +979,7 @@ static Bool
+ xwl_present_wait_acquire_fence_avail(struct xwl_screen *xwl_screen,
+                                      present_vblank_ptr vblank)
+ {
+-#if defined(XWL_HAS_GLAMOR) && defined(DRI3)
++#if defined(XWL_HAS_GBM) && defined(DRI3)
+     /* If the compositor does not support explicit sync we need to wait for the
+      * acquire fence to be submitted before flipping. */
+     if (vblank->flip && !xwl_screen->explicit_sync &&
+@@ -1381,7 +1386,7 @@ xwl_present_init(ScreenPtr screen)
+         return FALSE;
+ 
+     xwl_screen->present_capabilities = XWL_PRESENT_CAPS;
+-#ifdef XWL_HAS_GLAMOR
++#ifdef XWL_HAS_GBM
+     if (xwl_glamor_supports_syncobjs(xwl_screen))
+         xwl_screen->present_capabilities |=
+             PresentCapabilitySyncobj;
+diff --git a/hw/xwayland/xwayland-screen.c b/hw/xwayland/xwayland-screen.c
+index 12a4fea..6139f8f 100644
+--- a/hw/xwayland/xwayland-screen.c
++++ b/hw/xwayland/xwayland-screen.c
+@@ -241,7 +241,7 @@ xwl_close_screen(ScreenPtr screen)
+     struct xwl_output *xwl_output, *next_xwl_output;
+     struct xwl_seat *xwl_seat, *next_xwl_seat;
+     struct xwl_wl_surface *xwl_wl_surface, *xwl_wl_surface_next;
+-#ifdef XWL_HAS_GLAMOR
++#ifdef XWL_HAS_GBM
+     xwl_dmabuf_feedback_destroy(&xwl_screen->default_feedback);
+ #endif
+     DeleteCallback(&PropertyStateCallback, xwl_property_callback, screen);
+@@ -296,6 +296,15 @@ xwl_close_screen(ScreenPtr screen)
+     wl_registry_destroy(xwl_screen->registry);
+     wl_registry_destroy(xwl_screen->input_registry);
+ 
++#ifdef XWL_HAS_TUNIX
++    /* Glamor retires its FBOs while both EGL and its native display are live. */
++    screen->CloseScreen = xwl_screen->CloseScreen;
++    Bool closed = screen->CloseScreen(screen);
++    xwl_tunix_finish(xwl_screen);
++    wl_display_disconnect(xwl_screen->display);
++    free(xwl_screen);
++    return closed;
++#else
+     wl_display_disconnect(xwl_screen->display);
+ 
+     screen->CloseScreen = xwl_screen->CloseScreen;
+@@ -303,6 +312,7 @@ xwl_close_screen(ScreenPtr screen)
+     free(xwl_screen);
+ 
+     return screen->CloseScreen(screen);
++#endif
+ }
+ 
+ struct xwl_seat *
+@@ -1103,7 +1113,7 @@ xwl_screen_init(ScreenPtr pScreen, int argc, char **argv)
+         return FALSE;
+     }
+ 
+-#ifdef XWL_HAS_GLAMOR
++#ifdef XWL_HAS_GBM
+     if (xwl_screen->glamor && !xwl_glamor_init_gbm(xwl_screen)) {
+         ErrorF("xwayland glamor: failed to setup GBM backend, falling back to sw accel\n");
+         xwl_screen->glamor = 0;
+diff --git a/hw/xwayland/xwayland-screen.h b/hw/xwayland/xwayland-screen.h
+index 5c4fa41..47f4283 100644
+--- a/hw/xwayland/xwayland-screen.h
++++ b/hw/xwayland/xwayland-screen.h
+@@ -151,6 +151,9 @@ struct xwl_screen {
+     void *egl_display, *egl_context;
+ 
+     struct glamor_context *glamor_ctx;
++#ifdef XWL_HAS_TUNIX
++    struct xwl_tunix *tunix;
++#endif
+ 
+     Atom allow_commits_prop;
+ 
+diff --git a/hw/xwayland/xwayland-window-buffers.c b/hw/xwayland/xwayland-window-buffers.c
+index 246bf07..6cdcc2d 100644
+--- a/hw/xwayland/xwayland-window-buffers.c
++++ b/hw/xwayland/xwayland-window-buffers.c
+@@ -33,7 +33,7 @@
+ #include "xwayland-screen.h"
+ #include "xwayland-glamor-gbm.h"
+ #include "xwayland-window-buffers.h"
+-#ifdef XWL_HAS_GLAMOR
++#ifdef XWL_HAS_GBM
+ #include "glamor.h"
+ #endif
+ #include "dri3.h"
+@@ -110,7 +110,7 @@ xwl_window_buffer_dispose(struct xwl_window_buffer *xwl_window_buffer)
+     RegionDestroy(xwl_window_buffer->damage_region);
+ 
+     if (xwl_window_buffer->pixmap) {
+-#ifdef XWL_HAS_GLAMOR
++#ifdef XWL_HAS_GBM
+         xwl_glamor_gbm_dispose_syncpts(xwl_window_buffer->pixmap);
+ #endif /* XWL_HAS_GLAMOR */
+         xwl_window_buffer_destroy_pixmap (xwl_window_buffer);
+@@ -328,7 +328,7 @@ xwl_window_allocate_pixmap(struct xwl_window *xwl_window)
+     ScreenPtr screen = xwl_window->xwl_screen->screen;
+     PixmapPtr window_pixmap;
+ 
+-#ifdef XWL_HAS_GLAMOR
++#ifdef XWL_HAS_GBM
+     /* Try the xwayland/glamor direct hook first */
+     window_pixmap = xwl_glamor_create_pixmap_for_window(xwl_window);
+     if (window_pixmap)
+@@ -391,7 +391,7 @@ xwl_window_handle_pixmap_sync(struct xwl_window *xwl_window,
+                               struct xwl_window_buffer *xwl_window_buffer)
+ {
+     Bool implicit_sync = TRUE;
+-#ifdef XWL_HAS_GLAMOR
++#ifdef XWL_HAS_GBM
+     struct xwl_screen *xwl_screen = xwl_window->xwl_screen;
+ 
+     if (!xwl_glamor_supports_implicit_sync(xwl_screen)) {
+@@ -428,7 +428,7 @@ xwl_window_swap_pixmap(struct xwl_window *xwl_window, Bool handle_sync)
+         RegionPtr full_damage = xwl_window_buffer->damage_region;
+         BoxPtr pBox = RegionRects(full_damage);
+         int nBox = RegionNumRects(full_damage);
+-#ifdef XWL_HAS_GLAMOR
++#ifdef XWL_HAS_GBM
+         xwl_glamor_gbm_wait_syncpts(xwl_window_buffer->pixmap);
+ #endif /* XWL_HAS_GLAMOR */
+         while (nBox--) {
+diff --git a/hw/xwayland/xwayland-window.c b/hw/xwayland/xwayland-window.c
+index c3cc56c..515cf86 100644
+--- a/hw/xwayland/xwayland-window.c
++++ b/hw/xwayland/xwayland-window.c
+@@ -1544,7 +1544,7 @@ ensure_surface_for_window(WindowPtr window)
+     if (!xwl_screen->rootless && !xwl_create_root_surface(xwl_window))
+         goto err;
+ 
+-#ifdef XWL_HAS_GLAMOR
++#ifdef XWL_HAS_GBM
+     if (xwl_screen->dmabuf_protocol_version >= 4)
+         xwl_dmabuf_setup_feedback_for_window(xwl_window);
+ #endif
+@@ -1752,12 +1752,12 @@ xwl_window_dispose(struct xwl_window *xwl_window)
+     if (xwl_window_has_viewport_enabled(xwl_window))
+         xwl_window_disable_viewport(xwl_window);
+ #ifdef XWL_HAS_GLAMOR
++#ifdef XWL_HAS_GBM
+     xwl_dmabuf_feedback_destroy(&xwl_window->feedback);
++#endif
+ 
+-#ifdef HAVE_GBM
+     if (xwl_window->xwl_screen->present)
+         xwl_present_for_each_frame_callback(xwl_window, xwl_present_unrealize_window);
+-#endif /* HAVE_GBM */
+ #endif /* XWL_HAS_GLAMOR */
+ 
+     if (xwl_window->tearing_control)
+@@ -2079,7 +2079,14 @@ xwl_window_attach_buffer(struct xwl_window *xwl_window)
+     PixmapPtr pixmap;
+     int i;
+ 
+-    pixmap = xwl_window_swap_pixmap(xwl_window, TRUE);
++#ifdef XWL_HAS_TUNIX
++    /* The provider takes a snapshot. Keep drawing into the same private
++     * pixmap instead of rotating a second copy through the damage history. */
++    if (xwl_screen->glamor)
++        pixmap = xwl_screen->screen->GetWindowPixmap(surface_window);
++    else
++#endif
++        pixmap = xwl_window_swap_pixmap(xwl_window, TRUE);
+     buffer = xwl_pixmap_get_wl_buffer(pixmap);
+ 
+     if (!buffer) {
+diff --git a/include/meson.build b/include/meson.build
+index 95a825e..291e191 100644
+--- a/include/meson.build
++++ b/include/meson.build
+@@ -329,9 +329,12 @@ xkb_data.set_quoted('XKM_OUTPUT_DIR', xkb_output_dir + '/')
+ configure_file(output : 'xkb-config.h',
+                configuration : xkb_data)
+ 
+-build_xwayland_glamor = build_glamor and gbm_dep.found()
+-
+ xwayland_data = configuration_data()
++build_xwayland_tunix = build_glamor and host_machine.system() == 'tunix'
++build_xwayland_glamor = build_glamor and (gbm_dep.found() or build_xwayland_tunix)
++xwayland_data.set('XWL_HAS_GBM', build_xwayland_glamor and not build_xwayland_tunix ? '1' : false)
++xwayland_data.set('XWL_HAS_TUNIX', build_xwayland_tunix ? '1' : false)
++
+ xwayland_data.set('XWL_HAS_GLAMOR', build_xwayland_glamor ? '1' : false)
+ xwayland_data.set('XWL_HAS_LIBDECOR', have_libdecor ? '1' : false)
+ xwayland_data.set('XWL_HAS_XWAYLAND_EXTENSION', xwaylandproto_dep.found() ? '1' : false)
+diff --git a/include/xwayland-config.h.meson.in b/include/xwayland-config.h.meson.in
+index 17ca8fc..13a385c 100644
+--- a/include/xwayland-config.h.meson.in
++++ b/include/xwayland-config.h.meson.in
+@@ -6,6 +6,8 @@
+ 
+ /* Build glamor support for Xwayland */
+ #mesondefine XWL_HAS_GLAMOR
++#mesondefine XWL_HAS_GBM
++#mesondefine XWL_HAS_TUNIX
+ 
+ /* Build Xwayland with libdecor support*/
+ #mesondefine XWL_HAS_LIBDECOR

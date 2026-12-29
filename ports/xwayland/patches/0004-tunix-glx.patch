@@ -1,0 +1,140 @@
+diff --git a/glamor/glamor_glx_provider.c b/glamor/glamor_glx_provider.c
+index c27141c..737cce5 100644
+--- a/glamor/glamor_glx_provider.c
++++ b/glamor/glamor_glx_provider.c
+@@ -65,6 +65,7 @@ struct egl_screen {
+     __GLXscreen base;
+     EGLDisplay display;
+     EGLConfig *configs;
++    bool owns_display;
+ };
+ 
+ static void
+@@ -74,6 +75,8 @@ egl_screen_destroy(__GLXscreen *_screen)
+ 
+     /* XXX do we leak the fbconfig list? */
+ 
++    if (screen->owns_display)
++        eglTerminate(screen->display);
+     free(screen->configs);
+     __glXScreenDestroy(_screen);
+     free(_screen);
+@@ -99,7 +102,9 @@ egl_drawable_copy_sub_buffer(__GLXdrawable *draw, int x, int y, int w, int h)
+ static void
+ egl_drawable_wait_x(__GLXdrawable *draw)
+ {
+-    glamor_block_handler(draw->pDraw->pScreen);
++    if (dixPrivateKeyRegistered(&glamor_screen_private_key) &&
++        glamor_get_screen_private(draw->pDraw->pScreen))
++        glamor_block_handler(draw->pDraw->pScreen);
+ }
+ 
+ static void
+@@ -213,7 +218,7 @@ translate_eglconfig(ScreenPtr pScreen, struct egl_screen *screen, EGLConfig hc,
+     GET(EGL_TRANSPARENT_BLUE_VALUE, transparentBlue);
+     GET(EGL_SAMPLE_BUFFERS, sampleBuffers);
+     GET(EGL_SAMPLES, samples);
+-    if (c->base.renderType & GLX_PBUFFER_BIT) {
++    if (c->base.drawableType & GLX_PBUFFER_BIT) {
+         GET(EGL_MAX_PBUFFER_WIDTH, maxPbufferWidth);
+         GET(EGL_MAX_PBUFFER_HEIGHT, maxPbufferHeight);
+         GET(EGL_MAX_PBUFFER_PIXELS, maxPbufferPixels);
+@@ -338,9 +343,10 @@ egl_mirror_configs(ScreenPtr pScreen, struct egl_screen *screen)
+     int i, j, k, nconfigs;
+     struct egl_config *c = NULL;
+     EGLConfig *host_configs = NULL;
+-    bool can_srgb = epoxy_has_gl_extension("GL_ARB_framebuffer_sRGB") ||
++    bool can_srgb = !screen->owns_display &&
++                   (epoxy_has_gl_extension("GL_ARB_framebuffer_sRGB") ||
+                     epoxy_has_gl_extension("GL_EXT_framebuffer_sRGB") ||
+-                    epoxy_has_gl_extension("GL_EXT_sRGB_write_control");
++                    epoxy_has_gl_extension("GL_EXT_sRGB_write_control"));
+ 
+     eglGetConfigs(screen->display, NULL, 0, &nconfigs);
+     if (!(host_configs = calloc(nconfigs, sizeof *host_configs)))
+@@ -382,9 +388,12 @@ egl_screen_probe(ScreenPtr pScreen)
+     if (enableIndirectGLX)
+         return NULL; /* not implemented */
+ 
+-    glamor_screen = glamor_get_screen_private(pScreen);
++    glamor_screen = dixPrivateKeyRegistered(&glamor_screen_private_key) ?
++                    glamor_get_screen_private(pScreen) : NULL;
++#ifndef __tunix__
+     if (!glamor_screen)
+         return NULL;
++#endif
+ 
+     if (!(screen = calloc(1, sizeof *screen)))
+         return NULL;
+@@ -394,7 +403,26 @@ egl_screen_probe(ScreenPtr pScreen)
+     base->createDrawable = egl_create_glx_drawable;
+     /* base.swapInterval = NULL; */
+ 
+-    screen->display = glamor_screen->ctx.display;
++    if (glamor_screen) {
++        screen->display = glamor_screen->ctx.display;
++    }
++#ifdef __tunix__
++    else {
++        /* Only translate EGL configs. Contexts stay in the clients.
++         * Selecting this fallback does not enable indirect GLX or DRI3. */
++        /* Epoxy has no current display to query for an EGL version here. */
++        PFNEGLGETPLATFORMDISPLAYPROC get_display =
++            (PFNEGLGETPLATFORMDISPLAYPROC) eglGetProcAddress("eglGetPlatformDisplay");
++        screen->display = get_display ? get_display(EGL_PLATFORM_SURFACELESS_MESA,
++                                                    EGL_DEFAULT_DISPLAY, NULL)
++                                      : EGL_NO_DISPLAY;
++        if (!screen->display || !eglInitialize(screen->display, NULL, NULL)) {
++            free(screen);
++            return NULL;
++        }
++        screen->owns_display = true;
++    }
++#endif
+ 
+     __glXInitExtensionEnableBits(screen->base.glx_enable_bits);
+     __glXEnableExtension(base->glx_enable_bits, "GLX_ARB_context_flush_control");
+@@ -414,11 +442,14 @@ egl_screen_probe(ScreenPtr pScreen)
+ 
+     base->fbconfigs = egl_mirror_configs(pScreen, screen);
+     if (!base->fbconfigs) {
++        if (screen->owns_display)
++            eglTerminate(screen->display);
++        free(screen->configs);
+         free(screen);
+         return NULL;
+     }
+ 
+-    if (!screen->base.glvnd && glamor_screen->glvnd_vendor)
++    if (!screen->base.glvnd && glamor_screen && glamor_screen->glvnd_vendor)
+         screen->base.glvnd = strdup(glamor_screen->glvnd_vendor);
+ 
+     if (!screen->base.glvnd)
+diff --git a/hw/xwayland/xwayland-screen.c b/hw/xwayland/xwayland-screen.c
+index 920ea16..0a46b21 100644
+--- a/hw/xwayland/xwayland-screen.c
++++ b/hw/xwayland/xwayland-screen.c
+@@ -32,6 +32,9 @@
+ 
+ #ifdef XWL_HAS_GLAMOR
+ #include <glamor.h>
++#ifdef XWL_HAS_TUNIX
++#include <glamor_glx_provider.h>
++#endif
+ #endif
+ 
+ #include <X11/Xatom.h>
+@@ -1222,6 +1225,13 @@ xwl_screen_init(ScreenPtr pScreen, int argc, char **argv)
+     }
+ #endif
+ 
++#if defined(XWL_HAS_TUNIX) && defined(GLXEXT)
++    /* X11 clients can draw locally even when the compositor offers only
++     * wl_shm. Keep the visual descriptions available in both cases. */
++    if (!xwl_screen->glamor)
++        GlxPushProvider(&glamor_provider);
++#endif
++
+     /* After glamor so we wrap its PictureScreen hooks when present. */
+     xwl_picture_init(xwl_screen);
+ 

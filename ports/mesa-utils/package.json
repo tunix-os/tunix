@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "name": "mesa-utils",
+  "package_version": "9.0.0",
+  "source": {
+    "kind": "archive",
+    "url": "https://archive.mesa3d.org/demos/mesa-demos-9.0.0.tar.xz",
+    "sha256": "3046a3d26a7b051af7ebdd257a5f23bfeb160cad6ed952329cdff1e9f1ed496b"
+  },
+  "host_tools": ["make", "patch", "sed", "install"],
+  "build_system": "make",
+  "build_dependencies": ["mesa-dev>=0:26.3.1-4", "libx11-dev", "libm-dev"],
+  "runtime_dependencies": ["libgl1>=0:26.3.1-4", "libx11-6", "libm"]
+}

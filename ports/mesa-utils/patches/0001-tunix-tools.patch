@@ -1,0 +1,52 @@
+--- /dev/null
++++ b/Makefile
+@@ -0,0 +1,21 @@
++# SPDX-License-Identifier: GPL-2.0-or-later
++# Copyright (c) 2026 Tunix contributors
++# Build the two standalone GLX utilities without GLUT or a native GL probe.
++CPPFLAGS += -Isrc/util -Isrc/glad/include
++LDLIBS += -lGL -lX11 -lm
++
++all: glxgears glxinfo
++
++glxgears: src/xdemos/glxgears.o
++	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
++
++glxinfo: src/xdemos/glxinfo.o src/util/glinfo_common.o src/glad/src/glad.o
++	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
++
++notices = $(DESTDIR)$(PREFIX)/share/licenses/mesa-utils
++install: all
++	install -d $(DESTDIR)$(PREFIX)/bin $(notices)
++	install -m755 glxgears glxinfo $(DESTDIR)$(PREFIX)/bin/
++	for src in src/xdemos/glxinfo.c src/xdemos/glxgears.c src/util/glinfo_common.c src/glad/include/KHR/khrplatform.h; do \
++	    sed '/^.*\*\//q' $$src > $(notices)/$${src##*/}.license; \
++	done
+--- a/src/xdemos/glxgears.c
++++ b/src/xdemos/glxgears.c
+@@ -50,21 +50,16 @@
+ 
+ /* XXX this probably isn't very portable */
+ 
+-#include <sys/time.h>
++#include <time.h>
+ #include <unistd.h>
+ 
+ /* return current time (in seconds) */
+ static double
+ current_time(void)
+ {
+-   struct timeval tv;
+-#ifdef __VMS
+-   (void) gettimeofday(&tv, NULL );
+-#else
+-   struct timezone tz;
+-   (void) gettimeofday(&tv, &tz);
+-#endif
+-   return (double) tv.tv_sec + tv.tv_usec / 1000000.0;
++   struct timespec now;
++   clock_gettime(CLOCK_MONOTONIC, &now);
++   return (double) now.tv_sec + now.tv_nsec / 1.0e9;
+ }
+ 
+ #else /*BENCHMARK*/

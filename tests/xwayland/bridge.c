@@ -363,14 +363,27 @@ static void read_offer(struct Bridge* b, enum Transfer kind) {
 // The X client may send the next INCR property only after the WM deletes
 // the previous one. Exercise backpressure from a much smaller Wayland read,
 // including a reader which abandons its end before the first X reply.
-static void incremental_paste(struct Bridge* b, bool cancel) {
-    enum { Chunk = 96 * 1024, Total = Chunk * 3 + 37 };
+enum Paste { Cancelled, Throttled, Streaming };
 
-    unsigned char* bytes = malloc(Chunk);
+static void incremental_paste(struct Bridge* b, enum Paste mode) {
+    enum { Chunk = 96 * 1024 };
+
+    const bool cancel = mode == Cancelled;
+    const bool measure = mode == Streaming;
+    const size_t total = measure ? 4 * 1024 * 1024 : Chunk * 3 + 37;
+
+    // Generate and check the bytes outside the timed interval. One extra
+    // byte in the receive area distinguishes an oversized reply from EOF.
+    unsigned char* source = malloc(total);
+    unsigned char* result = calloc(total + 1, 1);
+    CHECK(source && result);
+    for (size_t i = 0; i < total; ++i)
+        source[i] = 'a' + i % 26;
     int p[2];
-    CHECK(bytes && !pipe2(p, O_CLOEXEC | O_NONBLOCK));
+    CHECK(!pipe2(p, O_CLOEXEC | O_NONBLOCK));
     if (cancel)
         close(p[0]);
+    uint64_t start = monotonic_ns();
     wl_data_offer_receive(b->selection, mime, p[1]);
     close(p[1]);
     sync_wl(b);
@@ -378,12 +391,13 @@ static void incremental_paste(struct Bridge* b, bool cancel) {
     XEvent e;
     for (int i = 0; !XCheckTypedEvent(b->x, SelectionRequest, &e); ++i) {
         CHECK(i < 100);
-        pause_tick();
+        struct pollfd event = {ConnectionNumber(b->x), POLLIN, 0};
+        CHECK(poll(&event, 1, 100) >= 0);
     }
     XSelectionRequestEvent req = e.xselectionrequest;
     CHECK(req.selection == b->clipboard && req.target == b->utf8 && req.property);
     XSelectInput(b->x, req.requestor, PropertyChangeMask);
-    unsigned long size = Total;
+    unsigned long size = total;
     XChangeProperty(b->x, req.requestor, req.property, XInternAtom(b->x, "INCR", False), 32,
                     PropModeReplace, (unsigned char*)&size, 1);
     XEvent reply = {.xselection = {.type = SelectionNotify,
@@ -397,35 +411,51 @@ static void incremental_paste(struct Bridge* b, bool cancel) {
 
     size_t sent = 0, received = 0;
     bool terminated = false, eof = cancel;
-    for (int i = 0; i < 500 && !(terminated && eof); ++i) {
+    while (!terminated || !eof) {
+        CHECK(monotonic_ns() - start < UINT64_C(5000000000));
         while (!terminated && XCheckWindowEvent(b->x, req.requestor, PropertyChangeMask, &e)) {
             if (e.xproperty.state != PropertyDelete || e.xproperty.atom != req.property)
                 continue;
-            size_t len = Total - sent > Chunk ? Chunk : Total - sent;
-            for (size_t n = 0; n < len; ++n)
-                bytes[n] = 'a' + (sent + n) % 26;
-            XChangeProperty(b->x, req.requestor, req.property, b->utf8, 8, PropModeReplace, bytes,
-                            len);
+            size_t len = total - sent > Chunk ? Chunk : total - sent;
+            XChangeProperty(b->x, req.requestor, req.property, b->utf8, 8, PropModeReplace,
+                            source + sent, len);
             XFlush(b->x);
             sent += len;
             terminated = !len;
         }
         if (!eof) {
-            ssize_t count = read(p[0], bytes, 8192);
+            size_t available = total + 1 - received;
+            size_t limit = !measure && available > 8192 ? 8192 : available;
+            ssize_t count = read(p[0], result + received, limit);
             CHECK(count >= 0 || errno == EAGAIN);
-            for (ssize_t n = 0; n < count; ++n)
-                CHECK(bytes[n] == 'a' + received++ % 26);
+            if (count > 0)
+                received += count;
+            CHECK(received <= total);
             eof = count == 0;
         }
-        // A synchronous round trip must continue to work even with a full pipe.
-        sync_wl(b);
-        if (!terminated || !eof)
-            poll(NULL, 0, 4);
+        if (!measure) {
+            // A synchronous round trip must progress even with a full pipe.
+            sync_wl(b);
+            if (!terminated || !eof)
+                poll(NULL, 0, 4);
+        } else if (!terminated || !eof) {
+            // Wait for the X requestor or the Wayland reader. Deliberate
+            // stalls in the backpressure test must not enter this sample.
+            struct pollfd fds[] = {{ConnectionNumber(b->x), POLLIN, 0},
+                                   {eof ? -1 : p[0], POLLIN, 0}};
+            CHECK(poll(fds, 2, 100) >= 0);
+        }
     }
-    CHECK(terminated && eof && (cancel || received == Total));
-    if (!cancel)
+    uint64_t elapsed = monotonic_ns() - start;
+    if (!cancel) {
+        CHECK(received == total && !memcmp(source, result, total));
         close(p[0]);
-    free(bytes);
+    }
+    if (measure)
+        printf("Xwayland INCR paste X11 to Wayland: %zu bytes in %llu ns\n", received,
+               (unsigned long long)elapsed);
+    free(source);
+    free(result);
 }
 
 static void receive_native(struct Bridge* b) {
@@ -452,8 +482,9 @@ static void receive_native(struct Bridge* b) {
     }
     CHECK(b->serial && b->selection && b->primary);
     read_offer(b, Primary);
-    incremental_paste(b, true);
-    incremental_paste(b, false);
+    incremental_paste(b, Cancelled);
+    incremental_paste(b, Throttled);
+    incremental_paste(b, Streaming);
     read_offer(b, Clipboard);
     puts("Xwayland incremental clipboard, cancellation and subsequent paste passed");
 }

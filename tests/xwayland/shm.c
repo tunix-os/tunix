@@ -20,12 +20,6 @@ static void checked(xcb_connection_t* conn, xcb_void_cookie_t cookie, int line) 
 
 #define CHECK_X(request) checked(conn, (request), __LINE__)
 
-static uint64_t now(void) {
-    struct timespec ts;
-    CHECK(!clock_gettime(CLOCK_MONOTONIC, &ts));
-    return (uint64_t)ts.tv_sec * 1000000000 + ts.tv_nsec;
-}
-
 static struct tunix_unix_stream_info stream_info(xcb_connection_t* conn) {
     struct tunix_unix_stream_info info;
     socklen_t size = sizeof(info);
@@ -46,7 +40,7 @@ static void measure(xcb_connection_t* conn, xcb_drawable_t target, xcb_gcontext_
                     const uint32_t* pixels, xcb_shm_seg_t seg, uint8_t depth) {
     barrier(conn);
     struct tunix_unix_stream_info before = stream_info(conn);
-    uint64_t start = now();
+    uint64_t start = monotonic_ns();
     for (int i = 0; i < Frames; ++i) {
         if (seg)
             xcb_shm_put_image(conn, target, gc, Width, Height, 0, 0, Width, Height, 0, 0, depth,
@@ -56,7 +50,7 @@ static void measure(xcb_connection_t* conn, xcb_drawable_t target, xcb_gcontext_
                           depth, Bytes, (const uint8_t*)pixels);
     }
     barrier(conn);
-    uint64_t elapsed = now() - start;
+    uint64_t elapsed = monotonic_ns() - start;
     struct tunix_unix_stream_info after = stream_info(conn);
     xcb_generic_event_t* event;
     while ((event = xcb_poll_for_event(conn))) {
