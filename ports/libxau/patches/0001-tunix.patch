@@ -1,0 +1,11 @@
+--- a/meson.build
++++ b/meson.build
+@@ -36,7 +36,7 @@
+   # This define is not in libXau specific code, but is part of the xproto header
+   # This may be only required by HP-UX.
+   if cc.has_function('gethostbyname_r') or \
+-     cc.has_function('gethostbyname_r', dependencies : cc.find_library('nls'))
++     (host_machine.system() == 'hpux' and cc.has_function('gethostbyname_r', dependencies : cc.find_library('nls')))
+     lib_args += '-DXUSE_MTSAFE_API=1'
+   endif
+   if host_machine.system() == 'sunos'

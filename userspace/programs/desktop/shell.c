@@ -140,7 +140,7 @@ int desktop_action(struct Desktop* desktop, const char* name, const char* argume
     struct View* view = desktop->input.focus;
     if (view && !view->background) {
         if (!strcmp(name, "close")) {
-            wlr_xdg_toplevel_send_close(view->toplevel);
+            close_view(view);
             return 0;
         }
         if (!strcmp(name, "maximize")) {

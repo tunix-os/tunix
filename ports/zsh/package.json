@@ -1,11 +1,11 @@
 {
   "version": 1,
   "package_version": "5.9.2",
-  "package_revision": 3,
+  "package_revision": 4,
   "name": "zsh",
   "source": {
     "kind": "archive",
-    "url": "https://www.zsh.org/pub/zsh-5.9.2.tar.xz",
+    "url": "https://www.zsh.org/pub/old/zsh-5.9.2.tar.xz",
     "sha256": "36fa734374b44783582cec09bcd67822e2f992c779ec1624ab5596df078d2f81"
   },
   "host_tools": [

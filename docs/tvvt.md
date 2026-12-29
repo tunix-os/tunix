@@ -18,6 +18,7 @@ to log out. Run `shutdown` or `reboot` for [system power control](power.md).
 | Component | Executable | Package |
 | --- | --- | --- |
 | Wayland compositor and window manager | `tvvt-wc` | `tunix-desktop` |
+| [Local X11 compatibility](xwayland.md) | `Xwayland`, started on demand | `xwayland` |
 | Big Terminal and standalone terminals | `tvvtt` | `tunix-compositor` |
 | Base compositor for dedicated sessions and tests | `twc` | `tunix-compositor` |
 | Default [Quickshell panel and taskbar](tvvt-shell.md) | `tvvt-shell` | `tvvt-shell` and `quickshell` |

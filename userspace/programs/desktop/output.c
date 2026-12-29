@@ -71,6 +71,16 @@ static void update_layout(struct Desktop* desktop) {
         offset += vertical ? height : width;
     }
     desktop->positioning = false;
+    // Moving a monitor changes the absolute X root coordinates, including
+    // for windows on inactive workspaces. Native views stay output-local.
+    if (desktop->xwayland) {
+        struct View* view;
+        wl_list_for_each(view, &desktop->views, link) {
+            if (view->x11 && view->surface->mapped && view_output(view)->wlr)
+                layout_view(view, true);
+        }
+        xwayland_workarea(desktop);
+    }
 }
 
 static int reorder(struct Desktop* desktop, enum MonitorOrder order) {
@@ -117,6 +127,7 @@ void arrange(struct Output* output) {
     update_shield(output);
     wlr_scene_rect_set_size(output->wallpaper, bounds.width, bounds.height);
     arrange_layers(output);
+    xwayland_workarea(output->desktop);
     struct wlr_box usable = output->usable;
     if (output->terminal) {
         wlr_scene_node_set_position(&output->terminal->tree->node, usable.x, usable.y);
@@ -136,7 +147,7 @@ void arrange(struct Output* output) {
     struct wlr_scene_node* node;
     wl_list_for_each(node, &space->windows->children, link) {
         struct View* view = node->data;
-        if (view && view->toplevel->base->initialized)
+        if (view && view_ready(view))
             layout_view(view, true);
     }
 }
@@ -179,7 +190,7 @@ static void render_frame(struct Output* output) {
     const uint64_t key_frame_cpu = key_frame_start ? clock_sample(CLOCK_THREAD_CPUTIME_ID) : 0;
     const bool delay_present =
         desktop->game_frame_delay && desktop->input.focus &&
-        !strcmp(desktop->input.focus->toplevel->app_id ?: "", "org.tunix.GameLatency");
+        !strcmp(view_app_id(desktop->input.focus) ?: "", "org.tunix.GameLatency");
     if (output->native)
         native_begin_frame(output->native, sample || key_frame_start, delay_present);
     bool animation = animate(output);

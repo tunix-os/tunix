@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "name": "libxcvt",
+  "package_version": "0.1.3",
+  "source": {
+    "kind": "archive",
+    "url": "https://xorg.freedesktop.org/archive/individual/lib/libxcvt-0.1.3.tar.xz",
+    "sha256": "a929998a8767de7dfa36d6da4751cdbeef34ed630714f2f4a767b351f2442e01"
+  },
+  "host_tools": ["meson", "ninja", "python3", "pkg-config", "install"],
+  "build_system": "meson",
+  "configure_args": ["--buildtype=release"],
+  "build_dependencies": ["libm-dev"],
+  "runtime_dependencies": ["libm"],
+  "package_name": "libxcvt0",
+  "subpackages": {
+    "libxcvt-dev": {
+      "globs": ["usr/include", "usr/lib/pkgconfig", "usr/lib/libxcvt.so"],
+      "runtime_dependencies": ["libxcvt0"]
+    },
+    "xcvt": {
+      "globs": ["usr/bin", "usr/share/man"],
+      "runtime_dependencies": ["libxcvt0", "libm"]
+    }
+  }
+}

@@ -1,11 +1,9 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Copyright (c) 2026 Tunix contributors
 
-# The native terminal is described by Tunix's terminfo, not an xterm profile.
-# /bin/sh and the embedded recovery environment remain BusyBox.
-# Bold selects the bright foreground palette on TERM=tunix. Prompt escapes keep
-# ZLE's cursor accounting correct; %/ displays the full current directory.
-PROMPT='%B%F{green}%n@%m%b%F{white}:%B%F{cyan}%/%b%F{white}$ '
+# ZLE accounts for prompt escapes. Reset the foreground after the prompt so
+# command lines and program output use the terminal's own contrast settings.
+PROMPT='%B%F{green}%n@%m%b%F{white}:%B%F{cyan}%/%b%F{white}$ %f'
 
 # GNU tools do not yet recognize our native TERM name in their built-in lists.
 # Advertise color support without claiming truecolor or xterm capabilities.

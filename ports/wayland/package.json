@@ -1,13 +1,13 @@
 {
   "version": 1,
   "name": "wayland",
-  "package_version": "1.25.0",
+  "package_version": "1.26.0",
   "source": {
     "kind": "archive",
-    "url": "https://gitlab.freedesktop.org/wayland/wayland/-/releases/1.25.0/downloads/wayland-1.25.0.tar.xz",
-    "sha256": "c065f040afdff3177680600f249727e41a1afc22fccf27222f15f5306faa1f03"
+    "url": "https://gitlab.freedesktop.org/wayland/wayland/-/releases/1.26.0/downloads/wayland-1.26.0.tar.xz",
+    "sha256": "64176eaa46e4969903e286f8e5ef8331affc17fdf03ac9b58381d2b23162b7a3"
   },
-  "host_tools": ["meson", "ninja", "python3", "wayland-scanner", "pkg-config", "patch", "install"],
+  "host_tools": ["meson", "ninja", "python3", "pkg-config", "patch", "install"],
   "build_system": "meson",
   "build_dependencies": ["libffi-dev", "libexpat1-dev", "libm-dev"],
   "runtime_dependencies": ["libffi8", "libm"],
@@ -35,7 +35,7 @@
     },
     "libwayland-dev": {
       "paths": ["usr/include", "usr/lib/libwayland-client.so", "usr/lib/libwayland-server.so", "usr/lib/libwayland-cursor.so", "usr/lib/libwayland-egl.so", "usr/lib/pkgconfig/wayland-client.pc", "usr/lib/pkgconfig/wayland-server.pc", "usr/lib/pkgconfig/wayland-cursor.pc", "usr/lib/pkgconfig/wayland-egl.pc", "usr/lib/pkgconfig/wayland-egl-backend.pc"],
-      "runtime_dependencies": ["libwayland-client0", "libwayland-server0", "libwayland-cursor0", "libwayland-egl1", "libwayland-bin"]
+      "runtime_dependencies": ["libwayland-client0", "libwayland-server0", "libwayland-cursor0", "libwayland-egl1", "libwayland-bin", "libffi-dev"]
     }
   }
 }

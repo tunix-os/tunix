@@ -1,0 +1,90 @@
+--- a/config.sub
++++ b/config.sub
+@@ -2019,7 +2019,7 @@
+ 	| glidix* \
+ 	| gnu* \
+ 	| go32* \
+-	| haiku* \
++	| tunix* | haiku* \
+ 	| hcos* \
+ 	| hiux* \
+ 	| hms* \
+--- a/configure
++++ b/configure
+@@ -7120,7 +7120,7 @@
+   ;;
+ 
+ # This must be glibc/ELF.
+-linux* | ironclad*-gnu | k*bsd*-gnu | kopensolaris*-gnu | gnu*)
++tunix* | linux* | ironclad*-gnu | k*bsd*-gnu | kopensolaris*-gnu | gnu*)
+   lt_cv_deplibs_check_method=pass_all
+   ;;
+ 
+@@ -10398,7 +10398,7 @@
+       lt_prog_compiler_static='-static'
+       ;;
+ 
+-    linux* | ironclad*-gnu | k*bsd*-gnu | kopensolaris*-gnu | gnu* | freebsd*)
++    tunix* | linux* | ironclad*-gnu | k*bsd*-gnu | kopensolaris*-gnu | gnu* | freebsd*)
+       case $cc_basename in
+       # old Intel for x86_64, which still supported -KPIC.
+       ecc*)
+@@ -12978,6 +12978,19 @@
+   ;;
+ 
+ # This must be glibc/ELF.
++tunix*)
++  version_type=linux
++  need_lib_prefix=no
++  need_version=no
++  library_names_spec='$libname$release$shared_ext$versuffix $libname$release$shared_ext$major $libname$shared_ext'
++  soname_spec='$libname$release$shared_ext$major'
++  dynamic_linker='Tunix native ELF loader'
++  shlibpath_var=LD_LIBRARY_PATH
++  shlibpath_overrides_runpath=no
++  hardcode_libdir_flag_spec=
++  hardcode_into_libs=no
++  ;;
++
+ linux* | ironclad*-gnu | k*bsd*-gnu | kopensolaris*-gnu | gnu*)
+   version_type=linux # correct to gnu/linux during the next big refactor
+   need_lib_prefix=no
+@@ -13465,7 +13478,7 @@
+       lt_prog_compiler_static='-static'
+       ;;
+ 
+-    linux* | ironclad*-gnu | k*bsd*-gnu | kopensolaris*-gnu | gnu* | freebsd*)
++    tunix* | linux* | ironclad*-gnu | k*bsd*-gnu | kopensolaris*-gnu | gnu* | freebsd*)
+       case $cc_basename in
+       # old Intel for x86_64, which still supported -KPIC.
+       ecc*)
+@@ -23783,6 +23796,7 @@
+ # XXX incomplete, please fill this in
+ if test x$xthreads = xyes ; then
+     case $host_os in
++    tunix*) XTHREAD_CFLAGS="-D_POSIX_THREAD_SAFE_FUNCTIONS" ;;
+     linux*|gnu*|k*bsd*-gnu)
+         XTHREADLIB=-lpthread ;;
+     netbsd*)
+@@ -23805,7 +23819,7 @@
+ else
+     # This should be kept in sync with libxcb
+     case $host_os in
+-    linux*|darwin*|solaris*|dragonfly*|freebsd*|netbsd*) ;;
++    tunix*|linux*|darwin*|solaris*|dragonfly*|freebsd*|netbsd*) ;;
+          *) X11_REQUIRES="$X11_REQUIRES pthread-stubs" ;;
+     esac
+ fi
+--- a/ltmain.sh
++++ b/ltmain.sh
+@@ -8751,8 +8751,8 @@
+ 	if test -n "$library_names" &&
+ 	   { test no = "$use_static_libs" || test -z "$old_library"; }; then
+ 	  case $host_os in
+-	  cygwin* | mingw* | windows* | cegcc* | os2*)
+-	      # No point in relinking DLLs because paths are not encoded
++	  *tunix* | cygwin* | mingw* | windows* | cegcc* | os2*)
++	      # These targets do not encode build directories in shared libraries.
+ 	      func_append notinst_deplibs " $lib"
+ 	      need_relink=no
+ 	    ;;

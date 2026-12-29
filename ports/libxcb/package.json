@@ -1,0 +1,222 @@
+{
+  "version": 1,
+  "name": "libxcb",
+  "package_version": "1.17.0",
+  "source": {
+    "kind": "archive",
+    "url": "https://xorg.freedesktop.org/archive/individual/xcb/libxcb-1.17.0.tar.xz",
+    "sha256": "599ebf9996710fea71622e6e184f3a8ad5b43d0e5fa8c4e407123c88a59a6d55"
+  },
+  "host_tools": ["make", "pkg-config", "install", "python3", "find", "patch"],
+  "build_system": "configure",
+  "configure_args": ["--disable-static", "PYTHON=python3", "--disable-devel-docs"],
+  "build_dependencies": ["libxau-dev", "libxdmcp-dev", "xcb-proto"],
+  "runtime_dependencies": ["libxau6", "libxdmcp6"],
+  "package_name": "libxcb1",
+  "subpackages": {
+    "libxcb1-dev": {
+      "globs": [
+        "usr/include/xcb/xcb.h", "usr/include/xcb/xcbext.h", "usr/include/xcb/ge.h", "usr/include/xcb/xevie.h",
+        "usr/include/xcb/xprint.h", "usr/include/xcb/xselinux.h", "usr/include/xcb/xproto.h",
+        "usr/include/xcb/bigreq.h", "usr/include/xcb/xc_misc.h", "usr/lib/libxcb.so", "usr/lib/pkgconfig/xcb.pc",
+        "usr/share/man"
+      ],
+      "runtime_dependencies": ["libxcb1", "libxau-dev", "libxdmcp-dev"]
+    },
+    "libxcb-composite0": {
+      "globs": ["usr/lib/libxcb-composite.so.*"],
+      "runtime_dependencies": ["libxcb1"]
+    },
+    "libxcb-composite0-dev": {
+      "globs": ["usr/include/xcb/composite.h", "usr/lib/libxcb-composite.so", "usr/lib/pkgconfig/xcb-composite.pc"],
+      "runtime_dependencies": ["libxcb-composite0", "libxcb1-dev", "libxcb-xfixes0-dev"]
+    },
+    "libxcb-damage0": {
+      "globs": ["usr/lib/libxcb-damage.so.*"],
+      "runtime_dependencies": ["libxcb1"]
+    },
+    "libxcb-damage0-dev": {
+      "globs": ["usr/include/xcb/damage.h", "usr/lib/libxcb-damage.so", "usr/lib/pkgconfig/xcb-damage.pc"],
+      "runtime_dependencies": ["libxcb-damage0", "libxcb1-dev", "libxcb-xfixes0-dev"]
+    },
+    "libxcb-dbe0": {
+      "globs": ["usr/lib/libxcb-dbe.so.*"],
+      "runtime_dependencies": ["libxcb1"]
+    },
+    "libxcb-dbe0-dev": {
+      "globs": ["usr/include/xcb/dbe.h", "usr/lib/libxcb-dbe.so", "usr/lib/pkgconfig/xcb-dbe.pc"],
+      "runtime_dependencies": ["libxcb-dbe0", "libxcb1-dev"]
+    },
+    "libxcb-dpms0": {
+      "globs": ["usr/lib/libxcb-dpms.so.*"],
+      "runtime_dependencies": ["libxcb1"]
+    },
+    "libxcb-dpms0-dev": {
+      "globs": ["usr/include/xcb/dpms.h", "usr/lib/libxcb-dpms.so", "usr/lib/pkgconfig/xcb-dpms.pc"],
+      "runtime_dependencies": ["libxcb-dpms0", "libxcb1-dev"]
+    },
+    "libxcb-dri2-0": {
+      "globs": ["usr/lib/libxcb-dri2.so.*"],
+      "runtime_dependencies": ["libxcb1"]
+    },
+    "libxcb-dri2-0-dev": {
+      "globs": ["usr/include/xcb/dri2.h", "usr/lib/libxcb-dri2.so", "usr/lib/pkgconfig/xcb-dri2.pc"],
+      "runtime_dependencies": ["libxcb-dri2-0", "libxcb1-dev"]
+    },
+    "libxcb-dri3-0": {
+      "globs": ["usr/lib/libxcb-dri3.so.*"],
+      "runtime_dependencies": ["libxcb1"]
+    },
+    "libxcb-dri3-0-dev": {
+      "globs": ["usr/include/xcb/dri3.h", "usr/lib/libxcb-dri3.so", "usr/lib/pkgconfig/xcb-dri3.pc"],
+      "runtime_dependencies": ["libxcb-dri3-0", "libxcb1-dev"]
+    },
+    "libxcb-present0": {
+      "globs": ["usr/lib/libxcb-present.so.*"],
+      "runtime_dependencies": ["libxcb1"]
+    },
+    "libxcb-present0-dev": {
+      "globs": ["usr/include/xcb/present.h", "usr/lib/libxcb-present.so", "usr/lib/pkgconfig/xcb-present.pc"],
+      "runtime_dependencies": ["libxcb-present0", "libxcb1-dev", "libxcb-randr0-dev", "libxcb-xfixes0-dev", "libxcb-sync1-dev", "libxcb-dri3-0-dev"]
+    },
+    "libxcb-glx0": {
+      "globs": ["usr/lib/libxcb-glx.so.*"],
+      "runtime_dependencies": ["libxcb1"]
+    },
+    "libxcb-glx0-dev": {
+      "globs": ["usr/include/xcb/glx.h", "usr/lib/libxcb-glx.so", "usr/lib/pkgconfig/xcb-glx.pc"],
+      "runtime_dependencies": ["libxcb-glx0", "libxcb1-dev"]
+    },
+    "libxcb-randr0": {
+      "globs": ["usr/lib/libxcb-randr.so.*"],
+      "runtime_dependencies": ["libxcb1"]
+    },
+    "libxcb-randr0-dev": {
+      "globs": ["usr/include/xcb/randr.h", "usr/lib/libxcb-randr.so", "usr/lib/pkgconfig/xcb-randr.pc"],
+      "runtime_dependencies": ["libxcb-randr0", "libxcb1-dev", "libxcb-render0-dev"]
+    },
+    "libxcb-record0": {
+      "globs": ["usr/lib/libxcb-record.so.*"],
+      "runtime_dependencies": ["libxcb1"]
+    },
+    "libxcb-record0-dev": {
+      "globs": ["usr/include/xcb/record.h", "usr/lib/libxcb-record.so", "usr/lib/pkgconfig/xcb-record.pc"],
+      "runtime_dependencies": ["libxcb-record0", "libxcb1-dev"]
+    },
+    "libxcb-render0": {
+      "globs": ["usr/lib/libxcb-render.so.*"],
+      "runtime_dependencies": ["libxcb1"]
+    },
+    "libxcb-render0-dev": {
+      "globs": ["usr/include/xcb/render.h", "usr/lib/libxcb-render.so", "usr/lib/pkgconfig/xcb-render.pc"],
+      "runtime_dependencies": ["libxcb-render0", "libxcb1-dev"]
+    },
+    "libxcb-res0": {
+      "globs": ["usr/lib/libxcb-res.so.*"],
+      "runtime_dependencies": ["libxcb1"]
+    },
+    "libxcb-res0-dev": {
+      "globs": ["usr/include/xcb/res.h", "usr/lib/libxcb-res.so", "usr/lib/pkgconfig/xcb-res.pc"],
+      "runtime_dependencies": ["libxcb-res0", "libxcb1-dev"]
+    },
+    "libxcb-screensaver0": {
+      "globs": ["usr/lib/libxcb-screensaver.so.*"],
+      "runtime_dependencies": ["libxcb1"]
+    },
+    "libxcb-screensaver0-dev": {
+      "globs": ["usr/include/xcb/screensaver.h", "usr/lib/libxcb-screensaver.so", "usr/lib/pkgconfig/xcb-screensaver.pc"],
+      "runtime_dependencies": ["libxcb-screensaver0", "libxcb1-dev"]
+    },
+    "libxcb-shape0": {
+      "globs": ["usr/lib/libxcb-shape.so.*"],
+      "runtime_dependencies": ["libxcb1"]
+    },
+    "libxcb-shape0-dev": {
+      "globs": ["usr/include/xcb/shape.h", "usr/lib/libxcb-shape.so", "usr/lib/pkgconfig/xcb-shape.pc"],
+      "runtime_dependencies": ["libxcb-shape0", "libxcb1-dev"]
+    },
+    "libxcb-shm0": {
+      "globs": ["usr/lib/libxcb-shm.so.*"],
+      "runtime_dependencies": ["libxcb1"]
+    },
+    "libxcb-shm0-dev": {
+      "globs": ["usr/include/xcb/shm.h", "usr/lib/libxcb-shm.so", "usr/lib/pkgconfig/xcb-shm.pc"],
+      "runtime_dependencies": ["libxcb-shm0", "libxcb1-dev"]
+    },
+    "libxcb-sync1": {
+      "globs": ["usr/lib/libxcb-sync.so.*"],
+      "runtime_dependencies": ["libxcb1"]
+    },
+    "libxcb-sync1-dev": {
+      "globs": ["usr/include/xcb/sync.h", "usr/lib/libxcb-sync.so", "usr/lib/pkgconfig/xcb-sync.pc"],
+      "runtime_dependencies": ["libxcb-sync1", "libxcb1-dev"]
+    },
+    "libxcb-xf86dri0": {
+      "globs": ["usr/lib/libxcb-xf86dri.so.*"],
+      "runtime_dependencies": ["libxcb1"]
+    },
+    "libxcb-xf86dri0-dev": {
+      "globs": ["usr/include/xcb/xf86dri.h", "usr/lib/libxcb-xf86dri.so", "usr/lib/pkgconfig/xcb-xf86dri.pc"],
+      "runtime_dependencies": ["libxcb-xf86dri0", "libxcb1-dev"]
+    },
+    "libxcb-xfixes0": {
+      "globs": ["usr/lib/libxcb-xfixes.so.*"],
+      "runtime_dependencies": ["libxcb1"]
+    },
+    "libxcb-xfixes0-dev": {
+      "globs": ["usr/include/xcb/xfixes.h", "usr/lib/libxcb-xfixes.so", "usr/lib/pkgconfig/xcb-xfixes.pc"],
+      "runtime_dependencies": ["libxcb-xfixes0", "libxcb1-dev", "libxcb-render0-dev", "libxcb-shape0-dev"]
+    },
+    "libxcb-xinerama0": {
+      "globs": ["usr/lib/libxcb-xinerama.so.*"],
+      "runtime_dependencies": ["libxcb1"]
+    },
+    "libxcb-xinerama0-dev": {
+      "globs": ["usr/include/xcb/xinerama.h", "usr/lib/libxcb-xinerama.so", "usr/lib/pkgconfig/xcb-xinerama.pc"],
+      "runtime_dependencies": ["libxcb-xinerama0", "libxcb1-dev"]
+    },
+    "libxcb-xinput0": {
+      "globs": ["usr/lib/libxcb-xinput.so.*"],
+      "runtime_dependencies": ["libxcb1"]
+    },
+    "libxcb-xinput0-dev": {
+      "globs": ["usr/include/xcb/xinput.h", "usr/lib/libxcb-xinput.so", "usr/lib/pkgconfig/xcb-xinput.pc"],
+      "runtime_dependencies": ["libxcb-xinput0", "libxcb1-dev", "libxcb-xfixes0-dev"]
+    },
+    "libxcb-xkb1": {
+      "globs": ["usr/lib/libxcb-xkb.so.*"],
+      "runtime_dependencies": ["libxcb1"]
+    },
+    "libxcb-xkb1-dev": {
+      "globs": ["usr/include/xcb/xkb.h", "usr/lib/libxcb-xkb.so", "usr/lib/pkgconfig/xcb-xkb.pc"],
+      "runtime_dependencies": ["libxcb-xkb1", "libxcb1-dev"]
+    },
+    "libxcb-xtest0": {
+      "globs": ["usr/lib/libxcb-xtest.so.*"],
+      "runtime_dependencies": ["libxcb1"]
+    },
+    "libxcb-xtest0-dev": {
+      "globs": ["usr/include/xcb/xtest.h", "usr/lib/libxcb-xtest.so", "usr/lib/pkgconfig/xcb-xtest.pc"],
+      "runtime_dependencies": ["libxcb-xtest0", "libxcb1-dev"]
+    },
+    "libxcb-xv0": {
+      "globs": ["usr/lib/libxcb-xv.so.*"],
+      "runtime_dependencies": ["libxcb1"]
+    },
+    "libxcb-xv0-dev": {
+      "globs": ["usr/include/xcb/xv.h", "usr/lib/libxcb-xv.so", "usr/lib/pkgconfig/xcb-xv.pc"],
+      "runtime_dependencies": ["libxcb-xv0", "libxcb1-dev", "libxcb-shm0-dev"]
+    },
+    "libxcb-xvmc0": {
+      "globs": ["usr/lib/libxcb-xvmc.so.*"],
+      "runtime_dependencies": ["libxcb1"]
+    },
+    "libxcb-xvmc0-dev": {
+      "globs": ["usr/include/xcb/xvmc.h", "usr/lib/libxcb-xvmc.so", "usr/lib/pkgconfig/xcb-xvmc.pc"],
+      "runtime_dependencies": ["libxcb-xvmc0", "libxcb1-dev", "libxcb-xv0-dev"]
+    }
+  },
+  "install_commands": [
+    ["find", "{destdir}/usr/lib", "-name", "*.la", "-delete"]
+  ]
+}

@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "name": "xeyes",
+  "package_version": "1.3.1",
+  "source": {
+    "kind": "archive",
+    "url": "https://xorg.freedesktop.org/archive/individual/app/xeyes-1.3.1.tar.xz",
+    "sha256": "5608d76b7b1aac5ed7f22f1b6b5ad74ef98c8693220f32b4b87dccee4a956eaa"
+  },
+  "host_tools": ["meson", "ninja", "python3", "pkg-config", "install"],
+  "build_system": "meson",
+  "configure_args": ["--buildtype=release"],
+  "build_dependencies": ["libxi-dev", "libxmu-dev", "libxrender-dev", "libx11-xcb-dev", "libxcb-present0-dev", "libxcb-damage0-dev", "libm-dev"],
+  "runtime_dependencies": ["libxi6", "libxt6t64", "libxmu6", "libxext6", "libx11-6", "libxrender1", "libx11-xcb1", "libxcb1", "libxcb-present0", "libxcb-xfixes0", "libxcb-damage0", "libm"],
+  "cflags": ["-D_XOPEN_SOURCE=700"]
+}

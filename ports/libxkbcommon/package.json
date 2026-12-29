@@ -2,6 +2,7 @@
   "version": 1,
   "name": "libxkbcommon",
   "package_version": "1.13.2",
+  "package_revision": 2,
   "source": {
     "kind": "archive",
     "url": "https://codeload.github.com/xkbcommon/libxkbcommon/tar.gz/refs/tags/xkbcommon-1.13.2",
@@ -9,14 +10,16 @@
   },
   "host_tools": ["meson", "ninja", "pkg-config", "python3", "bison", "patch", "install"],
   "build_system": "meson",
-  "build_dependencies": ["xkb-data"],
+  "build_dependencies": ["xkb-data", "libxcb1-dev", "libxcb-xkb1-dev"],
   "runtime_dependencies": ["xkb-data", "libx11-data"],
   "configure_args": [
     "--buildtype=release",
     "-Dxkb-config-root=/usr/share/xkeyboard-config-2",
+    "-Dxkb-config-versioned-extensions-path=/usr/share/xkeyboard-config-2.d",
+    "-Dxkb-config-unversioned-extensions-path=/usr/share/xkeyboard-config.d",
     "-Denable-tools=false",
     "-Denable-tests=false",
-    "-Denable-x11=false",
+    "-Denable-x11=true",
     "-Denable-wayland=false",
     "-Denable-xkbregistry=false",
     "-Denable-bash-completion=false"
@@ -27,8 +30,20 @@
   "package_name": "libxkbcommon0",
   "subpackages": {
     "libxkbcommon-dev": {
-      "paths": ["usr/include", "usr/lib/libxkbcommon.so", "usr/lib/pkgconfig/xkbcommon.pc"],
+      "paths": [
+        "usr/include/xkbcommon/xkbcommon.h", "usr/include/xkbcommon/xkbcommon-compat.h",
+        "usr/include/xkbcommon/xkbcommon-compose.h", "usr/include/xkbcommon/xkbcommon-keysyms.h",
+        "usr/include/xkbcommon/xkbcommon-names.h", "usr/lib/libxkbcommon.so", "usr/lib/pkgconfig/xkbcommon.pc"
+      ],
       "runtime_dependencies": ["libxkbcommon0"]
+    },
+    "libxkbcommon-x11-0": {
+      "globs": ["usr/lib/libxkbcommon-x11.so.*"],
+      "runtime_dependencies": ["libxkbcommon0", "libxcb1", "libxcb-xkb1"]
+    },
+    "libxkbcommon-x11-dev": {
+      "paths": ["usr/include/xkbcommon/xkbcommon-x11.h", "usr/lib/libxkbcommon-x11.so", "usr/lib/pkgconfig/xkbcommon-x11.pc"],
+      "runtime_dependencies": ["libxkbcommon-x11-0", "libxkbcommon-dev", "libxcb1-dev", "libxcb-xkb1-dev"]
     }
   }
 }

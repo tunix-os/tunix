@@ -1,0 +1,625 @@
+--- a/include/types/wlr_data_device.h
++++ b/include/types/wlr_data_device.h
+@@ -8,6 +8,11 @@
+ 	WL_DATA_DEVICE_MANAGER_DND_ACTION_MOVE | \
+ 	WL_DATA_DEVICE_MANAGER_DND_ACTION_ASK)
+ 
++// For selection bridges where the source retains the physical pointer grab.
++void drag_bridge_motion(struct wlr_drag *drag, struct wlr_surface *surface,
++	uint32_t time, double sx, double sy);
++void drag_bridge_drop(struct wlr_drag *drag, uint32_t time);
++
+ struct wlr_client_data_source {
+ 	struct wlr_data_source source;
+ 	struct wlr_data_source_impl impl;
+--- a/include/wlr/xwayland/xwayland.h
++++ b/include/wlr/xwayland/xwayland.h
+@@ -17,6 +17,7 @@
+ #include <wlr/util/addon.h>
+ 
+ struct wlr_box;
++struct wlr_surface;
+ struct wlr_buffer;
+ struct wlr_xwm;
+ struct wlr_data_source;
+@@ -427,4 +428,19 @@
+ xcb_connection_t *wlr_xwayland_get_xwm_connection(
+ 	struct wlr_xwayland *wlr_xwayland);
+ 
++/** Return whether an X selection owner has a validated native pointer grab. */
++bool wlr_xwayland_drag_active(const struct wlr_xwayland *xwayland);
++
++/** Cancel a pending XDND visit when the compositor withdraws seat access. */
++void wlr_xwayland_drag_cancel(struct wlr_xwayland *xwayland);
++
++/**
++ * During a live X11 pointer grab, forward the actual hit-tested native surface
++ * and its local coordinates (or NULL on leave). The X client retains pointer
++ * events. The compositor must report release before dispatching the button.
++ */
++void wlr_xwayland_drag_motion(struct wlr_xwayland *xwayland, struct wlr_surface *target,
++	uint32_t time_msec, double sx, double sy);
++void wlr_xwayland_drag_release(struct wlr_xwayland *xwayland, uint32_t button);
++
+ #endif
+--- a/include/xwayland/selection.h
++++ b/include/xwayland/selection.h
+@@ -82,6 +82,13 @@
+ 	xcb_selection_notify_event_t *event);
+ int xwm_handle_xfixes_selection_notify(struct wlr_xwm *xwm,
+ 	xcb_xfixes_selection_notify_event_t *event);
++void xwm_selection_import(struct wlr_xwm_selection *selection,
++	struct wl_array *mime_types, struct wl_array *mime_types_atoms,
++	const char *requested_mime_type, int fd);
++void xwm_drag_in_owner(struct wlr_xwm *xwm, xcb_window_t owner);
++void xwm_drag_in_cancel(struct wlr_xwm *xwm);
++bool xwm_drag_in_source(struct wlr_data_source *source);
++bool xwm_drag_in_message(struct wlr_xwm *xwm, xcb_client_message_event_t *event);
+ bool xwm_selection_focused(struct wlr_xwm *xwm);
+ bool data_source_is_xwayland(struct wlr_data_source *wlr_source);
+ bool primary_selection_source_is_xwayland(
+--- a/include/xwayland/xwm.h
++++ b/include/xwayland/xwm.h
+@@ -139,6 +139,8 @@
+ 	struct wlr_drag *drag;
+ 	struct wlr_xwayland_surface *drag_focus;
+ 	struct wlr_xwayland_surface *drop_focus;
++	struct xwm_drag_in *drag_in;
++	uint32_t xdnd_grab_serial;
+ 
+ 	const xcb_query_extension_reply_t *xfixes;
+ 	const xcb_query_extension_reply_t *xres;
+--- a/types/data_device/wlr_drag.c
++++ b/types/data_device/wlr_drag.c
+@@ -230,6 +230,17 @@
+ 	wl_signal_emit_mutable(&drag->events.drop, &event);
+ }
+ 
++void drag_bridge_motion(struct wlr_drag *drag, struct wlr_surface *surface,
++		uint32_t time, double sx, double sy) {
++	drag_set_focus(drag, surface, sx, sy);
++	drag_handle_pointer_motion(&drag->pointer_grab, time, sx, sy);
++}
++
++void drag_bridge_drop(struct wlr_drag *drag, uint32_t time) {
++	drag_drop(drag, time);
++	drag_destroy(drag);
++}
++
+ static uint32_t drag_handle_pointer_button(struct wlr_seat_pointer_grab *grab,
+ 		uint32_t time, uint32_t button, uint32_t state) {
+ 	struct wlr_drag *drag = grab->data;
+--- a/xwayland/meson.build
++++ b/xwayland/meson.build
+@@ -84,6 +84,7 @@
+ 
+ wlr_files += files(
+ 	'selection/dnd.c',
++	'selection/drag-in.c',
+ 	'selection/incoming.c',
+ 	'selection/outgoing.c',
+ 	'selection/selection.c',
+--- a/xwayland/selection/dnd.c
++++ b/xwayland/selection/dnd.c
+@@ -151,26 +151,11 @@
+ 	xwm_dnd_send_event(xwm, xwm->atoms[DND_LEAVE], &data);
+ }
+ 
+-/*static void xwm_dnd_send_finished(struct wlr_xwm *xwm) {
+-	struct wlr_drag *drag = xwm->drag;
+-	assert(drag != NULL);
+-	struct wlr_xwayland_surface *dest = xwm->drag_focus;
+-	assert(dest != NULL);
+-
+-	xcb_client_message_data_t data = { 0 };
+-	data.data32[0] = xwm->dnd_selection.window;
+-	data.data32[1] = drag->source->accepted;
+-
+-	if (drag->source->accepted) {
+-		data.data32[2] = data_device_manager_dnd_action_to_atom(xwm,
+-			drag->source->current_dnd_action);
+-	}
+-
+-	xwm_dnd_send_event(xwm, xwm->atoms[DND_FINISHED], &data);
+-}*/
+-
+ int xwm_handle_selection_client_message(struct wlr_xwm *xwm,
+ 		xcb_client_message_event_t *ev) {
++	if (xwm_drag_in_message(xwm, ev)) {
++		return 1;
++	}
+ 	if (ev->type == xwm->atoms[DND_STATUS]) {
+ 		if (xwm->drag == NULL) {
+ 			wlr_log(WLR_DEBUG, "ignoring XdndStatus client message because "
+@@ -206,6 +191,7 @@
+ 		// This should only happen after the drag has ended, but before the drag
+ 		// source is destroyed
+ 		if (xwm->seat == NULL || xwm->seat->drag_source == NULL ||
++				xwm_drag_in_source(xwm->seat->drag_source) ||
+ 				xwm->drag != NULL) {
+ 			wlr_log(WLR_DEBUG, "ignoring XdndFinished client message because "
+ 				"there's no finished drag");
+--- /dev/null
++++ b/xwayland/selection/drag-in.c
+@@ -0,0 +1,355 @@
++// SPDX-License-Identifier: MIT
++// Copyright (c) 2026 Tunix contributors
++//
++// Bridge XDND into wl_data_device. X retains its implicit grab to the end of
++// the gesture. Only the compositor knows the underlying native destination.
++#include <stdlib.h>
++#include <string.h>
++#include <unistd.h>
++#include <wlr/types/wlr_compositor.h>
++#include <wlr/types/wlr_data_device.h>
++#include <wlr/types/wlr_seat.h>
++#include "types/wlr_data_device.h"
++#include "xwayland/xwm.h"
++
++struct xwm_drag_in {
++	struct wlr_data_source base;
++	struct wlr_xwm *xwm;
++	struct wl_array atoms;
++	struct wl_listener unmap;
++	struct wl_event_source *timer;
++	struct wlr_surface *target;
++	uint32_t time;
++	double sx, sy;
++	bool positioned, copy, released, dropped, finished;
++};
++
++static const struct wlr_data_source_impl xdnd_impl;
++
++bool xwm_drag_in_source(struct wlr_data_source *source) {
++	return source && source->impl == &xdnd_impl;
++}
++
++static struct xwm_drag_in *from_source(struct wlr_data_source *source) {
++	struct xwm_drag_in *in = wl_container_of(source, in, base);
++	return in;
++}
++
++static void reply(struct xwm_drag_in *in, bool finished, bool accepted) {
++	struct wlr_xwm *xwm = in->xwm;
++	struct wlr_xwm_selection *sel = &xwm->dnd_selection;
++	xcb_client_message_event_t event = {
++		.response_type = XCB_CLIENT_MESSAGE,
++		.format = 32,
++		.window = sel->owner,
++		.type = xwm->atoms[finished ? DND_FINISHED : DND_STATUS],
++	};
++	event.data.data32[0] = sel->window;
++	// Bit 1 of Status requests further positions even inside the rectangle.
++	event.data.data32[1] = (finished ? 0 : 2) | accepted;
++	if (accepted) {
++		event.data.data32[finished ? 2 : 4] = xwm->atoms[DND_ACTION_COPY];
++	}
++	xwm_send_event_with_size(xwm->xcb_conn, 0, sel->owner,
++		XCB_EVENT_MASK_NO_EVENT, &event, sizeof(event));
++	xwm_schedule_flush(xwm);
++}
++
++static bool can_drop(struct xwm_drag_in *in) {
++	struct wlr_drag *drag = in->xwm->seat->drag;
++	return drag && drag->source == &in->base && drag->focus_client &&
++		drag->focus == in->target && in->copy && in->base.accepted &&
++		in->base.current_dnd_action == WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY;
++}
++
++static void status(struct xwm_drag_in *in) {
++	if (in->positioned && !in->released) {
++		reply(in, false, can_drop(in));
++	}
++}
++
++static void xdnd_accept(struct wlr_data_source *source, uint32_t serial,
++		const char *mime) {
++	status(from_source(source));
++}
++
++static void xdnd_action(struct wlr_data_source *source,
++		enum wl_data_device_manager_dnd_action action) {
++	status(from_source(source));
++}
++
++static void xdnd_send(struct wlr_data_source *source, const char *mime, int32_t fd) {
++	struct xwm_drag_in *in = from_source(source);
++	xwm_selection_import(&in->xwm->dnd_selection,
++		&source->mime_types, &in->atoms, mime, fd);
++}
++
++static void xdnd_finish(struct wlr_data_source *source) {
++	struct xwm_drag_in *in = from_source(source);
++	if (in->dropped && !in->finished) {
++		in->finished = true;
++		reply(in, true, true);
++	}
++}
++
++static void end_visit(struct xwm_drag_in *in) {
++	if (in->target) {
++		wl_list_remove(&in->unmap.link);
++		in->target = NULL;
++		xcb_unmap_window(in->xwm->xcb_conn, in->xwm->dnd_selection.window);
++		xwm_schedule_flush(in->xwm);
++	}
++	if (in->timer) {
++		wl_event_source_remove(in->timer);
++		in->timer = NULL;
++	}
++}
++
++static void xdnd_destroy(struct wlr_data_source *source) {
++	struct xwm_drag_in *in = from_source(source);
++	struct wlr_xwm *xwm = in->xwm;
++	xwm->drag_in = NULL;
++	end_visit(in);
++	if (in->dropped && !in->finished) {
++		reply(in, true, false);
++	}
++	struct wlr_xwm_selection_transfer *transfer, *tmp;
++	wl_list_for_each_safe(transfer, tmp, &xwm->dnd_selection.incoming, link) {
++		xwm_selection_transfer_destroy(transfer);
++	}
++	wl_array_release(&in->atoms);
++	free(in);
++}
++
++static const struct wlr_data_source_impl xdnd_impl = {
++	.accept = xdnd_accept,
++	.send = xdnd_send,
++	.dnd_action = xdnd_action,
++	.dnd_finish = xdnd_finish,
++	.destroy = xdnd_destroy,
++};
++
++static void cancel_visit(struct wlr_xwm *xwm) {
++	if (xwm->drag_in) {
++		wlr_data_source_destroy(&xwm->drag_in->base);
++	}
++}
++
++void xwm_drag_in_cancel(struct wlr_xwm *xwm) {
++	xwm->xdnd_grab_serial = 0;
++	cancel_visit(xwm);
++}
++
++void xwm_drag_in_owner(struct wlr_xwm *xwm, xcb_window_t owner) {
++	xwm_drag_in_cancel(xwm);
++	if (!owner || owner == xwm->dnd_selection.window ||
++			!xwm_selection_focused(xwm) || xwm->seat->drag ||
++			wlr_seat_pointer_has_grab(xwm->seat)) {
++		return;
++	}
++	uint32_t serial = xwm->seat->pointer_state.grab_serial;
++	if (wlr_seat_validate_pointer_grab_serial(xwm->seat,
++			xwm->focus_surface->surface, serial)) {
++		xwm->xdnd_grab_serial = serial;
++	}
++}
++
++static void target_unmapped(struct wl_listener *listener, void *data) {
++	struct xwm_drag_in *in = wl_container_of(listener, in, unmap);
++	cancel_visit(in->xwm);
++}
++
++// The proxy only exists in the X input hierarchy while the physical pointer
++// is over a native destination. Refresh its extent after any RandR changes.
++static struct xwm_drag_in *start_visit(struct wlr_xwm *xwm) {
++	xcb_connection_t *conn = xwm->xcb_conn;
++	xcb_get_geometry_reply_t *root = xcb_get_geometry_reply(conn,
++		xcb_get_geometry(conn, xwm->screen->root), NULL);
++	if (!root) {
++		return NULL;
++	}
++	struct xwm_drag_in *in = calloc(1, sizeof(*in));
++	if (in) {
++		wlr_data_source_init(&in->base, &xdnd_impl);
++		in->base.actions = WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY;
++		in->xwm = xwm;
++		in->unmap.notify = target_unmapped;
++		wl_array_init(&in->atoms);
++		xwm->drag_in = in;
++		xcb_window_t proxy = xwm->dnd_selection.window;
++		xcb_configure_window(conn, proxy, XCB_CONFIG_WINDOW_WIDTH |
++			XCB_CONFIG_WINDOW_HEIGHT | XCB_CONFIG_WINDOW_STACK_MODE,
++			(uint32_t[]){root->width, root->height, XCB_STACK_MODE_ABOVE});
++		xcb_map_window(conn, proxy);
++		xcb_flush(conn);
++	}
++	free(root);
++	return in;
++}
++
++bool wlr_xwayland_drag_active(const struct wlr_xwayland *xwayland) {
++	return xwayland->xwm && xwayland->xwm->xdnd_grab_serial;
++}
++
++void wlr_xwayland_drag_cancel(struct wlr_xwayland *xwayland) {
++	if (xwayland->xwm) {
++		xwm_drag_in_cancel(xwayland->xwm);
++	}
++}
++
++void wlr_xwayland_drag_motion(struct wlr_xwayland *xwayland,
++		struct wlr_surface *target, uint32_t time, double sx, double sy) {
++	struct wlr_xwm *xwm = xwayland->xwm;
++	if (!wlr_xwayland_drag_active(xwayland)) {
++		return;
++	}
++	struct xwm_drag_in *in = xwm->drag_in;
++	struct wlr_drag *drag = xwm->seat->drag;
++	if (!xwm_selection_focused(xwm) ||
++			!wlr_seat_validate_pointer_grab_serial(xwm->seat,
++				xwm->focus_surface->surface, xwm->xdnd_grab_serial) ||
++			(drag && (!in || drag->source != &in->base))) {
++		xwm_drag_in_cancel(xwm);
++		return;
++	}
++	if (!target || wlr_xwayland_surface_try_from_wlr_surface(target)) {
++		cancel_visit(xwm);
++		return;
++	}
++	if (!in && !(in = start_visit(xwm))) {
++		return;
++	}
++	if (target != in->target) {
++		if (in->target) {
++			wl_list_remove(&in->unmap.link);
++		}
++		in->target = target;
++		wl_signal_add(&target->events.unmap, &in->unmap);
++	}
++	in->time = time;
++	in->sx = sx;
++	in->sy = sy;
++	if (drag) {
++		drag_bridge_motion(drag, target, time, sx, sy);
++	}
++}
++
++static int release_timeout(void *data) {
++	xwm_drag_in_cancel(data);
++	return 0;
++}
++
++void wlr_xwayland_drag_release(struct wlr_xwayland *xwayland, uint32_t button) {
++	struct wlr_xwm *xwm = xwayland->xwm;
++	if (!xwm || !xwm->xdnd_grab_serial || !xwm->seat ||
++			button != xwm->seat->pointer_state.grab_button) {
++		return;
++	}
++	xwm->xdnd_grab_serial = 0;
++	struct xwm_drag_in *in = xwm->drag_in;
++	if (!in) {
++		return;
++	}
++	if (!can_drop(in) || !xwm_selection_focused(xwm)) {
++		cancel_visit(xwm);
++		return;
++	}
++	// Only wait for the source's Drop/Leave message. Never time out a
++	// transfer while the recipient is reading a large INCR selection.
++	in->released = true;
++	in->timer = wl_event_loop_add_timer(wl_display_get_event_loop(
++		xwm->xwayland->wl_display), release_timeout, xwm);
++	if (!in->timer || wl_event_source_timer_update(in->timer, 2000) < 0) {
++		cancel_visit(xwm);
++	}
++}
++
++static bool add_types(struct xwm_drag_in *in, const xcb_atom_t *atoms, size_t n) {
++	for (size_t i = 0; i < n; ++i) {
++		if (!atoms[i]) {
++			continue;
++		}
++		char *name = xwm_mime_type_from_atom(in->xwm, atoms[i]);
++		if (!name || !strchr(name, '/')) {
++			free(name);
++			continue;
++		}
++		xcb_atom_t *atom = wl_array_add(&in->atoms, sizeof(*atom));
++		char **type = wl_array_add(&in->base.mime_types, sizeof(*type));
++		if (type) {
++			*type = name;
++		} else {
++			free(name);
++		}
++		if (!atom || !type) {
++			return false;
++		}
++		*atom = atoms[i];
++	}
++	return in->atoms.size != 0;
++}
++
++static bool enter(struct xwm_drag_in *in, uint32_t *data) {
++	struct wlr_xwm *xwm = in->xwm;
++	uint32_t version = data[1] >> 24;
++	if (version < 3 || version > XDND_VERSION || xwm->seat->drag ||
++			!xwm_selection_focused(xwm) ||
++			!wlr_seat_validate_pointer_grab_serial(xwm->seat,
++				xwm->focus_surface->surface, xwm->xdnd_grab_serial)) {
++		return false;
++	}
++	if (data[1] & 1) {
++		xcb_get_property_reply_t *types = xcb_get_property_reply(xwm->xcb_conn,
++			xcb_get_property(xwm->xcb_conn, false, data[0], xwm->atoms[DND_TYPE_LIST],
++				XCB_ATOM_ATOM, 0, UINT32_MAX), NULL);
++		bool ok = types && types->format == 32 && types->type == XCB_ATOM_ATOM &&
++			!types->bytes_after && add_types(in, xcb_get_property_value(types), types->value_len);
++		free(types);
++		if (!ok) {
++			return false;
++		}
++	} else if (!add_types(in, &data[2], 3)) {
++		return false;
++	}
++	struct wlr_drag *drag = wlr_drag_create(xwm->seat->pointer_state.focused_client,
++		&in->base, NULL);
++	if (!drag) {
++		return false;
++	}
++	wlr_seat_start_drag(xwm->seat, drag, xwm->xdnd_grab_serial);
++	drag_bridge_motion(drag, in->target, in->time, in->sx, in->sy);
++	return true;
++}
++
++bool xwm_drag_in_message(struct wlr_xwm *xwm, xcb_client_message_event_t *event) {
++	struct xwm_drag_in *in = xwm->drag_in;
++	uint32_t *data = event->data.data32;
++	if (!in || in->dropped || event->format != 32 ||
++			event->window != xwm->dnd_selection.window ||
++			data[0] != xwm->dnd_selection.owner) {
++		return false;
++	}
++	if (event->type == xwm->atoms[DND_ENTER]) {
++		if (!enter(in, data)) {
++			cancel_visit(xwm);
++		}
++	} else if (event->type == xwm->atoms[DND_LEAVE]) {
++		cancel_visit(xwm);
++	} else if (event->type == xwm->atoms[DND_POSITION]) {
++		in->positioned = true;
++		in->copy = data[4] == xwm->atoms[DND_ACTION_COPY];
++		status(in);
++	} else if (event->type == xwm->atoms[DND_DROP]) {
++		if (!in->released || !can_drop(in)) {
++			reply(in, true, false);
++			cancel_visit(xwm);
++		} else {
++			in->dropped = true;
++			end_visit(in);
++			drag_bridge_drop(xwm->seat->drag, in->time);
++		}
++	} else {
++		return false;
++	}
++	return true;
++}
+--- a/xwayland/selection/incoming.c
++++ b/xwayland/selection/incoming.c
+@@ -210,7 +210,7 @@
+ 	}
+ }
+ 
+-static void source_send(struct wlr_xwm_selection *selection,
++void xwm_selection_import(struct wlr_xwm_selection *selection,
+ 		struct wl_array *mime_types, struct wl_array *mime_types_atoms,
+ 		const char *requested_mime_type, int fd) {
+ 	struct wlr_xwm *xwm = selection->xwm;
+@@ -288,7 +288,7 @@
+ 		data_source_from_wlr_data_source(wlr_source);
+ 	struct wlr_xwm_selection *selection = source->selection;
+ 
+-	source_send(selection, &wlr_source->mime_types, &source->mime_types_atoms,
++	xwm_selection_import(selection, &wlr_source->mime_types, &source->mime_types_atoms,
+ 		mime_type, fd);
+ }
+ 
+@@ -324,7 +324,7 @@
+ 	struct x11_primary_selection_source *source = wl_container_of(wlr_source, source, base);
+ 	struct wlr_xwm_selection *selection = source->selection;
+ 
+-	source_send(selection, &wlr_source->mime_types, &source->mime_types_atoms,
++	xwm_selection_import(selection, &wlr_source->mime_types, &source->mime_types_atoms,
+ 		mime_type, fd);
+ }
+ 
+@@ -464,8 +464,6 @@
+ 		} else {
+ 			wlr_primary_selection_source_destroy(&source->base);
+ 		}
+-	} else if (selection == &xwm->dnd_selection) {
+-		// TODO
+ 	}
+ }
+ 
+@@ -515,6 +513,19 @@
+ 		return 0;
+ 	}
+ 
++	// An XDND offer arrives via XdndEnter, not a clipboard TARGETS conversion.
++	if (selection == &xwm->dnd_selection) {
++		// A toolkit can reuse the same source window for consecutive
++		// drags. A new button grab still needs its own validated serial.
++		if (selection->owner != event->owner ||
++				(!xwm->drag_in && !xwm->xdnd_grab_serial)) {
++			xwm_drag_in_owner(xwm, event->owner);
++			selection->owner = event->owner;
++		}
++		selection->timestamp = event->timestamp;
++		return 1;
++	}
++
+ 	if (event->owner == XCB_WINDOW_NONE) {
+ 		if (selection->owner != selection->window) {
+ 			// A real X client selection went away, not our proxy selection
+@@ -529,8 +540,6 @@
+ 					primary_selection_source_is_xwayland(xwm->seat->primary_selection_source)) {
+ 				wlr_seat_set_primary_selection(xwm->seat, NULL,
+ 					wl_display_next_serial(xwm->xwayland->wl_display));
+-			} else if (selection == &xwm->dnd_selection) {
+-				// TODO: DND
+ 			} else {
+ 				wlr_log(WLR_DEBUG, "X11 selection has been cleared, but cannot "
+ 					"clear Wayland selection");
+--- a/xwayland/selection/outgoing.c
++++ b/xwayland/selection/outgoing.c
+@@ -422,7 +422,7 @@
+ 		&& (xwm->drag_focus != NULL || xwm->drop_focus != NULL);
+ 
+ 	// No xwayland surface focused, deny access to clipboard
+-	if (!xwm_selection_focused(xwm) && !dnd_allowed) {
++	if (selection == &xwm->dnd_selection ? !dnd_allowed : !xwm_selection_focused(xwm)) {
+ 		if (wlr_log_get_verbosity() >= WLR_DEBUG) {
+ 			char *selection_name = xwm_get_atom_name(xwm, selection->atom);
+ 			wlr_log(WLR_DEBUG, "denying read access to selection %u (%s): "
+--- a/xwayland/selection/selection.c
++++ b/xwayland/selection/selection.c
+@@ -197,12 +197,13 @@
+ 			selection->window,
+ 			xwm->screen->root,
+ 			0, 0,
+-			8192, 8192,
++			1, 1, // resize from the live X root on each visit
+ 			0,
+ 			XCB_WINDOW_CLASS_INPUT_ONLY,
+ 			xwm->screen->root_visual,
+-			XCB_CW_EVENT_MASK,
++			XCB_CW_OVERRIDE_REDIRECT | XCB_CW_EVENT_MASK,
+ 			(uint32_t[]){
++				1,
+ 				XCB_EVENT_MASK_SUBSTRUCTURE_NOTIFY | XCB_EVENT_MASK_PROPERTY_CHANGE
+ 			}
+ 		);
+@@ -321,12 +322,18 @@
+ 	struct wlr_xwm *xwm = wl_container_of(listener, xwm, seat_start_drag);
+ 	struct wlr_drag *drag = data;
+ 
+-	xwm_selection_set_owner(&xwm->dnd_selection, drag != NULL);
++	// Internal X offers must not replace their own X selection, and a
++	// source-less Wayland drag carries no data across the X boundary.
++	if (!drag || !drag->source || xwm_drag_in_source(drag->source)) {
++		return;
++	}
++	xwm_selection_set_owner(&xwm->dnd_selection, true);
+ 	xwm_seat_handle_start_drag(xwm, drag);
+ }
+ 
+ void xwm_set_seat(struct wlr_xwm *xwm, struct wlr_seat *seat) {
+ 	if (xwm->seat != NULL) {
++		xwm_drag_in_cancel(xwm);
+ 		wl_list_remove(&xwm->seat_set_selection.link);
+ 		wl_list_remove(&xwm->seat_set_primary_selection.link);
+ 		wl_list_remove(&xwm->seat_start_drag.link);
+--- a/xwayland/xwm.c
++++ b/xwayland/xwm.c
+@@ -2274,6 +2274,7 @@
+ 		return;
+ 	}
+ 
++	xwm_drag_in_cancel(xwm);
+ 	xwm_selection_finish(&xwm->clipboard_selection);
+ 	xwm_selection_finish(&xwm->primary_selection);
+ 	xwm_selection_finish(&xwm->dnd_selection);

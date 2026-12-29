@@ -60,7 +60,7 @@ static void reload_appearance(void* data) {
             end_grab(desktop);
         struct View* view;
         wl_list_for_each(view, &desktop->views, link) {
-            if (view->background || !view->toplevel->base->initialized)
+            if (view->background || !view_ready(view))
                 continue;
             view->title_width = 0;
             layout_view(view, metrics_changed);

@@ -58,7 +58,7 @@ static void keyboard_key(struct wl_listener* listener, void* data) {
     if (desktop->probe.rows && pressed && key->keycode == 30)
         probe_key(desktop, key->time_msec);
     if (desktop->key_forwards && pressed && desktop->key_count < desktop->key_capacity) {
-        const char* id = desktop->input.focus ? desktop->input.focus->toplevel->app_id : NULL;
+        const char* id = desktop->input.focus ? view_app_id(desktop->input.focus) : NULL;
         if (id && (!strcmp(id, "org.tunix.KeyLatency") || !strcmp(id, "org.tunix.GameLatency") ||
                    !strncmp(id, "org.tunix.W9.gui-", sizeof("org.tunix.W9.gui-") - 1))) {
             desktop->key_forwards[desktop->key_count++] = (struct KeyForward){
@@ -72,7 +72,7 @@ static void keyboard_key(struct wl_listener* listener, void* data) {
             };
             if (desktop->key_flush)
                 desktop->key_flush_client =
-                    wl_resource_get_client(desktop->input.focus->toplevel->resource);
+                    wl_resource_get_client(desktop->input.focus->surface->resource);
         }
     }
     wlr_seat_keyboard_notify_key(desktop->input.seat, key->time_msec, key->keycode, key->state);
@@ -230,6 +230,14 @@ static struct View* hit_view(struct wlr_scene_node* node) {
     return NULL;
 }
 
+static struct wlr_surface* hit_surface(struct wlr_scene_node* node) {
+    if (!node || node->type != WLR_SCENE_NODE_BUFFER)
+        return NULL;
+    struct wlr_scene_surface* surface =
+        wlr_scene_surface_try_from_buffer(wlr_scene_buffer_from_node(node));
+    return surface ? surface->surface : NULL;
+}
+
 static uint32_t frame_edges(struct View* view, double x, double y) {
     const int border = view->desktop->decor_theme.border;
     uint32_t edges = 0;
@@ -257,7 +265,7 @@ void begin_grab(struct View* view, uint32_t edges) {
     desktop->input.grab_y = desktop->input.cursor->y;
     desktop->input.grab_box = view->box;
     refresh_constraints(desktop);
-    const struct wlr_box geometry = view->toplevel->base->geometry;
+    const struct wlr_box geometry = view_geometry(view);
     if (framed(view) && view->back) {
         desktop->input.grab_box.width = view->back->width;
         desktop->input.grab_box.height = view->back->height;
@@ -266,13 +274,13 @@ void begin_grab(struct View* view, uint32_t edges) {
         desktop->input.grab_box.height = geometry.height;
     }
     desktop->input.grab_edges = edges;
-    if (edges)
+    if (edges && view->toplevel)
         wlr_xdg_toplevel_set_resizing(view->toplevel, true);
     show_shape(desktop, edges ? wlr_xcursor_get_resize_name(edges) : "grabbing");
 }
 
 void end_grab(struct Desktop* desktop) {
-    if (desktop->input.grab && desktop->input.grab_edges)
+    if (desktop->input.grab && desktop->input.grab->toplevel && desktop->input.grab_edges)
         wlr_xdg_toplevel_set_resizing(desktop->input.grab->toplevel, false);
     if (desktop->input.grab)
         schedule_spaces(desktop);
@@ -319,7 +327,7 @@ static void grab_motion(struct Desktop* desktop) {
         view->zone = (struct wlr_box){0};
         if (view->maximized) {
             view->maximized = false;
-            wlr_xdg_toplevel_set_maximized(view->toplevel, false);
+            notify_maximized(view);
             publish_task(view);
         }
         start = view->floating;
@@ -425,17 +433,21 @@ void update_pointer(struct Desktop* desktop, uint32_t time) {
     const struct wlr_seat_pointer_state* pointer = &desktop->input.seat->pointer_state;
     const bool explicit_grab = wlr_seat_pointer_has_grab(desktop->input.seat);
     if (!explicit_grab && pointer->button_count && pointer->focused_surface) {
+        // Keep X's implicit grab. Only a hit on a normal client can become
+        // a cross-protocol destination, never a protected desktop surface.
+        if (desktop->xwayland && wlr_xwayland_drag_active(desktop->xwayland)) {
+            double sx = 0, sy = 0;
+            struct wlr_scene_node* node = pointer_node(desktop, &sx, &sy);
+            struct wlr_surface* target = hit_view(node) ? hit_surface(node) : NULL;
+            wlr_xwayland_drag_motion(desktop->xwayland, target, time, sx, sy);
+        }
         wlr_seat_pointer_notify_motion(desktop->input.seat, time, pointer->sx + dx,
                                        pointer->sy + dy);
         return;
     }
     double x, y;
     struct wlr_scene_node* node = pointer_node(desktop, &x, &y);
-    struct wlr_scene_surface* surface =
-        node && node->type == WLR_SCENE_NODE_BUFFER
-            ? wlr_scene_surface_try_from_buffer(wlr_scene_buffer_from_node(node))
-            : NULL;
-    struct wlr_surface* target = surface ? surface->surface : NULL;
+    struct wlr_surface* target = hit_surface(node);
     if (!explicit_grab) {
         struct View* view = hit_view(node);
         if (!target && view && framed(view) && view->back) {
@@ -515,7 +527,7 @@ static bool click_frame(struct View* view, struct wlr_scene_node* node, uint32_t
         const int button = (x - button_left(theme, view->back->width, 0)) / theme->title_height;
         switch (theme->buttons[button]) {
         case CLOSE:
-            wlr_xdg_toplevel_send_close(view->toplevel);
+            close_view(view);
             break;
         case MAXIMIZE:
             set_maximized(view, !view->maximized);
@@ -597,6 +609,8 @@ static void pointer_button(struct wl_listener* listener, void* data) {
             focus_panel_at(desktop, node);
         }
     }
+    if (!consumed && desktop->xwayland && event->state == WL_POINTER_BUTTON_STATE_RELEASED)
+        wlr_xwayland_drag_release(desktop->xwayland, event->button);
     // For guest-local latency joins, timestamp the actual forwarding point.
     // The VNC/host clock and the compositor's relative log clock differ.
     const uint64_t dispatch = desktop->probe.rows && !consumed ? probe_clock() : 0;

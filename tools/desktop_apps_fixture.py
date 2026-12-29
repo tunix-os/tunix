@@ -264,7 +264,43 @@ def platform(desktop):
     raise RuntimeError('missing platform completion marker')
 
 
+def prepare_xwayland(desktop):
+    # Install a private activation probe before the login bus scans its
+    # service directories. Only the activated child gets to create .x-probe.
+    desktop.keyboard.type_text(
+        "mkdir -p ~/.local/share/dbus-1/services; "
+        "printf '%s\\n' '[D-BUS Service]' 'Name=org.tunix.XProbe' "
+        "\"Exec=/bin/sh $HOME/.x-activate\" > ~/.local/share/dbus-1/services/org.tunix.XProbe.service; "
+        "printf '%s\\n' 'xprop -root _NET_WORKAREA > ~/.x-probe' "
+        "'exec dbus-test-tool echo --name=org.tunix.XProbe' > ~/.x-activate; ")
+
+
+def xwayland(desktop):
+    # The bus starts before the compositor. Its activated client must still
+    # discover the same login's cookie and display without a running server.
+    desktop.keyboard.type_text(
+        "dbus-send --session --print-reply --dest=org.freedesktop.DBus "
+        "/ org.freedesktop.DBus.StartServiceByName string:org.tunix.XProbe uint32:0 "
+        "&& test -s ~/.x-probe && " + marker(154) + "\n")
+    desktop.expect((18, 201, 154), minimum=300, timeout=15)
+    # Launch from the actual Big Terminal, including whatever the login and
+    # session supplied for DISPLAY, XAUTHORITY and the XKB search path.
+    color = (37, 137, 58)
+    desktop.keyboard.type_text(
+        "xterm -fn fixed -geometry 110x36 -bg '#25893a' -e sh -c "
+        "'test -t 0 && read word && echo input:$word > ~/.apps && "
+        "cat ~/.x-probe >> ~/.apps && xprop -root _NET_WORKAREA >> ~/.apps && exec sh'; "
+        + marker(155) + "\n")
+    desktop.expect(color, timeout=15)
+    desktop.check_lock(color)
+    desktop.keyboard.type_text('xwayland\n')
+    desktop.check_taskbar(color)
+    desktop.expect((18, 201, 155), minimum=300)
+
+
 def exercise(desktop):
+    if desktop.suite == 'xwayland':
+        return xwayland(desktop)
     if desktop.suite == 'sound':
         import audio_desktop
         return audio_desktop.exercise(desktop)
@@ -298,6 +334,12 @@ def collect(desktop):
     report = guest_command(desktop.qmp, desktop.serial, command, timeout=60 if cts else 12)
     report = report.replace('\r', '')
     (desktop.results / f'{desktop.suite}.log').write_text(report)
+    if desktop.suite == 'xwayland':
+        areas = [line for line in report.splitlines() if line.startswith('_NET_WORKAREA(CARDINAL)')]
+        if 'input:xwayland' not in report.splitlines() or len(areas) != 2 or areas[0] != areas[1]:
+            raise RuntimeError('Xterm input or D-Bus display mismatch: ' + report)
+        print('PASS: D-Bus X11 activation, Xterm via Big Terminal, lock, PTY input and Quickshell task controls')
+        return
     if desktop.suite == 'sound':
         import audio_desktop
         return audio_desktop.collect(report)

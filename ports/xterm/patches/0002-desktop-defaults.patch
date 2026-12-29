@@ -1,0 +1,17 @@
+--- a/XTerm.ad
++++ b/XTerm.ad
+@@ -32,6 +32,14 @@
+ ! -----------------------------------------------------------------------------
+ 
+ *saveLines: 1024
++
++! Keep the default Tunix shell palette legible. Application defaults have
++! lower precedence than the user's X resources and command-line options.
++*background: #10171e
++*foreground: #e0e8ee
++*faceName: DejaVu Sans Mono
++*faceSize: 11
++*renderFont: true
+ 
+ *SimpleMenu*BackingStore: NotUseful
+ *SimpleMenu*menuLabel.font: -adobe-helvetica-bold-r-normal--*-120-*-*-*-*-iso8859-*

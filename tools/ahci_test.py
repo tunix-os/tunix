@@ -242,6 +242,8 @@ def exercise_sdk_shell(qmp, serial, *, benchmark=False, pressure=False, mesa_bac
         commands = [('wayland-smoke', 'Wayland wire and event-loop qualification passed')]
     elif native_product == 'wayland-scene':
         commands = [('wayland-scene-test', 'Wayland scene qualification passed')]
+    elif native_product == 'xwayland':
+        commands = [('test-xwayland', 'Xwayland native qualification passed')]
     elif native_product == 'wlroots':
         commands = [('wlroots-smoke', 'wlroots nested outputs and independent resize passed')]
     elif native_product in ('tvvt-desktop', 'tvvt-upgrade'):
@@ -281,7 +283,7 @@ def exercise_sdk_shell(qmp, serial, *, benchmark=False, pressure=False, mesa_bac
     failures = ("SDK failure", "SDK reclaim failure", "SDK compression failure",
                 "SDK pressure failure", "Coreutils failure", "Coreutils unexpected",
                 "Coreutils abnormal", "Wave3 failure", "Wave3 unexpected",
-                "Wave3 benchmark failure", "VM benchmark failure", "platform failure", "inotify failure", "GVfs failure", "Userfs failure", "[panic]")
+                "Wave3 benchmark failure", "VM benchmark failure", "platform failure", "inotify failure", "GVfs failure", "Userfs failure", "Xwayland fixture failed", "[panic]")
     if native_product == 'lx-packages':
         failures += ('Linux package failure',)
     if native_product == 'gvfs':
@@ -295,7 +297,7 @@ def exercise_sdk_shell(qmp, serial, *, benchmark=False, pressure=False, mesa_bac
             key = {'/': 'slash', '-': 'minus', ' ': 'spc', '\n': 'ret'}.get(char, char)
             qmp_commands(qmp, [('human-monitor-command', {'command-line': 'sendkey ' + key + ' 10'})])
             time.sleep(.025)
-        long_native = native_product and native_product not in ('lx-packages', 'gvfs', 'vm', 'vm-fragment', 'platform', 'userfs', 'inotify', 'mesa', 'wayland-wire', 'wayland-scene', 'wlroots', 'tvvt-desktop', 'tvvt-upgrade', *QT_PRODUCTS)
+        long_native = native_product and native_product not in ('lx-packages', 'gvfs', 'vm', 'vm-fragment', 'platform', 'userfs', 'inotify', 'mesa', 'wayland-wire', 'wayland-scene', 'wlroots', 'xwayland', 'tvvt-desktop', 'tvvt-upgrade', *QT_PRODUCTS)
         deadline = time.monotonic() + (14400 if native_product == "cmake" else 150 if native_product == "firefox" else 3600 if long_native else 600 if maintainer or compiler_install else 120 if utilities or utilities_benchmark else 60)
         cursor = start
         transcript = bytearray()
@@ -533,7 +535,7 @@ def run(args):
         from wayland_latency import renderer_helpers
         args.helper_cpus = renderer_helpers(args.vcpu_pins, args.helper_cpus)
     clean_shutdown = args.native_product in ('cmake', 'cmake-matrix', 'vm', 'vm-fragment', 'platform', 'cache-scale', 'lx-packages', 'gvfs', 'userfs', 'inotify', 'driver-sdk', 'rust', 'firefox', 'mesa', 'virgl-cts',
-                                               'wayland-wire', 'wayland-scene', 'wlroots', 'tvvt-desktop', 'tvvt-upgrade', *QT_PRODUCTS)
+                                               'wayland-wire', 'wayland-scene', 'wlroots', 'xwayland', 'tvvt-desktop', 'tvvt-upgrade', *QT_PRODUCTS)
     args.output.mkdir(parents=True, exist_ok=True)
     label = ('uefi' if args.uefi else 'bios') + '-' + args.vendor + '-' + args.profile + ('-nvme' if args.transport == 'nvme' else '') + ('-nic' if args.nic else '') + ('-production' if args.production else '') + ('-shell' if args.shell else '') + ('-one-disk' if args.one_disk else '')
     if args.wayland_greeter:
@@ -1753,7 +1755,7 @@ if __name__ == '__main__':
     parser.add_argument('--tvvt-native', choices=('pixman', 'egl'))
     parser.add_argument('--tvvt-native-panel', choices=('none', 'gtk', 'waybar', 'quickshell'), default='none')
     parser.add_argument('--tvvt-suite', choices=('accounts', 'settings', 'settings-demo', 'firefox', 'firefox-audio', 'sound',
-                                                  'files', 'files-benchmark', 'launcher',
+                                                  'xwayland', 'files', 'files-benchmark', 'launcher',
                                                   'launcher-benchmark', 'platform-benchmark'))
     parser.add_argument('--tvvt-guard', action='store_true')
     parser.add_argument('--tvvt-capture', action='store_true')
@@ -1819,7 +1821,7 @@ if __name__ == '__main__':
     parser.add_argument('--fsbench-crash', action='store_true', help='Abrupt stop after unsynced writes; verify synchronized baseline and fsck repair')
     parser.add_argument('--fsbench-large', type=int, default=0, metavar='MiB')
     parser.add_argument('--dg-run', action='store_true')
-    parser.add_argument('--native-product', choices=('perl', 'libtool', 'cmake', 'cmake-matrix', 'vm', 'vm-fragment', 'platform', 'cache-scale', 'lx-packages', 'gvfs', 'userfs', 'inotify', 'driver-sdk', 'rust', 'firefox', 'mesa', 'virgl-cts', 'wayland-wire', 'wayland-scene', 'wlroots', 'tvvt-desktop', 'tvvt-upgrade', *QT_PRODUCTS))
+    parser.add_argument('--native-product', choices=('perl', 'libtool', 'cmake', 'cmake-matrix', 'vm', 'vm-fragment', 'platform', 'cache-scale', 'lx-packages', 'gvfs', 'userfs', 'inotify', 'driver-sdk', 'rust', 'firefox', 'mesa', 'virgl-cts', 'wayland-wire', 'wayland-scene', 'wlroots', 'xwayland', 'tvvt-desktop', 'tvvt-upgrade', *QT_PRODUCTS))
     parser.add_argument('--wayland-output', action='store_true')
     parser.add_argument('--wayland-seat', action='store_true')
     parser.add_argument('--wayland-latency-trace', action='store_true')

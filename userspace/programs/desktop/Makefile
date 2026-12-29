@@ -2,14 +2,14 @@
 # Copyright (c) 2026 Tunix contributors
 
 .DEFAULT_GOAL := tvvt-wc
-PACKAGES = libpng wlroots-0.20 wayland-server wayland-client pixman-1 xkbcommon freetype2 egl glesv2
+PACKAGES = xcb xau libpng wlroots-0.20 wayland-server wayland-client pixman-1 xkbcommon freetype2 egl glesv2
 CPPFLAGS += -DWLR_USE_UNSTABLE $(shell $(PKG_CONFIG) --cflags $(PACKAGES))
 LDLIBS += $(shell $(PKG_CONFIG) --libs $(PACKAGES)) -ltunix-device
 BUFFER_XML := $(shell $(PKG_CONFIG) --variable=pcfiledir wayland-server)/../../share/tunix-wayland/tunix-buffer-v1.xml
 
 APPEARANCE_XML := $(dir $(BUFFER_XML))tunix-appearance-v1.xml
 
-SOURCES := desktop.c native.c native_monitor.c native_frame.c frame_stats.c accel.c trace.c output.c workspace.c placement.c tiling.c view.c decorations.c taskbar.c \
+SOURCES := desktop.c xwayland.c xwindow.c native.c native_monitor.c native_frame.c frame_stats.c accel.c trace.c output.c workspace.c placement.c tiling.c view.c decorations.c taskbar.c \
            layer.c overview.c effects.c capture.c screenshot.c idle.c input.c pointer.c shortcuts.c prompt.c launcher.c appearance.c session.c shell.c media.c microphone.c
 HEADERS := renderer.h default_bindings.h desktop.h native.h native_internal.h native_topology.h frame_stats.h accel.h graphics_session.h appearance_config.h
 SHELL_XML ?= $(dir $(BUFFER_XML))tvvt-shell-v1.xml

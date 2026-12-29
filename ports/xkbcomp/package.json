@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "name": "xkbcomp",
+  "package_version": "1.5.0",
+  "source": {
+    "kind": "archive",
+    "url": "https://xorg.freedesktop.org/archive/individual/app/xkbcomp-1.5.0.tar.xz",
+    "sha256": "2ac31f26600776db6d9cd79b3fcd272263faebac7eb85fb2f33c7141b8486060"
+  },
+  "host_tools": ["meson", "ninja", "python3", "pkg-config", "install", "bison", "patch"],
+  "build_system": "meson",
+  "configure_args": ["--buildtype=release", "-Dxkb-config-root=/usr/share/X11/xkb"],
+  "build_dependencies": ["libxkbfile-dev"],
+  "runtime_dependencies": ["libxkbfile1", "libx11-6", "xkb-data"]
+}

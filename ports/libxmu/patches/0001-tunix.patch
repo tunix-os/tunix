@@ -1,0 +1,73 @@
+--- a/config.sub
++++ b/config.sub
+@@ -2012,7 +2012,7 @@
+ 	| glidix* \
+ 	| gnu* \
+ 	| go32* \
+-	| haiku* \
++	| tunix* | haiku* \
+ 	| hcos* \
+ 	| hiux* \
+ 	| hms* \
+--- a/configure
++++ b/configure
+@@ -6567,7 +6567,7 @@
+   ;;
+ 
+ # This must be glibc/ELF.
+-linux* | k*bsd*-gnu | kopensolaris*-gnu | gnu*)
++tunix* | linux* | k*bsd*-gnu | kopensolaris*-gnu | gnu*)
+   lt_cv_deplibs_check_method=pass_all
+   ;;
+ 
+@@ -9787,7 +9787,7 @@
+       lt_prog_compiler_static='-non_shared'
+       ;;
+ 
+-    linux* | k*bsd*-gnu | kopensolaris*-gnu | gnu*)
++    tunix* | linux* | k*bsd*-gnu | kopensolaris*-gnu | gnu*)
+       case $cc_basename in
+       # old Intel for x86_64, which still supported -KPIC.
+       ecc*)
+@@ -12351,6 +12351,19 @@
+   ;;
+ 
+ # This must be glibc/ELF.
++tunix*)
++  version_type=linux
++  need_lib_prefix=no
++  need_version=no
++  library_names_spec='$libname$release$shared_ext$versuffix $libname$release$shared_ext$major $libname$shared_ext'
++  soname_spec='$libname$release$shared_ext$major'
++  dynamic_linker='Tunix native ELF loader'
++  shlibpath_var=LD_LIBRARY_PATH
++  shlibpath_overrides_runpath=no
++  hardcode_libdir_flag_spec=
++  hardcode_into_libs=no
++  ;;
++
+ linux* | k*bsd*-gnu | kopensolaris*-gnu | gnu*)
+   version_type=linux # correct to gnu/linux during the next big refactor
+   need_lib_prefix=no
+@@ -12835,7 +12848,7 @@
+       lt_prog_compiler_static='-non_shared'
+       ;;
+ 
+-    linux* | k*bsd*-gnu | kopensolaris*-gnu | gnu*)
++    tunix* | linux* | k*bsd*-gnu | kopensolaris*-gnu | gnu*)
+       case $cc_basename in
+       # old Intel for x86_64, which still supported -KPIC.
+       ecc*)
+--- a/ltmain.sh
++++ b/ltmain.sh
+@@ -8601,8 +8601,8 @@
+ 	if test -n "$library_names" &&
+ 	   { test no = "$use_static_libs" || test -z "$old_library"; }; then
+ 	  case $host_os in
+-	  cygwin* | mingw* | windows* | cegcc* | os2*)
+-	      # No point in relinking DLLs because paths are not encoded
++	  *tunix* | cygwin* | mingw* | windows* | cegcc* | os2*)
++	      # These targets do not encode build directories in shared libraries.
+ 	      func_append notinst_deplibs " $lib"
+ 	      need_relink=no
+ 	    ;;

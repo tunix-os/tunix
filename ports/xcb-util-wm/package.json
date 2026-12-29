@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "name": "xcb-util-wm",
+  "package_version": "0.4.2",
+  "source": {
+    "kind": "archive",
+    "url": "https://xorg.freedesktop.org/archive/individual/xcb/xcb-util-wm-0.4.2.tar.xz",
+    "sha256": "62c34e21d06264687faea7edbf63632c9f04d55e72114aa4a57bb95e4f888a0b"
+  },
+  "host_tools": ["make", "pkg-config", "install", "python3", "find", "patch"],
+  "build_system": "configure",
+  "configure_args": ["--disable-static"],
+  "build_dependencies": ["libxcb1-dev"],
+  "runtime_dependencies": ["libxcb1"],
+  "package_name": "libxcb-icccm4",
+  "subpackages": {
+    "libxcb-ewmh2": {
+      "globs": ["usr/lib/libxcb-ewmh.so.*"],
+      "runtime_dependencies": ["libxcb1"]
+    },
+    "libxcb-ewmh-dev": {
+      "globs": ["usr/include/xcb/xcb_ewmh.h", "usr/lib/libxcb-ewmh.so", "usr/lib/pkgconfig/xcb-ewmh.pc"],
+      "runtime_dependencies": ["libxcb-ewmh2", "libxcb1-dev"]
+    },
+    "libxcb-icccm4-dev": {
+      "globs": ["usr/include/xcb/xcb_icccm.h", "usr/lib/libxcb-icccm.so", "usr/lib/pkgconfig/xcb-icccm.pc"],
+      "runtime_dependencies": ["libxcb-icccm4", "libxcb1-dev"]
+    }
+  },
+  "install_commands": [
+    ["find", "{destdir}/usr/lib", "-name", "*.la", "-delete"]
+  ]
+}

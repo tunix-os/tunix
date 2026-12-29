@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Tunix contributors
 
 #include "desktop.h"
+#include <wlr/xwayland/shell.h>
 
 struct PopupWatch {
     struct Desktop* desktop;
@@ -207,7 +208,7 @@ void keyboard_focus(struct Desktop* desktop, struct Panel* clicked) {
     struct wlr_surface* target = grab                ? popup_target(grab)
                                  : choice            ? choice->surface->surface
                                  : desktop->launcher ? NULL
-                                 : input->focus      ? input->focus->toplevel->base->surface
+                                 : input->focus      ? input->focus->surface
                                                      : NULL;
     if (target == input->seat->keyboard_state.focused_surface)
         return;
@@ -412,6 +413,10 @@ void new_panel(struct wl_listener* listener, void* data) {
 
 bool visible_global(const struct wl_client* client, const struct wl_global* global, void* data) {
     const struct Desktop* desktop = data;
+    // X11 window/surface serials are meaningful only to the supervised server.
+    if (desktop->xwayland && desktop->xwayland->shell_v1 &&
+        global == desktop->xwayland->shell_v1->global)
+        return desktop->xwayland->server && client == desktop->xwayland->server->client;
     // Time only the supervised connection. Public clients may also enumerate
     // the registry before the panel starts and cannot bind this global.
     if (desktop->panel_probe && client == desktop->panel_child.connection &&

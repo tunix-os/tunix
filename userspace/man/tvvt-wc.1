@@ -1,6 +1,6 @@
 .\" SPDX-License-Identifier: GPL-2.0-or-later
 .\" Copyright (c) 2026 Tunix contributors
-.Dd December 22, 2026
+.Dd December 29, 2026
 .Dt TVVT-WC 1
 .Os Tunix
 .Sh NAME
@@ -11,6 +11,7 @@
 .Nm
 .Op Fl -local-session Op Fl -gpu
 .Op Fl -no-terminal
+.Op Fl -no-xwayland
 .Op Fl -socket Ar name
 .Op Fl -panel Ar path
 .Nm Fl -defaults
@@ -30,6 +31,8 @@ Request the physical seat from a foreground console login.
 Request accelerated rendering with --local-session.
 .It Fl -no-terminal
 Omit the Big Terminal background.
+.It Fl -no-xwayland
+Disable the session's local X11 display and omit its environment variables.
 .It Fl -socket Ar name
 Choose the Wayland socket name in the private runtime directory.
 .It Fl -panel Ar path
@@ -38,6 +41,21 @@ Launch the absolute panel executable with a private connection.
 List built-in keyboard shortcuts and exit.
 .It Fl -check-config Ar file
 Validate a shortcut configuration without starting the desktop.
+.El
+.Sh X11 APPLICATIONS
+The first local X client starts Xwayland on demand.
+Each managed X window participates in the same workspaces and taskbar
+as native Wayland windows.
+An X server restart disconnects its old clients.
+The next application can start a fresh server.
+.Pp
+Clients on one X display share the X11 trust model.
+Keep the session's authority file private.
+.Bl -tag -width XAUTHORITY
+.It Ev DISPLAY
+Local X display selected by the compositor.
+.It Ev XAUTHORITY
+Path to the login's private authorization file under XDG_RUNTIME_DIR.
 .El
 .Sh DEFAULT KEYS
 .Bl -tag -width Ds

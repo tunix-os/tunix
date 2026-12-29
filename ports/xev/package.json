@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "name": "xev",
+  "package_version": "1.2.7",
+  "source": {
+    "kind": "archive",
+    "url": "https://xorg.freedesktop.org/archive/individual/app/xev-1.2.7.tar.xz",
+    "sha256": "95167895924de58e34b1013b2b0c8476e90d0888c6c39e7ae9bc35e3a19dba04"
+  },
+  "host_tools": ["meson", "ninja", "python3", "pkg-config", "install"],
+  "build_system": "meson",
+  "configure_args": ["--buildtype=release"],
+  "build_dependencies": ["libxrandr-dev"],
+  "runtime_dependencies": ["libxrandr2", "libx11-6"]
+}

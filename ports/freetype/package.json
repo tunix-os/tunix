@@ -2,6 +2,7 @@
   "version": 1,
   "name": "freetype",
   "package_version": "2.14.3",
+  "package_revision": 2,
   "source": {
     "kind": "archive",
     "url": "https://download-mirror.savannah.gnu.org/releases/freetype/freetype-2.14.3.tar.xz",
@@ -22,7 +23,7 @@
   "subpackages": {
     "libfreetype-dev": {
       "paths": ["usr/include", "usr/lib/libfreetype.so", "usr/lib/pkgconfig/freetype2.pc"],
-      "runtime_dependencies": ["libfreetype6"]
+      "runtime_dependencies": ["libfreetype6", "libpng-dev"]
     }
   }
 }

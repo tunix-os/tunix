@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "name": "xrandr",
+  "package_version": "1.5.4",
+  "source": {
+    "kind": "archive",
+    "url": "https://xorg.freedesktop.org/archive/individual/app/xrandr-1.5.4.tar.xz",
+    "sha256": "2cafccb2aaf2491a4068676117a0d4f90ab307724b96fffc54cd1da953779400"
+  },
+  "host_tools": ["meson", "ninja", "python3", "pkg-config", "install"],
+  "build_system": "meson",
+  "configure_args": ["--buildtype=release"],
+  "build_dependencies": ["libxrandr-dev", "libm-dev"],
+  "runtime_dependencies": ["libxrandr2", "libxrender1", "libx11-6", "libm"]
+}

@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "name": "libxt",
+  "package_version": "1.3.1",
+  "source": {
+    "kind": "archive",
+    "url": "https://xorg.freedesktop.org/archive/individual/lib/libXt-1.3.1.tar.xz",
+    "sha256": "e0a774b33324f4d4c05b199ea45050f87206586d81655f8bef4dba434d931288"
+  },
+  "host_tools": ["make", "pkg-config", "install", "python3", "find", "patch"],
+  "build_system": "configure",
+  "configure_args": ["--disable-static", "--disable-specs", "CC_FOR_BUILD=cc"],
+  "build_dependencies": ["libsm-dev", "libx11-dev"],
+  "runtime_dependencies": ["libsm6", "libice6", "libx11-6"],
+  "package_name": "libxt6t64",
+  "subpackages": {
+    "libxt-dev": {
+      "globs": ["usr/include", "usr/lib/pkgconfig", "usr/lib/libXt.so"],
+      "runtime_dependencies": ["libxt6t64", "libsm-dev", "libx11-dev"]
+    }
+  },
+  "install_commands": [
+    ["find", "{destdir}/usr/lib", "-name", "*.la", "-delete"]
+  ]
+}

@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "name": "font-misc-misc",
+  "package_version": "1.1.3",
+  "source": {
+    "kind": "archive",
+    "url": "https://xorg.freedesktop.org/archive/individual/font/font-misc-misc-1.1.3.tar.xz",
+    "sha256": "79abe361f58bb21ade9f565898e486300ce1cc621d5285bec26e14b6a8618fed"
+  },
+  "host_tools": ["make", "pkg-config", "install", "python3", "patch", "bdftopcf", "bdftruncate", "ucs2any", "mkfontdir", "mkfontscale", "gzip"],
+  "build_system": "configure",
+  "configure_args": ["--with-fontrootdir=/usr/share/fonts/X11", "--with-fontdir=/usr/share/fonts/X11/misc"],
+  "build_dependencies": ["xfonts-utils"],
+  "runtime_dependencies": ["xfonts-alias"],
+  "package_name": "xfonts-base",
+  "install_args": ["MKFONTDIR=mkfontdir", "RUN_FCCACHE=:"]
+}

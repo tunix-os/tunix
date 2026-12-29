@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "name": "xclock",
+  "package_version": "1.2.1",
+  "source": {
+    "kind": "archive",
+    "url": "https://xorg.freedesktop.org/archive/individual/app/xclock-1.2.1.tar.xz",
+    "sha256": "e326cac20f7ad2af5412b9c4b70b1c3d392e08cd3cc6246e0a77b7c3935a4851"
+  },
+  "host_tools": ["meson", "ninja", "python3", "pkg-config", "install"],
+  "build_system": "meson",
+  "configure_args": ["--buildtype=release", "-Dappdefaultdir=/usr/share/X11/app-defaults"],
+  "build_dependencies": ["libxaw7-dev", "libxft-dev", "libxkbfile-dev", "libm-dev"],
+  "runtime_dependencies": ["libx11-6", "libxext6", "libxaw7", "libxt6t64", "libxmu6", "libxft2", "libxrender1", "libxkbfile1", "libm"],
+  "cflags": ["-D_XOPEN_SOURCE=700"]
+}

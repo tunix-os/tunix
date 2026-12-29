@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "name": "libxtst",
+  "package_version": "1.2.6",
+  "source": {
+    "kind": "archive",
+    "url": "https://xorg.freedesktop.org/archive/individual/lib/libXtst-1.2.6.tar.xz",
+    "sha256": "f94f0b37c07d80d877f3eda2c2405cc7e62aa9842f6310354aa349e3d66a4fe5"
+  },
+  "host_tools": ["make", "pkg-config", "install", "python3", "find", "patch"],
+  "build_system": "configure",
+  "configure_args": ["--disable-static", "--disable-specs"],
+  "build_dependencies": ["libxi-dev"],
+  "runtime_dependencies": ["libx11-6", "libxi6", "libxext6"],
+  "package_name": "libxtst6",
+  "subpackages": {
+    "libxtst-dev": {
+      "globs": ["usr/include", "usr/lib/pkgconfig", "usr/lib/libXtst.so"],
+      "runtime_dependencies": ["libxtst6", "libxi-dev"]
+    }
+  },
+  "install_commands": [
+    ["find", "{destdir}/usr/lib", "-name", "*.la", "-delete"]
+  ]
+}

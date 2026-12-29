@@ -1,0 +1,60 @@
+--- a/config.sub
++++ b/config.sub
+@@ -2019,7 +2019,7 @@
+ 	| glidix* \
+ 	| gnu* \
+ 	| go32* \
+-	| haiku* \
++	| tunix* | haiku* \
+ 	| hcos* \
+ 	| hiux* \
+ 	| hms* \
+--- a/configure
++++ b/configure
+@@ -6622,7 +6622,7 @@
+   ;;
+ 
+ # This must be glibc/ELF.
+-linux* | ironclad*-gnu | k*bsd*-gnu | kopensolaris*-gnu | gnu*)
++tunix* | linux* | ironclad*-gnu | k*bsd*-gnu | kopensolaris*-gnu | gnu*)
+   lt_cv_deplibs_check_method=pass_all
+   ;;
+ 
+@@ -9930,7 +9930,7 @@
+       lt_prog_compiler_static='-static'
+       ;;
+ 
+-    linux* | ironclad*-gnu | k*bsd*-gnu | kopensolaris*-gnu | gnu* | freebsd*)
++    tunix* | linux* | ironclad*-gnu | k*bsd*-gnu | kopensolaris*-gnu | gnu* | freebsd*)
+       case $cc_basename in
+       # old Intel for x86_64, which still supported -KPIC.
+       ecc*)
+@@ -12510,6 +12510,19 @@
+   ;;
+ 
+ # This must be glibc/ELF.
++tunix*)
++  version_type=linux
++  need_lib_prefix=no
++  need_version=no
++  library_names_spec='$libname$release$shared_ext$versuffix $libname$release$shared_ext$major $libname$shared_ext'
++  soname_spec='$libname$release$shared_ext$major'
++  dynamic_linker='Tunix native ELF loader'
++  shlibpath_var=LD_LIBRARY_PATH
++  shlibpath_overrides_runpath=no
++  hardcode_libdir_flag_spec=
++  hardcode_into_libs=no
++  ;;
++
+ linux* | ironclad*-gnu | k*bsd*-gnu | kopensolaris*-gnu | gnu*)
+   version_type=linux # correct to gnu/linux during the next big refactor
+   need_lib_prefix=no
+@@ -12997,7 +13010,7 @@
+       lt_prog_compiler_static='-static'
+       ;;
+ 
+-    linux* | ironclad*-gnu | k*bsd*-gnu | kopensolaris*-gnu | gnu* | freebsd*)
++    tunix* | linux* | ironclad*-gnu | k*bsd*-gnu | kopensolaris*-gnu | gnu* | freebsd*)
+       case $cc_basename in
+       # old Intel for x86_64, which still supported -KPIC.
+       ecc*)

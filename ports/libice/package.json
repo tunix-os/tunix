@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "name": "libice",
+  "package_version": "1.1.2",
+  "source": {
+    "kind": "archive",
+    "url": "https://xorg.freedesktop.org/archive/individual/lib/libICE-1.1.2.tar.xz",
+    "sha256": "974e4ed414225eb3c716985df9709f4da8d22a67a2890066bc6dfc89ad298625"
+  },
+  "host_tools": ["make", "pkg-config", "install", "python3", "find", "patch"],
+  "build_system": "configure",
+  "configure_args": ["--disable-static", "--disable-docs", "--disable-tcp-transport", "--disable-ipv6"],
+  "build_dependencies": ["xtrans-dev", "x11proto-dev"],
+  "package_name": "libice6",
+  "subpackages": {
+    "libice-dev": {
+      "globs": ["usr/include", "usr/lib/pkgconfig", "usr/lib/libICE.so"],
+      "runtime_dependencies": ["libice6", "xtrans-dev", "x11proto-dev"]
+    }
+  },
+  "install_commands": [
+    ["find", "{destdir}/usr/lib", "-name", "*.la", "-delete"]
+  ]
+}

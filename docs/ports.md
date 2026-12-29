@@ -381,21 +381,26 @@ Widgets can depend on the smaller Qt Base set without pulling in QML.
 
 ### Wayland packages
 
-Install Meson, Ninja and a host `wayland-scanner` 1.25.0 on PATH. The cross
-build uses it for the pinned core and xdg-shell XML. It also builds a Tunix
-scanner linked to the Tunix Expat port.
+Install Meson, Ninja, the host Expat development headers and a host
+`wayland-scanner` on PATH. The Wayland 1.26.0 cross build compiles its own
+matching host scanner for core XML. Other recipes use the system scanner
+for their protocols. Only the Tunix scanner goes into `libwayland-bin`.
 
-If the distribution ships an older scanner, install the host Expat development
-headers and unpack the release archive pinned in the Wayland port. Build just
-the host scanner from that source and put its private install on PATH.
+For a build host with an older scanner, install the libxml2 development
+headers and build a private host tool from the 1.26.0 source pinned in
+`ports/wayland/package.json`. This avoids the 1.24 scanner's outdated
+DTD warnings on newer capture protocols.
 
 ```sh
-meson setup build/host-wayland-build /path/to/wayland-1.25.0 \
-    --prefix "$PWD/build/host-wayland" -Dlibraries=false -Dtests=false \
-    -Ddocumentation=false -Ddtd_validation=false
-ninja -C build/host-wayland-build -j"$(nproc)" install
-export PATH="$PWD/build/host-wayland/bin:$PATH"
+meson setup build/host-scanner /path/to/wayland-1.26.0 \
+    -Dlibraries=false -Dtests=false -Ddocumentation=false
+meson compile -C build/host-scanner -j32
+export PATH="$PWD/build/host-scanner/src:$PATH"
 ```
+
+For [X11 applications](xwayland.md), the build host also needs the X font
+tools (`xfonts-utils` on Debian and Ubuntu) and `tic` (`ncurses-bin`).
+The build converts bitmap fonts and prepares the server font index on the host.
 
 GTK 3 ships a private compiled schema cache for its color, emoji and file
 dialogs. Its port uses the host's `glib-compile-schemas` to prepare that cache.

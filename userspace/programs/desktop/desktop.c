@@ -32,16 +32,17 @@ static bool attach_native(void* opaque, struct NativeDesktop* head) {
 }
 
 static int usage(FILE* stream) {
-    fputs("usage: tvvt-wc [--local-session [--gpu]] [--no-terminal] [--socket NAME]\n"
-          "               [--panel /path/to/program]\n"
-          "       tvvt-wc --defaults | --check-config FILE | --help\n",
-          stream);
+    fputs(
+        "usage: tvvt-wc [--local-session [--gpu]] [--no-terminal] [--no-xwayland] [--socket NAME]\n"
+        "               [--panel /path/to/program]\n"
+        "       tvvt-wc --defaults | --check-config FILE | --help\n",
+        stream);
     return stream == stdout ? 0 : 2;
 }
 
 int main(int argc, char** argv) {
     const char *socket = NULL, *panel = NULL;
-    bool direct = false, accelerated = false, no_terminal = false;
+    bool direct = false, accelerated = false, no_terminal = false, no_xwayland = false;
     if (argc == 3 && !strcmp(argv[1], "--check-config"))
         return check_shortcuts(argv[2]);
     if (argc == 2 && !strcmp(argv[1], "--defaults"))
@@ -57,6 +58,8 @@ int main(int argc, char** argv) {
             direct = true;
         else if (!strcmp(argv[i], "--no-terminal"))
             no_terminal = true;
+        else if (!strcmp(argv[i], "--no-xwayland"))
+            no_xwayland = true;
         else if (!strcmp(argv[i], "--gpu"))
             accelerated = true;
         else
@@ -86,6 +89,9 @@ int main(int argc, char** argv) {
     sigaddset(&blocked, SIGINT);
     sigaddset(&blocked, SIGTERM);
     sigaddset(&blocked, SIGCHLD);
+    // An X selection recipient may discard its pipe midway through a paste.
+    // Let the bridge observe EPIPE. Spawned clients restore the original mask.
+    sigaddset(&blocked, SIGPIPE);
     if (sigaction(SIGCHLD, &child, NULL) || sigprocmask(SIG_BLOCK, &blocked, &desktop.child_mask))
         return 1;
     wl_list_init(&desktop.appearance_bindings);
@@ -129,9 +135,10 @@ int main(int argc, char** argv) {
                                       : backend && renderer
                                           ? wlr_allocator_autocreate(backend, renderer)
                                           : NULL;
+    struct wlr_compositor* compositor;
     if (!key_trace_ready || !tracing || !allocator || !renderer ||
         !wlr_renderer_init_wl_shm(renderer, desktop.display) ||
-        !wlr_compositor_create(desktop.display, 6, renderer) ||
+        !(compositor = wlr_compositor_create(desktop.display, 6, renderer)) ||
         !wlr_subcompositor_create(desktop.display) ||
         !wlr_data_device_manager_create(desktop.display))
         goto done;
@@ -211,6 +218,11 @@ int main(int argc, char** argv) {
         setenv("XDG_SESSION_TYPE", "wayland", 1) || setenv("XCURSOR_THEME", "Vimix-cursors", 0) ||
         setenv("XCURSOR_SIZE", "24", 0) || unsetenv("WAYLAND_SOCKET"))
         goto done;
+    // A nested session must never inherit its parent desktop's X clients.
+    if (unsetenv("DISPLAY") || unsetenv("XAUTHORITY"))
+        goto done;
+    if (!no_xwayland && !start_xwayland(&desktop, compositor))
+        wlr_log(WLR_ERROR, "X11 unavailable, continuing the Wayland session");
     desktop.running = true;
     start_microphone(&desktop);
     struct Output* output;
@@ -248,6 +260,7 @@ done:
     stop_media(&desktop);
     stop_microphone(&desktop);
     stop_capture(&desktop);
+    stop_xwayland(&desktop);
     wl_display_destroy_clients(desktop.display);
     stop_idle(&desktop);
     free_shortcuts(&desktop);

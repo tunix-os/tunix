@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "name": "libxfont2",
+  "package_version": "2.0.10",
+  "source": {
+    "kind": "archive",
+    "url": "https://xorg.freedesktop.org/archive/individual/lib/libXfont2-2.0.10.tar.xz",
+    "sha256": "cef1f4ad9cd69f439bb1ac484bdc8f9d7f8e70215b92d8ca86b96e31513e5f9c"
+  },
+  "host_tools": ["make", "pkg-config", "install", "python3", "find", "patch"],
+  "build_system": "configure",
+  "configure_args": ["--disable-static", "--disable-devel-docs", "--without-bzip2"],
+  "build_dependencies": ["libm-dev", "libfreetype-dev", "libfontenc-dev", "xtrans-dev"],
+  "runtime_dependencies": ["libfontenc1", "libfreetype6", "zlib1g", "libm"],
+  "subpackages": {
+    "libxfont-dev": {
+      "globs": ["usr/include", "usr/lib/pkgconfig", "usr/lib/libXfont2.so"],
+      "runtime_dependencies": ["libxfont2", "libfontenc-dev", "libfreetype-dev", "libm-dev", "xtrans-dev"]
+    }
+  },
+  "install_commands": [
+    ["find", "{destdir}/usr/lib", "-name", "*.la", "-delete"]
+  ]
+}

@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "name": "libxft",
+  "package_version": "2.3.9",
+  "source": {
+    "kind": "archive",
+    "url": "https://xorg.freedesktop.org/archive/individual/lib/libXft-2.3.9.tar.xz",
+    "sha256": "60a25b78945ed6932635b3bb1899a517d31df7456e69867ffba27f89ff3976f5"
+  },
+  "host_tools": ["meson", "ninja", "python3", "pkg-config", "install"],
+  "build_system": "meson",
+  "configure_args": ["--buildtype=release"],
+  "build_dependencies": ["libxrender-dev", "libfontconfig-dev", "libfreetype-dev"],
+  "runtime_dependencies": ["libx11-6", "libxrender1", "libfontconfig1", "libfreetype6"],
+  "package_name": "libxft2",
+  "subpackages": {
+    "libxft-dev": {
+      "globs": ["usr/include", "usr/lib/pkgconfig", "usr/lib/libXft.so"],
+      "runtime_dependencies": ["libxft2", "libxrender-dev", "libfontconfig-dev", "libfreetype-dev"]
+    }
+  }
+}

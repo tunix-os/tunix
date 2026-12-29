@@ -515,7 +515,9 @@ class NativeDesktopFixture(GraphicalLoginFixture):
         time.sleep(.25)
         # Exercise real Qt key recording in both scopes. A desktop edit
         # also has to pass the compositor's own --check-config validation.
-        for chord in ('alt-i','down','alt-o','down','ctrl-pgup','ctrl-pgup','ctrl-pgup','ctrl-pgup'):
+        # Navigate from Appearance to Shortcuts without wrapping through
+        # unrelated system settings added at the end of the sidebar.
+        for chord in ('alt-i', 'down', 'alt-o', 'down', 'ctrl-pgdn', 'ctrl-pgdn', 'ctrl-pgdn'):
             self.keyboard.key(chord)
             time.sleep(.12)
         for query, binding in (('page up', 'ctrl-shift-u'), ('files', 'ctrl-alt-y')):
@@ -533,9 +535,8 @@ class NativeDesktopFixture(GraphicalLoginFixture):
         self.expect((104, 220, 236), minimum=3200, rows=(240, 260))
         self.keyboard.key('esc')
         self.expect((104, 220, 236), visible=False, minimum=3200, rows=(240, 260))
-        self.keyboard.key('ctrl-pgdn')  # Date & Time
-        self.keyboard.key('ctrl-pgdn')  # User Management
-        self.keyboard.key('ctrl-pgdn')  # Appearance
+        for _ in range(4):  # Sharing back to Appearance
+            self.keyboard.key('ctrl-pgup')
         if self.panel == 'quickshell':
             # Switch only shell settings. The compositor accent stays unchanged.
             self.keyboard.key('alt-h')
@@ -1073,12 +1074,15 @@ class NativeDesktopFixture(GraphicalLoginFixture):
             delay = 'TUNIX_TEST_SLOW_FOLLOWERS=1 ' if self.delay_followers else ''
             if self.bus:
                 delay += 'TUNIX_W9_TRACE=1 '
-            if self.panel not in ('quickshell', 'waybar') or self.suite in ('settings','sound'):
+            if self.panel not in ('quickshell', 'waybar') or self.suite in ('settings', 'sound', 'xwayland'):
                 delay += 'TVVT_LOCK_STYLE=console '
             if self.suite and self.suite.startswith('launcher'):
                 sync += 'TVVT_LOCK_STYLE=console TUNIX_LAUNCHER_TRACE=1 '
             if self.suite and self.suite.endswith('-benchmark'):
                 sync += 'TUNIX_PANEL_PROFILE=1 TUNIX_PANEL_IDLE_S=3 '
+            if self.suite == 'xwayland':
+                from desktop_apps_fixture import prepare_xwayland
+                prepare_xwayland(self)
             if self.panel == 'quickshell':
                 self.keyboard.type_text(
                     'mkdir -p ~/.config/tvvt-wc; '

@@ -1,6 +1,6 @@
 .\" SPDX-License-Identifier: GPL-2.0-or-later
 .\" Copyright (c) 2026 Tunix contributors
-.Dd December 22, 2026
+.Dd December 29, 2026
 .Dt STARTWAYLAND 1
 .Os Tunix
 .Sh NAME
@@ -11,6 +11,7 @@
 .Nm Fl -desktop
 .Op Fl -gpu
 .Op Fl -no-terminal
+.Op Fl -no-xwayland
 .Op Fl -panel Ar path
 .Nm Fl -terminal-only Op Fl -gpu
 .Sh DESCRIPTION
@@ -26,6 +27,9 @@ Request EGL rendering from a capable graphics provider.
 Start the desktop compositor directly.
 Omit the panel unless --panel supplies an absolute program path.
 Add --no-terminal for a plain background.
+.It Fl -no-xwayland
+With --desktop, skip local X11 support for this session.
+By default, TVVT starts Xwayland when the first X client connects.
 .It Fl -terminal-only
 Run one fullscreen terminal using the smaller twc compositor.
 .El

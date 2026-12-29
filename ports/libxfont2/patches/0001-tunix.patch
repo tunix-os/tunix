@@ -1,0 +1,80 @@
+--- a/config.sub
++++ b/config.sub
+@@ -2019,7 +2019,7 @@
+ 	| glidix* \
+ 	| gnu* \
+ 	| go32* \
+-	| haiku* \
++	| tunix* | haiku* \
+ 	| hcos* \
+ 	| hiux* \
+ 	| hms* \
+--- a/configure
++++ b/configure
+@@ -6916,7 +6916,7 @@
+   ;;
+ 
+ # This must be glibc/ELF.
+-linux* | k*bsd*-gnu | kopensolaris*-gnu | gnu*)
++tunix* | linux* | k*bsd*-gnu | kopensolaris*-gnu | gnu*)
+   lt_cv_deplibs_check_method=pass_all
+   ;;
+ 
+@@ -10136,7 +10136,7 @@
+       lt_prog_compiler_static='-non_shared'
+       ;;
+ 
+-    linux* | k*bsd*-gnu | kopensolaris*-gnu | gnu*)
++    tunix* | linux* | k*bsd*-gnu | kopensolaris*-gnu | gnu*)
+       case $cc_basename in
+       # old Intel for x86_64, which still supported -KPIC.
+       ecc*)
+@@ -12700,6 +12700,19 @@
+   ;;
+ 
+ # This must be glibc/ELF.
++tunix*)
++  version_type=linux
++  need_lib_prefix=no
++  need_version=no
++  library_names_spec='$libname$release$shared_ext$versuffix $libname$release$shared_ext$major $libname$shared_ext'
++  soname_spec='$libname$release$shared_ext$major'
++  dynamic_linker='Tunix native ELF loader'
++  shlibpath_var=LD_LIBRARY_PATH
++  shlibpath_overrides_runpath=no
++  hardcode_libdir_flag_spec=
++  hardcode_into_libs=no
++  ;;
++
+ linux* | k*bsd*-gnu | kopensolaris*-gnu | gnu*)
+   version_type=linux # correct to gnu/linux during the next big refactor
+   need_lib_prefix=no
+@@ -13187,7 +13200,7 @@
+       lt_prog_compiler_static='-non_shared'
+       ;;
+ 
+-    linux* | k*bsd*-gnu | kopensolaris*-gnu | gnu*)
++    tunix* | linux* | k*bsd*-gnu | kopensolaris*-gnu | gnu*)
+       case $cc_basename in
+       # old Intel for x86_64, which still supported -KPIC.
+       ecc*)
+--- a/src/fontfile/dirfile.c
++++ b/src/fontfile/dirfile.c
+@@ -102,7 +102,7 @@
+ #ifndef WIN32
+     file_fd = open(dir_file, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+     if (file_fd >= 0) {
+-	file = fdopen(file_fd, "rt");
++	file = fdopen(file_fd, "r");
+     }
+ #else
+     file = fopen(dir_file, "rt");
+@@ -299,7 +299,7 @@
+ #ifndef WIN32
+     file_fd = open(alias_file, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+     if (file_fd >= 0) {
+-	file = fdopen(file_fd, "rt");
++	file = fdopen(file_fd, "r");
+     }
+ #else
+     file = fopen(alias_file, "rt");

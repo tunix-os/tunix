@@ -8,6 +8,7 @@
 - @subpage tvvt_controls "Desktop controls and shortcuts"
 - @subpage tvvtt_guide "The Big Terminal and terminal windows"
 - @subpage tvvt_session "Shell, display and session interfaces"
+- @subpage xwayland_guide "X11 applications on TVVT"
 - @subpage desktop_files "Files, media and desktop settings"
 - @subpage tvvt_files "Files and PCManFM-Qt"
 - @subpage firefox_esr "Firefox ESR"

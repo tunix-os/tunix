@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "name": "xdpyinfo",
+  "package_version": "1.4.0",
+  "source": {
+    "kind": "archive",
+    "url": "https://xorg.freedesktop.org/archive/individual/app/xdpyinfo-1.4.0.tar.xz",
+    "sha256": "dc1de6e6e091ed46c4837b0ae9811e8182f7be0d2af638cab3e530ff081a48b6"
+  },
+  "host_tools": ["meson", "ninja", "python3", "pkg-config", "install"],
+  "build_system": "meson",
+  "configure_args": ["--buildtype=release"],
+  "build_dependencies": ["libxtst-dev", "libx11-xcb-dev", "libxrender-dev", "libxinerama-dev"],
+  "runtime_dependencies": ["libx11-xcb1", "libxcb1", "libxtst6", "libxi6", "libxext6", "libxinerama1", "libxrender1", "libx11-6"]
+}

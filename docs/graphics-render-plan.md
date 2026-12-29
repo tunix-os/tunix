@@ -183,10 +183,10 @@ and [Khronos CTS](https://github.com/KhronosGroup/VK-GL-CTS).
 
 ## Base compositor and software windows {#wayland-software-window-implementation}
 
-The ports pin Wayland 1.25.0, wayland-protocols 1.50, Pixman 0.46.4 and
-Weston's 14.0.2 software test client. The host scanner generates bindings
-from the pinned XML and the native scanner ships in libwayland-bin. The desktop uses the same libraries. This section describes the smaller
-`twc` compositor. See [TVVT](tvvt.md) for the full desktop.
+The ports pin Wayland 1.26.0, wayland-protocols 1.50, Pixman 0.46.4 and
+Weston's 14.0.2 software test client. A matching host scanner generates the
+core bindings. The Tunix scanner ships in `libwayland-bin`. This section
+describes the smaller `twc` compositor. See [TVVT](tvvt.md) for the full desktop.
 
 | Layer | Tunix implementation |
 | --- | --- |
@@ -340,9 +340,9 @@ new compositor can claim the seat after policy restart.
 
 ### wlroots port
 
-Tunix packages wayland-protocols 1.50 and wlroots 0.20.2 with the Pixman renderer,
-headless and nested Wayland backends, and shared-memory allocation. The build
-uses Wayland 1.25 and the native build-host scanner. libdrm supplies the format
+Tunix packages wlroots 0.20.2 with the Pixman renderer, headless and nested
+Wayland backends, shared-memory allocation and [Xwayland](xwayland.md).
+The build uses Wayland 1.26. libdrm supplies the format
 and ABI definitions used by wlroots. Tunix scanout and accelerated presentation
 continue through the native compositor and GPU driver. The wlroots build
 leaves DRM, libinput, GBM and the Linux desktop session backend disabled.

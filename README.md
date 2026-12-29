@@ -22,7 +22,7 @@ sudo apt install build-essential libssl-dev binutils openssl grub-common grub-pc
   python3-mako python3-packaging python3-yaml meson ninja-build bison flex \
   curl xz-utils zstd lzip texinfo pkg-config libglib2.0-dev libpixman-1-dev \
   libgtk-3-dev libpulse-dev libpipewire-0.3-dev gettext gperf sassc cmake libwayland-dev libexpat1-dev libdbus-1-dev \
-  shared-mime-info gtk-update-icon-cache
+  shared-mime-info gtk-update-icon-cache xfonts-utils ncurses-bin
 git submodule update --init -- busybox qemu
 make qemu-build
 make check-tools
@@ -52,6 +52,7 @@ Run `man tunix` for a task index or try `man ip`, `man devctl` and
 | Task | How |
 | --- | --- |
 | Open a terminal, [Files](docs/file-manager.md) or the [launcher](docs/launcher.md) | **Super+Enter**, **Super+E** or **Super+Space** |
+| Try an [X11 application](docs/xwayland.md) | Run `xterm`, `xclock` or `xeyes`. TVVT starts Xwayland on demand. |
 | Set volume, choose a sound device or review microphone access | Open **TVVT Settings → Sound**. See [Audio](docs/audio.md) for terminal commands and QEMU options. |
 | Change themes, fonts and shortcuts | Open **TVVT Settings** from the clock menu or run `tvvt-settings`. |
 | Manage accounts and time | Open **User Management** or **Date & Time** and unlock that page. See [administrator setup](docs/multi-user.md#add-a-desktop-administrator). |

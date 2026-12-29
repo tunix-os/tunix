@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "name": "libfontenc",
+  "package_version": "1.1.10",
+  "source": {
+    "kind": "archive",
+    "url": "https://xorg.freedesktop.org/archive/individual/lib/libfontenc-1.1.10.tar.xz",
+    "sha256": "daa186a49e3cc2b6fc585ca09971351e6f010f618abc6a164eda82e42e4aa4d6"
+  },
+  "host_tools": ["meson", "ninja", "python3", "pkg-config", "install"],
+  "build_system": "meson",
+  "configure_args": ["--buildtype=release", "-Dwith-fontrootdir=/usr/share/fonts/X11"],
+  "build_dependencies": ["zlib1g-dev", "x11proto-dev"],
+  "runtime_dependencies": ["zlib1g"],
+  "package_name": "libfontenc1",
+  "subpackages": {
+    "libfontenc-dev": {
+      "globs": ["usr/include", "usr/lib/pkgconfig", "usr/lib/libfontenc.so"],
+      "runtime_dependencies": ["libfontenc1", "zlib1g-dev", "x11proto-dev"]
+    }
+  }
+}

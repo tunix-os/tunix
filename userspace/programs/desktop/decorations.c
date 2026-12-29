@@ -69,7 +69,7 @@ void find_legacy_frame(struct View* view) {
         return;
     struct wlr_server_decoration* frame;
     wl_list_for_each(frame, &view->desktop->legacy_frames->decorations, link) {
-        if (frame->surface == view->toplevel->base->surface) {
+        if (frame->surface == view->surface) {
             attach_frame(view, frame);
             break;
         }
@@ -79,6 +79,10 @@ void find_legacy_frame(struct View* view) {
 bool framed(const struct View* view) {
     if (is_fullscreen(view) || view->background)
         return false;
+    if (view->x11)
+        return view->x11->decorations == WLR_XWAYLAND_SURFACE_DECORATIONS_ALL &&
+               !wlr_xwayland_surface_has_window_type(view->x11,
+                                                     WLR_XWAYLAND_NET_WM_WINDOW_TYPE_SPLASH);
     if (view->decoration)
         return view->decoration->current.mode == WLR_XDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE;
     return view->legacy_frame &&
@@ -205,7 +209,7 @@ static void paint_title(struct View* view, int width, int height) {
                 image->pixels[(size_t)y * span + trailing - start] = accent;
         }
     }
-    draw_text(image, view->desktop->title_font, view->toplevel->title, theme->ink,
+    draw_text(image, view->desktop->title_font, view_title(view), theme->ink,
               theme->border + (vector ? 15 : 7), start, end, text_end, height);
 
     for (int i = 0; i < BUTTON_COUNT; ++i) {
@@ -338,7 +342,7 @@ void paint_frame(struct View* view) {
         wlr_scene_node_lower_to_bottom(&view->chrome->node);
     }
 
-    const struct wlr_box geometry = view->toplevel->base->geometry;
+    const struct wlr_box geometry = view_geometry(view);
     const int width = geometry.width > 0 && geometry.width < INT_MAX - 2 * theme->border
                           ? geometry.width + 2 * theme->border
                           : view->box.width;
@@ -369,7 +373,7 @@ void select_decoration(struct View* view) {
 static void decoration_mode(struct wl_listener* listener, void* data) {
     (void)data;
     struct View* view = wl_container_of(listener, view, decoration_mode);
-    if (view->toplevel->base->initialized) {
+    if (view_ready(view)) {
         select_decoration(view);
         if (!view->background)
             layout_view(view, true);
@@ -396,7 +400,7 @@ void new_decoration(struct wl_listener* listener, void* data) {
     view->decoration = decoration;
     subscribe(&decoration->events.request_mode, &view->decoration_mode, decoration_mode);
     subscribe(&decoration->events.destroy, &view->decoration_destroy, decoration_destroy);
-    if (view->toplevel->base->initialized) {
+    if (view_ready(view)) {
         select_decoration(view);
         if (!view->background)
             layout_view(view, true);

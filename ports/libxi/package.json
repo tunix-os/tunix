@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "name": "libxi",
+  "package_version": "1.8.4",
+  "source": {
+    "kind": "archive",
+    "url": "https://xorg.freedesktop.org/archive/individual/lib/libXi-1.8.4.tar.xz",
+    "sha256": "ddd6057b89a91903bc2f884d55c8467440906945e482c36547260dff28661afc"
+  },
+  "host_tools": ["make", "pkg-config", "install", "python3", "find", "patch"],
+  "build_system": "configure",
+  "configure_args": ["--disable-static", "--disable-specs", "--disable-docs"],
+  "build_dependencies": ["libxext-dev", "libxfixes-dev"],
+  "runtime_dependencies": ["libx11-6", "libxfixes3", "libxext6"],
+  "package_name": "libxi6",
+  "subpackages": {
+    "libxi-dev": {
+      "globs": ["usr/include", "usr/lib/pkgconfig", "usr/lib/libXi.so"],
+      "runtime_dependencies": ["libxi6", "libxext-dev", "libxfixes-dev"]
+    }
+  },
+  "install_commands": [
+    ["find", "{destdir}/usr/lib", "-name", "*.la", "-delete"]
+  ]
+}

@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "name": "xprop",
+  "package_version": "1.2.8",
+  "source": {
+    "kind": "archive",
+    "url": "https://xorg.freedesktop.org/archive/individual/app/xprop-1.2.8.tar.xz",
+    "sha256": "d689e2adb7ef7b439f6469b51cda8a7daefc83243854c2a3b8f84d0f029d67ee"
+  },
+  "host_tools": ["make", "pkg-config", "install", "python3", "patch"],
+  "build_system": "configure",
+  "build_dependencies": ["libx11-dev"],
+  "runtime_dependencies": ["libx11-6"]
+}

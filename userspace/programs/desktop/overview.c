@@ -45,8 +45,7 @@ static struct View* find_view(struct Desktop* desktop, uint64_t id) {
         return NULL;
     struct View* view;
     wl_list_for_each(view, &desktop->views,
-                     link) if (view->id == id && view->space &&
-                               view->toplevel->base->surface->mapped) return view;
+                     link) if (view->id == id && view->space && view->surface->mapped) return view;
     return NULL;
 }
 
@@ -125,7 +124,7 @@ void preview_commit(struct View* view) {
         return;
     struct Card* c;
     wl_list_for_each(c, &out->deck->cards, link) if (c->view == view->id) {
-        preview(out, c, view->toplevel->base->surface);
+        preview(out, c, view->surface);
         break;
     }
 }
@@ -222,13 +221,13 @@ static bool grid(struct Output* out, struct Workspace* space, int margin) {
             break;
         if (!found && !i)
             deck->view = view->id;
-        const char* title = view->toplevel->title ?: view->toplevel->app_id ?: "Untitled";
+        const char* title = view_title(view) ?: view_app_id(view) ?: "Untitled";
         struct wlr_box box = {margin + (int)(i % columns) * dx, 100 + (int)(i / columns) * dy,
                               dx - 10, dy - 10};
         struct Card* tile = card(out, box, space, view, title);
         if (!tile)
             return false;
-        preview(out, tile, view->toplevel->base->surface);
+        preview(out, tile, view->surface);
     }
     return true;
 }

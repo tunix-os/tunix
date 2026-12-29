@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "name": "xterm",
+  "package_version": "415",
+  "source": {
+    "kind": "archive",
+    "url": "https://invisible-island.net/archives/xterm/xterm-415.tgz",
+    "sha256": "e49e735169ce84f1f9e389f5e84862740f0cc98711bb81f6b9260e41990bd989"
+  },
+  "host_tools": ["make", "pkg-config", "install", "python3", "patch", "awk", "tic"],
+  "build_system": "configure",
+  "configure_args": [
+    "cf_cv_lib_tgetent=no", "cf_cv_lib_part_tgetent=-ltinfo", "--disable-setuid", "--disable-setgid",
+    "--disable-luit", "--without-utempter", "--without-tty-group",
+    "--with-app-defaults=/usr/share/X11/app-defaults", "--with-terminal-type=xterm-256color",
+    "--disable-logging", "--with-pixmapdir=/usr/share/pixmaps", "--with-icondir=/usr/share/icons"
+  ],
+  "build_dependencies": ["libxaw7-dev", "libxft-dev", "libncurses-dev", "libxinerama-dev", "libm-dev"],
+  "runtime_dependencies": [
+    "libx11-6", "libxext6", "libxt6t64", "libxaw7", "libxmu6", "libxft2", "libxrender1", "libtinfo6",
+    "libxinerama1", "libfontconfig1", "libm", "libice6", "libxpm4", "libfreetype6", "fonts-dejavu-mono",
+    "xfonts-base"
+  ],
+  "install_commands": [
+    ["install", "-Dm644", "{source}/xterm.desktop", "{destdir}/usr/share/applications/xterm.desktop"]
+  ]
+}

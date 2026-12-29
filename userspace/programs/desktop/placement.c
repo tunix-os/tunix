@@ -116,6 +116,21 @@ struct SizeHints size_hints(struct View* view) {
     if (view->decoration && !is_fullscreen(view) && !view->background)
         frame = view->decoration->scheduled_mode == WLR_XDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE;
     const int x = frame ? 2 * theme->border : 0, y = frame ? x + theme->title_height : 0;
+    if (view->x11) {
+        const xcb_size_hints_t* h = view->x11->size_hints;
+        const bool min = h && (h->flags & XCB_ICCCM_SIZE_HINT_P_MIN_SIZE);
+        const bool max = h && (h->flags & XCB_ICCCM_SIZE_HINT_P_MAX_SIZE);
+        int w = x + clamp_axis(min ? h->min_width : 1, 1, UINT16_MAX);
+        int height = y + clamp_axis(min ? h->min_height : 1, 1, UINT16_MAX);
+        return (struct SizeHints){
+            w,
+            height,
+            x + clamp_axis(max && h->max_width > 0 ? h->max_width : UINT16_MAX, w - x, UINT16_MAX),
+            y + clamp_axis(max && h->max_height > 0 ? h->max_height : UINT16_MAX, height - y,
+                           UINT16_MAX),
+            x,
+            y};
+    }
     const struct wlr_xdg_toplevel_state* client = &view->toplevel->current;
     int w = clamp_axis((int64_t)client->min_width + x, x + 1, INT_MAX);
     int h = clamp_axis((int64_t)client->min_height + y, y + 1, INT_MAX);
@@ -129,24 +144,28 @@ struct SizeHints size_hints(struct View* view) {
 }
 
 struct View* parent_view(struct View* view) {
+    if (view->x11)
+        return view->x11->parent ? view->x11->parent->data : NULL;
     struct wlr_xdg_toplevel* parent = view->toplevel->parent;
     struct View* result = parent ? view_for_surface(parent->base->surface) : NULL;
     return result && !result->background ? result : NULL;
 }
 
 // Respect a modal dialog while it is mapped. wlroots rejects cycles in
-// xdg_toplevel.set_parent. Walk iteratively even for deep dialog chains.
+// both xdg_toplevel.set_parent and WM_TRANSIENT_FOR. Walk iteratively even
+// for deep dialog chains.
 struct View* modal_target(struct View* view) {
     if (!view || view->background)
         return view;
     for (;;) {
         struct View *child, *next = view;
         wl_list_for_each(child, &view->space->recent, recent) {
-            if (child->minimized || parent_view(child) != view)
+            if (child->minimized || parent_view(child) != view || !view_accepts_focus(child))
                 continue;
             struct wlr_xdg_dialog_v1* dialog =
-                wlr_xdg_dialog_v1_try_from_wlr_xdg_toplevel(child->toplevel);
-            if (dialog && dialog->modal) {
+                child->toplevel ? wlr_xdg_dialog_v1_try_from_wlr_xdg_toplevel(child->toplevel)
+                                : NULL;
+            if (child->x11 ? child->x11->modal : dialog && dialog->modal) {
                 next = child;
                 break;
             }
@@ -166,7 +185,18 @@ void place_window(struct View* view) {
     const struct SizeHints hints = size_hints(view);
     int w = clamp_axis((int64_t)anchor.width * 2 / 3, hints.min_w, hints.max_w);
     int h = clamp_axis((int64_t)anchor.height * 2 / 3, hints.min_h, hints.max_h);
+    // X11 chooses an initial content size before the WM sees MapRequest.
+    if (view->x11) {
+        w = view->x11->width + hints.extra_w;
+        h = view->x11->height + hints.extra_h;
+    }
     view->floating = (struct wlr_box){anchor.x + (anchor.width - w) / 2,
                                       anchor.y + (anchor.height - h) / 2, w, h};
+    if (view->x11 && view->x11->size_hints &&
+        (view->x11->size_hints->flags & XCB_ICCCM_SIZE_HINT_US_POSITION)) {
+        const struct wlr_scene_node* root = &view_output(view)->root->node;
+        view->floating.x = view->x11->x - root->x - hints.extra_w / 2;
+        view->floating.y = view->x11->y - root->y - hints.extra_h + hints.extra_w / 2;
+    }
     layout_view(view, true);
 }

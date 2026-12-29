@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "name": "xwayland-smoke",
+  "package_version": "1",
+  "source": {"kind": "local", "path": "tests/xwayland"},
+  "host_tools": ["make", "pkg-config", "wayland-scanner"],
+  "build_system": "make",
+  "build_dependencies": ["libxkbcommon-x11-dev", "libx11-dev", "libxext-dev", "libxcb-shm0-dev", "libxau-dev", "libwayland-dev", "wayland-protocols", "tunix-wayland-protocols", "libxrandr-dev"],
+  "runtime_dependencies": ["libxkbcommon0", "libxkbcommon-x11-0", "tunix-desktop", "xwayland", "xdpyinfo", "xrandr", "xprop", "xev", "xauth", "xterm", "xclock", "xeyes", "x11perf", "libx11-6", "libxext6", "libxcb-shm0", "libxcb1", "libxau6", "libwayland-client0", "libxrandr2"],
+  "install_files": [
+    {"from": "xwayland-smoke", "to": "usr/bin/xwayland-smoke", "mode": "755"},
+    {"source": true, "from": "run.sh", "to": "usr/bin/test-xwayland", "mode": "755"}
+  ]
+}

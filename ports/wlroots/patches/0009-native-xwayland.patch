@@ -1,0 +1,339 @@
+--- a/include/wlr/xwayland/server.h
++++ b/include/wlr/xwayland/server.h
+@@ -19,6 +19,7 @@
+ 	bool enable_wm;
+ 	bool no_touch_pointer_emulation;
+ 	bool force_xrandr_emulation;
++	const char *auth_file; // Borrowed for the server lifetime, including lazy respawn
+ 	int terminate_delay; // in seconds, 0 to terminate immediately
+ };
+ 
+@@ -26,6 +27,7 @@
+ 	pid_t pid;
+ 	struct wl_client *client;
+ 	struct wl_event_source *pipe_source;
++	int pipe_fd;
+ 	int wm_fd[2], wl_fd[2];
+ 	bool ready;
+ 
+--- a/xwayland/meson.build
++++ b/xwayland/meson.build
+@@ -75,7 +75,8 @@
+ 	'terminate_delay',
+ ]
+ 
+-internal_config.set_quoted('XWAYLAND_PATH', xwayland.get_variable('xwayland'))
++# pkg-config prefixes path variables with the cross sysroot.
++internal_config.set_quoted('XWAYLAND_PATH', get_option('prefix') / get_option('bindir') / 'Xwayland')
+ foreach name : xwayland_feature_names
+ 	have = xwayland.get_variable('have_' + name, default_value: 'false') == 'true'
+ 	internal_config.set10('HAVE_XWAYLAND_' + name.to_upper(), have)
+--- a/xwayland/server.c
++++ b/xwayland/server.c
+@@ -49,6 +49,10 @@
+ 	argv[i++] = server->display_name;
+ 	argv[i++] = "-rootless";
+ 	argv[i++] = "-core";
++	if (server->options.auth_file) {
++		argv[i++] = "-auth";
++		argv[i++] = (char *)server->options.auth_file;
++	}
+ 
+ 	argv[i++] = "-terminate";
+ #if HAVE_XWAYLAND_TERMINATE_DELAY
+@@ -129,8 +133,13 @@
+ 		xwayland_path = XWAYLAND_PATH;
+ 	}
+ 
+-	// This returns if and only if the call fails
+-	execvp(xwayland_path, argv);
++	// The compositor blocks SIGCHLD/TERM in its Wayland event loop.
++	// Xwayland needs a fresh mask, including when it starts xkbcomp.
++	sigset_t empty;
++	sigemptyset(&empty);
++	if (sigprocmask(SIG_SETMASK, &empty, NULL) == 0) {
++		execvp(xwayland_path, argv);
++	}
+ 
+ 	wlr_log_errno(WLR_ERROR, "failed to exec %s", xwayland_path);
+ 	close(devnull);
+@@ -155,6 +164,7 @@
+ 	}
+ 	if (server->pipe_source) {
+ 		wl_event_source_remove(server->pipe_source);
++		close(server->pipe_fd);
+ 	}
+ 
+ 	safe_close(server->wl_fd[0]);
+@@ -195,25 +205,63 @@
+ static bool server_start(struct wlr_xwayland_server *server);
+ static bool server_start_lazy(struct wlr_xwayland_server *server);
+ 
++// A failed exec must neither spin on a readable socket nor strand the next
++// launch. Reject the waiting connection and leave the same display reserved.
++static int retry_lazy(void *data) {
++	struct wlr_xwayland_server *server = data;
++	wl_event_source_remove(server->idle_source);
++	server->idle_source = NULL;
++	if (!server_start_lazy(server)) {
++		server_finish_display(server);
++	}
++	return 0;
++}
++
++static void startup_failed(struct wlr_xwayland_server *server) {
++	server_finish_process(server);
++	if (server->options.lazy) {
++		for (size_t i = 0; i < 2; i++) {
++			// A connecting client can go away before we get here. The
++			// compositor must never wait on accept(), even after POLLIN.
++			int fd = server->x_fd[i];
++			int flags = fcntl(fd, F_GETFL);
++			if (flags >= 0 && fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0) {
++				safe_close(accept(fd, NULL, NULL));
++				if (fcntl(fd, F_SETFL, flags) < 0) {
++					server_finish_display(server);
++					return;
++				}
++			}
++		}
++		struct wl_event_loop *loop = wl_display_get_event_loop(server->wl_display);
++		server->idle_source = wl_event_loop_add_timer(loop, retry_lazy, server);
++		if (server->idle_source && wl_event_source_timer_update(server->idle_source, 500) == 0) {
++			return;
++		}
++	}
++	server_finish_display(server);
++}
++
+ static void handle_client_destroy(struct wl_listener *listener, void *data) {
+ 	struct wlr_xwayland_server *server =
+ 		wl_container_of(listener, server, client_destroy);
+ 
++	// Never retain a pointer to a destroyed client, even before readiness.
++	server->client = NULL;
++	wl_list_remove(&server->client_destroy.link);
+ 	if (server->pipe_source) {
+-		// Xwayland failed to start, let the readiness handler deal with it
+ 		return;
+ 	}
+ 
+-	// Don't call client destroy: it's being destroyed already
+-	server->client = NULL;
+-	wl_list_remove(&server->client_destroy.link);
+-
++	bool restart = server->options.lazy || time(NULL) - server->server_start > 5;
+ 	server_finish_process(server);
+ 
+-	if (time(NULL) - server->server_start > 5) {
++	if (restart) {
+ 		if (server->options.lazy) {
+ 			wlr_log(WLR_INFO, "Restarting Xwayland (lazy)");
+-			server_start_lazy(server);
++			if (!server_start_lazy(server)) {
++				server_finish_display(server);
++			}
+ 		} else  {
+ 			wlr_log(WLR_INFO, "Restarting Xwayland");
+ 			server_start(server);
+@@ -244,7 +292,7 @@
+ 		 */
+ 		char buf[64];
+ 		ssize_t n = read(fd, buf, sizeof(buf));
+-		if (n < 0 && errno != EINTR) {
++		if (n == 0 || (n < 0 && errno != EINTR)) {
+ 			/* Clear mask to signal start failure after reaping child */
+ 			wlr_log_errno(WLR_ERROR, "read from Xwayland display_fd failed");
+ 			mask = 0;
+@@ -276,8 +324,7 @@
+ 	 * initial setup. Getting an event here without READABLE means
+ 	 * the server end failed.
+ 	 */
+-	if (!(mask & WL_EVENT_READABLE)) {
+-		assert(mask & WL_EVENT_HANGUP);
++	if (!server->client || !(mask & WL_EVENT_READABLE)) {
+ 		wlr_log(WLR_ERROR, "Xwayland startup failed, not setting up xwm");
+ 		goto error;
+ 	}
+@@ -298,10 +345,7 @@
+ 	return 0;
+ 
+ error:
+-	/* clean up */
+-	close(fd);
+-	server_finish_process(server);
+-	server_finish_display(server);
++	startup_failed(server);
+ 	return 0;
+ }
+ 
+@@ -379,12 +423,19 @@
+ 	server->pipe_source = wl_event_loop_add_fd(loop, notify_fd[0],
+ 		WL_EVENT_READABLE, xserver_handle_ready, server);
+ 
++	if (!server->pipe_source) {
++		close(notify_fd[0]);
++		close(notify_fd[1]);
++		server_finish_process(server);
++		return false;
++	}
++	server->pipe_fd = notify_fd[0];
++
+ 	wl_signal_emit_mutable(&server->events.start, NULL);
+ 
+ 	server->pid = fork();
+ 	if (server->pid < 0) {
+ 		wlr_log_errno(WLR_ERROR, "fork failed");
+-		close(notify_fd[0]);
+ 		close(notify_fd[1]);
+ 		server_finish_process(server);
+ 		return false;
+@@ -417,7 +468,9 @@
+ 	wl_event_source_remove(server->x_fd_read_event[1]);
+ 	server->x_fd_read_event[0] = server->x_fd_read_event[1] = NULL;
+ 
+-	server_start(server);
++	if (!server_start(server)) {
++		startup_failed(server);
++	}
+ 
+ 	return 0;
+ }
+--- a/xwayland/sockets.c
++++ b/xwayland/sockets.c
+@@ -2,6 +2,7 @@
+ #define _XOPEN_SOURCE 700 // for S_ISVTX
+ #include <errno.h>
+ #include <fcntl.h>
++#include <X11/Xproto.h>
+ #include <signal.h>
+ #include <stddef.h>
+ #include <stdint.h>
+@@ -39,17 +40,24 @@
+ 		return -1;
+ 	}
+ 
+-	if (addr->sun_path[0]) {
+-		unlink(addr->sun_path);
+-	}
+ 	if (bind(fd, (struct sockaddr*)addr, size) < 0) {
+ 		rc = errno;
+ 		wlr_log_errno(WLR_ERROR, "Failed to bind socket %c%s",
+ 			addr->sun_path[0] ? addr->sun_path[0] : '@',
+ 			addr->sun_path + 1);
+-		goto cleanup;
++		close(fd);
++		errno = rc;
++		return -1;
++	}
++#ifdef SO_TUNIX_DIRECT_IO
++	// Admission remains per connection. Ancillary FDs still pass through
++	// the kernel, ordered with the stream, including MIT-SHM requests.
++	const int direct = 1;
++	if (setsockopt(fd, SOL_SOCKET, SO_TUNIX_DIRECT_IO, &direct, sizeof(direct)) < 0) {
++		wlr_log_errno(WLR_DEBUG, "Using mediated X11 socket");
+ 	}
+-	if (listen(fd, 1) < 0) {
++#endif
++	if (listen(fd, SOMAXCONN) < 0) {
+ 		rc = errno;
+ 		wlr_log_errno(WLR_ERROR, "Failed to listen to socket %c%s",
+ 			addr->sun_path[0] ? addr->sun_path[0] : '@',
+@@ -75,7 +83,7 @@
+ 		wlr_log_errno(WLR_ERROR, "Failed to stat %s", socket_dir);
+ 		return false;
+ 	}
+-	if (!(buf.st_mode & S_IFDIR)) {
++	if (!S_ISDIR(buf.st_mode)) {
+ 		wlr_log(WLR_ERROR, "%s is not a directory", socket_dir);
+ 		return false;
+ 	}
+@@ -123,7 +131,13 @@
+ 	path_size = snprintf(addr.sun_path, sizeof(addr.sun_path), socket_fmt, display);
+ 	socks[1] = open_socket(&addr, path_size);
+ 	if (socks[1] < 0) {
++		int saved = errno;
++#ifndef __linux__
++		snprintf(addr.sun_path, sizeof(addr.sun_path), socket_fmt2, display);
++		unlink(addr.sun_path);
++#endif
+ 		close(socks[0]);
++		errno = saved;
+ 		socks[0] = -1;
+ 		return false;
+ 	}
+@@ -150,26 +164,36 @@
+ 	int lock_fd, display;
+ 	char lock_name[64];
+ 
+-	for (display = 0; display <= 32; display++) {
++	// Match the X server's display-number range, including -displayfd.
++	for (display = 0; display < 65536 - X_TCP_PORT; display++) {
+ 		snprintf(lock_name, sizeof(lock_name), lock_fmt, display);
+ 		if ((lock_fd = open(lock_name, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0444)) >= 0) {
+ 			if (!open_sockets(socks, display)) {
++				int saved = errno;
+ 				unlink(lock_name);
+ 				close(lock_fd);
++				if (saved != EADDRINUSE) {
++					return -1;
++				}
+ 				continue;
+ 			}
+ 			char pid[12];
+-			snprintf(pid, sizeof(pid), "%10d", getpid());
++			snprintf(pid, sizeof(pid), "%10d\n", getpid());
+ 			if (write(lock_fd, pid, sizeof(pid) - 1) != sizeof(pid) - 1) {
+-				unlink(lock_name);
++				close(socks[0]);
++				close(socks[1]);
++				unlink_display_sockets(display);
+ 				close(lock_fd);
+-				continue;
++				return -1;
+ 			}
+ 			close(lock_fd);
+ 			break;
+ 		}
+ 
+-		if ((lock_fd = open(lock_name, O_RDONLY | O_CLOEXEC)) < 0) {
++		if (errno != EEXIST) {
++			return -1;
++		}
++		if ((lock_fd = open(lock_name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)) < 0) {
+ 			continue;
+ 		}
+ 
+@@ -182,22 +206,26 @@
+ 		}
+ 		long int read_pid;
+ 		read_pid = strtol(pid, &end_pid, 10);
+-		if (read_pid < 0 || read_pid > INT32_MAX || end_pid != pid + sizeof(pid) - 2) {
++		if (read_pid <= 0 || read_pid > INT32_MAX || end_pid != pid + sizeof(pid) - 2) {
+ 			continue;
+ 		}
+ 		errno = 0;
+ 		if (kill((pid_t)read_pid, 0) != 0 && errno == ESRCH) {
+-			if (unlink(lock_name) != 0) {
++			// Reap only our own dead session. Release its lock last.
++			struct stat st;
++			if (lstat(lock_name, &st) < 0 || st.st_uid != geteuid()) {
+ 				continue;
+ 			}
+-			// retry
+-			display--;
++			unlink_display_sockets(display);
++			if (access(lock_name, F_OK) && errno == ENOENT) {
++				display--;
++			}
+ 			continue;
+ 		}
+ 	}
+ 
+-	if (display > 32) {
+-		wlr_log(WLR_ERROR, "No display available in the first 33");
++	if (display >= 65536 - X_TCP_PORT) {
++		wlr_log(WLR_ERROR, "No X display available");
+ 		return -1;
+ 	}
+ 

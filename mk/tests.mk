@@ -3496,6 +3496,23 @@ test-wlroots: check-qemu
 	+GNU_PRODUCTS="$(abspath $(GNU_CROSS_DIR)/products)" $(MAKE) disk disk-uefi root-reset BUILD_DIR="$(BUILD_DIR)/wlroots" ROOT_IMAGE="$(abspath $(BUILD_DIR)/wlroots/root.img)" ROOT_DISK=1 ROOT_TRANSPORT=ahci ROOT_SIZE_MB=512 ROOT_LOGIN_POLICY=autologin ROOT_BOOT_TEST=1 BUSYBOX=1 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0 PORTS=wlroots-smoke
 	$(PYTHON) tools/ahci_test.py --profile root --shell --shell-kind busybox --one-disk --sdk-smoke --native-product wlroots --uefi --vendor "$(IOMMU_TEST_VENDOR)" --root-source "$(BUILD_DIR)/wlroots/root.img" --disk "$(BUILD_DIR)/wlroots/images/tunix-uefi.img" --executables "$(BUILD_DIR)/wlroots/userspace" --output "$(BUILD_DIR)/wlroots/results"
 
+.PHONY: test-xwayland
+test-xwayland: check-qemu
+	+GNU_PRODUCTS="$(abspath $(GNU_CROSS_DIR)/products)" $(MAKE) disk-uefi root-reset \
+	  BUILD_DIR="$(BUILD_DIR)/xwayland" ROOT_IMAGE="$(abspath $(BUILD_DIR)/xwayland/root.img)" \
+	  ROOT_DISK=1 ROOT_TRANSPORT=ahci ROOT_SIZE_MB=768 ROOT_LOGIN_POLICY=autologin \
+	  ROOT_BOOT_TEST=1 BUSYBOX=1 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0 PORTS=xwayland-smoke
+	$(PYTHON) tools/ahci_test.py --profile root --shell --shell-kind busybox --one-disk \
+	  --sdk-smoke --native-product xwayland --uefi --vendor "$(IOMMU_TEST_VENDOR)" \
+	  --root-source "$(BUILD_DIR)/xwayland/root.img" --disk "$(BUILD_DIR)/xwayland/images/tunix-uefi.img" \
+	  --executables "$(BUILD_DIR)/xwayland/userspace" --output "$(BUILD_DIR)/xwayland/results"
+
+.PHONY: test-xwayland-desktop
+test-xwayland-desktop:
+	+$(MAKE) test-tvvt-native TVVT_NATIVE_PANEL=quickshell TVVT_SUITE=xwayland LTO_DEFAULT=1 \
+	  TVVT_NATIVE_DIR="$(BUILD_DIR)/xwayland-$(TVVT_NATIVE_RENDERER)" TVVT_NATIVE_ROOT_SIZE_MB=1536 \
+	  TVVT_NATIVE_EXTRA_PORTS="xterm xprop $(TVVT_NATIVE_EXTRA_PORTS)"
+
 .PHONY: test-tvvt-desktop
 test-tvvt-desktop: check-qemu
 	+GNU_PRODUCTS="$(abspath $(GNU_CROSS_DIR)/products)" $(MAKE) disk-uefi root-reset BUILD_DIR="$(BUILD_DIR)/wlroots" ROOT_IMAGE="$(abspath $(BUILD_DIR)/wlroots/root.img)" ROOT_DISK=1 ROOT_TRANSPORT=ahci ROOT_SIZE_MB=512 ROOT_LOGIN_POLICY=autologin ROOT_BOOT_TEST=1 BUSYBOX=1 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0 PORTS=tvvt-desktop-probe

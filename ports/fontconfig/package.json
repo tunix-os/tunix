@@ -2,6 +2,7 @@
   "version": 1,
   "name": "fontconfig",
   "package_version": "2.17.1",
+  "package_revision": 2,
   "source": {
     "kind": "archive",
     "url": "https://deb.debian.org/debian/pool/main/f/fontconfig/fontconfig_2.17.1.orig.tar.gz",
@@ -57,7 +58,7 @@
         "usr/lib/libfontconfig.so"
       ],
       "runtime_dependencies": [
-        "libfontconfig1"
+        "libfontconfig1", "libfreetype-dev", "libexpat1-dev"
       ]
     }
   }

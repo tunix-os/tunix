@@ -1,0 +1,42 @@
+--- a/Xtranssock.c
++++ b/Xtranssock.c
+@@ -820,6 +820,14 @@
+ #endif
+ }
+ 
++#ifdef SO_TUNIX_DIRECT_IO
++    if (sockname->sa_family == AF_UNIX) {
++        /* Only offer shared data pages. The kernel still admits each peer
++         * and orders file descriptors with the corresponding bytes. */
++        int direct = 1;
++        (void) setsockopt(fd, SOL_SOCKET, SO_TUNIX_DIRECT_IO, &direct, sizeof(direct));
++    }
++#endif
+     if (listen (fd, BACKLOG) < 0)
+     {
+ 	prmsg (1, "SocketCreateListener: listen() failed\n");
+@@ -1026,9 +1034,12 @@
+ 	sockname.sun_path[0] = '\0';
+ 	namelen = offsetof(struct sockaddr_un, sun_path) + 1 + strlen(&sockname.sun_path[1]);
+     }
++#ifndef __tunix__
+     else
+ 	unlink (sockname.sun_path);
+-
++#endif
++    /* On Tunix another compositor can already own this name. Let bind
++     * return EADDRINUSE so -displayfd can advance to the next display. */
+     if ((status = TRANS(SocketCreateListener) (ciptr,
+ 	(struct sockaddr *) &sockname, namelen, flags)) < 0)
+     {
+--- a/config.sub
++++ b/config.sub
+@@ -1764,7 +1764,7 @@
+ 	     | os2* | vos* | palmos* | uclinux* | nucleus* | morphos* \
+ 	     | scout* | superux* | sysv* | rtmk* | tpf* | windiss* \
+ 	     | powermax* | dnix* | nx6 | nx7 | sei* | dragonfly* \
+-	     | skyos* | haiku* | rdos* | toppers* | drops* | es* \
++	     | skyos* | tunix* | haiku* | rdos* | toppers* | drops* | es* \
+ 	     | onefs* | tirtos* | phoenix* | fuchsia* | redox* | bme* \
+ 	     | midnightbsd* | amdhsa* | unleashed* | emscripten* | wasi* \
+ 	     | nsk* | powerunix* | genode* | zvmoe* | qnx* | emx* | zephyr* \

@@ -1,0 +1,95 @@
+--- a/config.sub
++++ b/config.sub
+@@ -2019,7 +2019,7 @@
+ 	| glidix* \
+ 	| gnu* \
+ 	| go32* \
+-	| haiku* \
++	| tunix* | haiku* \
+ 	| hcos* \
+ 	| hiux* \
+ 	| hms* \
+--- a/main.c
++++ b/main.c
+@@ -686,6 +686,8 @@
+ #define TAB3 OXTABS
+ #elif defined(XTABS)
+ #define TAB3 XTABS
++#elif defined(__tunix__)
++#define TAB3 TAB0  /* The terminal handles tabs, not the PTY. */
+ #endif
+ #endif
+ 
+@@ -733,10 +735,11 @@
+ #ifdef VSWTCH
+     { VSWTCH,   XTTYMODE_swtch,  CNUL },
+ #endif
+-#ifdef VSTART
++/* Tunix PTYs have no software flow control. Leave VSTART/VSTOP disabled. */
++#if defined(VSTART) && !defined(__tunix__)
+     { VSTART,   XTTYMODE_start,  CSTART },
+ #endif
+-#ifdef VSTOP
++#if defined(VSTOP) && !defined(__tunix__)
+     { VSTOP,    XTTYMODE_stop,   CSTOP },
+ #endif
+ #ifdef VSUSP
+@@ -3022,7 +3025,7 @@
+     }
+ #endif
+ #endif
+-#if defined(USE_ANY_SYSV_TERMIO) || defined(__minix)
++#if defined(USE_ANY_SYSV_TERMIO) || defined(__minix) || defined(__tunix__)
+     if (0 > (mode = fcntl(screen->respond, F_GETFL, 0)))
+ 	SysError(ERROR_F_GETFL);
+ #ifdef O_NDELAY
+@@ -4628,7 +4631,7 @@
+ 	     */
+ 	    {
+ #ifdef TERMIO_STRUCT
+-#if defined(umips) || defined(CRAY) || defined(__linux__)
++#if defined(umips) || defined(CRAY) || defined(__linux__) || defined(__tunix__)
+ 		/* If the control tty had its modes screwed around with,
+ 		   eg. by lineedit in the shell, or emacs, etc. then tio
+ 		   will have bad values.  Let's just get termio from the
+@@ -4940,7 +4943,11 @@
+ #endif /* CRAY */
+ 	    }
+ 
+-#if !defined(USE_SYSV_PGRP)
++#if defined(__tunix__)
++	    /* setsid() above created the child session before opening the slave. */
++	    if (pgrp < 0 || ioctl(0, TIOCSCTTY, 0) < 0 || tcsetpgrp(0, pgrp) < 0)
++		SysError(ERROR_OPDEVTTY);
++#elif !defined(USE_SYSV_PGRP)
+ #ifdef TIOCSCTTY
+ 	    setsid();
+ 	    ioctl(0, TIOCSCTTY, 0);
+--- a/misc.c
++++ b/misc.c
+@@ -764,7 +764,11 @@
+ 	TRACE(("init_colored_cursor will make an empty Xcursor theme\n"));
+ 
+ 	if ((tmp_dir = getenv("TMPDIR")) == NULL) {
++#ifdef P_tmpdir
+ 	    tmp_dir = P_tmpdir;
++#else
++	    tmp_dir = "/tmp";
++#endif
+ 	}
+ 	needed = strlen(tmp_dir) + 4 + strlen(theme) + strlen(pattern);
+ 	if ((filename = malloc(needed)) != NULL) {
+--- a/xterm_io.h
++++ b/xterm_io.h
+@@ -41,6 +41,11 @@
+  * FIXME:  some, such as those defining USE_TERMIOS should be moved to xterm.h
+  * as they are integrated with the configure script.
+  */
++#ifdef __tunix__
++#define USE_POSIX_TERMIOS 1
++#define HAVE_GRANTPT_PTY_ISATTY 1
++#endif
++
+ #if defined(__minix)
+ #define USE_POSIX_TERMIOS 1
+ #undef HAVE_POSIX_OPENPT	/* present, does not work */

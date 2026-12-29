@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "name": "xauth",
+  "package_version": "1.1.5",
+  "source": {
+    "kind": "archive",
+    "url": "https://xorg.freedesktop.org/archive/individual/app/xauth-1.1.5.tar.xz",
+    "sha256": "a4000e2f441facebf569026bedecc23ba262cc6927be52070abe0002625cfbe0"
+  },
+  "host_tools": ["make", "pkg-config", "install", "python3", "patch"],
+  "build_system": "configure",
+  "build_dependencies": ["libxmuu-dev", "libxext-dev", "libxau-dev"],
+  "runtime_dependencies": ["libx11-6", "libxau6", "libxext6", "libxmuu1"]
+}

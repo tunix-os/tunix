@@ -1,6 +1,6 @@
 --- a/meson.build
 +++ b/meson.build
-@@ -85,10 +85,15 @@
+@@ -85,11 +85,16 @@
  	ffi_dep = dependency('libffi')
  
  	decls = [
@@ -8,31 +8,40 @@
 -		{ 'header': 'sys/timerfd.h', 'symbol': 'TFD_CLOEXEC' },
  		{ 'header': 'time.h', 'symbol': 'CLOCK_MONOTONIC' },
  	]
-+
+ 
 +	if host_machine.system() != 'tunix'
 +		decls += [
 +			{ 'header': 'sys/signalfd.h', 'symbol': 'SFD_CLOEXEC' },
 +			{ 'header': 'sys/timerfd.h', 'symbol': 'TFD_CLOEXEC' },
 +		]
 +	endif
- 
++
  	foreach d: decls
  		if not cc.has_header_symbol(d['header'], d['symbol'], dependencies: epoll_dep, args: cc_args)
+ 			error('@0@ is needed to compile Wayland libraries'.format(d['symbol']))
 --- a/src/meson.build
 +++ b/src/meson.build
-@@ -79,7 +79,10 @@
+@@ -79,7 +79,18 @@
  	endif
  endif
  
 -if meson.is_cross_build() or not get_option('scanner')
 +if meson.is_cross_build() and host_machine.system() == 'tunix'
-+	# Select the actual native generator rather than the target's .pc entry.
-+	wayland_scanner_for_build = find_program('wayland-scanner', native: true, version: '==' + meson.project_version())
++	# Keep the generator and the core XML in lockstep, independent of the
++	# distribution's scanner. Only the target executable gets installed.
++	wayland_scanner_for_build = executable(
++		'wayland-scanner-host',
++		wayland_scanner_sources, 'wayland-util.c',
++		native: true,
++		c_args: scanner_args,
++		include_directories: wayland_scanner_includes,
++		dependencies: dependency('expat', native: true)
++	)
 +elif meson.is_cross_build() or not get_option('scanner')
  	scanner_dep = dependency('wayland-scanner', native: true, version: meson.project_version())
  	wayland_scanner_for_build = find_program(scanner_dep.get_variable(pkgconfig: 'wayland_scanner'))
  else
-@@ -90,7 +93,7 @@
+@@ -90,7 +101,7 @@
  	# wayland libraries
  
  	mathlib_dep = cc.find_library('m', required: false)
@@ -41,7 +50,7 @@
  
  	wayland_private = static_library(
  		'wayland-private',
-@@ -169,6 +172,12 @@
+@@ -169,6 +180,12 @@
  		error('We probably need to bump the SONAME of libwayland-server and -client')
  	endif
  
@@ -54,7 +63,7 @@
  	wayland_server = library(
  		'wayland-server',
  		sources: [
-@@ -178,7 +187,7 @@
+@@ -178,7 +195,7 @@
  			'wayland-server.c',
  			'wayland-shm.c',
  			'event-loop.c'
@@ -133,9 +142,8 @@
  
  static int
 -clear_timer(int timerfd)
--{
 +clear_timer(struct wl_timer_heap *timers)
-+{
+ {
 +#ifdef __tunix__
 +	wl_tunix_timer_set(&timers->timer, NULL);
 +	return 0;
@@ -556,7 +564,7 @@
  	struct wl_event_source *term_source;
  
  	size_t max_buffer_size;
-@@ -1215,12 +1214,11 @@
+@@ -1303,12 +1302,11 @@
  		return NULL;
  	}
  
@@ -572,7 +580,7 @@
  						    WL_EVENT_READABLE,
  						    handle_display_terminate,
  						    NULL);
-@@ -1249,8 +1247,9 @@
+@@ -1337,8 +1335,9 @@
  	return display;
  
  err_term_source:
@@ -584,7 +592,7 @@
  	wl_event_loop_destroy(display->loop);
  	free(display);
  	return NULL;
-@@ -1313,7 +1312,8 @@
+@@ -1403,7 +1402,8 @@
  		wl_socket_destroy(s);
  	}
  
@@ -594,7 +602,7 @@
  	wl_event_source_remove(display->term_source);
  
  	wl_event_loop_destroy(display->loop);
-@@ -1578,7 +1578,7 @@
+@@ -1726,7 +1726,7 @@
  
  	display->run = false;
  

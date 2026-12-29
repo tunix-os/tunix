@@ -1,0 +1,40 @@
+{
+  "version": 1,
+  "name": "libx11",
+  "package_version": "1.8.14",
+  "source": {
+    "kind": "archive",
+    "url": "https://xorg.freedesktop.org/archive/individual/lib/libX11-1.8.14.tar.xz",
+    "sha256": "bbc78c46217174655c2b32b138ad119f3ac15f50808b4d0b3a2677a4b1afc950"
+  },
+  "host_tools": ["make", "pkg-config", "install", "python3", "find", "patch"],
+  "build_system": "configure",
+  "configure_args": ["--disable-static", "--disable-specs", "--disable-docs", "--disable-devel-docs"],
+  "build_dependencies": ["libxcb1-dev", "xtrans-dev", "x11proto-dev"],
+  "runtime_dependencies": ["libx11-data", "libxcb1"],
+  "package_name": "libx11-6",
+  "subpackages": {
+    "libx11-xcb1": {
+      "globs": ["usr/lib/libX11-xcb.so.*"],
+      "runtime_dependencies": ["libx11-6", "libxcb1"]
+    },
+    "libx11-xcb-dev": {
+      "globs": ["usr/lib/libX11-xcb.so", "usr/include/X11/Xlib-xcb.h", "usr/lib/pkgconfig/x11-xcb.pc"],
+      "runtime_dependencies": ["libx11-xcb1", "libx11-dev"]
+    },
+    "libx11-dev": {
+      "globs": [
+        "usr/include/X11/extensions", "usr/include/X11/XKBlib.h", "usr/include/X11/Xcms.h",
+        "usr/include/X11/Xlib.h", "usr/include/X11/Xlibint.h", "usr/include/X11/Xlocale.h",
+        "usr/include/X11/Xresource.h", "usr/include/X11/Xutil.h", "usr/include/X11/cursorfont.h",
+        "usr/include/X11/Xregion.h", "usr/include/X11/ImUtil.h", "usr/include/X11/XlibConf.h", "usr/lib/libX11.so",
+        "usr/lib/pkgconfig/x11.pc", "usr/share/man/man3"
+      ],
+      "runtime_dependencies": ["libx11-6", "libxcb1-dev", "x11proto-dev", "xtrans-dev"]
+    }
+  },
+  "install_commands": [
+    ["find", "{destdir}/usr/lib", "-name", "*.la", "-delete"],
+    ["rm", "-r", "{destdir}/usr/share/X11/locale"]
+  ]
+}

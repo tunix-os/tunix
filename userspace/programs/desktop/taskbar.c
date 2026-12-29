@@ -18,8 +18,7 @@ void title_changed(struct wl_listener* listener, void* data) {
     (void)data;
     struct View* view = wl_container_of(listener, view, title);
     if (view->task)
-        wlr_foreign_toplevel_handle_v1_set_title(
-            view->task, view->toplevel->title ? view->toplevel->title : "");
+        wlr_foreign_toplevel_handle_v1_set_title(view->task, view_title(view) ?: "");
     view->title_width = 0;
     paint_frame(view);
 }
@@ -28,8 +27,7 @@ void app_id_changed(struct wl_listener* listener, void* data) {
     (void)data;
     struct View* view = wl_container_of(listener, view, app_id);
     if (view->task)
-        wlr_foreign_toplevel_handle_v1_set_app_id(
-            view->task, view->toplevel->app_id ? view->toplevel->app_id : "");
+        wlr_foreign_toplevel_handle_v1_set_app_id(view->task, view_app_id(view) ?: "");
 }
 
 static void task_activate(struct wl_listener* listener, void* data) {
@@ -64,7 +62,7 @@ static void task_minimize(struct wl_listener* listener, void* data) {
 static void task_close(struct wl_listener* listener, void* data) {
     (void)data;
     struct View* view = wl_container_of(listener, view, task_close);
-    wlr_xdg_toplevel_send_close(view->toplevel);
+    close_view(view);
 }
 
 static void task_fullscreen(struct wl_listener* listener, void* data) {
@@ -80,6 +78,8 @@ static void task_fullscreen(struct wl_listener* listener, void* data) {
 }
 
 void add_task(struct View* view) {
+    if (view->x11 && view->x11->skip_taskbar)
+        return;
     struct wlr_foreign_toplevel_handle_v1* handle =
         wlr_foreign_toplevel_handle_v1_create(view->desktop->tasks);
     if (!handle)

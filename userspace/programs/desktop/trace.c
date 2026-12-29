@@ -30,7 +30,7 @@ void flush_key_batch(void* opaque) {
 void probe_key(struct Desktop* desktop, uint32_t time) {
     struct FrameProbe* probe = &desktop->probe;
     struct View* view = desktop->input.focus;
-    const char* id = view ? view->toplevel->app_id : NULL;
+    const char* id = view ? view_app_id(view) : NULL;
     const char prefix[] = "org.tunix.W9.gui-";
     // The benchmark client in a terminal has no Wayland objects. Only
     // trace the compositor's own background terminal. Join the response

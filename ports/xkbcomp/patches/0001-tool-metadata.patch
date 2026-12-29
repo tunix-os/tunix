@@ -1,0 +1,9 @@
+--- a/xkbcomp.pc.in
++++ b/xkbcomp.pc.in
+@@ -9,4 +9,5 @@
+ Description: XKB keymap compiler
+ URL: https://gitlab.freedesktop.org/xorg/app/xkbcomp/
+ Version: @PACKAGE_VERSION@
+-Requires.private: @XKBCOMP_EXTRA_DEPS@
++# Consumers query the installed compiler and data paths. There is no
++# xkbcomp library to link, so its own build dependencies stay private.

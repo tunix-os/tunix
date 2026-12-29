@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "name": "libsm",
+  "package_version": "1.2.6",
+  "source": {
+    "kind": "archive",
+    "url": "https://xorg.freedesktop.org/archive/individual/lib/libSM-1.2.6.tar.xz",
+    "sha256": "be7c0abdb15cbfd29ac62573c1c82e877f9d4047ad15321e7ea97d1e43d835be"
+  },
+  "host_tools": ["make", "pkg-config", "install", "python3", "find", "patch"],
+  "build_system": "configure",
+  "configure_args": ["--disable-static", "--disable-docs", "--without-libuuid"],
+  "build_dependencies": ["libice-dev"],
+  "runtime_dependencies": ["libice6"],
+  "package_name": "libsm6",
+  "subpackages": {
+    "libsm-dev": {
+      "globs": ["usr/include", "usr/lib/pkgconfig", "usr/lib/libSM.so"],
+      "runtime_dependencies": ["libsm6", "libice-dev"]
+    }
+  },
+  "install_commands": [
+    ["find", "{destdir}/usr/lib", "-name", "*.la", "-delete"]
+  ]
+}

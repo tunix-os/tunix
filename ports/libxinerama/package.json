@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "name": "libxinerama",
+  "package_version": "1.1.6",
+  "source": {
+    "kind": "archive",
+    "url": "https://xorg.freedesktop.org/archive/individual/lib/libXinerama-1.1.6.tar.xz",
+    "sha256": "d00fc1599c303dc5cbc122b8068bdc7405d6fcb19060f4597fc51bd3a8be51d7"
+  },
+  "host_tools": ["meson", "ninja", "python3", "pkg-config", "install"],
+  "build_system": "meson",
+  "configure_args": ["--buildtype=release"],
+  "build_dependencies": ["libxext-dev"],
+  "runtime_dependencies": ["libx11-6", "libxext6"],
+  "package_name": "libxinerama1",
+  "subpackages": {
+    "libxinerama-dev": {
+      "globs": ["usr/include", "usr/lib/pkgconfig", "usr/lib/libXinerama.so"],
+      "runtime_dependencies": ["libxinerama1", "libxext-dev"]
+    }
+  }
+}

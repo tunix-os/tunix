@@ -1,0 +1,11 @@
+--- a/xcb-proto.pc.in
++++ b/xcb-proto.pc.in
+@@ -4,7 +4,7 @@
+ datadir=@datadir@
+ xcbincludedir=${pc_sysrootdir}@xcbincludedir@
+ PYTHON_PREFIX=@PYTHON_PREFIX@
+-pythondir=${pc_sysrootdir}@pythondir@
++pythondir=${pc_sysrootdir}${datadir}/xcb/python
+ 
+ Name: XCB Proto
+ Description: X protocol descriptions for XCB

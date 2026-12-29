@@ -123,6 +123,10 @@ def stage_tree(programs, tree, shell="busybox", include_bash=False, network="iso
         (tree / name).mkdir(parents=True, exist_ok=True)
         (tree / name).chmod(0o755)
     (tree / 'tmp').chmod(0o1777)
+    # Different users' X displays share this conventional socket directory.
+    # Provision it under root ownership before any unprivileged session starts.
+    (tree / 'tmp/.X11-unix').mkdir(exist_ok=True)
+    (tree / 'tmp/.X11-unix').chmod(0o1777)
     (tree / 'var/tmp').chmod(0o1777)
     # Zsh's default HOME holds history and completion caches for the root user.
     (tree / 'root').chmod(0o700)

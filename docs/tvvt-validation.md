@@ -16,6 +16,8 @@ On the 9950X use `make -j32` with one target below. Set
 | --- | --- |
 | `test-qt6` | Threading and deadlines, process and local IPC, network and TLS, QV4 with CET, QWidget input, QML AOT, glyph coverage and frame changes. |
 | `test-quickshell` | Private panel and public clients, keyboard-authorized UTF-8 clipboard transfer, workspace retirement and activation, native models, IPC, startup recovery and logout. |
+| `test-xwayland` | Rootful and rootless [X11](xwayland.md), authorization, XKB, input, clipboard and PRIMARY, drag and drop, window geometry, RandR, shared images, client tools and server recovery. |
+| `test-xwayland-desktop` | D-Bus activation, Xterm input, lock and unlock, Quickshell minimize, restore and close on a native seat. |
 | `test-tvvt-desktop` | Nested compositor, panel permissions, layers, popups, activation, three-window cycling, dynamic workspaces, rows and columns, mixed scales, presentation, splits, zones, pointer constraints, shortcuts, clipboard, drag and drop, a 96 KiB paste against a stalled PTY reader and loss of all outputs. |
 | `test-tvvt-upgrade` | Install the current packages over the three old packages. Check the account settings, aliases and package owners. Then run the nested test. |
 | `test-wayland-login` and `test-wayland-greeter` | Physical foreground handoff in the VM, first administrator setup, rejected password, terminal-only mode, repeated full-page scrollback with Shift released between steps, logout and recovery. Add `TVVT_TEST_APPS=1` to the greeter for Vim and htop. |

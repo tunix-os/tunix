@@ -46,6 +46,7 @@
 #include <wlr/types/wlr_foreign_toplevel_management_v1.h>
 #include <wlr/interfaces/wlr_buffer.h>
 #include <wlr/util/log.h>
+#include <wlr/xwayland.h>
 #include <drm_fourcc.h>
 #include <xkbcommon/xkbcommon.h>
 #include "native.h"
@@ -79,8 +80,8 @@ struct Cell {
     int min_w, min_h;
 };
 
-/// One XDG role. A background view belongs directly to a monitor. Ordinary
-/// views move with their workspace, even when its output changes.
+/// One managed XDG toplevel or associated X11 window. A background view
+/// belongs to a monitor. Ordinary views move with their workspace.
 struct View {
     struct wl_list recent;
     uint64_t id;
@@ -88,7 +89,11 @@ struct View {
     struct Output* monitor;
     struct wl_list link;
     struct Desktop* desktop;
+    // Exactly one shell role owns this association. The X window can
+    // outlive the surface (for example, while withdrawn and later remapped).
+    struct wlr_surface* surface;
     struct wlr_xdg_toplevel* toplevel;
+    struct wlr_xwayland_surface* x11;
     struct wlr_scene_tree *tree, *content, *chrome, *shadow;
     struct wlr_scene_buffer* shade[8]; // Edges and corners of a nine-slice image.
     struct wlr_scene_rect *back, *title_fill;
@@ -243,6 +248,10 @@ struct Desktop {
     struct wlr_allocator* allocator;
     struct wl_list outputs, views, pointers, shells;
     struct wl_global* shell_api;
+    struct wlr_xwayland* xwayland;
+    struct wl_listener xwindow, xready;
+    struct wlr_box xwork;
+    char* xauthority;
     uint64_t last_output, last_space, last_view;
     struct Overview* overview;
     struct wlr_ext_workspace_manager_v1* spaces;
@@ -334,6 +343,20 @@ void probe_panel_registry(struct PanelProbe* probe);
 void probe_panel_layer(struct PanelProbe* probe);
 void probe_panel_map(struct Desktop* desktop);
 void probe_panel_stop(struct Desktop* desktop);
+
+// xwayland.c
+/// Publish a private session cookie and a lazy local X listener before launching clients.
+bool start_xwayland(struct Desktop* desktop, struct wlr_compositor* compositor);
+/// Disconnect the XWM and clients before retiring the seat and Wayland display.
+void stop_xwayland(struct Desktop* desktop);
+/// Publish the logical bounds of the active work areas to the current X server.
+void xwayland_workarea(struct Desktop* desktop);
+
+// xwindow.c
+/// Manage an X window across zero or more associated Wayland surfaces.
+void new_xwindow(struct wl_listener* listener, void* data);
+/// Apply TVVT placement in X root coordinates. Force acknowledges a client request.
+void configure_xwindow(struct View* view, int width, int height, bool force);
 
 // decorations.c
 void new_legacy_frame(struct wl_listener* listener, void* data);
@@ -515,6 +538,26 @@ int snap(struct View* view, const char* name);
 void update_preview(struct View* view);
 
 // view.c
+/// Attach a managed view to exactly one shell role. Its lifetime ends with
+/// xdg_toplevel.destroy or xwayland_surface.dissociate, respectively.
+void create_view(struct Desktop* desktop, struct wlr_xdg_toplevel* xdg,
+                 struct wlr_xwayland_surface* x11);
+const char* view_title(const struct View* view);
+const char* view_app_id(const struct View* view);
+struct wlr_box view_geometry(const struct View* view);
+void close_view(struct View* view);
+void notify_maximized(struct View* view);
+
+static inline bool view_ready(const struct View* view) {
+    return view->x11 || view->toplevel->base->initialized;
+}
+
+/// An ICCCM No Input window may receive clicks without taking the keyboard.
+static inline bool view_accepts_focus(const struct View* view) {
+    return !view->x11 ||
+           wlr_xwayland_surface_icccm_input_model(view->x11) != WLR_ICCCM_INPUT_MODEL_NONE;
+}
+
 void focus_view(struct Desktop* desktop, struct View* view);
 void toggle_terminal(struct Desktop* desktop);
 void layout_view(struct View* view, bool configure);
@@ -556,6 +599,8 @@ void finish_outputs(struct Desktop* desktop);
 bool launch(struct Desktop* desktop, struct Child* child, const char* path, const char* argument,
             const sigset_t* restore);
 bool spawn_application(struct Desktop* desktop, const char* program, const char* argument);
+/// Share the display number and authority path with this login's D-Bus activator.
+void publish_x11_environment(struct Desktop* desktop);
 int configure_output(struct Output* output, uint32_t scale120, uint32_t transform);
 int output_action(struct Desktop* desktop, const char* name, const char* arg);
 bool terminal_enabled(const struct Desktop* desktop);

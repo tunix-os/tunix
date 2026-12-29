@@ -48,6 +48,8 @@ static void end_interactions(struct Desktop* desktop) {
     close_overview(desktop);
     cancel_prompt(desktop);
     revoke_capture(desktop);
+    if (desktop->xwayland)
+        wlr_xwayland_drag_cancel(desktop->xwayland);
     end_grab(desktop);
     input->grab_button = 0;
     finish_cycle(desktop);

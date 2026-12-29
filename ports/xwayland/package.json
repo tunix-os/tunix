@@ -1,0 +1,34 @@
+{
+  "version": 1,
+  "name": "xwayland",
+  "package_version": "26.1.0",
+  "source": {
+    "kind": "archive",
+    "url": "https://xorg.freedesktop.org/releases/individual/xserver/xwayland-26.1.0.tar.xz",
+    "sha256": "3ae08c201dd7fcdb6bb4f34a9dda502431b3b4159fa5f7ddc5dd78af43445850",
+    "files": [
+      {
+        "url": "https://raw.githubusercontent.com/torvalds/linux/v6.12/include/uapi/linux/input-event-codes.h",
+        "sha256": "f9889a73d7d4f7e303d2d346a3622657169c5e8d7d354cb7a030ff47a7fdfdee",
+        "path": "hw/xwayland/tunix-evdev-codes.h"
+      }
+    ]
+  },
+  "host_tools": ["meson", "ninja", "python3", "pkg-config", "install", "patch", "wayland-scanner"],
+  "build_system": "meson",
+  "configure_args": [
+    "--buildtype=release", "-Dglamor=false", "-Dglx=false", "-Dglx_dri=false", "-Ddri3=false", "-Ddrm=false",
+    "-Dxvfb=false", "-Dipv6=false", "-Dxdmcp=false", "-Dxdm-auth-1=false", "-Dxwayland_ei=false",
+    "-Dmitshm=true", "-Dsha1=libcrypto", "-Dxkb_bin_dir=/usr/bin", "-Dxkb_dir=/usr/share/X11/xkb",
+    "-Ddefault_font_path=/usr/share/fonts/X11/misc,built-ins", "-Ddocs=false", "-Ddevel-docs=false",
+    "-Dsystemd_notify=false"
+  ],
+  "build_dependencies": [
+    "libwayland-dev>=1.26.0", "wayland-protocols", "xtrans-dev", "libx11-dev", "libxkbfile-dev",
+    "libxfont-dev", "libxcvt-dev", "libdrm-dev", "libssl-dev", "libpixman-1-dev", "libm-dev"
+  ],
+  "runtime_dependencies": ["libwayland-client0>=1.26.0", "libxau6", "libxkbfile1", "libxfont2", "libxcvt0", "libssl3t64", "libpixman-1-0", "libm", "xkbcomp", "xkb-data", "xfonts-base"],
+  "install_commands": [
+    ["install", "-Dm644", "{source}/hw/xwayland/tunix-evdev-codes.h", "{destdir}/usr/share/licenses/xwayland/input-event-codes.h"]
+  ]
+}

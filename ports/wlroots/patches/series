@@ -6,3 +6,6 @@
 0006-copy-shm-damage.patch
 0007-snapshot-pixman-textures.patch
 0008-scene-capture.patch
+0009-native-xwayland.patch
+0010-xwm-lifetime.patch
+0011-xdnd-import.patch

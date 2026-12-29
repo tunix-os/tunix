@@ -2,6 +2,7 @@
   "version": 1,
   "name": "libpng",
   "package_version": "1.6.59",
+  "package_revision": 2,
   "source": {
     "kind": "archive",
     "url": "https://codeload.github.com/pnggroup/libpng/tar.gz/refs/tags/v1.6.59",
@@ -22,7 +23,7 @@
   "subpackages": {
     "libpng-dev": {
       "paths": ["usr/include", "usr/lib/libpng.so", "usr/lib/libpng16.so", "usr/lib/pkgconfig", "usr/lib/cmake", "usr/lib/libpng", "usr/bin", "usr/share/man"],
-      "runtime_dependencies": ["libpng16-16t64"]
+      "runtime_dependencies": ["libpng16-16t64", "zlib1g-dev"]
     }
   }
 }

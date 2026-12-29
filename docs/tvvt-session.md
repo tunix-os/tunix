@@ -5,6 +5,10 @@ coordinates the physical login and output handoff. Each GPU driver owns its
 device and enforces the [native display contract](display-contract.md).
 `twc` remains available for a small dedicated session.
 
+TVVT also reserves a [local X display](xwayland.md). Leave `DISPLAY` and
+`XAUTHORITY` intact for child applications. A client that supports both
+protocols can continue using `WAYLAND_DISPLAY`.
+
 ## Launching a panel
 
 Pass an absolute path to `startwayland --desktop --panel /path/to/program`.

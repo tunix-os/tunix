@@ -138,19 +138,19 @@ void show_workspace(struct Workspace* space) {
 void restore_focus(struct Output* output, struct View* except) {
     struct Desktop* desktop = output->desktop;
     struct View* view = output->active->full;
-    if (view && view != except && view->toplevel->base->surface->mapped) {
-        focus_view(desktop, view);
+    if (view && view != except && view->surface->mapped) {
+        focus_view(desktop, view_accepts_focus(view) ? view : NULL);
         return;
     }
     wl_list_for_each(view, &output->active->recent, recent) {
-        if (view != except && !view->minimized && view->toplevel->base->surface->mapped) {
+        if (view != except && !view->minimized && view->surface->mapped &&
+            view_accepts_focus(view)) {
             focus_view(desktop, view);
             return;
         }
     }
     view = output->terminal;
-    focus_view(desktop, view && view != except && terminal_enabled(desktop) &&
-                                view->toplevel->base->surface->mapped
+    focus_view(desktop, view && view != except && terminal_enabled(desktop) && view->surface->mapped
                             ? view
                             : NULL);
 }
@@ -187,7 +187,7 @@ void move_to_space(struct View* view, struct Workspace* target, bool follow) {
     forget_workspace(view);
     view->space = target;
     track_workspace(view);
-    if (view->toplevel->base->surface->mapped)
+    if (view->surface->mapped)
         wl_list_insert(&target->recent, &view->recent);
     wlr_scene_node_reparent(&view->tree->node, target->windows);
     reflow(old);
@@ -313,6 +313,10 @@ struct View* view_for_surface(struct wlr_surface* surface) {
     struct wlr_xdg_popup* popup;
     while (root && (popup = wlr_xdg_popup_try_from_wlr_surface(root)))
         root = popup->parent;
+    struct wlr_xwayland_surface* x11 =
+        root ? wlr_xwayland_surface_try_from_wlr_surface(root) : NULL;
+    if (x11)
+        return x11->data;
     struct wlr_xdg_surface* xdg = root ? wlr_xdg_surface_try_from_wlr_surface(root) : NULL;
     struct wlr_scene_tree* tree = xdg ? xdg->data : NULL;
     return tree ? tree->node.data : NULL;
@@ -330,7 +334,7 @@ static void activate(struct wl_listener* listener, void* data) {
          token->surface != seat->pointer_state.focused_surface))
         return;
     struct View* view = view_for_surface(request->surface);
-    if (!view || view->background || !view->toplevel->base->surface->mapped)
+    if (!view || view->background || !view->surface->mapped)
         return;
     if (view->space->full && !is_fullscreen(view))
         set_fullscreen(view->space->full, false);
@@ -376,10 +380,19 @@ static int cycle(struct Desktop* desktop, bool reverse) {
         return ENOENT;
     struct View* current = desktop->input.focus;
     struct wl_list* at = current && current->space == space ? &current->recent : &space->recent;
-    at = reverse ? at->prev : at->next;
-    if (at == &space->recent)
+    struct wl_list* start = at;
+    struct View* next = NULL;
+    do {
         at = reverse ? at->prev : at->next;
-    struct View* next = wl_container_of(at, next, recent);
+        if (at == &space->recent)
+            continue;
+        next = wl_container_of(at, next, recent);
+        if (view_accepts_focus(next))
+            break;
+        next = NULL;
+    } while (at != start);
+    if (!next)
+        return ENOENT;
     struct wlr_keyboard* keyboard = wlr_seat_get_keyboard(desktop->input.seat);
     // A custom binding can use any modifier. Shift commonly changes direction
     // mid-cycle, so include it only when it is the sole modifier.

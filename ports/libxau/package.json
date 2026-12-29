@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "name": "libxau",
+  "package_version": "1.0.12",
+  "source": {
+    "kind": "archive",
+    "url": "https://xorg.freedesktop.org/archive/individual/lib/libXau-1.0.12.tar.xz",
+    "sha256": "74d0e4dfa3d39ad8939e99bda37f5967aba528211076828464d2777d477fc0fb"
+  },
+  "host_tools": ["meson", "ninja", "python3", "pkg-config", "install", "patch"],
+  "build_system": "meson",
+  "configure_args": ["--buildtype=release"],
+  "build_dependencies": ["x11proto-dev"],
+  "package_name": "libxau6",
+  "subpackages": {
+    "libxau-dev": {
+      "globs": ["usr/include", "usr/lib/pkgconfig", "usr/lib/libXau.so"],
+      "runtime_dependencies": ["libxau6", "x11proto-dev"]
+    }
+  }
+}

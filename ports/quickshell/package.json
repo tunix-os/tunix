@@ -5,8 +5,8 @@
   "package_revision": 2,
   "source": {
     "kind": "archive",
-    "url": "https://git.outfoxxed.me/quickshell/quickshell/archive/v0.3.2.tar.gz",
-    "sha256": "f14115a73c9fff6aa6399f924b632e88c3ce2cead2657f814a7825341f35baad"
+    "url": "https://git.outfoxxed.me/quickshell/quickshell/archive/4f508be500dea6e5732cc3d50382a0048b17e7b1.tar.gz",
+    "sha256": "fb54ea8df1009e1b30b8b772b6b01216ca52189c625f448cc4db4ddb1dae7fcd"
   },
   "host_tools": [
     "cmake",

@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "name": "libxdmcp",
+  "package_version": "1.1.5",
+  "source": {
+    "kind": "archive",
+    "url": "https://xorg.freedesktop.org/archive/individual/lib/libXdmcp-1.1.5.tar.xz",
+    "sha256": "d8a5222828c3adab70adf69a5583f1d32eb5ece04304f7f8392b6a353aa2228c"
+  },
+  "host_tools": ["make", "pkg-config", "install", "python3", "find", "patch"],
+  "build_system": "configure",
+  "configure_args": ["--disable-static", "--disable-docs"],
+  "build_dependencies": ["x11proto-dev"],
+  "package_name": "libxdmcp6",
+  "subpackages": {
+    "libxdmcp-dev": {
+      "globs": ["usr/include", "usr/lib/pkgconfig", "usr/lib/libXdmcp.so"],
+      "runtime_dependencies": ["libxdmcp6", "x11proto-dev"]
+    }
+  },
+  "install_commands": [
+    ["find", "{destdir}/usr/lib", "-name", "*.la", "-delete"]
+  ]
+}

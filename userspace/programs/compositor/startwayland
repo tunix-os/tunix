@@ -7,6 +7,9 @@ set -eu
 umask 077
 runtime=$(mktemp -d /tmp/wayland-session.XXXXXXXX)
 export XDG_RUNTIME_DIR="$runtime" WAYLAND_DISPLAY=wayland-0
+# The session bus and its first clients must not inherit a caller's display.
+# tvvt-wc publishes this login's X11 address after reserving its listeners.
+unset DISPLAY XAUTHORITY
 cleanup() {
     if [ -n "${bus_supervisor-}" ]; then
         stop_session_bus
@@ -14,7 +17,8 @@ cleanup() {
     if [ -n "${audio_supervisor-}" ]; then
         stop_session_audio
     fi
-    rm -f -- "$runtime/wayland-0" "$runtime/wayland-0.lock"
+    # Reclaim the session cookie too if the compositor was killed.
+    rm -f -- "$runtime/wayland-0" "$runtime/wayland-0.lock" "$runtime"/.Xauthority-??????
     # These logs and live instance links belong to this private session.
     rm -rf -- "$runtime/quickshell" "$runtime/dconf" "$runtime/gvfsd" "$runtime/gvfs-metadata"
     rmdir "$runtime" 2>/dev/null || :

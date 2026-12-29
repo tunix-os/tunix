@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "name": "libxcursor",
+  "package_version": "1.2.3",
+  "source": {
+    "kind": "archive",
+    "url": "https://xorg.freedesktop.org/archive/individual/lib/libXcursor-1.2.3.tar.xz",
+    "sha256": "fde9402dd4cfe79da71e2d96bb980afc5e6ff4f8a7d74c159e1966afb2b2c2c0"
+  },
+  "host_tools": ["make", "pkg-config", "install", "python3", "find", "patch"],
+  "build_system": "configure",
+  "configure_args": ["--disable-static"],
+  "build_dependencies": ["libxrender-dev", "libxfixes-dev"],
+  "runtime_dependencies": ["libx11-6", "libxrender1", "libxfixes3"],
+  "package_name": "libxcursor1",
+  "subpackages": {
+    "libxcursor-dev": {
+      "globs": ["usr/include", "usr/lib/pkgconfig", "usr/lib/libXcursor.so"],
+      "runtime_dependencies": ["libxcursor1", "libxrender-dev", "libxfixes-dev"]
+    }
+  },
+  "install_commands": [
+    ["find", "{destdir}/usr/lib", "-name", "*.la", "-delete"]
+  ]
+}

@@ -1,0 +1,123 @@
+--- a/hw/xwayland/xwayland-input.c
++++ b/hw/xwayland/xwayland-input.c
+@@ -27,7 +27,8 @@
+ #include <math.h>
+ #include <xwayland-config.h>
+ 
+-#include <linux/input.h>
++/* Wayland key and button numbers follow the evdev wire convention. */
++#include "tunix-evdev-codes.h"
+ #include <sys/mman.h>
+ 
+ #include <inputstr.h>
+--- a/include/meson.build
++++ b/include/meson.build
+@@ -204,7 +204,7 @@
+   description: 'Define to 1 if `struct sockaddr_in\' has a `sin_len\' member',
+ )
+ 
+-conf_data.set('TCPCONN', '1')
++conf_data.set('TCPCONN', host_machine.system() != 'tunix' ? '1' : false)
+ conf_data.set('UNIXCONN', host_machine.system() != 'windows' ? '1' : false)
+ conf_data.set('LOCALCONN', host_machine.system() == 'sunos' ? '1' : false)
+ conf_data.set('IPv6', build_ipv6 ? '1' : false)
+--- a/miext/sync/meson.build
++++ b/miext/sync/meson.build
+@@ -10,7 +10,7 @@
+     'misyncstr.h',
+ ]
+ 
+-if build_dri3 or build_xwayland or xshmfence_dep.found()
++if build_dri3 or build_xwayland_glamor or xshmfence_dep.found()
+     srcs_miext_sync += 'misyncshm.c'
+ endif
+ 
+--- a/os/access.c
++++ b/os/access.c
+@@ -124,7 +124,7 @@
+ #include <sys/un.h>
+ #endif
+ 
+-#if defined(SVR4) || defined(__GNU__)
++#if defined(HAVE_SYS_UTSNAME_H) || defined(SVR4) || defined(__GNU__)
+ #include <sys/utsname.h>
+ #endif
+ #ifdef __GNU__
+--- a/os/auth.c
++++ b/os/auth.c
+@@ -197,6 +197,11 @@
+             DisableLocalAccess(); /* got at least one */
+             loaded = TRUE;
+         }
++        else if (authorization_file) {
++            /* A session which supplied -auth must never admit arbitrary
++             * local clients if that file is empty or unavailable. */
++            DisableLocalAccess();
++        }
+         else if (loadauth == 0 || !loaded)
+             EnableLocalAccess();
+     }
+--- a/os/connection.c
++++ b/os/connection.c
+@@ -264,7 +264,9 @@
+     }
+ 
+     ListenTransFds = xallocarray(ListenTransCount, sizeof (int));
+-    if (ListenTransFds == NULL)
++    /* Rootless servers attach the compositor listeners later. A zero
++     * element reallocarray may legitimately return NULL. */
++    if (ListenTransCount && ListenTransFds == NULL)
+         FatalError ("Failed to create listening socket array");
+ 
+     for (i = 0; i < ListenTransCount; i++) {
+--- a/os/osinit.c
++++ b/os/osinit.c
+@@ -176,7 +176,9 @@
+ 
+         int siglist[] = { SIGSEGV, SIGQUIT, SIGILL, SIGFPE, SIGBUS,
+             SIGABRT,
++#ifdef SIGSYS
+             SIGSYS,
++#endif
+             SIGXCPU,
+             SIGXFSZ,
+ #ifdef SIGEMT
+@@ -254,7 +256,7 @@
+                 dup2(fileno(err), 2);
+                 fclose(err);
+             }
+-#if defined(SVR4) || defined(WIN32) || defined(__CYGWIN__)
++#if defined(SVR4) || defined(WIN32) || defined(__CYGWIN__) || defined(__tunix__)
+             {
+                 static char buf[BUFSIZ];
+ 
+--- a/os/utils.c
++++ b/os/utils.c
+@@ -645,7 +645,7 @@
+ }
+ 
+ static const char *defaultNoListenList[] = {
+-#ifndef LISTEN_TCP
++#if defined(TCPCONN) && !defined(LISTEN_TCP)
+     "tcp",
+ #endif
+ #ifndef LISTEN_UNIX
+@@ -746,7 +746,7 @@
+                 UseMsg();
+         }
+         else if (strcmp(argv[i], "-core") == 0) {
+-#if !defined(WIN32) || !defined(__MINGW32__)
++#if defined(RLIMIT_CORE)
+             struct rlimit core_limit;
+ 
+             getrlimit(RLIMIT_CORE, &core_limit);
+@@ -1329,7 +1329,9 @@
+ 
+         sigemptyset(&set);
+         sigaddset(&set, SIGALRM);
++#ifdef SIGVTALRM
+         sigaddset(&set, SIGVTALRM);
++#endif
+ #ifdef SIGWINCH
+         sigaddset(&set, SIGWINCH);
+ #endif

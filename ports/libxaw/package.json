@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "name": "libxaw",
+  "package_version": "1.0.16",
+  "source": {
+    "kind": "archive",
+    "url": "https://xorg.freedesktop.org/archive/individual/lib/libXaw-1.0.16.tar.xz",
+    "sha256": "731d572b54c708f81e197a6afa8016918e2e06dfd3025e066ca642a5b8c39c8f"
+  },
+  "host_tools": ["make", "pkg-config", "install", "python3", "find", "patch"],
+  "build_system": "configure",
+  "configure_args": ["--disable-static", "--disable-specs", "--disable-xaw6"],
+  "build_dependencies": ["libxmu-dev", "libxpm-dev"],
+  "runtime_dependencies": ["libxt6t64", "libxmu6", "libxpm4", "libxext6", "libx11-6"],
+  "package_name": "libxaw7",
+  "subpackages": {
+    "libxaw7-dev": {
+      "globs": ["usr/include", "usr/lib/pkgconfig", "usr/lib/libXaw.so", "usr/lib/libXaw7.so"],
+      "runtime_dependencies": ["libxaw7", "libxmu-dev", "libxpm-dev"]
+    }
+  },
+  "install_commands": [
+    ["find", "{destdir}/usr/lib", "-name", "*.la", "-delete"]
+  ]
+}

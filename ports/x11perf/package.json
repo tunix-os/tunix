@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "name": "x11perf",
+  "package_version": "1.6.1",
+  "source": {
+    "kind": "archive",
+    "url": "https://xorg.freedesktop.org/archive/individual/app/x11perf-1.6.1.tar.gz",
+    "sha256": "a1874618df0e30ae1a9b2470fb50e77a40c4a6f6ddf87a5c154f7a3b913ac0b3"
+  },
+  "host_tools": ["make", "pkg-config", "install", "python3", "patch"],
+  "build_system": "configure",
+  "build_dependencies": ["libxmuu-dev", "libxft-dev", "libxext-dev", "libm-dev"],
+  "runtime_dependencies": ["libxmuu1", "libxft2", "libxext6", "libxrender1", "libx11-6", "libm"],
+  "cflags": ["-D_XOPEN_SOURCE=700"]
+}

@@ -8,6 +8,13 @@ DEMO_PORTS := coreutils zlib1g-dev bzip2 libbz2-dev xz-utils liblzma-dev gzip ta
 	tpkg gcc make htop cmake dosfstools e2fsprogs grub runit cronie
 DEMO_PORTS += tzdata openssh tunix-compositor tunix-desktop waybar tvvt-shell tunix-appearance libpng-dev libfreetype-dev
 DEMO_PORTS += mesa-dev
+# TVVT stays a Wayland session. The first local X client starts Xwayland.
+DEMO_PORTS += xauth xdpyinfo xrandr xprop xev x11perf xterm xclock xeyes
+DEMO_PORTS += libx11-dev libx11-xcb-dev libxext-dev libxfixes-dev libxrender-dev libxrandr-dev \
+	libxcursor-dev libxft-dev libxi-dev libxinerama-dev libxtst-dev libxaw7-dev libxpm-dev \
+	libxcb-shm0-dev libxcb-randr0-dev libxcb-xinput0-dev libxcb-xkb1-dev libxcb-present0-dev \
+	libxcb-ewmh-dev libxcb-icccm4-dev libwlroots-0.20-dev libxkbcommon-x11-dev libxkbfile-dev \
+	libxfont-dev libxcvt-dev
 DEMO_PORTS += autoconf automake bison libbison-dev flex libfl-dev libtool libltdl-dev m4 patch perl pkgconf texinfo
 DEMO_PORTS += libgmp-dev libarchive-dev libsolv-dev libmpc-dev libmpfr-dev sqlite3 libsqlite3-dev zstd libcrypt-dev
 DEMO_PORTS += coreutils-doc gawk-doc m4-doc patch-doc binutils-doc sqlite-doc pkgconf-doc e2fsprogs-doc

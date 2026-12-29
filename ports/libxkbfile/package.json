@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "name": "libxkbfile",
+  "package_version": "1.2.0",
+  "source": {
+    "kind": "archive",
+    "url": "https://xorg.freedesktop.org/archive/individual/lib/libxkbfile-1.2.0.tar.xz",
+    "sha256": "7f71884e5faf56fb0e823f3848599cf9b5a9afce51c90982baeb64f635233ebf"
+  },
+  "host_tools": ["meson", "ninja", "python3", "pkg-config", "install"],
+  "build_system": "meson",
+  "configure_args": ["--buildtype=release"],
+  "build_dependencies": ["libx11-dev"],
+  "runtime_dependencies": ["libx11-6"],
+  "package_name": "libxkbfile1",
+  "subpackages": {
+    "libxkbfile-dev": {
+      "globs": ["usr/include", "usr/lib/pkgconfig", "usr/lib/libxkbfile.so"],
+      "runtime_dependencies": ["libxkbfile1", "libx11-dev"]
+    }
+  }
+}

@@ -141,18 +141,36 @@ int reap(int signal, void* data) {
 
 // Launched applications reconnect through the public socket. They never
 // inherit the shell's private registry, even when a panel requested a launch.
-bool spawn_application(struct Desktop* desktop, const char* program, const char* argument) {
+static bool launch_public(struct Desktop* desktop, char* const argv[]) {
     pid_t pid = fork();
     if (!pid) {
         if (sigprocmask(SIG_SETMASK, &desktop->child_mask, NULL) || unsetenv("WAYLAND_SOCKET"))
             _exit(126);
-        if (!program)
-            execl("/bin/sh", "sh", "-c", argument, NULL);
-        else
-            execlp(program, program, argument, NULL);
+        execvp(argv[0], argv);
         _exit(127);
     }
     return pid > 0;
+}
+
+bool spawn_application(struct Desktop* desktop, const char* program, const char* argument) {
+    if (!program)
+        return launch_public(desktop, (char*[]){"/bin/sh", "-c", (char*)argument, NULL});
+    return launch_public(desktop, (char*[]){(char*)program, (char*)argument, NULL});
+}
+
+void publish_x11_environment(struct Desktop* desktop) {
+    // startwayland starts its private session bus before the compositor.
+    // Never overwrite the activation environment of a parent or external bus.
+    const char* bus = getenv("DBUS_SESSION_BUS_ADDRESS");
+    char* expected;
+    if (!desktop->native || !bus ||
+        asprintf(&expected, "unix:path=%s/bus", getenv("XDG_RUNTIME_DIR")) < 0)
+        return;
+    const bool local = !strcmp(bus, expected);
+    free(expected);
+    char* args[] = {"/usr/bin/dbus-update-activation-environment", "DISPLAY", "XAUTHORITY", NULL};
+    if (local && !access(args[0], X_OK) && !launch_public(desktop, args))
+        wlr_log_errno(WLR_ERROR, "Could not publish X11 session environment");
 }
 
 bool terminal_enabled(const struct Desktop* desktop) {
@@ -190,7 +208,6 @@ void refresh_terminal(struct Output* output) {
             wl_display_get_event_loop(desktop->display), restart_terminal, output);
     if (output->terminal_retry)
         restart_terminal(output);
-    if (output->terminal && output->terminal->toplevel->base->surface->mapped &&
-        !desktop->input.focus)
+    if (output->terminal && output->terminal->surface->mapped && !desktop->input.focus)
         focus_view(desktop, output->terminal);
 }

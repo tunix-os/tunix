@@ -1,0 +1,290 @@
+--- a/include/xwayland/selection.h
++++ b/include/xwayland/selection.h
+@@ -82,6 +82,7 @@
+ 	xcb_selection_notify_event_t *event);
+ int xwm_handle_xfixes_selection_notify(struct wlr_xwm *xwm,
+ 	xcb_xfixes_selection_notify_event_t *event);
++bool xwm_selection_focused(struct wlr_xwm *xwm);
+ bool data_source_is_xwayland(struct wlr_data_source *wlr_source);
+ bool primary_selection_source_is_xwayland(
+ 	struct wlr_primary_selection_source *wlr_source);
+--- a/xwayland/selection/incoming.c
++++ b/xwayland/selection/incoming.c
+@@ -1,4 +1,5 @@
+ #include <assert.h>
++#include <errno.h>
+ #include <fcntl.h>
+ #include <stdlib.h>
+ #include <string.h>
+@@ -109,7 +110,18 @@
+ 
+ 	ssize_t len = write(fd, property + transfer->property_start, remainder);
+ 	if (len == -1) {
+-		wlr_log_errno(WLR_ERROR, "write error to target fd %d", fd);
++		if (errno == EAGAIN || errno == EINTR) {
++			return 1;
++		}
++		if (errno != EPIPE) {
++			wlr_log_errno(WLR_ERROR, "write error to target fd %d", fd);
++		}
++		if (transfer->incr) {
++			// Drain the X owner's remaining chunks after an abandoned paste.
++			xwm_selection_transfer_close_wl_client_fd(transfer);
++			xwm_notify_ready_for_next_incr_chunk(transfer);
++			return 0;
++		}
+ 		xwm_selection_transfer_destroy(transfer);
+ 		return 0;
+ 	}
+@@ -152,6 +164,9 @@
+ 		transfer->event_source = wl_event_loop_add_fd(loop,
+ 			transfer->wl_client_fd, WL_EVENT_WRITABLE,
+ 			write_selection_property_to_wl_client, transfer);
++		if (!transfer->event_source) {
++			xwm_selection_transfer_destroy(transfer);
++		}
+ 	}
+ }
+ 
+@@ -164,6 +179,7 @@
+ 	}
+ 
+ 	if (!xwm_selection_transfer_get_incoming_selection_property(transfer, false)) {
++		xwm_selection_transfer_destroy(transfer);
+ 		return;
+ 	}
+ 
+@@ -180,6 +196,7 @@
+ 	struct wlr_xwm *xwm = transfer->selection->xwm;
+ 
+ 	if (!xwm_selection_transfer_get_incoming_selection_property(transfer, true)) {
++		xwm_selection_transfer_destroy(transfer);
+ 		return;
+ 	}
+ 
+@@ -227,6 +244,14 @@
+ 		return;
+ 	}
+ 
++	// Never let a slow Wayland reader stall the XWM event loop.
++	transfer->wl_client_fd = fd;
++	int flags = fcntl(fd, F_GETFL);
++	if (flags < 0 || fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0) {
++		xwm_selection_transfer_destroy(transfer);
++		return;
++	}
++
+ 	xcb_convert_selection(xwm->xcb_conn,
+ 		transfer->incoming_window,
+ 		selection->atom,
+@@ -235,9 +260,6 @@
+ 		XCB_TIME_CURRENT_TIME);
+ 
+ 	xwm_schedule_flush(xwm);
+-
+-	fcntl(fd, F_SETFL, O_WRONLY | O_NONBLOCK);
+-	transfer->wl_client_fd = fd;
+ }
+ 
+ struct x11_data_source {
+@@ -416,7 +438,9 @@
+ 		bool ok = source_get_targets(selection, &source->base.mime_types,
+ 			&source->mime_types_atoms);
+ 		if (ok) {
+-			wlr_seat_request_set_selection(xwm->seat, NULL, &source->base,
++			// XWM validated real seat focus above. Like PRIMARY, this is
++			// an internal source with no Wayland client event serial.
++			wlr_seat_set_selection(xwm->seat, &source->base,
+ 				wl_display_next_serial(xwm->xwayland->wl_display));
+ 		} else {
+ 			wlr_data_source_destroy(&source->base);
+@@ -467,7 +491,7 @@
+ 		}
+ 	} else if (event->target == xwm->atoms[TARGETS]) {
+ 		// No xwayland surface focused, deny access to clipboard
+-		if (xwm->focus_surface == NULL) {
++		if (!xwm_selection_focused(xwm)) {
+ 			wlr_log(WLR_DEBUG, "denying write access to clipboard: "
+ 				"no xwayland surface focused");
+ 			return;
+@@ -494,11 +518,16 @@
+ 	if (event->owner == XCB_WINDOW_NONE) {
+ 		if (selection->owner != selection->window) {
+ 			// A real X client selection went away, not our proxy selection
+-			if (selection == &xwm->clipboard_selection) {
+-				wlr_seat_request_set_selection(xwm->seat, NULL, NULL,
++			// A delayed owner loss must not clear a newer native offer.
++			if (selection == &xwm->clipboard_selection && xwm->seat &&
++					xwm->seat->selection_source &&
++					data_source_is_xwayland(xwm->seat->selection_source)) {
++				wlr_seat_set_selection(xwm->seat, NULL,
+ 					wl_display_next_serial(xwm->xwayland->wl_display));
+-			} else if (selection == &xwm->primary_selection) {
+-				wlr_seat_request_set_primary_selection(xwm->seat, NULL, NULL,
++			} else if (selection == &xwm->primary_selection && xwm->seat &&
++					xwm->seat->primary_selection_source &&
++					primary_selection_source_is_xwayland(xwm->seat->primary_selection_source)) {
++				wlr_seat_set_primary_selection(xwm->seat, NULL,
+ 					wl_display_next_serial(xwm->xwayland->wl_display));
+ 			} else if (selection == &xwm->dnd_selection) {
+ 				// TODO: DND
+--- a/xwayland/selection/outgoing.c
++++ b/xwayland/selection/outgoing.c
+@@ -422,7 +422,7 @@
+ 		&& (xwm->drag_focus != NULL || xwm->drop_focus != NULL);
+ 
+ 	// No xwayland surface focused, deny access to clipboard
+-	if (xwm->focus_surface == NULL && !dnd_allowed) {
++	if (!xwm_selection_focused(xwm) && !dnd_allowed) {
+ 		if (wlr_log_get_verbosity() >= WLR_DEBUG) {
+ 			char *selection_name = xwm_get_atom_name(xwm, selection->atom);
+ 			wlr_log(WLR_DEBUG, "denying read access to selection %u (%s): "
+--- a/xwayland/selection/selection.c
++++ b/xwayland/selection/selection.c
+@@ -9,6 +9,13 @@
+ #include "xwayland/selection.h"
+ #include "xwayland/xwm.h"
+ 
++// The WM may retain X focus while a native popup, launcher or lock has
++// the keyboard. Require both sides of the association for clipboard access.
++bool xwm_selection_focused(struct wlr_xwm *xwm) {
++	return xwm->seat && xwm->focus_surface && xwm->focus_surface->surface &&
++		xwm->seat->keyboard_state.focused_surface == xwm->focus_surface->surface;
++}
++
+ void xwm_selection_transfer_remove_event_source(
+ 		struct wlr_xwm_selection_transfer *transfer) {
+ 	if (transfer->event_source != NULL) {
+--- a/xwayland/xwayland.c
++++ b/xwayland/xwayland.c
+@@ -26,6 +26,9 @@
+ static void handle_server_start(struct wl_listener *listener, void *data) {
+ 	struct wlr_xwayland *xwayland =
+ 		wl_container_of(listener, xwayland, server_start);
++	// The Wayland disconnect can arrive before the old XCB hangup.
++	// Retire any remaining state before attaching another XWM to the seat.
++	xwm_destroy(xwayland->xwm);
+ 	if (xwayland->shell_v1 != NULL) {
+ 		wlr_xwayland_shell_v1_set_client(xwayland->shell_v1, xwayland->server->client);
+ 	}
+@@ -88,13 +91,14 @@
+ 	wl_list_remove(&xwayland->shell_destroy.link);
+ 	wlr_buffer_unlock(xwayland->cursor_buffer);
+ 
++	// Retire X-owned selection sources while the seat and shell are alive.
++	xwm_destroy(xwayland->xwm);
+ 	wlr_xwayland_set_seat(xwayland, NULL);
+ 	if (xwayland->own_server) {
+ 		wlr_xwayland_server_destroy(xwayland->server);
+ 	}
+ 	xwayland->server = NULL;
+ 	wlr_xwayland_shell_v1_destroy(xwayland->shell_v1);
+-	xwm_destroy(xwayland->xwm);
+ 	free(xwayland);
+ }
+ 
+--- a/xwayland/xwm.c
++++ b/xwayland/xwm.c
+@@ -1237,6 +1237,14 @@
+ 	}
+ 
+ 	wl_signal_emit_mutable(&xsurface->events.associate, NULL);
++
++	// XWM and Wayland messages travel over independent sockets. The
++	// matching wl_surface may have committed its only buffer before the
++	// WL_SURFACE_SERIAL arrived. Publish it after associate listeners are
++	// installed. wlr_surface_map is idempotent for the other ordering.
++	if (wlr_surface_has_buffer(surface)) {
++		wlr_surface_map(surface);
++	}
+ }
+ 
+ static void xwm_handle_create_notify(struct wlr_xwm *xwm,
+@@ -1424,7 +1432,14 @@
+ 	xwm_update_override_redirect(xsurface, ev->override_redirect);
+ 
+ 	if (!xsurface->override_redirect) {
+-		wlr_xwayland_surface_set_withdrawn(xsurface, false);
++		// A new window may have supplied its initial _NET_WM_STATE
++		// before we selected PropertyNotify. Don't overwrite the client's
++		// hints until association has fetched them (EWMH 5.7).
++		xsurface->withdrawn = false;
++		xsurface_set_wm_state(xsurface);
++		if (xsurface->surface) {
++			xsurface_set_net_wm_state(xsurface);
++		}
+ 		wlr_xwayland_surface_restack(xsurface, NULL, XCB_STACK_MODE_BELOW);
+ 	}
+ }
+@@ -1451,10 +1466,13 @@
+ 	}
+ 
+ 	xcb_get_property_cookie_t cookie = get_property(xwm, xsurface->window_id, ev->atom);
++	xcb_generic_error_t *err = NULL;
+ 	xcb_get_property_reply_t *reply =
+-		xcb_get_property_reply(xwm->xcb_conn, cookie, NULL);
++		xcb_get_property_reply(xwm->xcb_conn, cookie, &err);
+ 	if (reply == NULL) {
+-		wlr_log(WLR_ERROR, "Failed to get window property");
++		wlr_log(err && err->error_code == XCB_WINDOW ? WLR_DEBUG : WLR_ERROR,
++			"Failed to get window property on %"PRIu32, ev->window);
++		free(err);
+ 		return;
+ 	}
+ 
+@@ -1959,6 +1977,16 @@
+ }
+ 
+ static void xwm_handle_xcb_error(struct wlr_xwm *xwm, xcb_value_error_t *ev) {
++	// UnmapNotify precedes DestroyNotify. Replies to placement and WM_STATE
++	// requests can arrive after the window has already been retired.
++	if (ev->error_code == XCB_WINDOW && !lookup_surface(xwm, ev->bad_value) &&
++			(ev->major_opcode == XCB_CONFIGURE_WINDOW ||
++			 ev->major_opcode == XCB_CHANGE_PROPERTY ||
++			 ev->major_opcode == XCB_DELETE_PROPERTY)) {
++		wlr_log(WLR_DEBUG, "WM update raced window destruction: %"PRIu32, ev->bad_value);
++		return;
++	}
++
+ #if HAVE_XCB_ERRORS
+ 	const char *major_name =
+ 		xcb_errors_get_name_for_major_code(xwm->errors_context,
+@@ -2014,11 +2042,12 @@
+ #endif
+ }
+ 
+-static int read_x11_events(struct wlr_xwm *xwm) {
++static int read_x11_events(struct wlr_xwm *xwm, bool queued_only) {
+ 	int count = 0;
+ 
+ 	xcb_generic_event_t *event;
+-	while ((event = xcb_poll_for_event(xwm->xcb_conn))) {
++	while ((event = queued_only ? xcb_poll_for_queued_event(xwm->xcb_conn) :
++			xcb_poll_for_event(xwm->xcb_conn))) {
+ 		count++;
+ 
+ 		if (xwm->xwayland->user_event_handler &&
+@@ -2088,8 +2117,11 @@
+ 	}
+ 
+ 	int count = 0;
+-	if (mask & WL_EVENT_READABLE) {
+-		count = read_x11_events(xwm);
++	// An XCB reply requested by a Wayland callback may also have drained
++	// the last X events off the socket. wl_event_source_check dispatches
++	// with a zero mask. Inspect the userspace queue without polling the fd.
++	if ((mask & WL_EVENT_READABLE) || mask == 0) {
++		count = read_x11_events(xwm, mask == 0);
+ 		if (count) {
+ 			xwm_schedule_flush(xwm);
+ 		}
+@@ -2262,7 +2294,8 @@
+ 				wl_display_next_serial(xwm->xwayland->wl_display));
+ 		}
+ 
+-		wlr_xwayland_set_seat(xwm->xwayland, NULL);
++		// Only detach this XWM. The next lazy incarnation needs the same seat.
++		xwm_set_seat(xwm, NULL);
+ 	}
+ 
+ 	if (xwm->cursor) {
