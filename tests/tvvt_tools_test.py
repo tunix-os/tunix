@@ -144,6 +144,9 @@ class ReportTests(unittest.TestCase):
             report += (f'Begin {name}\nGL_RENDERER: GPU\nSurface Size: 640x480 windowed\n'
                        '[build] duration=2: FPS: 100 FrameTime: 10.00 ms Frames: 200\n'
                        '[texture] duration=2: FPS: 200 FrameTime: 5.00 ms Frames: 400\n'
+                       '[desktop] duration=2: FPS: 125 FrameTime: 8.00 ms Frames: 250\n'
+                       '[buffer] duration=2: FPS: 80 FrameTime: 12.50 ms Frames: 160\n'
+                       '[terrain] duration=2: FPS: 40 FrameTime: 25.00 ms Frames: 80\n'
                        f'End {name}\n')
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -151,11 +154,14 @@ class ReportTests(unittest.TestCase):
             results = json.loads((root / 'xwayland.json').read_text())
             self.assertEqual(results['uploads']['PutImage']['count'], 32)
             self.assertEqual(results['scenes']['glmark2-egl']['results'][1]['frames'], 400)
+            self.assertEqual(results['scenes']['glmark2-es2-wayland']['results'][-1]['scene'],
+                             'terrain')
             for old, new in [('Accelerated: yes', 'Accelerated: no'), ('p95=6', 'p95=10'),
                              ('32 reps', '16 reps'), ('ShmPutImage', 'PutImage'),
                              ('GL_RENDERER: GPU', 'GL_RENDERER: CPU'), ('640x480', '800x600'),
                              ('Frames: 200', 'Frames: 0'), ('End glmark2-egl', ''),
-                             ('[texture]', '[build]')]:
+                             ('[texture]', '[build]'), ('[buffer]', '[desktop]'),
+                             ('[terrain]', '')]:
                 with self.subTest(old=old), self.assertRaises(RuntimeError):
                     xwayland_fixture.collect_x11_benchmark(report.replace(old, new, 1), root)
 

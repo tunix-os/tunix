@@ -1,0 +1,206 @@
+diff --git a/glamor/glamor_priv.h b/glamor/glamor_priv.h
+--- a/glamor/glamor_priv.h
++++ b/glamor/glamor_priv.h
+@@ -250,9 +250,8 @@
+     Bool use_gpu_shader4;
+     int max_fbo_size;
+ #ifdef __tunix__
+-    struct glamor_pixmap_fbo *next_deferred;
+-    unsigned int deferred_count;
+-    int deferred_depth;
++    struct HashTableRec *deferred;
++    struct glamor_deferred *pools;
+ #endif
+     Bool enable_gradient_shader;
+ 
+@@ -378,6 +377,9 @@
+     int width; /**< width in pixels */
+     int height; /**< height in pixels */
+     Bool is_red;
++#ifdef __tunix__
++    struct glamor_pixmap_fbo *next_unused;
++#endif
+ } glamor_pixmap_fbo;
+ 
+ typedef struct glamor_pixmap_clipped_regions {
+@@ -442,6 +444,7 @@
+ 
+     Bool is_cbcr;
+ #ifdef __tunix__
++    struct glamor_deferred *pool;
+     void (*resolve)(PixmapPtr, Bool);
+ #endif
+ } glamor_pixmap_private;
+diff --git a/glamor/glamor.c b/glamor/glamor.c
+--- a/glamor/glamor.c
++++ b/glamor/glamor.c
+@@ -198,6 +198,54 @@
+     }
+ }
+ 
++#ifdef __tunix__
++#include "Xext/hashtable.h"
++
++/* Reserve a writable texture while DRI3 can still report BadAlloc. Direct
++ * flips never write into that texture. Keep only untouched reservations,
++ * grouped by actual format and geometry while such imports overlap. */
++struct glamor_deferred {
++    int key[3];
++    unsigned int live;
++    glamor_pixmap_fbo *unused;
++    struct glamor_deferred *next, **prev;
++};
++
++static struct glamor_deferred *
++deferred_pool(glamor_screen_private *screen, int width, int height, int depth,
++              Bool create)
++{
++    const int key[] = {width, height, depth};
++    static HtGenericHashSetupRec setup = {sizeof(key)};
++    if (!screen->deferred && create)
++        screen->deferred = ht_create(sizeof(key), sizeof(struct glamor_deferred),
++                                     ht_generic_hash, ht_generic_compare, &setup);
++    if (!screen->deferred)
++        return NULL;
++
++    struct glamor_deferred *pool = ht_find(screen->deferred, key);
++    if (!pool && create && (pool = ht_add(screen->deferred, key))) {
++        memcpy(pool->key, key, sizeof(key));
++        pool->prev = &screen->pools;
++        pool->next = screen->pools;
++        if (pool->next)
++            pool->next->prev = &pool->next;
++        screen->pools = pool;
++    }
++    return pool;
++}
++
++static void
++release_reservations(glamor_screen_private *screen, struct glamor_deferred *pool)
++{
++    while (pool->unused) {
++        glamor_pixmap_fbo *fbo = pool->unused;
++        pool->unused = fbo->next_unused;
++        glamor_destroy_fbo(screen, fbo);
++    }
++}
++#endif
++
+ PixmapPtr
+ glamor_create_pixmap(ScreenPtr screen, int w, int h, int depth,
+                      unsigned int usage)
+@@ -244,18 +292,32 @@
+     {
+         glamor_init_pixmap_private_small(pixmap, pixmap_priv);
+ #ifdef __tunix__
+-        if (usage == GLAMOR_CREATE_DEFERRED && glamor_priv->next_deferred) {
+-            fbo = glamor_priv->next_deferred;
+-            glamor_priv->next_deferred = NULL;
+-            if (fbo->width != w || fbo->height != h ||
+-                glamor_priv->deferred_depth != depth) {
+-                glamor_destroy_fbo(glamor_priv, fbo);
+-                fbo = NULL;
++        if (usage == GLAMOR_CREATE_DEFERRED) {
++            struct glamor_deferred *pool = deferred_pool(glamor_priv, w, h, depth, FALSE);
++            if (pool && pool->unused) {
++                fbo = pool->unused;
++                pool->unused = fbo->next_unused;
++                fbo->next_unused = NULL;
+             }
+         }
+ #endif
+         if (!fbo)
+             fbo = glamor_create_fbo(glamor_priv, pixmap, w, h, usage);
++#ifdef __tunix__
++        if (!fbo) {
++            /* Under pressure, reclaim spares across all active sizes before
++             * falling back. Never discard another pixmap's reservation. */
++            Bool reclaimed = FALSE;
++            for (struct glamor_deferred *pool = glamor_priv->pools; pool; pool = pool->next) {
++                if (pool->unused) {
++                    release_reservations(glamor_priv, pool);
++                    reclaimed = TRUE;
++                }
++            }
++            if (reclaimed)
++                fbo = glamor_create_fbo(glamor_priv, pixmap, w, h, usage);
++        }
++#endif
+     } else {
+         int tile_size = glamor_priv->max_fbo_size;
+         DEBUGF("Create LARGE pixmap %p width %d height %d, tile size %d\n",
+@@ -278,28 +340,42 @@
+ void
+ glamor_defer_pixmap(PixmapPtr pixmap, void (*resolve)(PixmapPtr, Bool))
+ {
+-    glamor_get_screen_private(pixmap->drawable.pScreen)->deferred_count++;
+-    glamor_get_pixmap_private(pixmap)->resolve = resolve;
+-}
+-
+-/* Adjacent flips overlap. Hand one still-unused reservation to the next
+- * import instead of creating and destroying a texture every frame. Never
+- * retain a texture that held client pixels, or pin a spare after the last
+- * deferred import retires. This is independent of the number of clients. */
++    glamor_screen_private *screen = glamor_get_screen_private(pixmap->drawable.pScreen);
++    glamor_pixmap_private *priv = glamor_get_pixmap_private(pixmap);
++    struct glamor_deferred *pool = deferred_pool(screen, pixmap->drawable.width,
++                                                 pixmap->drawable.height,
++                                                 pixmap->drawable.depth, TRUE);
++    if (pool)
++        pool->live++;
++    priv->pool = pool;
++    priv->resolve = resolve;
++}
++
++/* A consumer can read or modify a resolved pixmap. Never return its FBO
++ * to a future client. A burst of skipped frames can release multiple
++ * untouched reservations together, in any order. */
+ void
+ glamor_finish_deferred(PixmapPtr pixmap, glamor_pixmap_private *priv, Bool access)
+ {
+     glamor_screen_private *screen = glamor_get_screen_private(pixmap->drawable.pScreen);
+     void (*resolve)(PixmapPtr, Bool) = priv->resolve;
++    struct glamor_deferred *pool = priv->pool;
+     priv->resolve = NULL;
+-    if (--screen->deferred_count == 0) {
+-        if (screen->next_deferred) {
+-            glamor_destroy_fbo(screen, screen->next_deferred);
+-            screen->next_deferred = NULL;
+-        }
+-    } else if (!access && !screen->next_deferred) {
+-        screen->deferred_depth = pixmap->drawable.depth;
+-        screen->next_deferred = glamor_pixmap_detach_fbo(priv);
++    priv->pool = NULL;
++    if (pool && screen->deferred) {
++        if (--pool->live == 0) {
++            release_reservations(screen, pool);
++            *pool->prev = pool->next;
++            if (pool->next)
++                pool->next->prev = pool->prev;
++            ht_remove(screen->deferred, pool->key);
++        } else if (!access && priv->gl_fbo == GLAMOR_FBO_NORMAL) {
++            glamor_pixmap_fbo *fbo = glamor_pixmap_detach_fbo(priv);
++            if (fbo) {
++                fbo->next_unused = pool->unused;
++                pool->unused = fbo;
++            }
++        }
+     }
+     resolve(pixmap, access);
+ }
+@@ -972,9 +1048,12 @@
+ 
+     glamor_priv = glamor_get_screen_private(screen);
+ #ifdef __tunix__
+-    if (glamor_priv->next_deferred) {
+-        glamor_destroy_fbo(glamor_priv, glamor_priv->next_deferred);
+-        glamor_priv->next_deferred = NULL;
++    if (glamor_priv->deferred) {
++        for (struct glamor_deferred *pool = glamor_priv->pools; pool; pool = pool->next)
++            release_reservations(glamor_priv, pool);
++        ht_destroy(glamor_priv->deferred);
++        glamor_priv->pools = NULL;
++        glamor_priv->deferred = NULL;
+     }
+ #endif
+     glamor_sync_close(screen);

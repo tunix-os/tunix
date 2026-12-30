@@ -32,7 +32,7 @@ in the demo image.
 | Path | How a frame reaches TVVT |
 | --- | --- |
 | X11 drawing | Glamor uses EGL when the compositor and server agree on an accelerated provider and image layout. A completed snapshot can outlive the writable backing pixmap. |
-| GLX or EGL on X11 | Mesa renders in the client. DRI3 carries a completed snapshot to Xwayland. Present can forward it directly to TVVT for an eligible whole-window flip. |
+| GLX or EGL on X11 | Mesa renders in the client. DRI3 carries an immutable snapshot to Xwayland. Present can forward it directly to TVVT for an eligible whole-window flip. |
 | Software client | Mesa softpipe uploads pixels through MIT-SHM when available, with ordinary X image upload as a fallback. Try `LIBGL_ALWAYS_SOFTWARE=1 glxinfo -B` to check the local path. |
 | Software desktop | Xwayland draws into Wayland shared memory. GLX and EGL-X11 clients can still use softpipe. |
 
@@ -117,17 +117,21 @@ contexts. It does not execute indirect GLX command streams.
 
 | Operation | Contract |
 | --- | --- |
-| Discover | The Wayland buffer manager identifies the compositor's provider and layouts. DRI3 Open returns a sealed description with no live context. Each Mesa client establishes its own render connection. |
+| Discover | The Wayland buffer manager identifies the compositor's provider and layouts. DRI3 Open returns a sealed description with no live context. Deferred acquire also requires the bridge's explicit `TU_RENDER_BRIDGE_ACQUIRE` flag. |
 | Import | DRI3 1.2 accepts single-plane, 32-bit color snapshots for depth 24 or 32. The server checks geometry, provider, layout, stride, offset and modifier against the image descriptor. Legacy requests must also match the allocation size. |
-| Draw or read | The first X access resolves an imported snapshot into a private writable pixmap. Another import of the same image still sees the original contents. |
+| Draw or read | The first X access resolves the snapshot into a private writable pixmap. Glamor can reuse untouched reservations of matching geometry and depth while imports overlap. It never pools a resolved pixmap. |
 | Present | A full flip can skip that resolve. Each Wayland attachment retires independently. A Present completion paces the client. Deleting an XID or closing the producer cannot recycle storage still in use. |
 | Synchronize | X Sync shared fences use a size-sealed memory file and a process-shared futex. The render provider independently enforces image completion and access rights. |
 
 The client keeps its own draw target. Export can involve a GPU copy even
-when Xwayland forwards the frame without sampling it. Swap interval 1
-requests paced presentation. Interval 0 requests asynchronous presentation
-when the server advertises it. After a lost connection, reopen the display
-and recreate the affected graphics objects.
+when Xwayland forwards the frame without sampling it. Each window consumes
+its own Present events. Interval 1 requests paced presentation. Interval
+0 permits overlap if the server supports asynchronous presentation.
+
+When the client needs to wait, Mesa checks outstanding X requests starting
+with the newest. This catches a rejected Present that will never generate
+a completion event. After a lost connection, reopen the display and
+recreate the affected graphics objects.
 
 ## Building and testing
 
@@ -183,10 +187,15 @@ and host CPU placements.
 
 | Result | Interpretation |
 | --- | --- |
-| `xwayland.json` | XCB round trips, batched child-window creation and destruction, image uploads and two glmark2 scenes. Compare the GLES2 clients at the same window size. Unpaced fps counts submitted frames. |
+| `xwayland.json` | XCB round trips, batched child-window creation and destruction, image uploads and unpaced glmark2 submission rates. |
 | `xwayland-benchmark.log` | Raw guest output including the actual renderer and measured frame counts. |
 | `xwayland-keys.json` | Key injection to the first matching RFB pixel in the same guest. The test compares X11 pixmap copies with Wayland shared-memory commits. Both clients show 96×64 pre-painted patches. |
 | `x11-keys.jsonl`, `wayland-keys.jsonl` | Individual observations after a full warmup color cycle. The first record measures forced refreshes separately. RFB timing includes composition and the host frontend. |
+
+Each glmark2 process runs `build`, `texture`, `desktop`, `buffer` and
+`terrain` in one context. Keep this order to expose costs when switching
+from textures to streamed vertex updates. Compare the two GLES2 clients at
+the same size. Submitted frames can outnumber visible refreshes.
 
 To repeat the throughput workload on another X11 and Wayland desktop,
 build `tests/xwayland-render/latency.c` as `x11-roundtrip` with `-lxcb`.
@@ -215,6 +224,6 @@ TUNIX_TEST_MESA_AFFINITY_GUARD="$PWD/build/tests/mesa-affinity-guard.so" \
 
 Match the virtual IOMMU, host CPU placement and render aperture on both
 runs. Use `--pins` and `--helpers` for different host topologies. The Linux
-guest uses Weston's desktop shell. Both guests run the same two scenes,
+guest uses Weston's desktop shell. Both guests run the same five scenes,
 XCB and upload workloads, keyboard clients and pixel observer. Differences
 can include the compositor, Mesa, Xwayland and the guest device stack.

@@ -59,6 +59,15 @@ public:
                                 : !(*control_ & 1));
     }
 
+    /** Throttle a live queue without disabling MSI-X for the function. The
+     * caller owns the active route and serializes this with retirement. */
+    bool pause_vector(bool paused) {
+        if (!vector_control_ || !programmed_)
+            return false;
+        *vector_control_ = (*vector_control_ & ~1u) | unsigned(paused);
+        return bool(*vector_control_ & 1) == paused;
+    }
+
     void mask() {
         if (!control_)
             return;

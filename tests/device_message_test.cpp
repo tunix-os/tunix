@@ -17,6 +17,7 @@ int main() {
     assert(msi.program(0x1234fee00000ull, 0x8001));
     assert(address[0] == 0xfee00000 && address[1] == 0x1234 && data == 0x8001 && msi.masked());
     assert(msi.arm());
+    assert(!msi.pause_vector(true) && !msi.masked());
     assert(!msi.masked() && !msi.program(0, 0));
     msi.mask();
     assert(msi.masked() && msi.program(0xfee00000, 0x20));
@@ -30,6 +31,7 @@ int main() {
         flags = 3;
         assert(!msix.initialize_msix(&flags, table, 3, selected)); // Capability mismatch.
         assert(msix.initialize_msix(&flags, table, 4, selected));
+        assert(!msix.pause_vector(false));
         for (unsigned i = 0; i < 4; ++i)
             assert(table[i * 4 + 3] == 1);
         assert(msix.program(0xabcfee00010ull, 0x10080));
@@ -37,6 +39,14 @@ int main() {
                table[selected * 4 + 2] == 0x10080 && msix.masked());
         assert(msix.arm());
         assert(!msix.masked() && flags == 0x8003 && !msix.program(0, 0));
+        // Pausing the queue doesn't disable MSI-X or disturb neighboring vectors.
+        const auto slot = selected * 4 + 3;
+        table[slot] = 0x200;
+        assert(msix.pause_vector(true) && msix.masked());
+        assert(flags == 0x8003 && table[slot] == 0x201);
+        assert(msix.pause_vector(false) && !msix.masked());
+        assert(flags == 0x8003 && table[slot] == 0x200);
+        table[slot] = 0;
         for (unsigned i = 0; i < 4; ++i)
             assert(table[i * 4 + 3] == unsigned(i != selected));
         msix.mask();

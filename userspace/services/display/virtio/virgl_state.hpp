@@ -200,6 +200,8 @@ public:
     struct TransferLane {
         SurfaceArena::Extent extent;
         uint64_t identity{};
+        uint32_t staging{};      ///< Guest-only staging resource. Never assigned a client name.
+        uint32_t upload_bytes{}; ///< Page-aligned prefix reserved for the staging resource.
         TransferBindings bindings;
     } transfer;
 

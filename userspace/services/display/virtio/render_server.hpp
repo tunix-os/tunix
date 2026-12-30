@@ -12,6 +12,9 @@ namespace tunix::display::virtio {
 /// Hardware-side render operations. Keep all protocol interpretation, object
 /// validation and GPU queue ordering inside the driver.
 template <class Driver> struct VirglBackend {
+    // Sampling and direct scanout both acquire the same immutable snapshots.
+    static constexpr uint64_t snapshot_layouts = TU_RENDER_BGRA8_V1 | TU_RENDER_BGRA8_ACQUIRE;
+
     Driver& driver;
     RenderObjects<Driver>& objects;
     pthread_mutex_t& registry;
@@ -26,7 +29,7 @@ template <class Driver> struct VirglBackend {
                 TU_RENDER_ACCELERATED | TU_RENDER_SHARED_LANE | TU_RENDER_BLITS |
                     TU_RENDER_TIMELINE | TU_RENDER_DMA |
                     (driver.host_bytes() ? unsigned(TU_RENDER_APERTURE) : 0u),
-                TU_RENDER_BGRA8_V1, TU_RENDER_BGRA8_V1};
+                snapshot_layouts, snapshot_layouts};
     }
 
     uint32_t batch_limit() const {
@@ -47,10 +50,15 @@ template <class Driver> struct VirglBackend {
         objects.retire(allocation);
     }
 
+    bool reclaim(int error) {
+        QueueLock lock(registry);
+        return objects.reclaim(error);
+    }
+
     bool disconnect(Client& client, int fd) {
         if (client.virgl && client.virgl->timeline.status) {
             driver.retire_stream(client.virgl->timeline);
-            driver.resize_transfer(client.virgl->transfer, fd, 0, nullptr);
+            driver.resize_transfer(client.virgl->transfer, client.context, fd, 0, nullptr);
         }
         {
             QueueLock lock(registry);
@@ -93,9 +101,11 @@ template <class Driver> struct VirglBackend {
             break;
         case TU_RENDER_VIRGL_FEATURES:
             done.name = TU_VIRGL_SUBRESOURCES | TU_VIRGL_COMMANDS_3D | TU_VIRGL_ASYNC |
-                        TU_VIRGL_TRANSFER_LANE | TU_VIRGL_QUEUE_UPLOAD;
+                        TU_VIRGL_TRANSFER_LANE | TU_VIRGL_QUEUE_UPLOAD | TU_VIRGL_TIMELINE_EVENT;
             if (driver.host_bytes())
                 done.name |= TU_VIRGL_COHERENT_STORAGE;
+            if (driver.copy_transfers())
+                done.name |= TU_VIRGL_BATCH_UPLOAD;
             done.error = 0;
             break;
         case TU_RENDER_VIRGL_RESOURCE: {
@@ -117,14 +127,32 @@ template <class Driver> struct VirglBackend {
             done.error = objects.create_private(client.context, client.names,
                                                 extension.arguments.image, done.name);
             break;
+        case TU_RENDER_VIRGL_SUBMIT:
         case TU_RENDER_VIRGL_EXPORT: {
+            const bool queued = request.operation == TU_RENDER_VIRGL_SUBMIT;
+            const auto& batch = extension.arguments.submit;
+            const auto* lane = static_cast<const char*>(client.lane);
+            if (queued) {
+                if (!client.virgl || !client.virgl->timeline.status ||
+                    !tunix_virgl_submit_fits(batch, client.bytes) ||
+                    (batch.uploads && !client.virgl->transfer.staging))
+                    break;
+                if (!batch.snapshot) {
+                    done.error =
+                        objects.virgl(client.context, *client.virgl, client.sequence, lane, batch);
+                    reply.lost = done.error == EIO;
+                    break;
+                }
+            }
             if (!room) {
                 done.error = ENOMEM;
                 break;
             }
-            done.error =
-                objects.export_private(client.context, client.sequence, extension.arguments.name,
-                                       reply.watch, reply.allocation, reply.fd);
+            done.error = objects.export_private(
+                client.context, client.sequence, queued ? batch.snapshot : extension.arguments.name,
+                reply.watch, reply.allocation, reply.fd, queued ? client.virgl : nullptr, lane,
+                queued ? batch : tunix_virgl_submit{}, done.name);
+            reply.lost = done.error == EIO;
             if (done.error == EMFILE || done.error == ENFILE)
                 objects.report_pressure();
             break;
@@ -165,19 +193,31 @@ template <class Driver> struct VirglBackend {
                 client.bytes -= sizeof(tunix_render_status);
                 timeline.status = reinterpret_cast<tunix_render_status*>(
                     static_cast<char*>(client.lane) + client.bytes);
+                __atomic_store_n(&timeline.status->wake_at, 0, __ATOMIC_RELAXED);
                 __atomic_store_n(&timeline.status->completed, 0, __ATOMIC_RELEASE);
                 done.error = 0;
                 break;
             }
+            const tunix_virgl_submit commands{0, batch.count, 0, 0};
+            if (!tunix_virgl_submit_fits(commands, client.bytes - batch.offset))
+                break;
             done.error =
                 objects.virgl(client.context, *client.virgl, client.sequence,
-                              static_cast<const char*>(client.lane) + batch.offset, batch.count);
+                              static_cast<const char*>(client.lane) + batch.offset, commands);
             reply.lost = done.error == EIO;
+            break;
+        }
+        case TU_RENDER_VIRGL_COPY_LANE: {
+            const auto& lane = extension.arguments.copy_lane;
+            if (client.virgl && client.virgl->timeline.status && client.bytes >= sizeof(uint64_t) &&
+                lane.upload_bytes)
+                done.error = driver.resize_transfer(client.virgl->transfer, client.context, fd,
+                                                    lane.bytes, client.lane, lane.upload_bytes);
             break;
         }
         case TU_RENDER_VIRGL_TRANSFER_LANE:
             if (client.virgl && client.virgl->timeline.status && client.bytes >= sizeof(uint64_t))
-                done.error = driver.resize_transfer(client.virgl->transfer, fd,
+                done.error = driver.resize_transfer(client.virgl->transfer, client.context, fd,
                                                     extension.arguments.lane.bytes, client.lane);
             break;
         case TU_RENDER_VIRGL_QUEUE_UPLOAD:
@@ -225,7 +265,8 @@ template <class Driver> struct VirglBackend {
                 break;
             }
             if (create)
-                reply.fd = ioctl(0, TU_RENDER_CREATE, &request.arguments.layout);
+                reply.fd = objects.allocate_fd(
+                    [&] { return ioctl(0, TU_RENDER_CREATE, &request.arguments.layout); });
             const int leaf = create ? reply.fd : input;
             done.error = leaf < 0
                              ? errno

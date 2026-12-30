@@ -1,0 +1,43 @@
+diff --git a/src/mesa/main/format_utils.c b/src/mesa/main/format_utils.c
+--- a/src/mesa/main/format_utils.c
++++ b/src/mesa/main/format_utils.c
+@@ -23,6 +23,9 @@
+  */
+ 
+ #include <stdlib.h>
++#if defined(__AVX2__)
++#include <immintrin.h>
++#endif
+ 
+ #include "errors.h"
+ #include "format_utils.h"
+@@ -993,6 +996,29 @@
+       }
+       break;
+    case MESA_ARRAY_FORMAT_TYPE_UBYTE:
++#if defined(__AVX2__)
++      /* Four-byte formats differ only in channel order and constants.
++       * Repeat the component map in each 128-bit shuffle lane. A high
++       * index bit selects zero for missing channels, then the OR inserts
++       * constant ones (1 for integers, 255 for normalized channels). */
++      if (num_src_channels == 4 && num_dst_channels == 4 && count >= 8) {
++         const __m256i map = _mm256_broadcastd_epi32(_mm_loadu_si32(swizzle));
++         const __m256i fixed = _mm256_cmpgt_epi8(map, _mm256_set1_epi8(MESA_FORMAT_SWIZZLE_W));
++         const __m256i mask = _mm256_cmpeq_epi8(map, _mm256_set1_epi8(MESA_FORMAT_SWIZZLE_ONE));
++         const __m256i ones = _mm256_and_si256(mask, _mm256_set1_epi8(one));
++         const __m256i offsets = _mm256_setr_epi32(0, 0x04040404, 0x08080808, 0x0c0c0c0c,
++                                                  0, 0x04040404, 0x08080808, 0x0c0c0c0c);
++         const __m256i shuffle = _mm256_or_si256(fixed, _mm256_add_epi8(map, offsets));
++         do {
++            const __m256i pixels = _mm256_loadu_si256(void_src);
++            const __m256i reordered = _mm256_shuffle_epi8(pixels, shuffle);
++            _mm256_storeu_si256(void_dst, _mm256_or_si256(reordered, ones));
++            void_src = (const uint8_t *)void_src + 32;
++            void_dst = (uint8_t *)void_dst + 32;
++            count -= 8;
++         } while (count >= 8);
++      }
++#endif
+       SWIZZLE_CONVERT(uint8_t, uint8_t, src);
+       break;
+    case MESA_ARRAY_FORMAT_TYPE_BYTE:

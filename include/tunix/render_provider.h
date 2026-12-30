@@ -26,12 +26,18 @@ enum {
     TU_RENDER_TIMELINE = 1u << 3,    ///< Optional release/acquire completion word.
     TU_RENDER_DMA = 1u << 4,         ///< Can lend revocable transfer memory.
     TU_RENDER_APERTURE = 1u << 5,    ///< Can lend ranges of a device memory window.
+    /** Set only by an intermediary which understands queued snapshots.
+     * Earlier bridges blindly intersect live renderer and display masks. */
+    TU_RENDER_BRIDGE_ACQUIRE = 1u << 6,
 };
 
 /** Intersection with the layout mask advertised by the display consumer.
  * New bits describe interoperable exchange contracts, never internal formats. */
 #define TU_RENDER_BGRA8_V1 UINT64_C(1)
 #define TU_RENDER_LINEAR_V2 (UINT64_C(1) << 1)
+/** Packed private BGRA8 with a provider-enforced acquire at first use.
+ * Negotiate separately from the already completed BGRA8_V1 path. */
+#define TU_RENDER_BGRA8_ACQUIRE (UINT64_C(1) << 2)
 
 struct tunix_render_provider {
     struct tunix_render_completion result; ///< name is zero. Sequence matches IDENTIFY.

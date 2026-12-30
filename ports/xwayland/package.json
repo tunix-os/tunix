@@ -2,7 +2,7 @@
   "version": 1,
   "name": "xwayland",
   "package_version": "26.1.0",
-  "package_revision": 2,
+  "package_revision": 3,
   "source": {
     "kind": "archive",
     "url": "https://xorg.freedesktop.org/releases/individual/xserver/xwayland-26.1.0.tar.xz",
@@ -27,10 +27,10 @@
   "build_dependencies": [
     "libwayland-dev>=1.26.0", "wayland-protocols", "xtrans-dev", "libx11-dev", "libxkbfile-dev",
     "libxfont-dev", "libxcvt-dev", "libdrm-dev", "libxshmfence-dev",
-    "libepoxy-dev", "mesa-dev>=0:26.3.1-4", "tunix-wayland-protocols", "libssl-dev", "libpixman-1-dev", "libm-dev"
+    "libepoxy-dev", "mesa-dev>=0:26.3.1-5", "tunix-wayland-protocols>=0:1.0-7", "libssl-dev", "libpixman-1-dev", "libm-dev"
   ],
   "runtime_dependencies": ["libwayland-client0>=1.26.0", "libxau6", "libxkbfile1", "libxfont2", "libxcvt0",
-    "libxshmfence1", "libepoxy0", "libegl-mesa0>=0:26.3.1-4", "libgl1>=0:26.3.1-4",
+    "libxshmfence1", "libepoxy0", "libegl-mesa0>=0:26.3.1-5", "libgl1>=0:26.3.1-5",
     "libssl3t64", "libpixman-1-0", "libm", "xkbcomp", "xkb-data", "xfonts-base"],
   "install_commands": [
     ["install", "-Dm644", "{source}/hw/xwayland/tunix-evdev-codes.h", "{destdir}/usr/share/licenses/xwayland/input-event-codes.h"]

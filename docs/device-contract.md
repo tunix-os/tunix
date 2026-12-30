@@ -452,16 +452,31 @@ providers and physical containment still need qualification.
 
 ## Event protocol and scaling
 
-IRQ status is a non-destructive `(grant, route, produced sequence, flags)` snapshot.
-Sequence counts notifications, not completed device descriptors. Multiple workers
-may poll, but one driver-designated queue consumer owns arm/ack for a route.
-`ack(observed_sequence)` cannot acknowledge a newer event or clear pending work
-that arrived after the snapshot. Each adapter must define source masking, device queue drain,
-arm and recheck as one reviewed device-specific protocol. MSI without per-vector
-masking must not inherit the PIT's level-source assumptions. Saturation sets an
-explicit overflow/fault indication and triggers bounded containment rather than
-wrapping silently. Terminal state is permanently poll-readable/hung-up; failed
-copyout cannot consume notification state. Wakeups are hints; predicates decide.
+IRQ status is a non-destructive `(grant, route, produced sequence, flags)`
+snapshot. The sequence counts notifications. Inspect the device queue to
+count completed descriptors. Multiple workers can poll a route. One
+designated consumer drains the queue and acknowledges the observed sequence.
+
+- A stale acknowledgement cannot clear a newer event. Failed copyout leaves
+  the event intact.
+- Sequence exhaustion stops the route. Terminal state stays visible to poll.
+- Each adapter defines masking, draining, rearming and rechecking together.
+  MSI without per-vector masking needs different handling from a level source.
+
+For a kernel-owned MSI-X route, a provider can opt into queue edges when
+device queues and configuration state persist until read. VirtIO GPU uses
+this for its shared display and completion vector. Following
+[VirtIO 1.2 §4.1.4.5.2](https://docs.oasis-open.org/virtio/virtio/v1.2/virtio-v1.2.html),
+the queue interrupt skips the legacy ISR read. The grant's event lock
+orders each edge with the owner's acknowledgement.
+
+| Event | Delivery |
+| --- | --- |
+| First edge | Publish a sequence and wake the owner. Leave the route enabled. |
+| Another edge before ack | Remember one more scan and mask only this vector. Further completions stay in the queue. |
+| Ack with a scan owed | Publish the next sequence before unmasking. The PCI pending bit covers changes while masked. |
+| Failed vector readback or sequence exhaustion | Mask the source, keep the event readable and return an error on rearm. |
+| Revoke | Close rearm admission. Retirement still masks the full source and waits for IRQ retirement. |
 
 Scale by group, translation engine and IRQ queue, not one runtime global lock.
 Allow per-queue CPU affinity hints under existing scheduler/controller rules.

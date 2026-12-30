@@ -19,6 +19,10 @@
 /** Operating FD. Prefix the output buffer with tunix_render_image_source.
  * Fails with ESTALE for another grant, even on the same physical device. */
 #define TU_RENDER_IMPORT_IMAGE 0x5455470bu
+/** Operating FD, tunix_render_reissue. Reuse the charge and rearm the
+ * provider's sole watch for a retired queued snapshot. Returns a fresh
+ * sample-only leaf. The provider must also retire the hardware write. */
+#define TU_RENDER_REISSUE_IMAGE 0x5455470cu
 #define TU_RENDER_IMAGE_VERSION 2u
 
 /** DRM fourcc spelling. On little-endian x86 ARGB8888 is BGRA in memory. */
@@ -38,6 +42,23 @@
 /** A completed, immutable, sample-only export. Only the provider can
  * produce it. Deriving SAMPLE from TARGET never sets this bit. */
 #define TU_RENDER_SNAPSHOT 1u
+/** An immutable, sample-only image ordered after a queued write. Describing
+ * or forwarding the leaf does not wait. The provider must establish successful
+ * completion before admitting a sampler, readback or scanout. Private only. */
+#define TU_RENDER_QUEUED_SNAPSHOT 2u
+
+/** Reissue within one producer context. Geometry, rights and backing are
+ * unchanged. All old leaves (including queued transfers) must be gone.
+ * EBUSY leaves the watch unchanged. ESTALE rejects an obsolete identity.
+ * The provider must disarm the sole watch and serialize reissue against
+ * descriptor operations on it. Use the output identity only on success,
+ * then rearm the watch for the new allocation's last release. */
+struct tunix_render_reissue {
+    int32_t watch;
+    uint32_t reserved;
+    uint64_t allocation; ///< In: retired identity. Out on success: fresh identity.
+    uint64_t sequence;   ///< Strictly newer content point on the original timeline.
+};
 
 struct tunix_render_image_source {
     int32_t fd;
@@ -93,9 +114,14 @@ static inline int tunix_render_image_header(const struct tunix_render_image* ima
         image->size != sizeof(*image) + image->planes * sizeof(struct tunix_render_plane) ||
         (image->modifier != TU_RENDER_MOD_LINEAR && image->modifier != TU_RENDER_MOD_PRIVATE) ||
         !image->rights || (image->rights & ~(TU_RENDER_SAMPLE | TU_RENDER_TARGET)) ||
-        (image->flags & ~TU_RENDER_SNAPSHOT))
+        (image->flags && image->flags != TU_RENDER_SNAPSHOT &&
+         image->flags != TU_RENDER_QUEUED_SNAPSHOT))
         return 0;
-    if (image->flags & TU_RENDER_SNAPSHOT)
+    /* Reads must pass through the provider's acquire. The particular
+     * pixel formats eligible for exchange are negotiated separately. */
+    if (image->flags == TU_RENDER_QUEUED_SNAPSHOT && image->modifier != TU_RENDER_MOD_PRIVATE)
+        return 0;
+    if (image->flags)
         return image->rights == TU_RENDER_SAMPLE && image->ready.context && image->ready.sequence &&
                image->ready.sequence != UINT64_MAX;
     return !image->ready.context && !image->ready.sequence;
@@ -130,19 +156,19 @@ static inline int tunix_render_image_valid(const struct tunix_render_image* imag
     return 1;
 }
 
-/** Select the exchange contract for a complete immutable color snapshot.
+/** Select the exchange contract for an immutable color snapshot.
  * A mask bit describes one set of interchangeable layouts. Other plane
  * counts, modifiers or formats require their own negotiated support. */
 static inline uint64_t tunix_render_snapshot_layout(const struct tunix_render_single* view) {
     const struct tunix_render_image* image = &view->image;
-    if (image->planes != 1 || image->flags != TU_RENDER_SNAPSHOT || !image->provider ||
-        !image->grant || !image->allocation || !tunix_render_image_valid(image, &view->plane))
+    if (image->planes != 1 || !image->flags || !image->provider || !image->grant ||
+        !image->allocation || !tunix_render_image_valid(image, &view->plane))
         return 0;
     if (image->modifier == TU_RENDER_MOD_PRIVATE) {
         if (image->format != TU_RENDER_ARGB8888 || view->plane.offset ||
             view->plane.stride != (uint64_t)image->width * 4)
             return 0;
-        return TU_RENDER_BGRA8_V1;
+        return image->flags == TU_RENDER_SNAPSHOT ? TU_RENDER_BGRA8_V1 : TU_RENDER_BGRA8_ACQUIRE;
     }
     // A new storage modifier needs its own opt-in exchange contract.
     if (image->modifier != TU_RENDER_MOD_LINEAR)

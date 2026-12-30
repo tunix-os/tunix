@@ -8,6 +8,9 @@
 #include <string.h>
 
 namespace service::control {
+/// Retry admission after resource pressure without polling a full listener.
+inline constexpr uint64_t admission_retry_ns = 25000000ull;
+
 /// Dispatcher-owned storage for one readiness snapshot.
 struct PollArray {
     PollArray() = default;

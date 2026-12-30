@@ -2,9 +2,39 @@
 // Copyright (c) 2026 Tunix contributors
 
 #pragma once
+#include "virgl_layout.hpp"
 #include <stdint.h>
 
 namespace tunix::display::virtio {
+/** Provider-built COPY_TRANSFER3D. Clients can supply pixels and validated boxes,
+ * never a staging handle, a direction flag or an embedded DMA command. */
+struct PixelCopy {
+    uint32_t words[1 + VIRGL_COPY_TRANSFER3D_SIZE];
+
+    void encode(const tunix_virgl_box& box, uint32_t resource, uint32_t staging) {
+        const auto& r = box.rect;
+        // A single slice has no layer stride. The staging buffer describes
+        // the upload prefix, so its offset stays relative to the grant.
+        words[0] = (VIRGL_COPY_TRANSFER3D_SIZE << 16) | VIRGL_CCMD_COPY_TRANSFER3D;
+        words[VIRGL_RESOURCE_IW_RES_HANDLE] = resource;
+        words[VIRGL_RESOURCE_IW_LEVEL] = box.level;
+        words[VIRGL_RESOURCE_IW_USAGE] = 0;
+        words[VIRGL_RESOURCE_IW_STRIDE] = box.stride;
+        words[VIRGL_RESOURCE_IW_LAYER_STRIDE] = 0;
+        words[VIRGL_RESOURCE_IW_X] = r.x;
+        words[VIRGL_RESOURCE_IW_Y] = r.y;
+        words[VIRGL_RESOURCE_IW_Z] = box.z;
+        words[VIRGL_RESOURCE_IW_W] = r.width;
+        words[VIRGL_RESOURCE_IW_H] = r.height;
+        words[VIRGL_RESOURCE_IW_D] = 1;
+        words[VIRGL_COPY_TRANSFER3D_SRC_RES_HANDLE] = staging;
+        words[VIRGL_COPY_TRANSFER3D_SRC_RES_OFFSET] = uint32_t(box.offset);
+        words[VIRGL_COPY_TRANSFER3D_FLAGS] = VIRGL_COPY_TRANSFER3D_FLAGS_SYNCHRONIZED;
+    }
+};
+
+static_assert(sizeof(PixelCopy) == TU_VIRGL_UPLOAD_BYTES);
+
 /** Cache the two directions of a pixel window. Virgl permits one backing per
  * resource. No two resources may hold a translation for the same DMA byte,
  * even when the client uses arbitrary or overlapping offsets. The split is
@@ -41,20 +71,26 @@ public:
             if (handle == b.handle && b.begin <= offset && end <= b.end)
                 return offset - b.begin;
 
-        // Place readbacks above queued uploads. Reclaim a conflicting range
-        // before attaching, keeping both upload slots on one device mapping.
+        // A large earlier request can leave megabytes of unused capacity.
+        // Start with the pages actually touched. If one producer rotates
+        // through several slices of a resource, keep their span attached.
         Binding& next = direction_[upload];
         Binding& other = direction_[!upload];
-        drop(next, detach);
         constexpr uint32_t page = 4096; // Keep all IOVA subranges page aligned.
-        const uint32_t begin = upload ? 0 : offset & ~(page - 1);
-        if (handle == other.handle ||
-            (other.handle && (upload ? end > other.begin : begin < other.end)))
+        uint32_t begin = offset & ~(page - 1);
+        uint32_t limit = (end + page - 1) & ~(page - 1);
+        if (upload && next.handle == handle) {
+            if (begin > next.begin)
+                begin = next.begin;
+            if (limit < next.end)
+                limit = next.end;
+        }
+        drop(next, detach);
+        if (handle == other.handle || (other.handle && begin < other.end && other.begin < limit))
             drop(other, detach);
-        // Uploads alternate between slots. Reads are synchronous and need
-        // only one slice, even if the grant still has spare capacity.
-        const uint32_t limit =
-            upload ? (other.handle ? other.begin : capacity) : (end + page - 1) & ~(page - 1);
+        // Both the window and its high end are page aligned.
+        if (limit > capacity)
+            limit = capacity;
         attach(handle, begin, limit - begin);
         next = {handle, begin, limit};
         return offset - begin;

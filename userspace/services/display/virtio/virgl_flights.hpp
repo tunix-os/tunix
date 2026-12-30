@@ -10,6 +10,11 @@
 namespace tunix::display::virtio {
 using tunix::render::RenderTimeline;
 
+/** Private to the queue and the texture it writes. A snapshot can outlive the
+ * producing stream and its writable status page. Retire in submission order
+ * so a failed earlier command also poisons a dependent blit. */
+enum class SnapshotResult : uint8_t { ready, pending, failed };
+
 /** One record per available command/reply descriptor pair. The active range
  * consists of consecutive device fences. Out-of-order used entries release
  * descriptors immediately, but retire client sequences only in issue order.
@@ -17,6 +22,7 @@ using tunix::render::RenderTimeline;
 class VirglFlights {
     struct Record {
         RenderTimeline* client;
+        SnapshotResult* snapshot;
         uint64_t sequence;
         size_t end;
         bool done, failed;
@@ -67,19 +73,23 @@ public:
         return bytes <= head_;
     }
 
-    bool publish(uint64_t fence, RenderTimeline& timeline, uint64_t sequence, size_t end) {
-        if (full() || (count_ && fence != first_ + count_) || !end || !timeline.submit(sequence))
+    bool publish(uint64_t fence, RenderTimeline& timeline, uint64_t sequence, size_t end,
+                 SnapshotResult* snapshot = nullptr) {
+        if (full() || (count_ && fence != first_ + count_) || !end ||
+            (snapshot && *snapshot != SnapshotResult::ready) || !timeline.submit(sequence))
             return false;
         if (!count_)
             first_ = fence;
-        slots_[fence % depth_] = {&timeline, sequence, end, false, false};
+        if (snapshot)
+            *snapshot = SnapshotResult::pending;
+        slots_[fence % depth_] = {&timeline, snapshot, sequence, end, false, false};
         tail_ = end;
         ++count_;
         ++pending_;
         return true;
     }
 
-    bool complete(uint64_t fence, bool failed) {
+    template <class Notify> bool complete(uint64_t fence, bool failed, Notify notify) {
         if (fence - first_ >= count_)
             return false;
         auto& record = slots_[fence % depth_];
@@ -94,6 +104,15 @@ public:
                 break;
             if (!head.client->finish(head.sequence, head.failed))
                 return false;
+            // Only the consumer disarms. A delayed producer must never clear
+            // a newer wait. Consult this hint only after retiring in order.
+            if (auto* status = head.client->status) {
+                const auto target = __atomic_load_n(&status->wake_at, __ATOMIC_SEQ_CST);
+                if (target && (head.client->lost || target <= head.sequence))
+                    notify(&status->completed);
+            }
+            if (head.snapshot)
+                *head.snapshot = head.client->lost ? SnapshotResult::failed : SnapshotResult::ready;
             head_ = head.end;
             ++first_;
             --count_;

@@ -16,3 +16,6 @@
 0016-tunix-x11.patch
 0017-tunix-xshm.patch
 0018-queue-texture-updates.patch
+0019-tunix-ordered-virgl.patch
+0020-tunix-presentation.patch
+0021-avx2-four-channel-swizzle.patch

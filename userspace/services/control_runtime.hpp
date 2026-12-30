@@ -12,8 +12,6 @@
 #include <new>
 
 namespace service::control {
-constexpr uint64_t admission_retry_ns = 25000000ull;
-
 /// Intrusive FIFO. The caller holds its queue lock for every operation.
 template <class Job> class Jobs {
 public:

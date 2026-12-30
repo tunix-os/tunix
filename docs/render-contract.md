@@ -76,6 +76,7 @@ sample alignment, extent arithmetic, row capacity and non-overlap.
 | `TU_RENDER_DESCRIBE_IMAGE` | Leaf | Initialize version and byte capacity. A header-sized buffer returns the required size on `ENOSPC`. A description survives provider loss. |
 | `TU_RENDER_IMPORT_IMAGE` | Operating grant | Prefix the output buffer with a source FD record. Its size is excluded from the image size. A leaf from a different grant is stale. |
 | `TU_RENDER_WATCH` | Leaf, issuing driver only | Poll the returned FD for the last leaf to disappear. Also retire outstanding device references before reclaiming backing. |
+| `TU_RENDER_REISSUE_IMAGE` | Operating grant | Reuse the reservation and sole watch of a retired queued snapshot. Return a fresh sample-only leaf with a new allocation ID and a later point on the same timeline. |
 
 The descriptor supports ARGB, XRGB, ABGR and XBGR 8888, RGB565, NV12 and P010.
 For two-plane formats the chroma dimensions round up. Linear planes describe
@@ -84,8 +85,8 @@ transfers only. Neither form exposes a CPU address or an IOVA.
 
 ### Immutable color exchange
 
-A producer completes the write, then exports a sample-only snapshot with its
-exact ready point. The consumer validates the leaf, layout and provider even
+A producer exports a sample-only snapshot with its exact ready point.
+The consumer validates the leaf, layout and provider even
 when the sender negotiated a compatible mask. EGL, Wayland and
 [Xwayland](xwayland.md#graphics-objects-and-lifetime) share these contracts.
 Two imports of one immutable allocation can have independent lifetimes.
@@ -94,8 +95,13 @@ access or change the ready point.
 
 | Bit | Accepted layout |
 | --- | --- |
-| `TU_RENDER_BGRA8_V1` | Provider-private, one tightly packed ARGB8888 plane with zero offset. The original allocation ABI can describe this shape. |
-| `TU_RENDER_LINEAR_V2` | One linear 32-bit color plane, including pitched rows and channel order from the fourcc. |
+| `TU_RENDER_BGRA8_V1` | Completed, provider-private, one tightly packed ARGB8888 plane with zero offset. The original allocation ABI can describe this shape. |
+| `TU_RENDER_LINEAR_V2` | Completed, one linear 32-bit color plane, including pitched rows and channel order from the fourcc. |
+| `TU_RENDER_BGRA8_ACQUIRE` | Same packed private layout, with a queued write. The provider must establish successful completion before any read, import for sampling or scanout. |
+
+All participants must opt in to deferred acquire, including any bridge.
+A recipient may describe, forward or discard a queued image immediately.
+An explicit EGL snapshot export still returns a completed image.
 
 For Wayland and scanout, row zero contains the top row, with pixels ordered
 left to right. Alpha is premultiplied. Formats with an X channel are opaque.
@@ -105,6 +111,31 @@ ordinary EGL texture export preserves the texture's own row order.
 An image valid for accounting may still be unsuitable for presentation.
 Cross-device import and vendor-specific tiling need explicit contracts.
 An output with no compatible layout can still offer software presentation.
+
+### Reusing backing
+
+1. Wait for the allocation watch to report hangup. A derived leaf, a
+   descriptor in transit or a scanout pin can delay this indefinitely.
+2. Disarm the watch. Retire all hardware uses and any bindings that could
+   still access the old contents. Serialize all watch operations.
+3. Reissue only with the original grant, retired ID and unchanged geometry.
+   `EBUSY` leaves the storage charged and the watch unchanged. A stale ID
+   fails with `ESTALE`. Use the output ID only after a successful return.
+4. Rearm the watch for the new ID even if delivery of the leaf fails. To evict
+   idle storage, retire the backing and close the watch.
+
+### Dispatch and backpressure
+
+The SDK uses a [persistent event set](ipc.md#persistent-event-sets) so the
+cost of dispatch follows ready work. It falls back to polling the same
+descriptors if it cannot register a subscription, including after submission.
+
+| Source | Readiness rule |
+| --- | --- |
+| Client | Handle one packet per turn. While a reply is blocked, wait for room to send it before reading another request. |
+| Allocation | A one-shot hangup returns the watch to the backend. Reissue rearms it with the new allocation's slot. Closing the watch unregisters it. |
+| New connection or lane | Charge before admission. A backend with reusable storage can implement `reclaim(error)` to free idle reservations before one allocation retry. |
+| Listener under pressure | If accept runs out of descriptors or memory, temporarily stop watching the listener. Continue processing clients and releases until the admission retry deadline. |
 
 ## Adding a backend
 
@@ -120,7 +151,7 @@ An output with no compatible layout can still offer software presentation.
 3. **Serve the endpoint.** The SDK's `tunix::render::Channel` and
    `render_server.hpp` handle identification, message ownership, allocation
    watches and one pending reply per client. Implement open, submit, disconnect
-   and retirement. Keep asynchronous state outside movable poll slots. Charge
+   and retirement. Keep asynchronous state outside movable client slots. Charge
    private objects with `RenderBudget` through their final device use.
 4. **Integrate the Mesa backend.** Register a `tunix_backend` with protocol,
    revision, required flags, supported layouts and a factory. The factory takes

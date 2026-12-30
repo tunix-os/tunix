@@ -266,6 +266,35 @@ static void verify_virgl_batch() {
     assert(!submit(wrong_type));
     uint32_t raw_transfer[]{VIRGL_CMD0(VIRGL_CCMD_TRANSFER3D, 0, 0)};
     assert(!submit(raw_transfer));
+
+    // Only the provider encodes DMA. Even a correctly formed packet must
+    // fail if it arrives in the client command span.
+    PixelCopy copy{};
+    copy.encode({{9, 7, 8, 2, 3}, 16, 128, 4, 5}, 103, 107);
+    assert(copy.words[VIRGL_RESOURCE_IW_RES_HANDLE] == 103);
+    assert(copy.words[VIRGL_RESOURCE_IW_STRIDE] == 16);
+    assert(copy.words[VIRGL_RESOURCE_IW_Z] == 5 && copy.words[VIRGL_RESOURCE_IW_D] == 1);
+    assert(copy.words[VIRGL_COPY_TRANSFER3D_SRC_RES_HANDLE] == 107);
+    assert(copy.words[VIRGL_COPY_TRANSFER3D_SRC_RES_OFFSET] == 128);
+    assert(copy.words[VIRGL_COPY_TRANSFER3D_FLAGS] == VIRGL_COPY_TRANSFER3D_FLAGS_SYNCHRONIZED);
+    assert(!submit(copy.words));
+}
+
+static void verify_submission_size() {
+    constexpr auto lane = TU_RENDER_VIRGL_COMMAND_BYTES;
+    constexpr auto raw = lane - TU_VIRGL_SNAPSHOT_BYTES - 2 * TU_VIRGL_UPLOAD_BYTES;
+    assert(tunix_virgl_submit_fits({2, raw, 7, 0}, lane));
+    assert(!tunix_virgl_submit_fits({2, raw + 4, 7, 0}, lane));
+    assert(!tunix_virgl_submit_fits({2, raw, 7, 0}, raw + 2 * sizeof(tunix_virgl_box) - 1));
+    assert(tunix_virgl_submit_fits({TU_VIRGL_UPLOADS_PER_SUBMIT, 0, 0, 0}, lane));
+    assert(!tunix_virgl_submit_fits({TU_VIRGL_UPLOADS_PER_SUBMIT + 1, 0, 0, 0}, lane));
+    assert(!tunix_virgl_submit_fits({UINT32_MAX, UINT32_MAX - 3, 1, 0}, UINT64_MAX));
+    assert(tunix_virgl_submit_fits({0, 0, 9, 0}, 0));
+    assert(tunix_virgl_submit_fits({0, 0, 9, TU_VIRGL_YIELD_REUSE}, 0));
+    assert(!tunix_virgl_submit_fits({0, 0, 9, ~TU_VIRGL_YIELD_REUSE}, 0));
+    assert(!tunix_virgl_submit_fits({0, 0, 0, 0}, lane));
+    assert(!tunix_virgl_submit_fits({0, 7, 0, 0}, lane));
+    assert(!tunix_virgl_submit_fits({0, 4, 0, 1}, lane));
 }
 
 static void verify_virgl_layout() {
@@ -373,12 +402,33 @@ static void verify_transfer_bindings() {
     assert(!transfer(5, false, 2 * page, 3 * page) && owner[4] == 5);
     bindings.release(0, detach);
     assert(attaches == detaches);
+
+    // After a large transfer, small uploads alternating between resources
+    // touch only their own pages. Repeated slices on one may widen in both
+    // directions. No translation may survive an overlapping readback.
+    assert(transfer(6, true, 3 * page + 4, 7) == 4);
+    assert(!owner[2] && owner[3] == 6 && !owner[4]);
+    assert(transfer(7, true, 2 * page + 9, page) == 9);
+    assert(!owner[1] && owner[2] == 7 && owner[3] == 7 && !owner[4]);
+    assert(transfer(7, true, page + 2, 5) == 2 && owner[1] == 7 && owner[3] == 7);
+    assert(transfer(8, false, 3 * page, page) == 0 && !owner[1] && owner[3] == 8);
+    bindings.release(0, detach);
+    assert(attaches == detaches);
 }
 
 static void verify_virgl_flights() {
     VirglFlights work;
     tunix_render_status a{}, b{};
     RenderTimeline first{&a}, second{&b};
+    unsigned wakes_a = 0, wakes_b = 0;
+    auto complete = [&](uint64_t fence, bool failed) {
+        return work.complete(fence, failed, [&](uint64_t* word) {
+            assert(word == &a.completed || word == &b.completed);
+            ++(word == &a.completed ? wakes_a : wakes_b);
+        });
+    };
+    a.wake_at = 5;
+    b.wake_at = 12; // Loss wakes the waiter even short of its target.
     assert(work.prepare(3));
     size_t offset;
     assert(work.reserve(128, 40, offset) && !offset);
@@ -387,25 +437,44 @@ static void verify_virgl_flights() {
     assert(work.publish(100, second, 7, 88));
     assert(work.publish(101, first, 5, 112) && work.full());
     assert(!work.reserve(128, 16, offset));
-    assert(work.complete(99, false));
+    assert(complete(99, false));
     assert(work.reserve(128, 32, offset) && !offset); // Wrap into the retired prefix.
     assert(work.publish(102, second, 10, 32));
-    assert(work.complete(101, false) && work.complete(102, true));
-    assert(!work.complete(102, false) && !work.complete(98, false));
+    assert(complete(101, false) && complete(102, true));
+    assert(!complete(102, false) && !complete(98, false));
     assert(a.completed == 3 && !b.completed && work.pending() == 1);
     // A client can overwrite its copy, but the driver never trusts it.
+    assert(!wakes_a && !wakes_b);
     a.completed = 42;
-    assert(first.retired == 3 && work.complete(100, false));
+    assert(first.retired == 3 && complete(100, false));
     assert(!work.pending() && a.completed == 5 && b.completed == UINT64_MAX);
+    assert(wakes_a == 1 && wakes_b == 1);
+    a.wake_at = 0;
     assert(second.lost && second.retired == 10 && !first.lost);
     assert(work.reserve(128, 128, offset) && !offset);
-    assert(work.publish(108, first, 8, 128) && work.complete(108, false));
-    assert(first.retired == 8);
+    assert(work.publish(108, first, 8, 128) && complete(108, false));
+    assert(first.retired == 8 && wakes_a == 1);
+
+    // The producer may exit after receiving the leaf. Its private receipt
+    // must cover earlier draws even when the device completes the blit first.
+    SnapshotResult good{}, bad{};
+    assert(work.publish(110, first, 9, 32, &good));
+    assert(!work.publish(111, first, 10, 64, &good));
+    assert(work.publish(111, first, 11, 64));
+    assert(work.publish(112, first, 12, 96, &bad));
+    assert(complete(112, false));
+    a.completed = UINT64_MAX;
+    assert(bad == SnapshotResult::pending && good == SnapshotResult::pending);
+    assert(complete(110, false) && good == SnapshotResult::ready);
+    assert(bad == SnapshotResult::pending && complete(111, true));
+    assert(bad == SnapshotResult::failed && good == SnapshotResult::ready);
+    assert(!work.pending() && first.lost && first.retired == 12);
 }
 
 int main() {
     verify_virgl_layout();
     verify_virgl_flights();
+    verify_submission_size();
     verify_transfer_bindings();
     verify_render_names();
     verify_virgl_batch();

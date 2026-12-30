@@ -1,0 +1,946 @@
+diff --git a/src/gallium/drivers/virgl/virgl_context.c b/src/gallium/drivers/virgl/virgl_context.c
+--- a/src/gallium/drivers/virgl/virgl_context.c
++++ b/src/gallium/drivers/virgl/virgl_context.c
+@@ -1093,7 +1093,10 @@
+ 
+    /* skip empty cbuf */
+    if (ctx->cbuf->cdw == ctx->cbuf_initial_cdw &&
+-       ctx->queue.num_dwords == 0 &&
++#ifdef __tunix__
++       !ctx->cbuf->snapshot &&
++#endif
++       !ctx->cbuf->pending_upload && ctx->queue.num_dwords == 0 &&
+        !fence)
+       return;
+ 
+@@ -1106,6 +1109,7 @@
+    virgl_transfer_queue_clear(&ctx->queue, ctx->cbuf);
+ 
+    virgl_submit_cmd(rs->vws, ctx->cbuf, fence);
++   ctx->cbuf->pending_upload = false;
+ 
+    /* Reserve some space for transfers. */
+    if (ctx->encoded_transfers)
+diff --git a/src/gallium/drivers/virgl/virgl_resource.c b/src/gallium/drivers/virgl/virgl_resource.c
+--- a/src/gallium/drivers/virgl/virgl_resource.c
++++ b/src/gallium/drivers/virgl/virgl_resource.c
+@@ -26,6 +26,10 @@
+ #include "util/u_memory.h"
+ #include "util/u_upload_mgr.h"
+ #include "virgl_context.h"
++#ifdef __tunix__
++#include "frontend/winsys_handle.h"
++#include <tunix/render_provider.h>
++#endif
+ #include "virgl_resource.h"
+ #include "virgl_screen.h"
+ #include "virgl_staging_mgr.h"
+@@ -204,6 +208,14 @@
+       readback = false;
+       wait = false;
+    }
++
++   /* Preserve draw-before-write ordering (flush), but allow CPU fill to
++    * overlap the draw. Readback and device-visible maps still have to wait. */
++   if (wait && !readback && !is_blob && !res->use_staging &&
++       (xfer->base.usage & (PIPE_MAP_WRITE | PIPE_MAP_READ)) == PIPE_MAP_WRITE &&
++       vws->can_stage_write && vws->can_stage_write(vws, res->hw_res) &&
++       likely(!(virgl_debug & VIRGL_DEBUG_XFER)))
++      wait = false;
+ 
+    /* When the resource is busy but its content can be discarded, we can
+     * replace its HW resource or use a staging buffer to avoid waiting.
+@@ -1063,6 +1075,8 @@
+        !res->use_staging && !vctx->queue.num_dwords &&
+        !vws->res_is_referenced(vws, vctx->cbuf, res->hw_res) &&
+        vws->upload_texture(vws, res->hw_res, box, data, stride, level)) {
++      /* A flush must publish these writes even without any draws. */
++      vctx->cbuf->pending_upload = true;
+       /* A future mapped read must fetch the new host contents. */
+       virgl_resource_dirty(res, level);
+       return;
+@@ -1192,6 +1206,25 @@
+    else
+       stride = res->metadata.stride[0];
+ 
++#ifdef __tunix__
++   if (context && whandle->type == WINSYS_HANDLE_TYPE_TUNIX_LEAF &&
++       (whandle->tunix_layouts & TU_RENDER_BGRA8_ACQUIRE)) {
++      /* The loader finished GLthread and the resolve. Hand the target to
++       * the same submission as its final writes, before releasing any of
++       * the referenced resources. An empty draw still takes a snapshot. */
++      struct virgl_context *ctx = virgl_context(context);
++      struct virgl_cmd_buf *batch = ctx->cbuf;
++      batch->snapshot = res->hw_res;
++      batch->snapshot_fd = -1;
++      virgl_flush_eq(ctx, ctx, NULL);
++      batch->snapshot = NULL;
++      if (batch->snapshot_fd < 0)
++         return false;
++      whandle->handle = batch->snapshot_fd;
++      whandle->stride = stride;
++      return true;
++   }
++#endif
+    return vs->vws->resource_get_handle(vs->vws, res->hw_res, stride, whandle);
+ }
+ 
+diff --git a/src/gallium/drivers/virgl/virgl_winsys.h b/src/gallium/drivers/virgl/virgl_winsys.h
+--- a/src/gallium/drivers/virgl/virgl_winsys.h
++++ b/src/gallium/drivers/virgl/virgl_winsys.h
+@@ -42,6 +42,12 @@
+ };
+ 
+ struct virgl_cmd_buf {
++#ifdef __tunix__
++   /* Borrowed by a single flush, never shared between contexts. */
++   struct virgl_hw_res *snapshot;
++   int snapshot_fd;
++#endif
++   bool pending_upload;
+    unsigned cdw;
+    uint32_t *buf;
+ };
+@@ -58,6 +64,10 @@
+ 
+    /* Optional connection-wide loss indicator, readable from any context. */
+    bool (*is_lost)(struct virgl_winsys *vws);
++
++   /* A private CPU shadow can be edited before an earlier draw finishes
++    * if the winsys orders the eventual write against that draw. */
++   bool (*can_stage_write)(struct virgl_winsys *vws, struct virgl_hw_res *res);
+ 
+    /* Optional synchronous consumption of client pixels. A false return
+     * declines before side effects. The GPU may finish asynchronously. */
+diff --git a/src/gallium/winsys/virgl/vtest/virgl_tunix_wire.c b/src/gallium/winsys/virgl/vtest/virgl_tunix_wire.c
+--- a/src/gallium/winsys/virgl/vtest/virgl_tunix_wire.c
++++ b/src/gallium/winsys/virgl/vtest/virgl_tunix_wire.c
+@@ -6,15 +6,19 @@
+  */
+ #include "virgl_vtest_winsys.h"
+ #include "pipe/p_state.h"
++#include "virtio-gpu/virgl_protocol.h"
+ #include "util/format/u_format.h"
++#include "util/os_time.h"
+ 
+ #include <errno.h>
+ #include <immintrin.h>
++#include <poll.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
+ #include <sys/mman.h>
+ #include <tunix/display_surface.h>
++#include <tunix/event.h>
+ #include <tunix/render_selection.h>
+ #include <tunix/virgl.h>
+ #include <unistd.h>
+@@ -35,8 +39,8 @@
+ }
+ 
+ static int
+-exchange(struct virgl_vtest_winsys *ws, struct tunix_virgl_request *req,
+-        unsigned *result, int *fd, int input)
++exchange_now(struct virgl_vtest_winsys *ws, struct tunix_virgl_request *req,
++             unsigned *result, int *fd, int input)
+ {
+    if (ws->sock_fd < 0 || connection_lost(&ws->base))
+       return -EIO;
+@@ -44,12 +48,17 @@
+    struct tunix_render_completion reply;
+    if (tunix_render_exchange(ws->sock_fd, req, sizeof(*req), input, &reply, fd))
+       goto lost;
++   if (reply.error == EAGAIN && req->operation == TU_RENDER_VIRGL_SUBMIT && result) {
++      *result = reply.name;
++      return -EAGAIN;
++   }
+    if (reply.error == EAGAIN && req->operation == TU_RENDER_VIRGL_WAIT)
+       return -EAGAIN;
+    /* Let Gallium retry smaller, stage uploads or report GL_OUT_OF_MEMORY. */
+    if (reply.error == ENOMEM &&
+        (req->operation == TU_RENDER_VIRGL_IMAGE ||
+         req->operation == TU_RENDER_VIRGL_TRANSFER_LANE ||
++        req->operation == TU_RENDER_VIRGL_COPY_LANE ||
+         req->operation == TU_RENDER_VIRGL_STORAGE))
+       return -ENOMEM;
+    if (reply.error) {
+@@ -76,6 +85,32 @@
+    return -EIO;
+ }
+ 
++/* Under wire_mutex, consecutive uploads reserve the next sequence. Flush
++ * before another operation consumes that sequence or overwrites the lane.
++ * A deferred transfer has no caller left to accept an error: terminate the
++ * stream rather than retire its fence on an unrelated later command. */
++static int
++flush_uploads(struct virgl_vtest_winsys *ws)
++{
++   if (!ws->upload_count)
++      return 0;
++   struct tunix_virgl_request batch = {.operation = TU_RENDER_VIRGL_SUBMIT};
++   batch.arguments.submit.uploads = ws->upload_count;
++   ws->upload_count = 0;
++   int error = exchange_now(ws, &batch, NULL, NULL, -1);
++   if (error)
++      __atomic_store_n(&ws->lost, true, __ATOMIC_RELEASE);
++   return error;
++}
++
++static int
++exchange(struct virgl_vtest_winsys *ws, struct tunix_virgl_request *req,
++         unsigned *result, int *fd, int input)
++{
++   int error = flush_uploads(ws);
++   return error ? error : exchange_now(ws, req, result, fd, input);
++}
++
+ static int
+ request(struct virgl_vtest_winsys *ws, struct tunix_virgl_request *req,
+         unsigned *result, int *fd)
+@@ -87,12 +122,26 @@
+ }
+ 
+ int
+-virgl_tunix_export(struct virgl_vtest_winsys *ws, uint32_t name)
+-{
+-   struct tunix_virgl_request req = {.operation = TU_RENDER_VIRGL_EXPORT};
+-   req.arguments.name = name;
++virgl_tunix_export(struct virgl_vtest_winsys *ws, struct virgl_hw_res *res, bool queued)
++{
++   struct tunix_virgl_request req = {
++      .operation = queued ? TU_RENDER_VIRGL_SUBMIT : TU_RENDER_VIRGL_EXPORT
++   };
++   if (queued)
++      req.arguments.submit.snapshot = res->res_handle;
++   else
++      req.arguments.name = res->res_handle;
+    int leaf = -1;
+-   return request(ws, &req, NULL, &leaf) ? -1 : leaf;
++   mtx_lock(&ws->wire_mutex);
++   int error = exchange(ws, &req, NULL, &leaf, -1);
++   if (!error && queued) {
++      /* A later GPU write is ordered on this stream. A CPU map or cache
++       * reuse must also cover the pending read of the writable target. */
++      __atomic_store_n(&ws->submitted, req.sequence, __ATOMIC_RELEASE);
++      __atomic_store_n(&res->submitted, req.sequence, __ATOMIC_RELEASE);
++   }
++   mtx_unlock(&ws->wire_mutex);
++   return error ? -1 : leaf;
+ }
+ 
+ uint32_t
+@@ -137,6 +186,10 @@
+       ws->features &= ~TU_VIRGL_ASYNC;
+    if (!(ws->transport & TU_RENDER_DMA) || !(ws->features & TU_VIRGL_ASYNC))
+       ws->features &= ~(TU_VIRGL_TRANSFER_LANE | TU_VIRGL_QUEUE_UPLOAD);
++   if (!(ws->features & TU_VIRGL_TRANSFER_LANE))
++      ws->features &= ~TU_VIRGL_QUEUE_UPLOAD;
++   if (!(ws->features & TU_VIRGL_QUEUE_UPLOAD))
++      ws->features &= ~TU_VIRGL_BATCH_UPLOAD;
+    if (!(ws->transport & TU_RENDER_APERTURE))
+       ws->features &= ~TU_VIRGL_COHERENT_STORAGE;
+    if (ws->features & TU_VIRGL_ASYNC) {
+@@ -220,8 +273,11 @@
+    struct tunix_virgl_request req = {.operation = TU_RENDER_VIRGL_COMMAND};
+    req.arguments.batch.count = count * sizeof(*words);
+    mtx_lock(&ws->wire_mutex);
+-   memcpy(ws->lane, words, req.arguments.batch.count);
+-   int result = exchange(ws, &req, NULL, NULL, -1);
++   int result = flush_uploads(ws);
++   if (!result) {
++      memcpy(ws->lane, words, req.arguments.batch.count);
++      result = exchange_now(ws, &req, NULL, NULL, -1);
++   }
+    mtx_unlock(&ws->wire_mutex);
+    return result;
+ }
+@@ -232,6 +288,12 @@
+ void
+ virgl_tunix_release_pixels(struct virgl_vtest_winsys *ws)
+ {
++   flush_uploads(ws);
++   free(ws->flights);
++   ws->flights = NULL;
++   ws->first_flight = ws->num_flights = ws->flight_capacity = 0;
++   ws->pixel_head = ws->pixel_tail = 0;
++   ws->upload_prefix = 0;
+    if (!ws->pixel_id)
+       return;
+    struct tunix_display_surface detach = {
+@@ -241,23 +303,121 @@
+    ws->pixels = NULL;
+    ws->pixel_bytes = 0;
+    ws->pixel_id = 0;
+-   ws->pixel_busy[0] = ws->pixel_busy[1] = 0;
+-}
+-
+-/* Called under the transport lock, before writing over a previously queued
+- * range. No wait request is needed for already observed completions. */
++}
++
++/* The wire lock serializes both command-lane access and wake_at. Wait on
++ * the local timeline so a glFinish or pixel-ring wrap need not block the
++ * provider's dispatcher or prevent other contexts from submitting work.
++ * Only the completed sequence (or an explicit wait reply) retires work. */
+ static int
+-acquire_pixels(struct virgl_vtest_winsys *ws, uint64_t sequence)
+-{
+-   if (!sequence)
++wait_sequence(struct virgl_vtest_winsys *ws, uint64_t sequence)
++{
++   if (!sequence || !ws->timeline)
+       return 0;
+    uint64_t done = __atomic_load_n(&ws->timeline->completed, __ATOMIC_ACQUIRE);
+    if (done >= sequence)
+       return done == UINT64_MAX ? -EIO : 0;
++   if (ws->features & TU_VIRGL_TIMELINE_EVENT) {
++      int error = flush_uploads(ws);
++      if (error)
++         return error;
++
++      /* Pair arming with the driver's publish-then-check. The socket
++       * catches driver exit. If no one is making progress, enlist the
++       * synchronous path and its device watchdog after one short wait. */
++      struct pollfd socket = {ws->sock_fd, POLLIN, 0};
++      const uint64_t watchdog_handoff_ns = 10 * 1000 * 1000;
++      uint64_t deadline = (uint64_t)os_time_get_nano() + watchdog_handoff_ns;
++      __atomic_store_n(&ws->timeline->wake_at, sequence, __ATOMIC_SEQ_CST);
++      for (;;) {
++         done = __atomic_load_n(&ws->timeline->completed, __ATOMIC_SEQ_CST);
++         if (done >= sequence)
++            break;
++         struct tunix_event_wait wait = {
++            .version = 1, .bytes = sizeof(wait),
++            .event_address = (uintptr_t)&ws->timeline->completed, .expected = done,
++            .descriptors = (uintptr_t)&socket, .count = 1, .deadline_ns = deadline,
++         };
++         if (tunix_wait_events(&wait) != 0 || !wait.event_ready)
++            break;
++      }
++      __atomic_store_n(&ws->timeline->wake_at, 0, __ATOMIC_RELEASE);
++      if (done >= sequence)
++         return done == UINT64_MAX ? -EIO : 0;
++   }
+    struct tunix_virgl_request req = {.operation = TU_RENDER_VIRGL_WAIT};
+    req.arguments.wait.sequence = sequence;
+    req.arguments.wait.block = true;
+    return exchange(ws, &req, NULL, NULL, -1);
++}
++
++struct virgl_pixel_flight {
++   uint64_t end, sequence;
++};
++
++/* Align only the payload, not a whole maximum-sized texture. Bytes lost to
++ * a wrap belong to the same flight as the next payload. This makes waiting
++ * on the oldest overlapping sequence sufficient even for mixed row sizes. */
++static int
++reserve_pixels(struct virgl_vtest_winsys *ws, unsigned capacity, size_t bytes,
++               unsigned *offset)
++{
++   size_t span = align64(bytes, 64);
++   for (;;) {
++      uint64_t done = __atomic_load_n(&ws->timeline->completed, __ATOMIC_ACQUIRE);
++      if (done == UINT64_MAX)
++         return -EIO;
++      while (ws->num_flights && ws->flights[ws->first_flight].sequence <= done) {
++         ws->pixel_tail = ws->flights[ws->first_flight].end;
++         ws->first_flight = (ws->first_flight + 1) % ws->flight_capacity;
++         ws->num_flights--;
++      }
++      if (!ws->num_flights)
++         ws->pixel_head = ws->pixel_tail = 0;
++
++      uint64_t start = ws->pixel_head % capacity;
++      uint64_t advance = span;
++      if (start + span > capacity) {
++         advance += capacity - start;
++         start = 0;
++      }
++      if (ws->pixel_head - ws->pixel_tail + advance <= capacity &&
++          ws->pixel_head <= UINT64_MAX - advance) {
++         *offset = start;
++         ws->pixel_head += advance;
++         return 0;
++      }
++
++      /* If this range is still local, wait_sequence publishes its batch
++       * before waiting. Never overwrite a device-owned source on timeout. */
++      int error = wait_sequence(ws, ws->flights[ws->first_flight].sequence);
++      if (error)
++         return error;
++   }
++}
++
++static void
++record_pixels(struct virgl_vtest_winsys *ws, uint64_t sequence)
++{
++   struct virgl_pixel_flight flight = {ws->pixel_head, sequence};
++   if (ws->num_flights == ws->flight_capacity && !ws->upload_count) {
++      unsigned capacity = ws->flight_capacity * 2;
++      struct virgl_pixel_flight *larger = malloc(capacity * sizeof(*larger));
++      if (larger) {
++         for (unsigned i = 0; i < ws->num_flights; i++)
++            larger[i] = ws->flights[(ws->first_flight + i) % ws->flight_capacity];
++         free(ws->flights);
++         ws->flights = larger;
++         ws->first_flight = 0;
++         ws->flight_capacity = capacity;
++      }
++   }
++   /* Under pressure, merge the last two records. Waiting for the later
++    * completion covers both and never shortens either range's lifetime. */
++   if (!ws->upload_count && ws->num_flights < ws->flight_capacity)
++      ws->num_flights++;
++   unsigned slot = (ws->first_flight + ws->num_flights - 1) % ws->flight_capacity;
++   ws->flights[slot] = flight;
+ }
+ 
+ /* Allocate once demand fills the command lane, never on texture creation.
+@@ -266,6 +426,10 @@
+ static int
+ prepare_pixels(struct virgl_vtest_winsys *ws, uint64_t slice, bool upload)
+ {
++   /* A staged upload prefix cannot serve even a tiny read. Establish
++    * a disjoint suffix on first read, or use the ordinary lane. */
++   if (!upload && ws->upload_prefix)
++      slice = MAX2(slice, ws->lane_bytes);
+    if (ws->read_mapped || slice < ws->lane_bytes || !ws->timeline ||
+        !(ws->features & TU_VIRGL_TRANSFER_LANE))
+       return 0;
+@@ -280,28 +444,57 @@
+     */
+    if (want <= ws->pixel_target[upload])
+       return 0;
++   if (upload && want <= ws->upload_prefix) {
++      /* Reuse headroom from an earlier geometric expansion. */
++      ws->pixel_target[1] = want;
++      return 0;
++   }
+    uint64_t total = want + ws->pixel_target[!upload];
+-   if (total <= ws->pixel_bytes) {
+-      /* Changing the split in existing storage moves the second upload
+-       * slot. Hold both old ranges until the last device read completes.
+-       */
+-      int error = acquire_pixels(ws, MAX2(ws->pixel_busy[0], ws->pixel_busy[1]));
+-      if (error)
+-         return error;
++   if (total <= ws->pixel_bytes && !(ws->features & TU_VIRGL_BATCH_UPLOAD)) {
++      /* The readback prefix moves with the split. Retire all old
++       * offsets before interpreting them relative to a new capacity. */
++      if (ws->num_flights) {
++         unsigned last = (ws->first_flight + ws->num_flights - 1) % ws->flight_capacity;
++         int error = wait_sequence(ws, ws->flights[last].sequence);
++         if (error)
++            return error;
++         ws->num_flights = 0;
++      }
+       ws->pixel_target[upload] = want;
+       return 0;
+    }
+    /* A newly used direction needs only its requested slots. Subsequent
+     * growth is geometric to amortize withdrawal and reattachment. */
+-   if (ws->pixel_target[upload])
++   if (ws->pixel_target[upload] && total > ws->pixel_bytes)
+       total = MAX2(total, ws->pixel_bytes * 2);
++   total = MAX2(total, ws->pixel_bytes);
++   /* Keep the old split until the replacement is funded. If tracking
++    * allocation fails, outstanding ranges still use the original offsets. */
++   struct virgl_pixel_flight *flights = malloc(sizeof(*flights));
++   if (!flights)
++      return 0;
++   virgl_tunix_release_pixels(ws);
+    ws->pixel_target[upload] = want;
+    want = MIN2(capacity, total);
+-   virgl_tunix_release_pixels(ws);
+-   struct tunix_virgl_request req = {.operation = TU_RENDER_VIRGL_TRANSFER_LANE};
++   ws->flights = flights;
++   ws->flight_capacity = 1;
+    while (want > ws->lane_bytes) {
++      struct tunix_virgl_request req = {.operation = TU_RENDER_VIRGL_TRANSFER_LANE};
+       req.arguments.lane.bytes = want;
++      uint64_t prefix = 0;
++      if ((ws->features & TU_VIRGL_BATCH_UPLOAD) && ws->pixel_target[1] &&
++          (uint64_t)ws->pixel_target[0] + ws->pixel_target[1] <= want) {
++         prefix = want - ws->pixel_target[0];
++         req.operation = TU_RENDER_VIRGL_COPY_LANE;
++         req.arguments.copy_lane.upload_bytes = prefix;
++      }
+       int error = exchange(ws, &req, NULL, NULL, -1);
++      if (error == -ENOMEM && prefix) {
++         prefix = 0;
++         req.operation = TU_RENDER_VIRGL_TRANSFER_LANE;
++         req.arguments.copy_lane.upload_bytes = 0;
++         error = exchange(ws, &req, NULL, NULL, -1);
++      }
+       if (error == -ENOMEM) {
+          want = want / 2 / page * page;
+          continue;
+@@ -315,11 +508,13 @@
+       if (!tunix_display_mapping(&attach)) {
+          if (!attach.address || attach.bytes != want)
+             return -EIO;
++         ws->upload_prefix = prefix;
+          ws->pixel_id = attach.identity;
+          ws->pixels = (void *)(uintptr_t)attach.address;
+          ws->pixel_bytes = attach.bytes;
+          return 0;
+       }
++      req.operation = TU_RENDER_VIRGL_TRANSFER_LANE;
+       req.arguments.lane.bytes = 0;
+       return exchange(ws, &req, NULL, NULL, -1);
+    }
+@@ -331,6 +526,8 @@
+ static unsigned
+ upload_prefix(const struct virgl_vtest_winsys *ws)
+ {
++   if (ws->upload_prefix)
++      return ws->upload_prefix;
+    if (ws->pixel_target[0] &&
+        ws->pixel_bytes >= (uint64_t)ws->pixel_target[0] + ws->pixel_target[1])
+       return ws->pixel_target[1];
+@@ -384,24 +581,43 @@
+    mtx_unlock(&ws->wire_mutex);
+ }
+ 
+-/* The next reader of a large DMA write is the device. Distribute
+- * complete cache lines with baseline AVX2 streaming stores. Leave the
+- * command lane, unaligned tiles and small transfers on libc's path. */
++/* The device reads these bytes next. Stream a page or more to the DMA
++ * window without displacing the CPU texture. For padded sources use
++ * complete 16-byte vectors only when all destination rows stay aligned.
++ * The wire format contains exactly the requested pixels, never padding. */
+ static void
+-write_pixels(char *dst, const char *src, size_t bytes, bool streaming)
+-{
+-   if (streaming && !((uintptr_t)dst & 63)) {
+-      for (; bytes >= 64; bytes -= 64, dst += 64, src += 64) {
+-         __m256i lo = _mm256_loadu_si256((const __m256i *)src);
+-         __m256i hi = _mm256_loadu_si256((const __m256i *)(src + 32));
+-         _mm256_stream_si256((__m256i *)dst, lo);
+-         _mm256_stream_si256((__m256i *)(dst + 32), hi);
+-      }
+-      /* Order non-temporal stores before publishing the request. */
++write_pixels(char *dst, const char *src, size_t bytes, unsigned rows,
++             unsigned stride, bool dma)
++{
++   const size_t total = bytes * rows;
++   bool stream = dma && total >= (size_t)getpagesize() && !((uintptr_t)dst & 63);
++   if (bytes == stride || rows == 1) {
++      size_t x = 0;
++      if (stream) {
++         for (; x + 32 <= total; x += 32)
++            _mm256_stream_si256((__m256i *)(dst + x),
++                                _mm256_loadu_si256((const __m256i *)(src + x)));
++         _mm_sfence();
++      }
++      if (x != total)
++         memcpy(dst + x, src + x, total - x);
++      return;
++   }
++
++   stream = stream && !(bytes & 15);
++   for (unsigned y = 0; y < rows; y++) {
++      const char *row = src + (size_t)y * stride;
++      if (stream) {
++         for (size_t x = 0; x < bytes; x += 16)
++            _mm_stream_si128((__m128i *)(dst + x), _mm_loadu_si128((const __m128i *)(row + x)));
++      } else {
++         memcpy(dst, row, bytes);
++      }
++      dst += bytes;
++   }
++   /* Publish the whole tile together. A fence per row serializes stores. */
++   if (stream)
+       _mm_sfence();
+-   }
+-   if (bytes)
+-      memcpy(dst, src, bytes);
+ }
+ 
+ int
+@@ -428,15 +644,32 @@
+       return -EINVAL;
+ 
+    mtx_lock(&ws->wire_mutex);
+-   /* Repeated small texture writes can saturate the synchronous lane
++   /* Repeated small writes can saturate the synchronous lane
+     * just as a single large upload can. Promote after one lane of traffic
+     * and keep the existing allocation-pressure backoff. No DMA storage is
+     * reserved for an idle stream or a few isolated updates. */
+    uint64_t demand = (uint64_t)row * rows;
+-   if (upload && !buffer && demand <= ws->lane_bytes &&
++   if (upload && demand <= ws->lane_bytes &&
+        !ws->pixel_target[1] && (ws->features & TU_VIRGL_QUEUE_UPLOAD)) {
+-      ws->texture_traffic = MIN2(ws->lane_bytes, ws->texture_traffic + demand);
+-      demand = ws->texture_traffic;
++      ws->upload_traffic = MIN2(ws->lane_bytes, ws->upload_traffic + demand);
++      demand = ws->upload_traffic;
++   } else if (upload && ws->upload_count) {
++      /* Size for one burst, not the entire byte history of a stream.
++       * Push a long run of small writes to the device before considering
++       * another growth. A deadline can start work, never retire it. */
++      int64_t now = os_time_get_nano();
++      const int64_t burst_ns = 200 * 1000;
++      if (now <= ws->upload_time || now - ws->upload_time >= burst_ns) {
++         int error = flush_uploads(ws);
++         if (error) {
++            mtx_unlock(&ws->wire_mutex);
++            return error;
++         }
++      } else {
++         uint64_t group = ws->pixel_head - ws->upload_start + align64(demand, 64);
++         if (group > ws->pixel_target[1])
++            demand = group;
++      }
+    }
+    int error = prepare_pixels(ws, demand, upload);
+    mtx_unlock(&ws->wire_mutex);
+@@ -454,25 +687,27 @@
+          mtx_lock(&ws->wire_mutex);
+          /* Never displace a borrowed range. A concurrent context can
+           * still submit commands or transfer through the ordinary lane. */
+-         const bool direct = ws->pixels && !ws->read_mapped;
++         const bool direct = ws->pixels && !ws->read_mapped &&
++                             (upload || ws->upload_prefix < ws->pixel_bytes);
+          unsigned length = direct ? ws->pixel_bytes : ws->lane_bytes;
+          char *lane = direct ? ws->pixels : ws->lane;
+          unsigned prefix = direct ? upload_prefix(ws) : 0;
+          unsigned start = upload ? 0 : prefix;
+          length = upload && prefix ? prefix : length - start;
+-         lane += start;
+-         bool queued = direct && upload && (ws->features & TU_VIRGL_QUEUE_UPLOAD) &&
+-                       (buffer || row <= length / 2);
+-         unsigned turn = ws->pixel_turn;
+-         if (direct && upload) {
+-            uint64_t busy = MAX2(ws->pixel_busy[0], ws->pixel_busy[1]);
+-            if (queued) {
+-               length /= 2;
+-               start = turn * length;
+-               lane += start;
+-               busy = ws->pixel_busy[turn];
++         bool queued = direct && upload && (ws->features & TU_VIRGL_QUEUE_UPLOAD);
++         bool batch = queued && ws->upload_prefix;
++         if (!batch || ws->upload_count >= TU_VIRGL_UPLOADS_PER_SUBMIT) {
++            error = flush_uploads(ws);
++            if (error) {
++               mtx_unlock(&ws->wire_mutex);
++               return error;
+             }
+-            error = acquire_pixels(ws, busy);
++         }
++         /* COPY_TRANSFER3D takes care of a busy destination in the host
++          * context. A legacy transfer may use an unsynchronized map. If
++          * staging was declined or is borrowed by a read, wait here. */
++         if (upload && !batch) {
++            error = wait_sequence(ws, __atomic_load_n(&res->submitted, __ATOMIC_ACQUIRE));
+             if (error) {
+                mtx_unlock(&ws->wire_mutex);
+                return error;
+@@ -502,6 +737,14 @@
+             count = 1;
+             n = column + bytes == row;
+          }
++         if (queued) {
++            error = reserve_pixels(ws, length, (size_t)count * bytes, &start);
++            if (error) {
++               mtx_unlock(&ws->wire_mutex);
++               return error;
++            }
++         }
++         lane += start;
+          struct tunix_virgl_request req = {
+             .operation = upload ? TU_RENDER_VIRGL_WRITE_BOX : TU_RENDER_VIRGL_READ_BOX,
+          };
+@@ -514,18 +757,22 @@
+             req.operation = TU_RENDER_VIRGL_QUEUE_UPLOAD;
+          else if (direct)
+             req.operation = upload ? TU_RENDER_VIRGL_WRITE_DIRECT : TU_RENDER_VIRGL_READ_DIRECT;
+-         if (upload) {
+-            if (bytes == stride || count == 1) {
+-               size_t total = (size_t)count * bytes;
+-               write_pixels(lane, memory + column, total, direct && total > ws->lane_bytes);
+-            } else
+-               for (unsigned i = 0; i < count; ++i)
+-                  memcpy(lane + i * bytes, memory + (size_t)i * stride, bytes);
++         if (upload)
++            write_pixels(lane, memory + column, bytes, count, stride, direct);
++         if (batch) {
++            req.sequence = ws->sequence + 1;
++            ((struct tunix_virgl_box *)ws->lane)[ws->upload_count] = req.arguments.box;
++         } else {
++            error = exchange_now(ws, &req, NULL, NULL, -1);
+          }
+-         error = exchange(ws, &req, NULL, NULL, -1);
+          if (!error && queued) {
+-            ws->pixel_busy[turn] = req.sequence;
+-            ws->pixel_turn ^= 1;
++            record_pixels(ws, req.sequence);
++            if (batch && !ws->upload_count) {
++               ws->upload_start = ws->pixel_head - align64((size_t)count * bytes, 64);
++               ws->upload_time = os_time_get_nano();
++            }
++            if (batch)
++               ws->upload_count++;
+             /* A fence and a resource busy query must cover the same
+              * work. The CPU copy is independent of the DMA range, but
+              * the destination cannot return to Gallium's idle cache. */
+@@ -554,31 +801,92 @@
+ 
+ /* Submitted buffers carry a wire sequence until the device retires them.
+  * The mutex orders all contexts sharing a winsys, including empty flushes. */
++static int
++exchange_snapshot(struct virgl_vtest_winsys *ws, struct tunix_virgl_request *req,
++                  int *fd)
++{
++   if (!fd || !(ws->features & TU_VIRGL_TIMELINE_EVENT))
++      return exchange_now(ws, req, NULL, fd, -1);
++   unsigned delta = 0;
++   req->arguments.submit.flags = TU_VIRGL_YIELD_REUSE;
++   int error = exchange_now(ws, req, &delta, fd, -1);
++   if (error != -EAGAIN || !delta || delta >= req->sequence)
++      return error;
++   /* Only this explicit refusal proves no part of the request ran. Hold
++    * the wire lock across this wait to preserve both the lane contents
++    * and the predicted timeline points of uploads. The second attempt
++    * uses ordinary blocking admission, even if the spare changed. */
++   error = wait_sequence(ws, req->sequence - delta);
++   if (error)
++      return error;
++   req->arguments.submit.flags = 0;
++   return exchange_now(ws, req, NULL, fd, -1);
++}
++
+ int
+ virgl_tunix_submit(struct virgl_vtest_winsys *ws, struct virgl_vtest_cmd_buf *cbuf,
+                    uint64_t *sequence)
+ {
+-   const unsigned words = cbuf->base.cdw;
+-   if (words > ws->lane_bytes / sizeof(uint32_t))
++   unsigned words = cbuf->base.cdw;
++   if (words > ws->lane_bytes / sizeof(uint32_t)) {
++      __atomic_store_n(&ws->lost, true, __ATOMIC_RELEASE);
+       return -E2BIG;
++   }
++   /* Every draw stream starts by selecting its subcontext. A fence after
++    * transfers alone can refer to the transfer sequence itself. */
++   if (words == 2 && cbuf->base.buf[0] == VIRGL_CMD0(VIRGL_CCMD_SET_SUB_CTX, 0, 1))
++      words = 0;
++
++   mtx_lock(&ws->wire_mutex);
+    int error = 0;
+-   mtx_lock(&ws->wire_mutex);
+-   if (words) {
+-      struct tunix_virgl_request req = {.operation = TU_RENDER_VIRGL_COMMAND};
+-      req.arguments.batch.count = words * sizeof(uint32_t);
++   struct virgl_hw_res *snapshot = cbuf->base.snapshot;
++   struct tunix_virgl_submit batch = {
++      .uploads = ws->upload_count, .commands = words * sizeof(uint32_t),
++      .snapshot = snapshot ? snapshot->res_handle : 0
++   };
++   /* An oversized group is three legal operations in stream order.
++    * Split before publication, never by retrying a failed submission. */
++   if (batch.uploads && !tunix_virgl_submit_fits(batch, ws->lane_bytes)) {
++      error = flush_uploads(ws);
++      batch.uploads = 0;
++   }
++   bool split = snapshot && !tunix_virgl_submit_fits(batch, ws->lane_bytes);
++   if (split)
++      batch.snapshot = 0;
++   if (!error && (batch.commands || batch.snapshot || batch.uploads)) {
++      struct tunix_virgl_request req = {.operation = TU_RENDER_VIRGL_SUBMIT};
++      if (!batch.uploads && !batch.snapshot) {
++         req.operation = TU_RENDER_VIRGL_COMMAND;
++         req.arguments.batch.count = batch.commands;
++      } else {
++         req.arguments.submit = batch;
++      }
+       /* Order preceding WC writes to persistent buffers before the
+        * driver can publish a virtqueue descriptor for this batch. */
+       if (ws->features & TU_VIRGL_COHERENT_STORAGE)
+          __asm__ volatile("sfence" ::: "memory");
+-      memcpy(ws->lane, cbuf->base.buf, req.arguments.batch.count);
+-      error = exchange(ws, &req, NULL, NULL, -1);
++      char *dest = (char *)ws->lane + batch.uploads * sizeof(struct tunix_virgl_box);
++      memcpy(dest, cbuf->base.buf, batch.commands);
++      ws->upload_count = 0;
++      error = exchange_snapshot(ws, &req, batch.snapshot ? &cbuf->base.snapshot_fd : NULL);
++      if (!error && split) {
++         req = (struct tunix_virgl_request){.operation = TU_RENDER_VIRGL_SUBMIT};
++         req.arguments.submit.snapshot = snapshot->res_handle;
++         error = exchange_snapshot(ws, &req, &cbuf->base.snapshot_fd);
++      }
+       if (!error) {
+          __atomic_store_n(&ws->submitted, req.sequence, __ATOMIC_RELEASE);
++         if (snapshot)
++            __atomic_store_n(&snapshot->submitted, req.sequence, __ATOMIC_RELEASE);
+          for (unsigned i = 0; i < cbuf->cres; i++)
+             __atomic_store_n(&cbuf->res_bo[i]->submitted, req.sequence, __ATOMIC_RELEASE);
+       }
+    }
+    *sequence = __atomic_load_n(&ws->submitted, __ATOMIC_RELAXED);
++   /* Publish a failed batch before another caller can consume its
++    * predicted upload sequence under the same wire lock. */
++   if (error)
++      __atomic_store_n(&ws->lost, true, __ATOMIC_RELEASE);
+    mtx_unlock(&ws->wire_mutex);
+    return error;
+ }
+@@ -595,10 +903,10 @@
+       return completed != UINT64_MAX;
+    if (!block)
+       return false;
+-   struct tunix_virgl_request req = {.operation = TU_RENDER_VIRGL_WAIT};
+-   req.arguments.wait.sequence = sequence;
+-   req.arguments.wait.block = block;
+-   return request(ws, &req, NULL, NULL) == 0;
++   mtx_lock(&ws->wire_mutex);
++   int error = wait_sequence(ws, sequence);
++   mtx_unlock(&ws->wire_mutex);
++   return !error;
+ }
+ 
+ /* Release the CPU alias before dropping the GPU object. A revoked
+diff --git a/src/gallium/winsys/virgl/vtest/virgl_vtest_winsys.c b/src/gallium/winsys/virgl/vtest/virgl_vtest_winsys.c
+--- a/src/gallium/winsys/virgl/vtest/virgl_vtest_winsys.c
++++ b/src/gallium/winsys/virgl/vtest/virgl_vtest_winsys.c
+@@ -86,6 +86,13 @@
+ 
+ #ifdef __tunix__
+ static bool
++virgl_tunix_can_stage_write(struct virgl_winsys *vws, struct virgl_hw_res *res)
++{
++   return (virgl_vtest_winsys(vws)->features & TU_VIRGL_BATCH_UPLOAD) &&
++          !res->dt && !res->window && !res->imported;
++}
++
++static bool
+ virgl_tunix_upload_texture(struct virgl_winsys *vws, struct virgl_hw_res *res,
+                            const struct pipe_box *box, const void *data,
+                            unsigned stride, unsigned level)
+@@ -102,20 +109,12 @@
+    if (stride != row || bytes > res->size)
+       return false;
+ 
+-   /* A previous upload still owns its source tile, not the next tile.
+-    * The driver submits both writes in order on the same context. Wait
+-    * before reusing a tile in acquire_pixels(), and preserve the normal
+-    * resource wait for other uses (draws, copies and shader access). */
+    mtx_lock(&ws->wire_mutex);
+-   if (bytes <= ws->lane_bytes && (!ws->pixels || !(ws->features & TU_VIRGL_QUEUE_UPLOAD))) {
+-      mtx_unlock(&ws->wire_mutex);
++   bool ready = bytes > ws->lane_bytes ||
++                (ws->pixels && (ws->features & TU_VIRGL_QUEUE_UPLOAD));
++   mtx_unlock(&ws->wire_mutex);
++   if (!ready)
+       return false;
+-   }
+-   uint64_t prior = __atomic_load_n(&res->submitted, __ATOMIC_ACQUIRE);
+-   bool pending_upload = prior == ws->pixel_busy[0] || prior == ws->pixel_busy[1];
+-   mtx_unlock(&ws->wire_mutex);
+-   if (!pending_upload && !virgl_tunix_idle(ws, prior, true))
+-      return true; /* Lost stream: do not replay through the mapped path. */
+ 
+    /* As with transfer_put, do not replay an upload after a transport failure. */
+    if (virgl_tunix_transfer(ws, res, box, row, 0, 0, level, (void *)data, true))
+@@ -135,8 +134,13 @@
+    if (res->window)
+       return 0; /* The CPU and GPU already share the same backing. */
+    void *ptr = virgl_vtest_resource_map(vws, res);
+-   int error = virgl_tunix_transfer(virgl_vtest_winsys(vws), res, box,
++   struct virgl_vtest_winsys *ws = virgl_vtest_winsys(vws);
++   int error = virgl_tunix_transfer(ws, res, box,
+                                    stride, layer_stride, buf_offset, level, ptr, true);
++   /* Gallium drops a deferred write from its queue unconditionally.
++    * Never allow the next draw to silently consume the old contents. */
++   if (error)
++      __atomic_store_n(&ws->lost, true, __ATOMIC_RELEASE);
+    virgl_vtest_resource_unmap(vws, res);
+    return error;
+ #else
+@@ -731,8 +735,6 @@
+ #ifdef __tunix__
+    uint64_t sequence;
+    ret = virgl_tunix_submit(vtws, cbuf, &sequence);
+-   if (ret)
+-      __atomic_store_n(&vtws->lost, true, __ATOMIC_RELEASE);
+    if (fence && !ret)
+       *fence = tunix_fence_create(sequence);
+ #else
+@@ -934,7 +936,7 @@
+ {
+    const struct tunix_render_single *view = handle->tunix_image;
+    if (handle->type != WINSYS_HANDLE_TYPE_TUNIX_LEAF || !image || !view ||
+-       tunix_render_snapshot_layout(view) != TU_RENDER_BGRA8_V1 ||
++       !(tunix_render_snapshot_layout(view) & (TU_RENDER_BGRA8_V1 | TU_RENDER_BGRA8_ACQUIRE)) ||
+        view->image.width != image->width0 || view->image.height != image->height0 ||
+        image->format != PIPE_FORMAT_B8G8R8A8_UNORM)
+       return NULL;
+@@ -971,10 +973,12 @@
+ virgl_tunix_get_handle(struct virgl_winsys *ws, struct virgl_hw_res *res, uint32_t stride,
+                        struct winsys_handle *handle)
+ {
++   struct virgl_vtest_winsys *vtws = virgl_vtest_winsys(ws);
++   bool queued = vtws->timeline && (handle->tunix_layouts & TU_RENDER_BGRA8_ACQUIRE);
+    if (handle->type != WINSYS_HANDLE_TYPE_TUNIX_LEAF ||
+-       !(handle->tunix_layouts & TU_RENDER_BGRA8_V1))
++       (!queued && !(handle->tunix_layouts & TU_RENDER_BGRA8_V1)))
+       return false;
+-   int fd = virgl_tunix_export(virgl_vtest_winsys(ws), res->res_handle);
++   int fd = virgl_tunix_export(vtws, res, queued);
+    if (fd < 0)
+       return false;
+    handle->handle = fd;
+@@ -1024,6 +1028,7 @@
+ #ifdef __tunix__
+    vtws->base.map_readback = virgl_tunix_map_readback;
+    vtws->base.unmap_readback = virgl_tunix_unmap_readback;
++   vtws->base.can_stage_write = virgl_tunix_can_stage_write;
+    vtws->base.upload_texture = virgl_tunix_upload_texture;
+ #endif
+    vtws->base.transfer_put = virgl_vtest_transfer_put;
+@@ -1076,6 +1081,7 @@
+ 
+ const struct tunix_backend virgl_tunix_backend = {
+    "virpipe", TU_VIRGL_PROTOCOL, TU_VIRGL_REVISION, TU_RENDER_SHARED_LANE,
+-   TU_RENDER_BGRA8_V1, TU_RENDER_BGRA8_V1, virgl_tunix_create
++   TU_RENDER_BGRA8_V1 | TU_RENDER_BGRA8_ACQUIRE,
++   TU_RENDER_BGRA8_V1 | TU_RENDER_BGRA8_ACQUIRE, virgl_tunix_create
+ };
+ #endif
+diff --git a/src/gallium/winsys/virgl/vtest/virgl_vtest_winsys.h b/src/gallium/winsys/virgl/vtest/virgl_vtest_winsys.h
+--- a/src/gallium/winsys/virgl/vtest/virgl_vtest_winsys.h
++++ b/src/gallium/winsys/virgl/vtest/virgl_vtest_winsys.h
+@@ -56,15 +56,18 @@
+    size_t lane_bytes;
+    void *pixels;
+    size_t pixel_bytes;
+-   size_t texture_traffic;
++   size_t upload_traffic;
+    /* High-water byte requirements of readback and upload, respectively. */
+    uint32_t pixel_target[2];
+    uint64_t pixel_id;
+-   /* Alternate host consumption and CPU copies. Device queue depth and
+-    * texture capacity are independent of the two pipeline stages. */
+-   unsigned pixel_turn;
+    bool read_mapped;
+-   uint64_t pixel_busy[2];
++   unsigned upload_count, upload_prefix;
++   /* Absolute byte positions in the upload prefix. One retirement record
++    * per device submission, even if it contains many small transfers. */
++   uint64_t pixel_head, pixel_tail, upload_start;
++   int64_t upload_time;
++   struct virgl_pixel_flight *flights;
++   unsigned first_flight, num_flights, flight_capacity;
+ #endif
+ 
+    struct virgl_resource_cache cache;
+@@ -135,7 +138,7 @@
+                               uint32_t, uint32_t, uint32_t, uint32_t);
+ void virgl_tunix_release_pixels(struct virgl_vtest_winsys *);
+ void virgl_tunix_detach(struct virgl_hw_res *);
+-int virgl_tunix_export(struct virgl_vtest_winsys *, uint32_t name);
++int virgl_tunix_export(struct virgl_vtest_winsys *, struct virgl_hw_res *, bool queued);
+ uint32_t virgl_tunix_import(struct virgl_vtest_winsys *, int leaf);
+ int virgl_tunix_map_readback(struct virgl_winsys *, struct virgl_hw_res *,
+                               const struct pipe_transfer *, void **);

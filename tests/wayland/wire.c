@@ -87,14 +87,15 @@ static void receive_chunk(int socket, const char** expected, size_t* remaining, 
     }
 }
 
-static void stream_wire(const char* directory) {
+static void stream_wire(const char* directory, int direct) {
     struct sockaddr_un address = {.sun_family = AF_UNIX};
     CHECK(snprintf(address.sun_path, sizeof(address.sun_path), "%s/wire", directory) <
           (int)sizeof(address.sun_path));
     const socklen_t length = offsetof(struct sockaddr_un, sun_path) + strlen(address.sun_path) + 1;
     int listener = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
-    CHECK(listener >= 0 && !bind(listener, (const struct sockaddr*)&address, length) &&
-          !listen(listener, 4));
+    CHECK(listener >= 0 && !bind(listener, (const struct sockaddr*)&address, length));
+    CHECK(!setsockopt(listener, SOL_SOCKET, SO_TUNIX_DIRECT_IO, &direct, sizeof(direct)));
+    CHECK(!listen(listener, 4));
     int writer = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
     CHECK(writer >= 0 && !connect(writer, (const struct sockaddr*)&address, length));
     int reader = accept4(listener, NULL, NULL, SOCK_CLOEXEC | SOCK_NONBLOCK);
@@ -102,6 +103,15 @@ static void stream_wire(const char* directory) {
     int capacity = 8192;
     CHECK(!setsockopt(writer, SOL_SOCKET, SO_SNDBUF, &capacity, sizeof(capacity)));
     CHECK(!unlink(address.sun_path));
+
+    // Exercise partial writes and descriptor boundaries on an active
+    // direct stream as well as on an ordinary kernel-queued connection.
+    char warm;
+    CHECK(write(writer, "x", 1) == 1 && read(reader, &warm, 1) == 1 && warm == 'x');
+    struct tunix_unix_stream_info info;
+    socklen_t size = sizeof(info);
+    CHECK(!getsockopt(reader, SOL_SOCKET, SO_TUNIX_STREAM_INFO, &info, &size) &&
+          size == sizeof(info) && !!info.active == direct);
 
     char data[65536];
     for (size_t i = 0; i < sizeof(data); i++)
@@ -238,6 +248,13 @@ static void wayland_roundtrip(const char* directory) {
     close(ready[0]);
     struct wl_display* client = wl_display_connect("wire-test");
     CHECK(client && wl_display_roundtrip(client) >= 0);
+    // The library creates this listener itself. Verify actual enrollment
+    // and a request/response after both endpoints have joined.
+    CHECK(wl_display_roundtrip(client) >= 0);
+    struct tunix_unix_stream_info info;
+    socklen_t size = sizeof(info);
+    CHECK(!getsockopt(wl_display_get_fd(client), SOL_SOCKET, SO_TUNIX_STREAM_INFO, &info, &size) &&
+          size == sizeof(info) && info.active && info.send_calls && info.receive_calls);
     wl_display_disconnect(client);
     close(stop[1]);
     int status;
@@ -273,7 +290,8 @@ int main(void) {
     char directory[] = "/tmp/wayland-wire-XXXXXX";
     CHECK(mkdtemp(directory));
     CHECK(!chmod(directory, 0700));
-    stream_wire(directory);
+    stream_wire(directory, 0);
+    stream_wire(directory, 1);
     event_sources();
     wayland_roundtrip(directory);
     scanner(directory);

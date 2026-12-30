@@ -1,0 +1,17 @@
+--- a/src/wayland-server.c
++++ b/src/wayland-server.c
+@@ -1958,6 +1958,14 @@
+ 		return -1;
+ 	}
+ 
++#ifdef SO_TUNIX_DIRECT_IO
++	/* Only offer direct streams on listeners we create. Ordinary
++	 * connect and Wayland framing still apply. The kernel handles
++	 * SCM_RIGHTS and any connection that cannot enroll both ends. */
++	int direct = 1;
++	(void) setsockopt(s->fd, SOL_SOCKET, SO_TUNIX_DIRECT_IO,
++			  &direct, sizeof direct);
++#endif
+ 	if (listen(s->fd, 128) < 0) {
+ 		wl_log("listen() failed with error: %s\n", strerror(errno));
+ 		return -1;

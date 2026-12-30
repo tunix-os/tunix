@@ -54,7 +54,14 @@ enum {
     /** Optional streaming WRITE_DIRECT. The reply confirms enqueue only.
      * Keep this range stable until WAIT or the shared timeline retires
      * the request sequence. READ_DIRECT remains synchronous. */
-    TU_RENDER_VIRGL_QUEUE_UPLOAD
+    TU_RENDER_VIRGL_QUEUE_UPLOAD,
+    /** Like TRANSFER_LANE, with a page-aligned upload prefix backed by a
+     * provider-private staging resource. Direct reads use the disjoint suffix.
+     * Requires TU_VIRGL_BATCH_UPLOAD. Use TRANSFER_LANE to withdraw. */
+    TU_RENDER_VIRGL_COPY_LANE,
+    /** One ordered stream submission. See tunix_virgl_submit. The timeline
+     * covers every transfer, command and the optional snapshot as a unit. */
+    TU_RENDER_VIRGL_SUBMIT
 };
 
 /** A submit can contain one full Mesa VirGL command buffer, including its
@@ -80,7 +87,9 @@ enum {
     TU_VIRGL_COHERENT_STORAGE = 1u << 2,
     TU_VIRGL_ASYNC = 1u << 3,
     TU_VIRGL_TRANSFER_LANE = 1u << 4,
-    TU_VIRGL_QUEUE_UPLOAD = 1u << 5
+    TU_VIRGL_QUEUE_UPLOAD = 1u << 5,
+    TU_VIRGL_BATCH_UPLOAD = 1u << 6,
+    TU_VIRGL_TIMELINE_EVENT = 1u << 7 ///< Shared wake_at and optional reuse wait hints.
 };
 
 /** Immutable VirGL storage. Width is bytes for buffers, pixels otherwise.
@@ -100,6 +109,38 @@ struct tunix_virgl_box {
     uint32_t level, z;
 };
 
+/** With TU_VIRGL_TIMELINE_EVENT, permit an explicit refusal before any
+ * effect when a spare still has a pending write. On EAGAIN, a nonzero
+ * completion.name is the distance from this request's sequence back to
+ * that write on the same timeline. The client can wait outside dispatch
+ * and submit again with a new sequence. Unknown outcomes are never retried. */
+#define TU_VIRGL_YIELD_REUSE 1u
+
+/** The ordinary lane starts with `uploads` boxes followed by `commands`
+ * bytes of the usual command language. The provider generates the DMA
+ * commands. Each box references an upload range in COPY_LANE, which the
+ * producer must preserve through completion. Requires TU_VIRGL_BATCH_UPLOAD
+ * for nonzero uploads. A nonzero snapshot names a private render target
+ * copied last into a fresh sample-only leaf. Negotiate TU_RENDER_BGRA8_ACQUIRE
+ * with both endpoints before requesting this asynchronous export. */
+struct tunix_virgl_submit {
+    uint32_t uploads, commands, snapshot, flags;
+};
+
+/** The work quantum counts device bytes, including provider-generated
+ * COPY_TRANSFER3D (15 words) and BLIT (22 words). No partial submissions. */
+#define TU_VIRGL_UPLOAD_BYTES (15u * 4u)
+#define TU_VIRGL_SNAPSHOT_BYTES (22u * 4u)
+#define TU_VIRGL_UPLOADS_PER_SUBMIT (TU_RENDER_VIRGL_COMMAND_BYTES / TU_VIRGL_UPLOAD_BYTES)
+
+static inline int tunix_virgl_submit_fits(struct tunix_virgl_submit batch, uint64_t lane_bytes) {
+    const uint64_t encoded = (uint64_t)batch.uploads * TU_VIRGL_UPLOAD_BYTES + batch.commands +
+                             (batch.snapshot ? TU_VIRGL_SNAPSHOT_BYTES : 0);
+    return (!batch.flags || (batch.snapshot && batch.flags == TU_VIRGL_YIELD_REUSE)) &&
+           !(batch.commands % 4) && encoded && encoded <= TU_RENDER_VIRGL_COMMAND_BYTES &&
+           (uint64_t)batch.uploads * sizeof(struct tunix_virgl_box) + batch.commands <= lane_bytes;
+}
+
 /** Private requests keep the common prefix and total size. LANE uses the
  * common wire encoding. Never cast a live packet between the two types. */
 struct tunix_virgl_request {
@@ -112,6 +153,7 @@ struct tunix_virgl_request {
         struct tunix_virgl_transfer virgl_transfer;
         struct tunix_virgl_image image;
         struct tunix_virgl_box box;
+        struct tunix_virgl_submit submit;
 
         struct {
             uint64_t sequence;
@@ -121,6 +163,10 @@ struct tunix_virgl_request {
         struct {
             uint64_t bytes;
         } lane;
+
+        struct {
+            uint64_t bytes, upload_bytes;
+        } copy_lane;
 
         struct {
             uint64_t offset;

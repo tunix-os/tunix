@@ -10,6 +10,12 @@ import time
 from desktop_apps_fixture import capture, marker
 
 
+# Match tests/xwayland-render/bench.sh in both guests.
+BENCH_CLIENTS = ('glmark2', 'glmark2-egl', 'glmark2-es2', 'glmark2-es2-wayland')
+BENCH_SCENES = ('build', 'texture', 'desktop', 'buffer', 'terrain')
+SCENE_SECONDS = 2
+
+
 def prepare_xwayland(desktop):
     # Install a private activation probe before the login bus scans its
     # service directories. Only the activated child gets to create .x-probe.
@@ -46,9 +52,10 @@ def exercise(desktop):
     if desktop.suite == 'xwayland-benchmark':
         desktop.keyboard.type_text(
             "glxinfo -B > ~/.apps 2>&1 && x11-benchmark >> ~/.apps 2>&1 && " + marker(160) + " || tail ~/.apps\n")
-        # Each of the four clients runs two 2-second scenes. Keep the
-        # capture observer off the display while measuring submission.
-        time.sleep(4 * 2 * 2)
+        # Repeated full-screen RFB captures compete with the last scene.
+        # Leave a second per client for setup and the initial XCB tests
+        # before looking for the success marker. Only the marker ends the run.
+        time.sleep(len(BENCH_CLIENTS) * (len(BENCH_SCENES) * SCENE_SECONDS + 1))
         desktop.expect((18, 201, 160), minimum=300, timeout=90)
 
         markers = {'x11': 163, 'wayland': 164}
@@ -163,18 +170,17 @@ def collect_x11_benchmark(report, directory):
             raise RuntimeError('inconsistent x11perf uploads: ' + name)
         out['uploads'][name] = dict(count=int(count), mean_ms=float(ms), per_second=float(rate))
         print(f'{name} 100x100 {rate}/s')
-    clients = ['glmark2', 'glmark2-egl', 'glmark2-es2', 'glmark2-es2-wayland']
     runs = re.findall(r'^Begin (glmark2[\w-]*)$(.*?)^End \1$', report, re.M | re.S)
-    if [name for name, _ in runs] != clients:
+    if tuple(name for name, _ in runs) != BENCH_CLIENTS:
         raise RuntimeError('missing, duplicated or out-of-order glmark2 runs')
     for name, run in runs:
         renderer = re.search(r'GL_RENDERER:\s*(.+)', run)
         size = re.search(r'Surface Size:\s*(.+)', run)
         if not renderer or renderer[1] != driver[1] or not size or size[1] != '640x480 windowed':
             raise RuntimeError('mismatched renderer or surface for ' + name)
-        scenes = re.findall(r'^\[(\w+)\] duration=2: FPS: (\d+) FrameTime: ([\d.]+) ms Frames: (\d+)$',
-                            run, re.M)
-        if [m[0] for m in scenes] != ['build', 'texture'] or not all(
+        scenes = re.findall(rf'^\[(\w+)\] duration={SCENE_SECONDS}: FPS: (\d+) '
+                            r'FrameTime: ([\d.]+) ms Frames: (\d+)$', run, re.M)
+        if tuple(m[0] for m in scenes) != BENCH_SCENES or not all(
                 int(fps) > 0 and int(frames) > 0 for _, fps, _, frames in scenes):
             raise RuntimeError(f'incomplete {name}: ' + run)
         out['scenes'][name] = dict(renderer=renderer[1], surface=size[1], results=[

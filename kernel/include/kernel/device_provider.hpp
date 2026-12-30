@@ -107,6 +107,11 @@ struct Provider {
     /// Read-only discovery data from the negotiated audio transport.
     void (*audio_info)(const QueueGeometry&, tunix_device_request&) = nullptr;
 
+    /** Kernel-exclusive MSI-X route with persistent queue/configuration state.
+     * A message needs no source acknowledgment. The queue owner can rescan
+     * after coalescing, and the MSI-X PBA retains edges while throttled. */
+    bool queue_edges = false;
+
     /** Decode only the policy-selected BAR shape. Acquisition still has to prove
      * the complete resource claim and config ownership before mapping it. */
     bool register_address(const pci::Function& function, uint64_t& output) const {

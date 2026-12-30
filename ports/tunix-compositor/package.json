@@ -2,7 +2,7 @@
   "version": 1,
   "name": "tunix-compositor",
   "package_version": "0.1",
-  "package_revision": 10,
+  "package_revision": 11,
   "source": {
     "kind": "local",
     "path": "userspace/programs/compositor",
@@ -15,8 +15,8 @@
   },
   "host_tools": ["make", "gcc", "wayland-scanner"],
   "build_system": "make",
-  "build_dependencies": ["libwayland-dev", "wayland-protocols", "libpixman-1-dev", "libxkbcommon-dev", "mesa-dev>=0:26.3.1-3", "libfreetype-dev", "tunix-wayland-protocols", "tunix-appearance-protocol"],
-  "runtime_dependencies": ["libwayland-server0", "libwayland-client0", "libfreetype6", "fonts-firacode", "fonts-unifont", "fonts-noto-color-emoji", "ncurses-base", "libpixman-1-0", "libxkbcommon0", "libegl-mesa0>=0:26.3.1-3", "libgles2", "coreutils"],
+  "build_dependencies": ["libwayland-dev", "wayland-protocols", "libpixman-1-dev", "libxkbcommon-dev", "mesa-dev>=0:26.3.1-5", "libfreetype-dev", "tunix-wayland-protocols>=0:1.0-7", "tunix-appearance-protocol"],
+  "runtime_dependencies": ["libwayland-server0", "libwayland-client0", "libfreetype6", "fonts-firacode", "fonts-unifont", "fonts-noto-color-emoji", "ncurses-base", "libpixman-1-0", "libxkbcommon0", "libegl-mesa0>=0:26.3.1-5", "libgles2", "coreutils"],
   "install_commands": [
     ["ln", "-s", "twc", "{destdir}/usr/bin/tunix-compositor"],
     ["ln", "-s", "tvvtt", "{destdir}/usr/bin/tvvt"]

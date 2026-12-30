@@ -30,6 +30,16 @@ namespace {
 uint64_t issued;
 SpinLock allocations_lock;
 
+uint64_t next_identity() {
+    uint64_t previous = __atomic_load_n(&issued, __ATOMIC_RELAXED);
+    do {
+        if (previous == UINT64_MAX)
+            return 0;
+    } while (!__atomic_compare_exchange_n(&issued, &previous, previous + 1, true, __ATOMIC_RELAXED,
+                                          __ATOMIC_RELAXED));
+    return previous + 1;
+}
+
 void unlink(Allocation& object) {
     *object.link = object.next;
     if (object.next)
@@ -300,21 +310,71 @@ long create(Allocation*& first, user::Process& driver, uint64_t grant, vfs::Tran
         put(object);
         return -TU_EINVAL;
     }
-    uint64_t previous = __atomic_load_n(&issued, __ATOMIC_RELAXED);
-    do {
-        if (previous == UINT64_MAX) {
-            put(object);
-            return -TU_EOVERFLOW;
-        }
-    } while (!__atomic_compare_exchange_n(&issued, &previous, previous + 1, true, __ATOMIC_RELAXED,
-                                          __ATOMIC_RELAXED));
+    image.allocation = next_identity();
+    if (!image.allocation) {
+        put(object);
+        return -TU_EOVERFLOW;
+    }
     image.provider = driver.incarnation;
     image.grant = grant;
-    image.allocation = previous + 1;
     object->info = image;
     const auto fd = publish(driver, *object, image.rights);
     put(object);
     return fd;
+}
+
+// Only the operating driver can mint leaves. Its grant lock serializes this
+// transition against retirement and other issuers. A live file description
+// pins a leaf through derived descriptors, imports and in-transit rights.
+static long renew(user::Process& driver, uint64_t grant, vfs::File& file,
+                  tunix_render_reissue request, vfs::Transfer& transfer) {
+    if (file.operations != &watch_ops)
+        return -TU_EINVAL;
+    auto& object = *static_cast<Allocation*>(file.context);
+    auto& image = object.info;
+    if (image.provider != driver.incarnation || image.grant != grant ||
+        image.allocation != request.allocation)
+        return -TU_ESTALE;
+    if (image.flags != TU_RENDER_QUEUED_SNAPSHOT || request.sequence <= image.ready.sequence ||
+        request.sequence == UINT64_MAX)
+        return -TU_EINVAL;
+    // Last release notifies before dropping its reference. Require that
+    // notification to finish and reject outstanding watches or duplicated
+    // slots. The provider owns serialization of the watch and its poll set.
+    if (__atomic_load_n(&object.leaves, __ATOMIC_ACQUIRE) ||
+        __atomic_load_n(&object.references, __ATOMIC_ACQUIRE) != 1 ||
+        __atomic_load_n(&file.slots, __ATOMIC_ACQUIRE) != 1)
+        return -TU_EBUSY;
+
+    const auto previous = image.allocation;
+    const auto sequence = image.ready.sequence;
+    request.allocation = next_identity();
+    if (!request.allocation)
+        return -TU_EOVERFLOW;
+    if (!transfer.out(transfer.context, 0, &request, sizeof(request)))
+        return -TU_EFAULT;
+    image.allocation = request.allocation;
+    image.ready.sequence = request.sequence;
+    const auto fd = publish(driver, object, TU_RENDER_SAMPLE);
+    if (fd < 0) {
+        image.allocation = previous;
+        image.ready.sequence = sequence;
+    }
+    return fd;
+}
+
+long reissue(user::Process& driver, uint64_t grant, vfs::Transfer& transfer) {
+    tunix_render_reissue request;
+    if (!transfer.in(transfer.context, 0, &request, sizeof(request)))
+        return -TU_EFAULT;
+    if (request.reserved)
+        return -TU_EINVAL;
+    vfs::File* file{};
+    if (auto error = vfs::get(*driver.files, request.watch, TU_RIGHT_POLL, file))
+        return error;
+    const auto result = renew(driver, grant, *file, request, transfer);
+    vfs::put(file);
+    return result;
 }
 
 long import(user::Process& driver, uint64_t grant, vfs::Transfer& transfer, bool versioned) {

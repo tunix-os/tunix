@@ -2,12 +2,12 @@
   "version": 1,
   "name": "mesa-smoke",
   "package_version": "1.0",
-  "package_revision": 2,
+  "package_revision": 3,
   "source": {"kind": "local", "path": "tests/mesa"},
   "host_tools": ["make", "gcc", "pkg-config", "wayland-scanner"],
   "build_system": "make",
-  "build_dependencies": ["mesa-dev>=0:26.3.1-3", "libwayland-dev", "tunix-wayland-protocols"],
-  "runtime_dependencies": ["libegl-mesa0>=0:26.3.1-3", "libgles2", "libopengl0", "libgl1", "libwayland-client0", "libwayland-egl1", "libwayland-server0"],
+  "build_dependencies": ["mesa-dev>=0:26.3.1-5", "libwayland-dev", "tunix-wayland-protocols>=0:1.0-7"],
+  "runtime_dependencies": ["libegl-mesa0>=0:26.3.1-5", "libgles2", "libopengl0", "libgl1>=0:26.3.1-5", "libwayland-client0", "libwayland-egl1", "libwayland-server0"],
   "install_files": [
     {"from": "mesa-exchange", "to": "usr/bin/mesa-exchange", "mode": "755"},
     {"from": "mesa-smoke", "to": "usr/bin/mesa-smoke", "mode": "755"}

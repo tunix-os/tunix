@@ -1,0 +1,690 @@
+diff --git a/src/egl/drivers/dri2/egl_dri2.c b/src/egl/drivers/dri2/egl_dri2.c
+--- a/src/egl/drivers/dri2/egl_dri2.c
++++ b/src/egl/drivers/dri2/egl_dri2.c
+@@ -2189,7 +2189,10 @@
+    struct dri_image *image = dri2_egl_image(img)->dri_image;
+    struct pipe_screen *screen = image->texture->screen;
+    struct winsys_handle handle = {
+-      .type = WINSYS_HANDLE_TYPE_TUNIX_LEAF, .tunix_layouts = screen->tunix.exports & layouts
++      /* Public EGL exports still promise completed images. Only window
++       * transports negotiate deferred acquire with an actual consumer. */
++      .type = WINSYS_HANDLE_TYPE_TUNIX_LEAF,
++      .tunix_layouts = screen->tunix.exports & layouts & ~TU_RENDER_BGRA8_ACQUIRE
+    };
+    bool success = handle.tunix_layouts && !image->level && !image->layer && !image->texture->next &&
+                   screen->resource_get_handle &&
+diff --git a/src/egl/drivers/dri2/platform_tunix_wayland.c b/src/egl/drivers/dri2/platform_tunix_wayland.c
+--- a/src/egl/drivers/dri2/platform_tunix_wayland.c
++++ b/src/egl/drivers/dri2/platform_tunix_wayland.c
+@@ -10,8 +10,14 @@
+ #include "dri_util.h"
+ #include "egl_dri2.h"
+ #include "pipe/p_screen.h"
++#include "frontend/tunix_present.h"
+ #include <tunix/render_selection.h>
+ #include "tunix-buffer-v1-client.h"
++
++struct tunix_buffer {
++   struct tunix_present pending;
++   struct wl_buffer *buffer;
++};
+ 
+ struct tunix_window {
+    struct dri2_egl_surface egl;
+@@ -19,8 +25,10 @@
+    struct tunix_buffer_manager_v1 *manager;
+    struct wl_surface *surface;
+    struct wl_callback *frame;
+-   struct wl_buffer *submitted;
++   struct list_head submitted;
+    struct dri_image *back;
++   uint64_t provider;
++   struct winsys_handle *exporting;
+ };
+ 
+ static void
+@@ -62,7 +70,22 @@
+    .getDrawableInfo = window_geometry,
+ };
+ 
++static void
++window_present(void *opaque, struct pipe_context *pipe, struct pipe_resource *texture,
++               const struct pipe_box *region)
++{
++   struct tunix_window *window = opaque;
++   struct winsys_handle *handle = window->exporting;
++   if (!handle || region || !window->back || window->back->texture != texture ||
++       texture->screen->tunix.provider != window->provider)
++      return;
++   window->exporting = NULL;
++   if (!tunix_window_export(pipe, texture, handle))
++      handle->handle = -1;
++}
++
+ static const struct dri_loader_funcs loader = {
++   .tunix_present = window_present,
+    .image_lookup = &image_lookup_extension,
+    .image = &image_loader,
+    .swrast = &geometry_loader,
+@@ -113,9 +136,11 @@
+    if (!dri)
+       goto fail;
+ 
++   window->provider = dpy->tunix_provider;
+    window->egl.base.Width = handle->width;
+    window->egl.base.Height = handle->height;
+    window->egl.visual = ((const struct gl_config *)dri)->color_format;
++   list_inithead(&window->submitted);
+    window->queue = wl_display_create_queue(dpy->wl_dpy);
+    window->surface = wl_proxy_create_wrapper(handle->surface);
+    window->manager = wl_proxy_create_wrapper(dpy->tunix_buffer_manager);
+@@ -156,8 +181,11 @@
+    }
+    if (window->frame)
+       wl_callback_destroy(window->frame);
+-   if (window->submitted)
+-      wl_buffer_destroy(window->submitted);
++   list_for_each_entry_safe(struct tunix_buffer, item, &window->submitted, pending.link) {
++      wl_buffer_destroy(item->buffer);
++      list_del(&item->pending.link);
++      free(item);
++   }
+    if (window->back)
+       dri2_destroy_image(window->back);
+    wl_proxy_wrapper_destroy(window->surface);
+@@ -182,9 +210,12 @@
+ static void
+ buffer_released(void *opaque, struct wl_buffer *buffer)
+ {
+-   struct tunix_window *window = opaque;
++   /* Releases can arrive in any order. The compositor holds its own
++    * reference to the immutable snapshot through the last device read. */
++   struct tunix_buffer *item = opaque;
++   list_del(&item->pending.link);
+    wl_buffer_destroy(buffer);
+-   window->submitted = NULL;
++   free(item);
+ }
+ 
+ static const struct wl_buffer_listener buffer_listener = {buffer_released};
+@@ -197,51 +228,66 @@
+    if (!window->egl.wl_win)
+       return _eglError(EGL_BAD_NATIVE_WINDOW, "eglSwapBuffers");
+ 
+-   /* One immutable snapshot may be awaiting release. Interval one also
+-    * awaits the compositor's frame invitation before submitting another. */
+-   while (window->submitted || window->frame) {
++   if (wl_display_dispatch_queue_pending(dpy->wl_dpy, window->queue) < 0)
++      return _eglError(EGL_BAD_NATIVE_WINDOW, "Wayland connection lost");
++   /* A compositor can retain the current buffer until the next commit.
++    * Wait for frame invitations, never for a particular buffer's release.
++    * If unpaced traffic outruns the server, synchronize the private queue.
++    * This proves protocol progress only. The provider still owns reuse. */
++   while (window->frame) {
+       if (wl_display_dispatch_queue(dpy->wl_dpy, window->queue) < 0)
+          return _eglError(EGL_BAD_NATIVE_WINDOW, "Wayland connection lost");
+    }
++   if (!list_is_singular(&window->submitted) &&
++       tunix_present_wait(&window->submitted, surface->SwapInterval > 0) &&
++       wl_display_roundtrip_queue(dpy->wl_dpy, window->queue) < 0)
++      return _eglError(EGL_BAD_NATIVE_WINDOW, "Wayland connection lost");
+ 
+    struct dri2_egl_context *ctx = dri2_egl_context(_eglGetCurrentContext());
++   struct winsys_handle handle = {
++      .type = WINSYS_HANDLE_TYPE_TUNIX_LEAF, .handle = -1,
++      .tunix_layouts = dpy->tunix_formats
++   };
++   window->exporting = &handle;
+    dri_flush(ctx->dri_context, window->egl.dri_drawable, __DRI2_FLUSH_DRAWABLE |
+-             __DRI2_FLUSH_INVALIDATE_ANCILLARY, __DRI2_NOTHROTTLE_SWAPBUFFER);
++             __DRI2_FLUSH_INVALIDATE_ANCILLARY | DRI_FLUSH_TUNIX_PRESENT,
++             __DRI2_NOTHROTTLE_SWAPBUFFER);
++   window->exporting = NULL;
+    if (!window->back)
+       return _eglError(EGL_BAD_SURFACE, "Wayland back buffer has no contents");
+-
+-   struct pipe_resource *resource = window->back->texture;
+-   struct pipe_screen *screen = resource->screen;
+-   struct winsys_handle handle = {
+-      .type = WINSYS_HANDLE_TYPE_TUNIX_LEAF,
+-      .tunix_layouts = screen->tunix.exports & dpy->tunix_formats
+-   };
+-   if (!handle.tunix_layouts || screen->tunix.provider != dpy->tunix_provider ||
+-       !screen->resource_get_handle(screen, NULL, resource, &handle, 0))
++   if ((int)handle.handle < 0)
+       return _eglError(EGL_BAD_ALLOC, "Wayland allocation export");
+ 
+-   window->submitted = tunix_buffer_manager_v1_create_buffer(window->manager,
+-                                                              handle.handle);
++   struct tunix_buffer *item = calloc(1, sizeof(*item));
++   if (item)
++      item->buffer = tunix_buffer_manager_v1_create_buffer(window->manager, handle.handle);
+    close(handle.handle);
+-   if (!window->submitted)
++   if (!item || !item->buffer || wl_buffer_add_listener(item->buffer, &buffer_listener, item)) {
++      if (item && item->buffer)
++         wl_buffer_destroy(item->buffer);
++      free(item);
+       return _eglError(EGL_BAD_ALLOC, "Wayland buffer");
+-   wl_buffer_add_listener(window->submitted, &buffer_listener, window);
++   }
+ 
+    if (surface->SwapInterval > 0) {
+       window->frame = wl_surface_frame(window->surface);
+-      if (!window->frame) {
+-         wl_buffer_destroy(window->submitted);
+-         window->submitted = NULL;
++      if (!window->frame || wl_callback_add_listener(window->frame, &frame_listener, window)) {
++         if (window->frame) {
++            wl_callback_destroy(window->frame);
++            window->frame = NULL;
++         }
++         wl_buffer_destroy(item->buffer);
++         free(item);
+          return _eglError(EGL_BAD_ALLOC, "Wayland frame callback");
+       }
+-      wl_callback_add_listener(window->frame, &frame_listener, window);
+-   }
++   }
++   tunix_present_sent(&window->submitted, &item->pending, surface->SwapInterval > 0);
+    struct wl_egl_window *native = window->egl.wl_win;
+    if (wl_surface_get_version(window->surface) >= WL_SURFACE_OFFSET_SINCE_VERSION) {
+       wl_surface_offset(window->surface, native->dx, native->dy);
+-      wl_surface_attach(window->surface, window->submitted, 0, 0);
++      wl_surface_attach(window->surface, item->buffer, 0, 0);
+    } else {
+-      wl_surface_attach(window->surface, window->submitted, native->dx, native->dy);
++      wl_surface_attach(window->surface, item->buffer, native->dx, native->dy);
+    }
+    wl_surface_damage(window->surface, 0, 0, surface->Width, surface->Height);
+    wl_surface_commit(window->surface);
+diff --git a/src/egl/drivers/dri2/platform_x11.c b/src/egl/drivers/dri2/platform_x11.c
+--- a/src/egl/drivers/dri2/platform_x11.c
++++ b/src/egl/drivers/dri2/platform_x11.c
+@@ -1022,10 +1022,11 @@
+ 
+ #ifdef __tunix__
+ static void
+-x11_present(void *opaque, struct pipe_resource *texture, const struct pipe_box *damage)
++x11_present(void *opaque, struct pipe_context *pipe, struct pipe_resource *texture,
++            const struct pipe_box *damage)
+ {
+    struct dri2_egl_surface *surface = opaque;
+-   tunix_x11_present(surface->x11_native, texture, damage, surface->base.SwapInterval);
++   tunix_x11_present(surface->x11_native, pipe, texture, damage, surface->base.SwapInterval);
+ }
+ 
+ static bool
+diff --git a/src/gallium/frontends/dri/dri_drawable.c b/src/gallium/frontends/dri/dri_drawable.c
+--- a/src/gallium/frontends/dri/dri_drawable.c
++++ b/src/gallium/frontends/dri/dri_drawable.c
+@@ -620,6 +620,14 @@
+    }
+ 
+    pipe->flush_resource(pipe, args->drawable->textures[ST_ATTACHMENT_BACK_LEFT]);
++#ifdef __tunix__
++   /* The back buffer now includes deferred vertices, resolves and HUD.
++    * Only this swap can transfer an immutable snapshot of these writes. */
++   struct dri_drawable *drawable = args->drawable;
++   if ((args->flags & DRI_FLUSH_TUNIX_PRESENT) && drawable->screen->loader.tunix_present)
++      drawable->screen->loader.tunix_present(drawable->loaderPrivate, pipe,
++                                              drawable->textures[ST_ATTACHMENT_BACK_LEFT], NULL);
++#endif
+ }
+ 
+ /**
+diff --git a/src/gallium/frontends/dri/dri_drawable.h b/src/gallium/frontends/dri/dri_drawable.h
+--- a/src/gallium/frontends/dri/dri_drawable.h
++++ b/src/gallium/frontends/dri/dri_drawable.h
+@@ -131,6 +131,11 @@
+                                     unsigned statts_count,
+                                     const struct pipe_resource *templ);
+ 
++#ifdef __tunix__
++/* Private swap flag. Never export on an ordinary glFlush or glFinish. */
++#define DRI_FLUSH_TUNIX_PRESENT (1u << 31)
++#endif
++
+ void
+ dri_flush(struct dri_context *ctx,
+           struct dri_drawable *drawable,
+diff --git a/src/gallium/frontends/dri/drisw.c b/src/gallium/frontends/dri/drisw.c
+--- a/src/gallium/frontends/dri/drisw.c
++++ b/src/gallium/frontends/dri/drisw.c
+@@ -195,10 +195,9 @@
+ 
+ #ifdef __tunix__
+    if (native_present(screen)) {
+-      /* Queue all writes, including the MSAA resolve, before the ordered
+-       * snapshot request. The provider publishes only completed images. */
++      /* Front buffer and region updates occur outside the swap flush. */
+       pipe->flush(pipe, NULL, 0);
+-      screen->loader.tunix_present(drawable->loaderPrivate, ptex,
++      screen->loader.tunix_present(drawable->loaderPrivate, NULL, ptex,
+                                    nrects ? sub_box : NULL);
+       return;
+    }
+@@ -253,6 +252,19 @@
+ 
+    ptex = drawable->textures[ST_ATTACHMENT_BACK_LEFT];
+ 
++#ifdef __tunix__
++   /* A swap flushes the current context even when all drawing was to an
++    * FBO and there is no window back buffer to export. */
++   if (native_present(screen) && !screen->swrast_no_present) {
++      dri_flush(ctx, drawable, __DRI2_FLUSH_DRAWABLE | __DRI2_FLUSH_CONTEXT |
++                DRI_FLUSH_TUNIX_PRESENT, __DRI2_NOTHROTTLE_SWAPBUFFER);
++      if (ptex) {
++         drisw_invalidate_drawable(drawable);
++         drawable->buffer_age = 1;
++      }
++      return;
++   }
++#endif
+    if (ptex) {
+       struct pipe_fence_handle *fence = NULL;
+ 
+diff --git a/src/gallium/include/frontend/tunix_present.h b/src/gallium/include/frontend/tunix_present.h
+new file mode 100644
+--- /dev/null
++++ b/src/gallium/include/frontend/tunix_present.h
+@@ -0,0 +1,59 @@
++/* SPDX-License-Identifier: MIT
++ * Copyright (c) 2026 Tunix contributors
++ */
++#pragma once
++
++#include "util/list.h"
++#include "util/os_time.h"
++#include "frontend/winsys_handle.h"
++#include "pipe/p_context.h"
++#include "pipe/p_screen.h"
++#include "pipe/p_state.h"
++#include <tunix/render_provider.h>
++
++/* Only negotiated deferred-acquire exports can precede the context
++ * flush. Completed layouts also work with software and older providers. */
++static inline bool
++tunix_window_export(struct pipe_context *pipe, struct pipe_resource *resource,
++                    struct winsys_handle *handle)
++{
++   struct pipe_screen *screen = resource->screen;
++   handle->tunix_layouts &= screen->tunix.exports;
++   if (!handle->tunix_layouts || !screen->resource_get_handle)
++      return false;
++   if (pipe && !(handle->tunix_layouts & TU_RENDER_BGRA8_ACQUIRE)) {
++      pipe->flush(pipe, NULL, 0);
++      pipe = NULL;
++   }
++   return screen->resource_get_handle(screen, pipe, resource, handle, 0);
++}
++
++/* The window protocol bounds latency, not the number of drawable objects.
++ * Allow a short overlap with the display server for unpaced swaps, then
++ * require progress from the oldest outstanding submission. The driver's
++ * allocation budget and actual GPU/scanout holds still govern storage. */
++struct tunix_present {
++   struct list_head link;
++   int64_t queued;
++   bool paced;
++};
++
++static inline void
++tunix_present_sent(struct list_head *pending, struct tunix_present *item, bool paced)
++{
++   item->paced = paced;
++   item->queued = os_time_get_nano();
++   list_addtail(&item->link, pending);
++}
++
++static inline bool
++tunix_present_wait(struct list_head *pending, bool paced)
++{
++   if (list_is_empty(pending))
++      return false;
++   struct tunix_present *oldest = list_first_entry(pending, struct tunix_present, link);
++   const int64_t unpaced_overlap_ns = 250 * 1000;
++   int64_t now = os_time_get_nano();
++   return paced || oldest->paced || oldest->queued <= 0 || now < oldest->queued ||
++          now - oldest->queued >= unpaced_overlap_ns;
++}
+diff --git a/src/gallium/include/mesa_interface.h b/src/gallium/include/mesa_interface.h
+--- a/src/gallium/include/mesa_interface.h
++++ b/src/gallium/include/mesa_interface.h
+@@ -766,6 +766,7 @@
+ 
+ struct __DRIkopperLoaderExtensionRec;
+ 
++struct pipe_context;
+ struct pipe_resource;
+ struct pipe_box;
+ 
+@@ -776,9 +777,10 @@
+    const __DRImutableRenderBufferLoaderExtension *mutable_render_buffer;
+    const struct __DRIkopperLoaderExtensionRec *kopper;
+ #ifdef __tunix__
+-   /* Internal to one Mesa build. An X loader without a matching server
+-    * uses local software surfaces even if another provider is available. */
+-   void (*tunix_present)(void *, struct pipe_resource *, const struct pipe_box *);
++   /* Internal to one Mesa build. A non-NULL context owns the resolved
++    * back buffer and can include the export in its upcoming flush. */
++   void (*tunix_present)(void *, struct pipe_context *, struct pipe_resource *,
++                         const struct pipe_box *);
+    /* Software upload. The borrowed fd may be written again on return. */
+    bool (*tunix_upload)(void *, int fd, unsigned offset, unsigned stride,
+                         int x, int y, unsigned width, unsigned height);
+diff --git a/src/glx/drisw_glx.c b/src/glx/drisw_glx.c
+--- a/src/glx/drisw_glx.c
++++ b/src/glx/drisw_glx.c
+@@ -428,10 +428,11 @@
+ 
+ #ifdef __tunix__
+ static void
+-drisw_present(void *opaque, struct pipe_resource *texture, const struct pipe_box *damage)
++drisw_present(void *opaque, struct pipe_context *pipe, struct pipe_resource *texture,
++              const struct pipe_box *damage)
+ {
+    struct drisw_drawable *pdp = opaque;
+-   tunix_x11_present(pdp->native, texture, damage, pdp->swapInterval);
++   tunix_x11_present(pdp->native, pipe, texture, damage, pdp->swapInterval);
+ }
+ 
+ static bool
+@@ -608,6 +609,14 @@
+    if (psc->kopper)
+        return kopperSwapBuffers(pdraw->dri_drawable, flush ? __DRI2_FLUSH_CONTEXT : 0, 0, NULL);
+ 
++#ifdef __tunix__
++   /* drisw_swap_buffers flushes the context (including GLthread) when
++    * exporting a native double buffer. A single-buffered drawable still
++    * needs the explicit front-buffer flush. */
++   struct drisw_drawable *pdp = (struct drisw_drawable *)pdraw;
++   if (pdp->native && pdp->config->doubleBufferMode)
++      flush = false;
++#endif
+    if (flush) {
+       CALL_Flush(GET_DISPATCH(), ());
+    }
+diff --git a/src/x11/tunix_x11.c b/src/x11/tunix_x11.c
+--- a/src/x11/tunix_x11.c
++++ b/src/x11/tunix_x11.c
+@@ -1,7 +1,7 @@
+ /* SPDX-License-Identifier: MIT
+  * Copyright (c) 2026 Tunix contributors
+  *
+- * Common GLX and EGL-X11 window transport. DRI3 buffers are completed
++ * Common GLX and EGL-X11 window transport. DRI3 buffers are immutable
+  * snapshots. The client owns its render target continuously, and can start
+  * the next draw as soon as it queues Present. No dma-buf or DRM node.
+  */
+@@ -9,6 +9,7 @@
+ #include "pipe/p_screen.h"
+ #include "pipe/p_state.h"
+ #include "frontend/winsys_handle.h"
++#include "frontend/tunix_present.h"
+ #include <tunix/render_image.h>
+ #include <fcntl.h>
+ #include <stdlib.h>
+@@ -17,6 +18,13 @@
+ #include <xcb/dri3.h>
+ #include <xcb/present.h>
+ #include <xcb/shm.h>
++
++struct tunix_x11_frame {
++   struct tunix_present pending;
++   uint32_t serial;
++   bool checks;
++   xcb_void_cookie_t create, post, release;
++};
+ 
+ struct tunix_x11_drawable {
+    xcb_connection_t *conn;
+@@ -28,13 +36,12 @@
+    uint8_t depth;
+    bool failed;
+ 
+-   /* Only window drawables have an event subscription. One outstanding
+-    * Present per drawable bounds queued latency, not drawable count. */
++   /* Each window owns a private Present event queue. */
+    xcb_special_event_t *queue;
+    xcb_present_event_t event;
+    uint32_t serial;
+-   bool pending, async, checks;
+-   xcb_void_cookie_t create, post, release;
++   bool async;
++   struct list_head submitted;
+ };
+ 
+ static bool
+@@ -116,8 +123,13 @@
+    for (int i = 0; i < reply->nfd; ++i)
+       close(fds[i]);
+    free(reply);
+-   if (ok)
++   if (ok) {
++      /* Older Xwayland intersects live endpoints' masks without knowing
++       * whether it can forward a queued image. Require explicit support. */
++      if (!(description.flags & TU_RENDER_BRIDGE_ACQUIRE))
++         description.imports &= ~TU_RENDER_BGRA8_ACQUIRE;
+       *out = description;
++   }
+    return ok;
+ }
+ 
+@@ -130,6 +142,20 @@
+           local->revision == peer->revision &&
+           (local->flags & TU_RENDER_ACCELERATED) &&
+           (local->exports & peer->imports);
++}
++
++/* A Complete on this private queue proves that this Present was
++ * accepted. A destroyed drawable may still have outstanding requests. */
++static void
++retire(struct tunix_x11_drawable *d, struct tunix_x11_frame *frame)
++{
++   if (frame->checks) {
++      xcb_discard_reply(d->conn, frame->create.sequence);
++      xcb_discard_reply(d->conn, frame->post.sequence);
++      xcb_discard_reply(d->conn, frame->release.sequence);
++   }
++   list_del(&frame->pending.link);
++   free(frame);
+ }
+ 
+ static void
+@@ -147,8 +173,14 @@
+       d->y = e->y;
+    } else if (generic->evtype == XCB_PRESENT_COMPLETE_NOTIFY) {
+       xcb_present_complete_notify_event_t *e = (void *)event;
+-      if (e->kind == XCB_PRESENT_COMPLETE_KIND_PIXMAP && e->serial == d->serial)
+-         d->pending = false;
++      if (e->kind == XCB_PRESENT_COMPLETE_KIND_PIXMAP) {
++         list_for_each_entry(struct tunix_x11_frame, frame, &d->submitted, pending.link) {
++            if (frame->serial == e->serial) {
++               retire(d, frame);
++               break;
++            }
++         }
++      }
+    }
+    free(event);
+ }
+@@ -164,36 +196,24 @@
+    d->failed |= xcb_connection_has_error(d->conn) != 0;
+ }
+ 
+-static void
+-discard_checks(struct tunix_x11_drawable *d)
+-{
+-   if (d->checks) {
+-      xcb_discard_reply(d->conn, d->create.sequence);
+-      xcb_discard_reply(d->conn, d->post.sequence);
+-      xcb_discard_reply(d->conn, d->release.sequence);
+-      d->checks = false;
+-   }
+-}
+-
+ static bool
+-pace(struct tunix_x11_drawable *d)
++pace(struct tunix_x11_drawable *d, bool paced)
+ {
+    drain(d);
+-   if (!d->pending || d->failed) {
+-      /* A Complete on this private queue proves the server accepted this
+-       * frame. Do not add a synchronous request to the normal fast path. */
+-      discard_checks(d);
+-      return !d->failed;
+-   }
+-
+-   /* No event yet. Check the last request first so one sequence barrier
+-    * covers the whole batch. A rejected pixmap will never signal Present. */
+-   bool ok = accepted(d->conn, d->release);
+-   ok &= accepted(d->conn, d->post);
+-   ok &= accepted(d->conn, d->create);
+-   d->checks = false;
+-   d->failed |= !ok;
+-   while (d->pending && !d->failed) {
++   while (!d->failed && tunix_present_wait(&d->submitted, paced)) {
++      /* A rejected pixmap won't produce a Complete. Ask for the newest
++       * unresolved cookie first, so at most one X round trip covers all
++       * earlier requests. A checked cookie is consumed exactly once. */
++      list_for_each_entry_rev(struct tunix_x11_frame, frame, &d->submitted, pending.link) {
++         if (!frame->checks)
++            break;
++         d->failed |= !accepted(d->conn, frame->release);
++         d->failed |= !accepted(d->conn, frame->post);
++         d->failed |= !accepted(d->conn, frame->create);
++         frame->checks = false;
++      }
++      if (d->failed)
++         break;
+       xcb_generic_event_t *event = xcb_wait_for_special_event(d->conn, d->queue);
+       if (!event)
+          d->failed = true;
+@@ -208,7 +228,8 @@
+ {
+    if (!d)
+       return;
+-   discard_checks(d);
++   list_for_each_entry_safe(struct tunix_x11_frame, frame, &d->submitted, pending.link)
++      retire(d, frame);
+    if (d->queue) {
+       /* The application may already have destroyed the X window. Avoid
+        * delivering a cleanup error to an unrelated Xlib event handler. */
+@@ -227,6 +248,7 @@
+    struct tunix_x11_drawable *d = calloc(1, sizeof(*d));
+    if (!d)
+       return NULL;
++   list_inithead(&d->submitted);
+    d->conn = conn;
+    d->root = root;
+    d->target = target;
+@@ -283,22 +305,21 @@
+ }
+ 
+ void
+-tunix_x11_present(struct tunix_x11_drawable *d, struct pipe_resource *texture,
+-                  const struct pipe_box *region, int interval)
++tunix_x11_present(struct tunix_x11_drawable *d, struct pipe_context *pipe,
++                  struct pipe_resource *texture, const struct pipe_box *region, int interval)
+ {
+    struct pipe_screen *screen = texture->screen;
+-   if (!pace(d))
++   bool paced = interval || !d->async || region;
++   if (!pace(d, paced))
+       return;
+    if (texture->width0 != d->width || texture->height0 != d->height)
+       return; /* Configure overtook drawing. The next validation resizes. */
+ 
+    struct winsys_handle handle = {
+       .type = WINSYS_HANDLE_TYPE_TUNIX_LEAF,
+-      .tunix_layouts = screen->tunix.exports & d->layouts
++      .tunix_layouts = d->layouts
+    };
+-   if (!handle.tunix_layouts || d->provider != screen->tunix.provider ||
+-       !screen->resource_get_handle ||
+-       !screen->resource_get_handle(screen, NULL, texture, &handle, 0)) {
++   if (d->provider != screen->tunix.provider || !tunix_window_export(pipe, texture, &handle)) {
+       d->failed = true;
+       return;
+    }
+@@ -320,32 +341,43 @@
+    xcb_pixmap_t pixmap = xcb_generate_id(conn);
+    /* XCB consumes fd. Both X and Wayland retain independent references if
+     * we free the XID immediately after posting or exit before completion. */
+-   d->create = xcb_dri3_pixmap_from_buffers_checked(
++   struct tunix_x11_frame *frame = NULL;
++   if (d->queue && !region) {
++      frame = malloc(sizeof(*frame));
++      if (!frame) {
++         close(fd);
++         d->failed = true;
++         return;
++      }
++   }
++   xcb_void_cookie_t create = xcb_dri3_pixmap_from_buffers_checked(
+       conn, pixmap, d->root, 1, d->width, d->height,
+       view.plane.stride, view.plane.offset, 0, 0, 0, 0, 0, 0, d->depth, 32,
+       view.image.modifier, &fd);
+-   if (d->queue && !region) {
+-      uint32_t options = !interval && d->async ? XCB_PRESENT_OPTION_ASYNC : 0;
+-      d->post = xcb_present_pixmap_checked(conn, d->target, pixmap, ++d->serial,
++   if (frame) {
++      uint32_t options = paced ? 0 : XCB_PRESENT_OPTION_ASYNC;
++      frame->create = create;
++      frame->serial = ++d->serial;
++      frame->post = xcb_present_pixmap_checked(conn, d->target, pixmap, frame->serial,
+                        XCB_NONE, XCB_NONE, 0, 0, XCB_NONE, XCB_NONE, XCB_NONE,
+                        options, 0, 0, 0, 0, NULL);
+-      d->release = xcb_free_pixmap_checked(conn, pixmap);
++      frame->release = xcb_free_pixmap_checked(conn, pixmap);
+       /* XCB sequence numbers can wrap to zero on a busy display. */
+-      d->checks = true;
+-      d->pending = true;
++      frame->checks = true;
++      tunix_present_sent(&d->submitted, &frame->pending, paced);
+       d->failed |= xcb_flush(conn) <= 0;
+    } else {
+       /* Pixmaps and GLX_MESA_copy_sub_buffer require X copy semantics. */
+       int x = region ? region->x : 0, y = region ? region->y : 0;
+       xcb_gcontext_t gc = xcb_generate_id(conn);
+       xcb_create_gc(conn, gc, d->target, XCB_GC_GRAPHICS_EXPOSURES, &(uint32_t){0});
+-      d->post = xcb_copy_area_checked(conn, pixmap, d->target, gc, x, y, x, y,
++      xcb_void_cookie_t post = xcb_copy_area_checked(conn, pixmap, d->target, gc, x, y, x, y,
+                                       region ? region->width : d->width,
+                                       region ? region->height : d->height);
+       xcb_free_gc(conn, gc);
+-      d->release = xcb_free_pixmap_checked(conn, pixmap);
+-      d->failed |= !accepted(conn, d->release);
+-      d->failed |= !accepted(conn, d->post);
+-      d->failed |= !accepted(conn, d->create);
+-   }
+-}
++      xcb_void_cookie_t release = xcb_free_pixmap_checked(conn, pixmap);
++      d->failed |= !accepted(conn, release);
++      d->failed |= !accepted(conn, post);
++      d->failed |= !accepted(conn, create);
++   }
++}
+diff --git a/src/x11/tunix_x11.h b/src/x11/tunix_x11.h
+--- a/src/x11/tunix_x11.h
++++ b/src/x11/tunix_x11.h
+@@ -10,6 +10,7 @@
+ #include <tunix/render_provider.h>
+ 
+ struct pipe_resource;
++struct pipe_context;
+ struct pipe_box;
+ struct tunix_x11_drawable;
+ 
+@@ -28,8 +29,8 @@
+                  bool window, const struct tunix_render_provider *);
+ void tunix_x11_destroy(struct tunix_x11_drawable *);
+ void tunix_x11_geometry(struct tunix_x11_drawable *, int *x, int *y, int *w, int *h);
+-void tunix_x11_present(struct tunix_x11_drawable *, struct pipe_resource *,
+-                       const struct pipe_box *, int interval);
++void tunix_x11_present(struct tunix_x11_drawable *, struct pipe_context *,
++                       struct pipe_resource *, const struct pipe_box *, int interval);
+ bool tunix_x11_upload(xcb_connection_t *, xcb_drawable_t, xcb_gcontext_t,
+                       unsigned depth, unsigned cpp, int fd, unsigned offset,
+                       unsigned stride, int x, int y, unsigned w, unsigned h);

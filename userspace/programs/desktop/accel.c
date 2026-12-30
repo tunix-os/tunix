@@ -13,6 +13,7 @@
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <sys/ioctl.h>
 #include <time.h>
 #include <tunix/display_inventory.h>
 #include <unistd.h>
@@ -58,6 +59,7 @@ struct Texture {
 struct Pass {
     struct wlr_render_pass base;
     struct Accel* owner;
+    bool failed;
 };
 
 static const char vertex_source[] = "attribute vec2 point;\n"
@@ -217,7 +219,8 @@ static void free_import(struct wlr_buffer* base) {
     struct Imported* buffer = wl_container_of(base, buffer, base);
     wl_list_remove(&buffer->release.link);
     wlr_buffer_finish(base);
-    glDeleteTextures(1, &buffer->texture);
+    if (buffer->texture)
+        glDeleteTextures(1, &buffer->texture);
     close(buffer->leaf);
     free(buffer);
 }
@@ -261,10 +264,12 @@ static void release_resource(struct wl_resource* resource) {
 
 static void wire_import(struct wl_client* client, struct wl_resource* object, uint32_t id, int fd) {
     struct Accel* gpu = wl_resource_get_user_data(object);
-    struct tunix_render_single view;
-    EGLImage image =
-        renderer_import(gpu->display, &gpu->renderer_info, fd, gpu->texture_limit, &view);
-    if (image == EGL_NO_IMAGE) {
+    // A newer commit may replace this one before the next repaint. Pin and
+    // validate the immutable image now, acquire it only if we actually draw it.
+    struct tunix_render_single view = {
+        .image = {.version = TU_RENDER_IMAGE_VERSION, .size = sizeof(view)}};
+    if (fcntl(fd, F_SETFD, FD_CLOEXEC) || ioctl(fd, TU_RENDER_DESCRIBE_IMAGE, &view) ||
+        !renderer_accepts(&gpu->renderer_info, gpu->texture_limit, &view)) {
         close(fd);
         goto invalid;
     }
@@ -272,7 +277,6 @@ static void wire_import(struct wl_client* client, struct wl_resource* object, ui
     struct Imported* buffer = calloc(1, sizeof(*buffer));
     if (!buffer) {
         close(fd);
-        eglDestroyImage(gpu->display, image);
         wl_client_post_no_memory(client);
         return;
     }
@@ -282,15 +286,6 @@ static void wire_import(struct wl_client* client, struct wl_resource* object, ui
     wlr_buffer_init(&buffer->base, &import_impl, view.image.width, view.image.height);
     buffer->release.notify = release_import;
     wl_signal_add(&buffer->base.events.release, &buffer->release);
-    glGenTextures(1, &buffer->texture);
-    glBindTexture(GL_TEXTURE_2D, buffer->texture);
-    configure_texture();
-    gpu->image_target(GL_TEXTURE_2D, (GLeglImageOES)image);
-    eglDestroyImage(gpu->display, image);
-    if (glGetError()) {
-        wlr_buffer_drop(&buffer->base);
-        goto invalid;
-    }
     buffer->resource = wl_resource_create(client, &wl_buffer_interface, 1, id);
     if (!buffer->resource) {
         wlr_buffer_drop(&buffer->base);
@@ -451,7 +446,6 @@ static struct wlr_texture* create_texture(struct wlr_renderer* renderer,
             return NULL;
         }
         texture->import = wlr_buffer_lock(buffer);
-        texture->texture = import->texture;
         // EGL export is an immutable device snapshot. Our texture pin keeps
         // it available for redraw after Mesa retires its Wayland object.
         notify_release(import);
@@ -490,11 +484,44 @@ static void draw(struct Accel* gpu, const struct wlr_box* box, const pixman_regi
     }
 }
 
+// The wlroots buffer lock pins the same leaf across Wayland release, client
+// exit and repaints on multiple monitors. Only EGL can complete the acquire.
+static GLuint acquire_texture(struct wlr_buffer* base) {
+    struct Imported* buffer = wl_container_of(base, buffer, base);
+    if (buffer->texture)
+        return buffer->texture;
+
+    struct Accel* gpu = buffer->owner;
+    EGLImage image = eglImportTunixSnapshotTUNIX(gpu->display, buffer->leaf, NULL);
+    if (image == EGL_NO_IMAGE)
+        return 0;
+
+    GLuint texture = 0;
+    glGenTextures(1, &texture);
+    glBindTexture(GL_TEXTURE_2D, texture);
+    configure_texture();
+    gpu->image_target(GL_TEXTURE_2D, (GLeglImageOES)image);
+    eglDestroyImage(gpu->display, image);
+    if (glGetError()) {
+        glDeleteTextures(1, &texture);
+        return 0;
+    }
+    buffer->texture = texture;
+    return texture;
+}
+
 static void draw_texture(struct wlr_render_pass* base,
                          const struct wlr_render_texture_options* options) {
     struct Pass* pass = wl_container_of(base, pass, base);
     struct Accel* gpu = pass->owner;
     struct Texture* texture = wl_container_of(options->texture, texture, base);
+    if (texture->import && !texture->texture) {
+        texture->texture = acquire_texture(texture->import);
+        if (!texture->texture) {
+            pass->failed = true;
+            return;
+        }
+    }
     struct wlr_box dst;
     struct wlr_fbox src;
     wlr_render_texture_options_get_dst_box(options, &dst);
@@ -532,8 +559,9 @@ static void draw_rect(struct wlr_render_pass* base, const struct wlr_render_rect
 
 static bool submit(struct wlr_render_pass* base) {
     struct Pass* pass = wl_container_of(base, pass, base);
+    const bool ok = glGetError() == GL_NO_ERROR && !pass->failed;
     free(pass);
-    return glGetError() == GL_NO_ERROR;
+    return ok;
 }
 
 static const struct wlr_render_pass_impl pass_impl = {

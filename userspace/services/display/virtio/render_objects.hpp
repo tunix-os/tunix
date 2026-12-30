@@ -12,6 +12,7 @@
 #include <tunix/render_image.h>
 #include <sys/ioctl.h>
 #include <errno.h>
+#include <time.h>
 #include <unistd.h>
 #include <new>
 #include <stdlib.h>
@@ -23,12 +24,38 @@ template <class Driver> class RenderObjects {
     using Index = internal::ObjectIndex;
     using Node = internal::ObjectNode;
 
+    struct Private;
     struct Texture {
         Node node;
         uint32_t handle;
         int watch;
         tunix_render_point written;
         bool immutable;
+        SnapshotResult result;
+
+        // Only snapshots which have never had a consumer attachment may
+        // remain on a producer context. A sampler view can outlive its name.
+        Private* producer;
+        Texture* next;
+        Texture** link;
+        Texture* returned;
+        uint64_t idle_since;
+
+        void insert(Texture*& list) {
+            next = list;
+            link = &list;
+            if (next)
+                next->link = &next;
+            list = this;
+        }
+
+        void unlink() {
+            *link = next;
+            if (next)
+                next->link = link;
+            link = nullptr;
+            next = nullptr;
+        }
     };
 
     struct Binding {
@@ -48,12 +75,16 @@ template <class Driver> class RenderObjects {
         uint64_t bytes;
         tunix_virgl_image layout;
         VirglStorage* storage;
+        Texture* exports;
+        Texture *spare, *last;
     };
 
     Index private_;
     SurfaceArena windows_;
     bool have_windows_{};
     Index textures_, names_, attached_;
+    Texture* idle_{};
+    Texture** idle_tail_ = &idle_;
     Driver& driver_;
     tunix::render::RenderBudget budget_;
 
@@ -61,27 +92,162 @@ template <class Driver> class RenderObjects {
         return (static_cast<unsigned __int128>(context) << 64) | value;
     }
 
-    int create_texture(int fd, const tunix_render_allocation& allocation, Texture*& result) {
+    // Returned slots form a FIFO per source and one global FIFO for eviction.
+    // The oldest returned write is the most likely to have retired already.
+    // Removing the global head also removes the head on that producer.
+    void take(Texture& texture) {
+        auto& source = *texture.producer;
+        if (source.spare != &texture)
+            _exit(1);
+        if (!(source.spare = texture.returned))
+            source.last = nullptr;
+        texture.returned = nullptr;
+        if (!texture.next)
+            idle_tail_ = texture.link;
+        texture.unlink();
+    }
+
+    void recycle(Texture& texture) {
+        texture.unlink();
+        auto& source = *texture.producer;
+        if (source.last)
+            source.last->returned = &texture;
+        else
+            source.spare = &texture;
+        source.last = &texture;
+        texture.insert(*idle_tail_);
+        idle_tail_ = &texture.next;
+
+        // Match Mesa's one-second resource cache. An idle session has no
+        // timer. Trim one cold slot per return, or drain under pressure.
+        timespec now{};
+        if (clock_gettime(CLOCK_MONOTONIC, &now) == 0) {
+            constexpr uint64_t second = 1000000000;
+            texture.idle_since = uint64_t(now.tv_sec) * second + now.tv_nsec;
+            if (texture.idle_since - idle_->idle_since >= second)
+                destroy(*idle_);
+        }
+    }
+
+    // Called under the registry lock. The detach fence covers all submitted
+    // writes, including one still referencing result during producer teardown.
+    void disown(Texture& texture) {
+        if (auto* source = texture.producer) {
+            driver_.render_resource(gpu_cmd::detach_resource, source->context, texture.handle);
+            if (source->spare == &texture)
+                take(texture);
+            else
+                texture.unlink();
+            texture.producer = nullptr;
+        }
+    }
+
+    void destroy(Texture& texture) {
+        disown(texture);
+        driver_.render_resource(gpu_cmd::unref, 0, texture.handle);
+        close(texture.watch);
+        free(&texture);
+    }
+
+    int create_texture(int fd, const tunix_render_allocation& allocation, Texture*& result,
+                       Private* source = nullptr) {
+        const int watch = allocate_fd([&] { return ioctl(fd, TU_RENDER_WATCH, nullptr); });
+        if (watch < 0)
+            return errno;
         auto* texture = static_cast<Texture*>(calloc(1, sizeof(Texture)));
-        if (!texture)
-            return ENOMEM;
-        texture->watch = ioctl(fd, TU_RENDER_WATCH, nullptr);
         const int error =
-            texture->watch < 0 ? errno : driver_.render_texture(allocation.layout, texture->handle);
+            texture ? driver_.render_texture(allocation.layout, texture->handle) : ENOMEM;
         if (error) {
-            if (texture->watch >= 0)
-                close(texture->watch);
+            close(watch);
             free(texture);
             return error;
         }
+        if (source) {
+            driver_.render_resource(gpu_cmd::attach_resource, source->context, texture->handle);
+            texture->producer = source;
+        }
+        texture->watch = watch;
+        if (source)
+            texture->insert(source->exports);
         if (!textures_.insert(texture->node, allocation.allocation, texture))
             _exit(1);
         result = texture;
         return 0;
     }
 
+    // The watch is disarmed after HUP. Complete the last device
+    // write before rearming it. The kernel verifies that the exact old leaf
+    // generation is gone, including references in SCM_RIGHTS messages.
+    int snapshot(Private* source, const tunix_render_single& image, Texture*& target, int& leaf,
+                 uint32_t* wait_distance) {
+        if (source && source->spare) {
+            auto& t = *source->spare;
+            const uint64_t distance = image.image.ready.sequence - t.written.sequence;
+            const bool yield = wait_distance && distance && distance <= UINT32_MAX;
+            switch (driver_.acquire_snapshot(t.result, !yield)) {
+            case SnapshotResult::pending:
+                // No mutation, allocation or command publication yet. The
+                // client can wait without holding up unrelated producers.
+                *wait_distance = uint32_t(distance);
+                return EAGAIN;
+            case SnapshotResult::failed:
+                destroy(t);
+                return EIO;
+            case SnapshotResult::ready:
+                break;
+            }
+            tunix_render_reissue next{t.watch, 0, uint64_t(t.node.key), image.image.ready.sequence};
+            leaf = ioctl(0, TU_RENDER_REISSUE_IMAGE, &next);
+            if (leaf >= 0) {
+                take(t);
+                t.insert(source->exports);
+                if (!textures_.insert(t.node, next.allocation, &t))
+                    _exit(1);
+                target = &t;
+                return 0;
+            }
+            // The last-close notification may still be retiring its own
+            // reference. Leave this slot charged and use a separate one.
+            if (errno != EBUSY && !reclaim(errno))
+                return errno;
+        }
+        leaf = allocate_fd([&] { return ioctl(0, TU_RENDER_CREATE_IMAGE, &image); });
+        if (leaf < 0)
+            return errno;
+        tunix_render_import allocation{leaf, 0, {}};
+        const int error = ioctl(0, TU_RENDER_IMPORT, &allocation)
+                              ? errno
+                              : create_texture(leaf, allocation.allocation, target, source);
+        if (error)
+            close(leaf);
+        return error;
+    }
+
+    bool acquire(Texture& texture) {
+        return !texture.immutable ||
+               driver_.acquire_snapshot(texture.result, true) == SnapshotResult::ready;
+    }
+
 public:
     explicit RenderObjects(Driver& driver) : driver_(driver) {}
+
+    /** Under the registry lock, evict only returned slots on memory or
+     * descriptor exhaustion. True means a failed allocation can be retried.
+     * Watches keep their full kernel charge until reissue or eviction. */
+    bool reclaim(int error) {
+        if (!idle_ || (error != ENOMEM && error != EMFILE && error != ENFILE))
+            return false;
+        while (idle_)
+            destroy(*idle_);
+        return true;
+    }
+
+    /** Under the registry lock. Only retry descriptor allocations which
+     * leave ownership unchanged on failure. Includes scanout reservations. */
+    template <class Allocate> int allocate_fd(Allocate allocate) {
+        const int fd = allocate();
+        return fd < 0 && reclaim(errno) ? allocate() : fd;
+    }
 
     tunix::render::RenderBudget& budget() {
         return budget_;
@@ -117,7 +283,7 @@ public:
         auto* entry = static_cast<Binding*>(calloc(1, sizeof(Binding)));
         if (!entry)
             return ENOMEM;
-        entry->leaf = dup(fd);
+        entry->leaf = allocate_fd([&] { return dup(fd); });
         if (entry->leaf < 0) {
             free(entry);
             return errno;
@@ -135,11 +301,16 @@ public:
             error = ESTALE;
         else if (immutable && (!texture->immutable || info.layout.rights != TU_RENDER_SAMPLE))
             error = EPERM;
+        else if (!acquire(*texture))
+            error = EIO;
         if (error) {
             close(entry->leaf);
             free(entry);
             return error;
         }
+        // A sampler view can outlive the importing name. Once bound into
+        // another context the producer must never recycle this backing.
+        disown(*texture);
         driver_.render_resource(gpu_cmd::attach_resource, context, texture->handle);
         if (create) {
             if (!driver_.render_clear(context, texture->handle, info.layout))
@@ -235,7 +406,10 @@ public:
         auto* resource = static_cast<Private*>(calloc(1, extra));
         if (!resource)
             return ENOMEM;
-        if (const auto error = budget_.acquire(bytes)) {
+        int error = budget_.acquire(bytes);
+        if (error && reclaim(error))
+            error = budget_.acquire(bytes);
+        if (error) {
             free(resource);
             return error;
         }
@@ -250,7 +424,7 @@ public:
                 return ENOMEM;
             }
         }
-        int error = driver_.render_image(layout, resource->handle, mapped ? context : 0);
+        error = driver_.render_image(layout, resource->handle, mapped ? context : 0);
         if (!error) {
             driver_.render_resource(gpu_cmd::attach_resource, context, resource->handle);
             resource->layout = layout;
@@ -277,61 +451,78 @@ public:
     }
 
     int export_private(uint32_t context, uint64_t sequence, uint32_t source_name, int& watch,
-                       uint64_t& identity, int& reply) {
+                       uint64_t& identity, int& reply, VirglState* stream, const char* lane,
+                       tunix_virgl_submit batch, uint32_t& wait_distance) {
         auto* node = private_.find(key(context, source_name));
         if (!node)
             return ENOENT;
-        const auto& source = *static_cast<const Private*>(node->object);
+        auto& source = *static_cast<Private*>(node->object);
         // Only full-color images can become a public presentation leaf.
         if (source.layout.target != plane || source.layout.samples > 1 ||
             !presentable(source.layout.format))
             return EINVAL;
         const auto width = source.layout.width, height = source.layout.height;
         // VirGL owns the physical tiling. Describe the logical pixels only.
-        // Stage a sample-only leaf privately and publish it after the blit
-        // fence, without ever minting a transferable target for this image.
+        // Each export gets a fresh identity. The provider checks the exact
+        // completion before exposing any pixels from a queued snapshot.
         const uint64_t pitch = uint64_t(width) * 4;
         uint64_t bytes;
         if (__builtin_mul_overflow(pitch, height, &bytes))
             return EOVERFLOW;
-        tunix_render_single image{
-            {TU_RENDER_IMAGE_VERSION, sizeof(image), 0, 0, 0, width, height,
-             TU_RENDER_ARGB8888, 1, TU_RENDER_MOD_PRIVATE, bytes, TU_RENDER_SAMPLE,
-             TU_RENDER_SNAPSHOT, {context, sequence}},
-            {0, pitch, bytes}};
-        const int leaf = ioctl(0, TU_RENDER_CREATE_IMAGE, &image);
-        if (leaf < 0)
-            return errno;
-        tunix_render_import allocation{leaf, 0, {}};
+        tunix_render_single image{{TU_RENDER_IMAGE_VERSION,
+                                   sizeof(image),
+                                   0,
+                                   0,
+                                   0,
+                                   width,
+                                   height,
+                                   TU_RENDER_ARGB8888,
+                                   1,
+                                   TU_RENDER_MOD_PRIVATE,
+                                   bytes,
+                                   TU_RENDER_SAMPLE,
+                                   stream ? TU_RENDER_QUEUED_SNAPSHOT : TU_RENDER_SNAPSHOT,
+                                   {context, sequence}},
+                                  {0, pitch, bytes}};
+        int leaf;
         Texture* target{};
-        int error = ioctl(0, TU_RENDER_IMPORT, &allocation)
-                        ? errno
-                        : create_texture(leaf, allocation.allocation, target);
-        if (!error) {
-            watch = target->watch;
-            identity = allocation.allocation.allocation;
-            // The full blit initializes the texture before a read-only
-            // leaf is published. Keep this destination private until then.
+        if (auto error = snapshot(stream ? &source : nullptr, image, target, leaf,
+                                  batch.flags & TU_VIRGL_YIELD_REUSE ? &wait_distance : nullptr))
+            return error;
+        watch = target->watch;
+        identity = uint64_t(target->node.key);
+        if (!stream)
             driver_.render_resource(gpu_cmd::attach_resource, context, target->handle);
-            RenderBlit region{{1, 0, 0, width, height}, {2, 0, 0, width, height}};
-            BlitSubmission draw{};
-            Header header{};
-            header.context = context;
-            auto resolve = [&](uint32_t name, RenderAccess, RenderView& view) {
-                view = name == 1 ? RenderView{source.handle, width, height, source.layout.format}
-                                 : RenderView{target->handle, width, height};
-                return true;
-            };
-            if (!encode_blit(region, header, resolve, draw) || !driver_.render_blit(context, draw))
+        RenderBlit region{{1, 0, 0, width, height}, {2, 0, 0, width, height}};
+        BlitSubmission draw{};
+        Header header{};
+        header.context = context;
+        auto resolve = [&](uint32_t name, RenderAccess, RenderView& view) {
+            view = name == 1 ? RenderView{source.handle, width, height, source.layout.format}
+                             : RenderView{target->handle, width, height};
+            return true;
+        };
+        if (!encode_blit(region, header, resolve, draw))
+            _exit(1);
+        if (stream) {
+            const int error =
+                virgl(context, *stream, sequence, lane, batch, &draw, &target->result);
+            if (error) {
+                // Keep the watch registered for ordinary retirement. No
+                // consumer receives a leaf or observes the previous pixels.
+                disown(*target);
+                close(leaf);
+                return error;
+            }
+        } else {
+            if (!driver_.render_blit(context, draw))
                 _exit(1);
             driver_.render_resource(gpu_cmd::detach_resource, context, target->handle);
-            target->immutable = true;
-            target->written = {context, sequence};
-            reply = leaf;
-        } else {
-            close(leaf);
         }
-        return error;
+        target->immutable = true;
+        target->written = {context, sequence};
+        reply = leaf;
+        return 0;
     }
 
     void release_extent(Private& resource) {
@@ -347,6 +538,12 @@ public:
         if (!node)
             return drop(context, name);
         auto* resource = static_cast<Private*>(node->object);
+        // Published leaves can outlive their source, but never carry a
+        // pointer into the retired producer or its completion page.
+        while (resource->exports)
+            disown(*resource->exports);
+        while (resource->spare)
+            destroy(*resource->spare);
         if (state)
             driver_.detach_transfer(state->transfer, resource->handle);
         if (resource->storage)
@@ -389,6 +586,13 @@ public:
                             req.operation == TU_RENDER_VIRGL_WRITE_DIRECT;
         if (direct && (!state || !state->transfer.identity))
             return EINVAL;
+        if (direct && !upload && box.offset < state->transfer.upload_bytes)
+            return EINVAL;
+        if (direct && upload && state->transfer.staging) {
+            // The legacy direct op has already supplied its single box.
+            return virgl(context, *state, req.sequence, reinterpret_cast<const char*>(&box),
+                         {1, 0, 0, 0}, nullptr, nullptr, !queued);
+        }
         if (!direct && state)
             driver_.detach_transfer(state->transfer, r.handle);
         // Query buffers use attached iovecs as authoritative storage. Only
@@ -399,65 +603,106 @@ public:
             queued || (direct && !upload) ? req.sequence : 0);
     }
 
+    /** Encode typed uploads, translate a private command copy, then append
+     * the provider's blit. Only the middle span is client command language.
+     * Invalid tails publish no prefix and leave no speculative state behind. */
     int virgl(uint32_t context, VirglState& state, uint64_t sequence, const char* wire,
-              size_t bytes) {
-        if (!bytes || bytes % sizeof(uint32_t) || bytes > TU_RENDER_VIRGL_COMMAND_BYTES)
-            return EINVAL;
-        return driver_.render_virgl(
-            context, state, sequence, wire, bytes, [&](uint32_t* words, size_t count) {
-                uint32_t invalid;
-                const bool valid = translate_virgl(
-                    words, count,
-                    [&](uint32_t& id, VirglUse use, uint32_t format) {
-                        auto* node = private_.find(key(context, id));
-                        if (!node) {
-                            auto* shared = names_.find(key(context, id));
-                            if (!shared || use != VirglUse::sample)
-                                return false;
-                            const auto& binding = *static_cast<const Binding*>(shared->object);
-                            if (!binding.texture->immutable ||
-                                binding.layout.rights != TU_RENDER_SAMPLE)
-                                return false;
-                            id = binding.texture->handle;
-                            return true;
-                        }
-                        const auto& r = *static_cast<const Private*>(node->object);
-                        const auto& a = r.layout;
-                        const bool raw = a.target == buffer;
-                        // Buffer bindings are hints and may change during
-                        // orphaning. Only custom query state is host RAM.
-                        if (use == VirglUse::query) {
-                            if (!raw || a.bind != VIRGL_BIND_CUSTOM ||
-                                a.width < sizeof(virgl_host_query_state))
-                                return false;
-                        } else if (a.bind == VIRGL_BIND_CUSTOM) {
-                            return false;
-                        } else if (use == VirglUse::surface) {
-                            const auto backing = block(a.format), view = block(format);
-                            const unsigned bind = backing.depth_stencil ? VIRGL_BIND_DEPTH_STENCIL
-                                                                        : VIRGL_BIND_RENDER_TARGET;
-                            if (raw || !(a.bind & bind) || view.bytes != backing.bytes ||
-                                view.compressed() || view.depth_stencil != backing.depth_stencil)
-                                return false;
-                        } else if (use == VirglUse::sample) {
-                            if (!raw && !(a.bind & VIRGL_BIND_SAMPLER_VIEW))
-                                return false;
-                        } else if (use == VirglUse::clear) {
-                            if (raw || block(a.format).compressed())
-                                return false;
-                        } else if (use != VirglUse::image && use != VirglUse::copy_source &&
-                                   use != VirglUse::copy_target && !raw) {
-                            return false;
-                        }
-                        id = r.handle;
-                        return true;
-                    },
-                    &invalid);
-                if (!valid)
-                    dprintf(2, "virtio-gpu: refused VirGL op=%u object=%u len=%u\n", invalid & 255,
-                            (invalid >> 8) & 255, invalid >> 16);
-                return valid;
+              tunix_virgl_submit batch, const BlitSubmission* blit = nullptr,
+              SnapshotResult* result = nullptr, bool synchronous = false) {
+        const uint32_t bytes = batch.uploads * sizeof(PixelCopy) + batch.commands +
+                               (blit ? TU_VIRGL_SNAPSHOT_BYTES : 0);
+        bool published = false;
+        auto prepare = [&](uint8_t* out, auto publish) {
+            auto* copies = reinterpret_cast<PixelCopy*>(out);
+            for (unsigned i = 0; i < batch.uploads; ++i) {
+                tunix_virgl_box box;
+                memcpy(&box, wire + i * sizeof(box), sizeof(box));
+                auto* node = private_.find(key(context, box.rect.name));
+                if (!node)
+                    return EINVAL;
+                const auto& r = *static_cast<const Private*>(node->object);
+                uint32_t size;
+                if (r.storage || !validate_box(r.layout, box, state.transfer.upload_bytes, size))
+                    return EINVAL;
+                copies[i].encode(box, r.handle, state.transfer.staging);
+            }
+            auto* words = reinterpret_cast<uint32_t*>(out + batch.uploads * sizeof(PixelCopy));
+            const auto count = batch.commands / sizeof(uint32_t);
+            if (batch.commands) {
+                memcpy(words, wire + batch.uploads * sizeof(tunix_virgl_box), batch.commands);
+                if (!translate(context, words, count))
+                    return EINVAL;
+            }
+            if (blit)
+                memcpy(words + count, &blit->opcode, TU_VIRGL_SNAPSHOT_BYTES);
+            return state.submit(words, count, [&] {
+                published = true;
+                return publish();
             });
+        };
+        // A failed state reservation rolls back under the queue lock. Drop
+        // that lock before trimming idle images and revalidating the batch.
+        // Never retry a command that reached the device.
+        auto submit = [&] {
+            return driver_.render_virgl(context, state.timeline, sequence, bytes, prepare, result,
+                                        synchronous);
+        };
+        const int error = submit();
+        return !published && reclaim(error) ? submit() : error;
+    }
+
+    bool translate(uint32_t context, uint32_t* words, size_t count) {
+        uint32_t invalid;
+        const bool valid = translate_virgl(
+            words, count,
+            [&](uint32_t& id, VirglUse use, uint32_t format) {
+                auto* node = private_.find(key(context, id));
+                if (!node) {
+                    auto* shared = names_.find(key(context, id));
+                    if (!shared || use != VirglUse::sample)
+                        return false;
+                    const auto& binding = *static_cast<const Binding*>(shared->object);
+                    if (!binding.texture->immutable || binding.layout.rights != TU_RENDER_SAMPLE)
+                        return false;
+                    id = binding.texture->handle;
+                    return true;
+                }
+                const auto& r = *static_cast<const Private*>(node->object);
+                const auto& a = r.layout;
+                const bool raw = a.target == buffer;
+                // Buffer bindings are hints and may change during
+                // orphaning. Only custom query state is host RAM.
+                if (use == VirglUse::query) {
+                    if (!raw || a.bind != VIRGL_BIND_CUSTOM ||
+                        a.width < sizeof(virgl_host_query_state))
+                        return false;
+                } else if (a.bind == VIRGL_BIND_CUSTOM) {
+                    return false;
+                } else if (use == VirglUse::surface) {
+                    const auto backing = block(a.format), view = block(format);
+                    const unsigned bind =
+                        backing.depth_stencil ? VIRGL_BIND_DEPTH_STENCIL : VIRGL_BIND_RENDER_TARGET;
+                    if (raw || !(a.bind & bind) || view.bytes != backing.bytes ||
+                        view.compressed() || view.depth_stencil != backing.depth_stencil)
+                        return false;
+                } else if (use == VirglUse::sample) {
+                    if (!raw && !(a.bind & VIRGL_BIND_SAMPLER_VIEW))
+                        return false;
+                } else if (use == VirglUse::clear) {
+                    if (raw || block(a.format).compressed())
+                        return false;
+                } else if (use != VirglUse::image && use != VirglUse::copy_source &&
+                           use != VirglUse::copy_target && !raw) {
+                    return false;
+                }
+                id = r.handle;
+                return true;
+            },
+            &invalid);
+        if (!valid)
+            dprintf(2, "virtio-gpu: refused VirGL op=%u object=%u len=%u\n", invalid & 255,
+                    (invalid >> 8) & 255, invalid >> 16);
+        return valid;
     }
 
     void disconnect(uint32_t context) {
@@ -479,15 +724,17 @@ public:
         if (!node)
             _exit(1);
         auto* texture = static_cast<Texture*>(node->object);
-        driver_.render_resource(gpu_cmd::unref, 0, texture->handle);
         if (!textures_.remove(*node))
             _exit(1);
-        close(texture->watch);
-        free(texture);
+        if (texture->producer)
+            recycle(*texture);
+        else
+            destroy(*texture);
     }
 
-    /** Lookup while holding the render registry lock. The SCM_RIGHTS file
-     * pin keeps the texture alive until the caller's sampling fence retires. */
+    /** Lookup under the render registry lock. For direct scanout the caller
+     * pins the leaf through the fenced replacement or output disable. There
+     * is no residual sampler view, so last close can return it to the pool. */
     int present_source(int fd, tunix_render_point acquire, RenderView& view, bool& immutable) {
         tunix_render_import request{fd, 0, {}};
         if (ioctl(0, TU_RENDER_IMPORT, &request))
@@ -498,10 +745,12 @@ public:
         auto* node = textures_.find(info.allocation);
         if (!node)
             return ESTALE;
-        const auto& texture = *static_cast<const Texture*>(node->object);
+        auto& texture = *static_cast<Texture*>(node->object);
         if ((acquire.context || acquire.sequence) && (texture.written.context != acquire.context ||
                                                       texture.written.sequence != acquire.sequence))
             return ESTALE;
+        if (!this->acquire(texture))
+            return EIO;
         view = {texture.handle, info.layout.width, info.layout.height};
         immutable = texture.immutable;
         return 0;

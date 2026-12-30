@@ -63,12 +63,16 @@ for GPU limits. Mesa intersects the two before advertising extensions.
 | `READ_BOX`, `WRITE_BOX` | One mip slice per request. Validate coordinates in texels, byte stride and the final byte of the last block row. Resolve multisampled images before transfer. |
 | `TRANSFER_LANE`, `READ_DIRECT`, `WRITE_DIRECT` | An opted-in stream can borrow a larger CPU/DMA window. The driver supplies the backing and translates a validated box into one transfer. Hold the data stable until completion. Under memory pressure Mesa can split transfers into smaller tiles. |
 | `QUEUE_UPLOAD` | Transfer from an opted-in stream's pixel window. Keep the source range unchanged until its timeline sequence retires. |
+| `COPY_LANE` | Attach a page-aligned prefix of the pixel window to a driver-owned staging resource. Reserve any suffix for readback. Requires `TU_VIRGL_BATCH_UPLOAD`. |
+| `SUBMIT` | Validate upload boxes, commands and an optional final snapshot together. The driver encodes the transfers and blit. One fence covers the entire submission. |
 | `COMMAND` | Copy once into private DMA storage, check the packet structure and replace resource operands with provider-owned names. Account state and shader fragments before publication. No client-supplied DMA addresses, attachment, blob-management or video commands pass through. |
 | `EXPORT`, `IMPORT` | Export produces a fenced, immutable color snapshot. Another context may sample the leaf. It cannot write it or gain presentation rights. |
 | `STORAGE` | Persistent coherent buffer with page-rounded, initialized host storage. Requires both a negotiated host-visible window and renderer support. No raw BAR offset or device handle crosses the application interface. |
 
-**Fence semantics** depend on enrollment. Ordinary command replies wait for
-retirement. `STREAM` reserves the last cache line of the shared lane for a
+### Completion and waiting
+
+Ordinary command replies wait for retirement.
+`STREAM` reserves the last cache line of the shared lane for a
 timeline before the first submit. A successful command reply then means
 queued. Read the completed sequence with acquire ordering, or submit
 `WAIT` for an earlier command on the same connection. `UINT64_MAX` indicates
@@ -79,30 +83,56 @@ can arrive out of order. Each completed descriptor becomes reusable immediately,
 while the command bytes and timelines advance in submission order. Synchronous
 resource transitions drain earlier submissions before taking over staging.
 
-**Pixel transfers** can use a per-connection DMA window. Mesa starts with
-the ordinary command lane. A large transfer can fund a window immediately.
+With `TU_VIRGL_TIMELINE_EVENT`, a client can block on its own stream
+without making the provider wait inside dispatch. One waiter publishes
+`wake_at`, checks `completed` again and waits on that word together with
+the connection. Recheck after every wake. Driver loss invalidates the
+stream. Mesa can fall back to `WAIT` to engage the device watchdog.
+
+### Window snapshots
+
+An asynchronous export requires [deferred acquire](render-contract.md#immutable-color-exchange)
+at both ends. A driver-private receipt follows the snapshot even if its
+producer exits. First use waits for the blit and fails if it or any earlier
+command on the stream failed.
+
+| Situation | Driver action |
+| --- | --- |
+| Released without sampling | Keep the charged texture on its producing resource. Only a retired write and the last leaf's disappearance permit reissue. |
+| Prior write still pending | With `TU_VIRGL_YIELD_REUSE`, the driver can refuse before publication. On `EAGAIN` with a nonzero `name`, wait for `request.sequence - name` and submit with a fresh sequence. |
+| Binding for sampling | Remove the texture from reuse. GPU sampler views can outlive an imported name. |
+| Direct scanout | Hold a leaf through the fenced replacement or output disable. The texture can return to the producer after the last leaf closes. |
+| Release, pressure or producer teardown | Reclaim cold storage in return order. Drop spare textures on pressure or teardown. Active leaves keep their backing. |
+
+### Pixel transfers
+
+Mesa starts with the ordinary command lane. A large transfer can fund a
+window immediately.
 On providers offering queued uploads, repeated smaller texture writes also
-qualify once their total fills a lane. At that point tightly packed updates
-can use the same rotating slots as large uploads. If allocation fails, Mesa
-keeps using the ordinary lane and retries growth on increased demand.
+qualify once their total fills a lane. Mesa reserves only the bytes needed
+by each transfer, including alignment and wrap padding. Growth follows
+burst demand. On allocation failure it can tile through a smaller window
+or the ordinary lane.
 
 | Request | When the CPU can reuse the bytes |
 | --- | --- |
 | Direct read | The driver queues the read after the draw on the same context and waits through the read's fence before replying. This covers both the draw and the DMA without a separate round trip for the draw. |
 | Direct write | The device has consumed the source on successful reply. |
-| Queued upload | Wait for the corresponding timeline sequence. Mesa alternates slots so it can fill one while the device consumes the other. |
+| Queued upload or batch | A range stays live through the corresponding timeline sequence. Wait only when a new reservation would overwrite an outstanding range. |
 
-Large, aligned writes into these DMA pages use AVX2 streaming stores
-followed by a store fence before publication. Small writes and row copies
-use libc.
+Mesa can reorder four 8-bit channels per pixel with AVX2 during format
+conversion. For large, aligned DMA uploads, it streams tightly packed
+pixels or complete vectors from padded rows and fences once per tile.
+The transfer excludes row padding. Small or unaligned copies use libc.
 
-When a client uses both directions for large transfers, Mesa requests room
-for a separate readback range. The driver can keep an upload texture and a
-readback target attached at the same time. It validates every box against
-the full grant, then translates its byte offset into the resource's own
-attachment. If the requested ranges overlap, it fences and detaches the
-conflicting translation first. Clients with smaller grants can still tile
-or reuse the whole window in either direction.
+For batched writes, the driver checks each destination and staging range.
+Only the driver can encode `COPY_TRANSFER3D`. The host orders it against
+previous draws. CPU-only shadows can be filled while those draws run.
+Reads and device-visible mappings retain their synchronization.
+
+Without staging support, the driver maps just the pages touched after
+a resource switch. It can widen the attachment on repeated use. Conflicting
+translations are fenced and detached before the range changes owners.
 
 For a large, tightly packed, read-only texture map, Gallium can borrow a
 completed slice until unmap. This avoids copying it through the texture's

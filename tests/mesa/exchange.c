@@ -309,7 +309,8 @@ int main(int argc, char** argv) {
             .image = {.version = TU_RENDER_IMAGE_VERSION, .size = sizeof(view)}};
         CHECK(!ioctl(leaf, TU_RENDER_DESCRIBE_IMAGE, &view));
         const uint64_t layout = tunix_render_snapshot_layout(&view);
-        CHECK(layout && view.image.width == width && view.image.height == height);
+        CHECK(layout && !(view.image.flags & TU_RENDER_QUEUED_SNAPSHOT) &&
+              view.image.width == width && view.image.height == height);
         if (!device) {
             CHECK(layout == TU_RENDER_LINEAR_V2 && view.plane.stride > width * 4);
             CHECK(view.image.ready.context > UINT32_MAX);
@@ -319,22 +320,32 @@ int main(int argc, char** argv) {
         }
         CHECK(!reject_feedback(UINT64_MAX, layout));
         CHECK(!reject_feedback(view.image.provider, UINT32_C(1) << 31));
-        CHECK(!socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, fds));
-        child = fork();
-        CHECK(child >= 0);
-        if (!child) {
-            close(fds[0]);
-            close(leaf);
-            _exit(send_frames(fds[1], view.image.provider, layout));
-        }
-        close(fds[1]);
         CHECK(!open_screen(&s, view.image.provider, device));
         CHECK(s.renderer.context != view.image.ready.context && (s.renderer.imports & layout));
         CHECK(!sample(&s, leaf, layout, 0));
-        CHECK(!receive_frames(&s, fds[0], view.image.provider, layout));
-        CHECK(waitpid(child, &status, 0) == child && !status);
         close(leaf);
+        // Exercise each contract independently, including a compositor that
+        // only accepts completed images on a provider with queued snapshots.
+        uint64_t common = s.renderer.imports & s.renderer.exports;
         CHECK(!close_screen(&s));
+        CHECK(common & layout);
+        while (common) {
+            const uint64_t contract = common & -common;
+            common &= common - 1;
+            CHECK(contract <= UINT32_MAX);
+            CHECK(!socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, fds));
+            child = fork();
+            CHECK(child >= 0);
+            if (!child) {
+                close(fds[0]);
+                _exit(send_frames(fds[1], view.image.provider, contract));
+            }
+            close(fds[1]);
+            CHECK(!open_screen(&s, view.image.provider, device));
+            CHECK(!receive_frames(&s, fds[0], view.image.provider, contract));
+            CHECK(waitpid(child, &status, 0) == child && !status);
+            CHECK(!close_screen(&s));
+        }
         printf("exchange: provider=%llu format=%x stride=%llu verified %u pixels\n",
                (unsigned long long)view.image.provider, view.image.format,
                (unsigned long long)view.plane.stride, width * height);

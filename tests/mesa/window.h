@@ -15,6 +15,7 @@ struct sink {
     uint64_t provider;
     uint32_t layouts;
     struct wl_resource* attached;
+    struct wl_resource* retained;
     struct wl_listener disconnected;
     unsigned commits;
     int error;
@@ -80,9 +81,20 @@ static void commit(struct wl_client* client, struct wl_resource* resource) {
         sink->error = 1;
         return;
     }
-    const int fd = (int)(intptr_t)wl_resource_get_user_data(sink->attached);
-    sink->error |= sample(sink->screen, fd, sink->layouts, ++sink->commits);
-    wl_buffer_send_release(sink->attached);
+    // Hold the first commit across a redraw. Sample both *after* the second
+    // commit, newest first. Premature reuse would show blue in both buffers.
+    sink->commits++;
+    if (!sink->retained) {
+        sink->retained = sink->attached;
+    } else {
+        const int current = (int)(intptr_t)wl_resource_get_user_data(sink->attached);
+        const int earlier = (int)(intptr_t)wl_resource_get_user_data(sink->retained);
+        sink->error |= sample(sink->screen, current, sink->layouts, 2);
+        wl_buffer_send_release(sink->attached);
+        sink->error |= sample(sink->screen, earlier, sink->layouts, 1);
+        wl_buffer_send_release(sink->retained);
+        sink->retained = NULL;
+    }
     sink->attached = NULL;
 }
 
@@ -125,7 +137,7 @@ static int receive_frames(struct screen* screen, int fd, uint64_t provider, uint
     wl_client_add_destroy_listener(client, &sink.disconnected);
     wl_display_run(display);
     wl_display_destroy(display);
-    CHECK(sink.commits == (screen ? 2u : 0u) && !sink.error);
+    CHECK(sink.commits == (screen ? 4u : 0u) && !sink.retained && !sink.error);
     return 0;
 }
 
@@ -198,8 +210,8 @@ static int send_frames(int fd, uint64_t provider, uint64_t layout) {
     CHECK(window);
     EGLSurface output = eglCreateWindowSurface(egl, config, (EGLNativeWindowType)window, NULL);
     CHECK(output && eglMakeCurrent(egl, output, output, context) && eglSwapInterval(egl, 0));
-    for (int pass = 0; pass < 2; ++pass) {
-        glClearColor(1 - pass, 0, pass, 1);
+    for (int pass = 0; pass < 4; ++pass) {
+        glClearColor(1 - pass % 2, 0, pass % 2, 1);
         glClear(GL_COLOR_BUFFER_BIT);
         // GL window coordinates start at the bottom. Put a marker near the
         // top left so an inverted or mirrored export cannot pass this test.
@@ -209,8 +221,12 @@ static int send_frames(int fd, uint64_t provider, uint64_t layout) {
         glClear(GL_COLOR_BUFFER_BIT);
         glDisable(GL_SCISSOR_TEST);
         CHECK(!glGetError() && eglSwapBuffers(egl, output));
+        // An aged buffer must not stall the swap that lets the compositor
+        // release it. The second pair also exercises out-of-order callbacks.
+        CHECK(wl_display_roundtrip(display) >= 0);
+        if (pass == 0)
+            usleep(5000);
     }
-    CHECK(wl_display_roundtrip(display) >= 0);
     CHECK(eglMakeCurrent(egl, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT));
     CHECK(eglDestroySurface(egl, output) && eglDestroyContext(egl, context) && eglTerminate(egl));
     wl_egl_window_destroy(window);

@@ -195,7 +195,7 @@ describes the smaller `twc` compositor. See [TVVT](tvvt.md) for the full desktop
 
 | Layer | Tunix implementation |
 | --- | --- |
-| Connection | Pathname Unix streams under a directory owned by the session user with mode 0700. Message and FD framing use upstream libwayland. The kernel checks rights on each transferred descriptor. |
+| Connection | Libwayland creates pathname listeners in the session user's mode 0700 directory and offers [direct streams](unix-direct.md). Clients use ordinary Wayland framing. The kernel handles descriptor transfer and connections that cannot enroll. |
 | Event loop | Upstream epoll scheduling and timer heap. A lazy monotonic helper wakes its loop's pollable FD at the current heap deadline. A POSIX signal watcher parks in sigwait and forwards the notification through a socket. Out-of-loop poll wakes may need revalidation. |
 | Software buffers | ARGB8888 and XRGB8888. The compositor uses checked copies from untrusted SHM into an owned image, then releases the client buffer. The standard libwayland access API exposes a temporary checked snapshot. Native compositors can use the checked copy directly and handle an invalidated backing store before composition. |
 | Compositor | One migratable process with a Pixman scene, one output and xdg-shell v1 toplevels. Windows and regions allocate on demand. Damage limits the buffer copy and repaint. The same scene can use the accelerated backend. |
@@ -217,7 +217,7 @@ twc --socket "$WAYLAND_DISPLAY" &
 weston-simple-shm
 ```
 
-`make -j32 test-wayland-wire` checks the native libraries, UNIX ancillary data,
+`make -j32 test-wayland-wire` checks direct enrollment, descriptor order on both paths,
 outer event readiness and graceful disconnect. `test-wayland-scene` checks
 overlap, blending, a configure/resize cycle, truncated SHM recovery and the
 Weston client. `test-wayland-output` places that workload on a 2D virtio GPU,
@@ -316,10 +316,16 @@ A software compositor can still accept ordinary Wayland SHM. See
 
 | Stage | Ownership and cost |
 | --- | --- |
-| Client swap | Mesa completes a snapshot of the writable drawable in a negotiated layout. A client can have one submitted snapshot per window pending release. Frame callbacks pace swap interval 1. Interval 0 skips callback pacing and still respects buffer release. |
-| Compositor import | The compositor imports a sample-only texture. Each committed surface retains its immutable sample independently of the Wayland buffer object. The provider checks device incarnation and import rights. |
+| Client swap | Mesa resolves the drawable and exports a fresh immutable image. Compatible providers can queue the render and snapshot together. Multiple buffers may await release. |
+| Compositor import | TVVT validates the leaf at creation and retains it for the lifetime of the sampled image. A superseded commit may never need a GPU binding. |
 | Composition | GLES blends premultiplied XRGB8888 and ARGB8888 windows. Damage limits repaint. Software buffers upload changed rectangles. VirGL texture imports avoid a CPU pixel copy. |
-| Output | The compositor exports a fenced snapshot of its composition target. The output lease accepts the negotiated layout. VirGL uses two GPU snapshots per composited EGL frame. Completion tracks device command retirement. It supplies no vblank timestamp. |
+| Output | A composed frame gets a separate output snapshot. An eligible fullscreen buffer can go directly to the output lease. The provider acquires the image before scanout. Device completion supplies no vblank timestamp. |
+
+Frame callbacks pace swap interval 1. Interval 0 allows a short overlap
+with the server. If submissions outpace releases, Mesa synchronizes its
+private Wayland queue. This proves protocol progress only. A compositor
+can hold the current buffer until the next commit, and releases may arrive
+out of order. Each release retires only its own attachment.
 
 `test-wayland-egl` checks compositor crash and replacement, then captures a
 mixed 1920×1080 scene with independently colored client, overlap and exposed

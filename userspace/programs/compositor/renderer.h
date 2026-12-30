@@ -29,7 +29,17 @@ static inline bool renderer_open(EGLDisplay* display, uint64_t provider,
 /** The Wayland manager accepts images for sampling. The monitor's narrower
  * scanout requirements apply only to the final frame or a direct presentation. */
 static inline uint32_t renderer_imports(const struct tunix_render_provider* info) {
-    return (uint32_t)(info->imports & (TU_RENDER_BGRA8_V1 | TU_RENDER_LINEAR_V2));
+    return (uint32_t)(info->imports &
+                      (TU_RENDER_BGRA8_V1 | TU_RENDER_BGRA8_ACQUIRE | TU_RENDER_LINEAR_V2));
+}
+
+/** Check a kernel description without binding the image to a GPU context.
+ * The caller must retain the leaf. Description alone never authorizes a read. */
+static inline bool renderer_accepts(const struct tunix_render_provider* info, int limit,
+                                    const struct tunix_render_single* view) {
+    return view->image.provider == info->provider && limit > 0 &&
+           view->image.width <= (uint32_t)limit && view->image.height <= (uint32_t)limit &&
+           (tunix_render_snapshot_layout(view) & renderer_imports(info));
 }
 
 /** Import a borrowed snapshot FD. On success Mesa has checked the producer,
@@ -39,10 +49,7 @@ static inline EGLImage renderer_import(EGLDisplay display, const struct tunix_re
     if (fcntl(fd, F_SETFD, FD_CLOEXEC))
         return EGL_NO_IMAGE;
     EGLImage image = eglImportTunixSnapshotTUNIX(display, fd, view);
-    if (image != EGL_NO_IMAGE &&
-        (view->image.provider != info->provider ||
-         !(tunix_render_snapshot_layout(view) & renderer_imports(info)) || limit <= 0 ||
-         view->image.width > (uint32_t)limit || view->image.height > (uint32_t)limit)) {
+    if (image != EGL_NO_IMAGE && !renderer_accepts(info, limit, view)) {
         eglDestroyImage(display, image);
         return EGL_NO_IMAGE;
     }

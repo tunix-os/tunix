@@ -3,9 +3,9 @@
   <copyright>SPDX-License-Identifier: MIT</copyright>
   <interface name="tunix_buffer_manager_v1" version="2">
     <description summary="import a Tunix render allocation">
-      Private Mesa/compositor protocol for completed, immutable color
-      snapshots. The platform's allocation descriptor identifies the provider,
-      geometry, and sampling rights. Pixel channels use premultiplied alpha.
+      Private Mesa/compositor protocol for immutable color snapshots.
+      The allocation descriptor identifies the provider, geometry, sampling
+      rights and producing submission. Pixel channels use premultiplied alpha.
       The resulting wl_buffer has ordinary attachment and release semantics.
     </description>
     <enum name="error">
@@ -23,8 +23,11 @@
     <event name="device" since="2">
       <description summary="renderer for this connection">
         The provider incarnation is stable for this binding. Format bit 0
-        permits packed BGRA8 snapshots. Bit 1 permits single-plane linear
+        permits completed packed BGRA8 snapshots. Bit 1 permits single-plane linear
         RGBA8/BGRA8 and their opaque variants with explicit offset and pitch.
+        Bit 2 permits packed BGRA8 snapshots with a deferred acquire. The
+        provider must confirm completion before sampling or scanout. A
+        compositor can release a superseded attachment without acquiring it.
         Use only advertised layouts. The compositor may sample an allocation
         even when the output cannot scan it out directly.
       </description>

@@ -728,7 +728,7 @@ void release_dma(Grant& g, const Device& d) {
 void interrupt(void* context) {
     auto& d = *static_cast<Device*>(context);
     const bool latched = d.provider->latched_irq;
-    if (!latched)
+    if (!latched && !d.provider->queue_edges)
         d.provider->ack(regs(d));
     if (auto* g = __atomic_load_n(&d.routed, __ATOMIC_ACQUIRE)) {
         {
@@ -737,8 +737,25 @@ void interrupt(void* context) {
             // cause. Only a fresh cause needs a new queue scan.
             if (latched && !d.provider->pending(regs(d)) && g->event_active)
                 return;
-            mask(d);
-            g->event.publish();
+            if (d.provider->queue_edges && g->event_active) {
+                switch (g->event.queue_edge()) {
+                case Event::Edge::wake:
+                    break;
+                case Event::Edge::coalesced:
+                    return;
+                case Event::Edge::throttle:
+                    if (d.message_registers.pause_vector(true))
+                        return;
+                    g->event.revoke();
+                    [[fallthrough]];
+                case Event::Edge::stopped:
+                    mask(d);
+                    break;
+                }
+            } else {
+                mask(d);
+                g->event.publish();
+            }
         }
         g->notify_irq(d.provider->take_display_change != nullptr);
     } else {
@@ -1755,7 +1772,7 @@ long activate(Grant& g, user::Process& p, vfs::File& input) {
 long ioctl(vfs::File& file, uint64_t command, vfs::Transfer& transfer, uint64_t) {
     const bool render = command == TU_RENDER_CREATE || command == TU_RENDER_IMPORT ||
                         command == TU_RENDER_CREATE_IMAGE || command == TU_RENDER_IMPORT_IMAGE ||
-                        command == TU_RENDER_RESERVE;
+                        command == TU_RENDER_RESERVE || command == TU_RENDER_REISSUE_IMAGE;
     if (!render && command != TUNIX_DEVICE_IOCTL && command != TUNIX_DEVICE_CATALOG_IOCTL &&
         command != TU_DISPLAY_SURFACE_IOCTL && command != TU_RENDER_WINDOW_IOCTL) {
         return -TU_ENOTTY;
@@ -1812,6 +1829,8 @@ long ioctl(vfs::File& file, uint64_t command, vfs::Transfer& transfer, uint64_t)
                 return -TU_ENOTSUP;
             if (command == TU_RENDER_RESERVE)
                 return render_allocation::reserve(g.render_objects, p, transfer);
+            if (command == TU_RENDER_REISSUE_IMAGE)
+                return render_allocation::reissue(p, g.generation, transfer);
             if (command == TU_RENDER_CREATE || command == TU_RENDER_CREATE_IMAGE)
                 return render_allocation::create(g.render_objects, p, g.generation, transfer,
                                                  command == TU_RENDER_CREATE_IMAGE);
@@ -2018,14 +2037,27 @@ long ioctl(vfs::File& file, uint64_t command, vfs::Transfer& transfer, uint64_t)
                 if (!g.event_active || __atomic_load_n(&g.revoked, __ATOMIC_ACQUIRE)) {
                     return -TU_EPERM;
                 }
-                // A pending event masks the vector and coalesces further causes until
-                // this point. The device-specific recheck below closes the arm race.
+                // Only claim the observed event. Each provider's recheck below
+                // must include any work that raced the last userspace scan.
                 const auto observed =
                     request.operation == TUNIX_DEVICE_ARM ? request.argument : g.event.sequence;
+                if (g.event.terminal)
+                    return -TU_EIO;
                 if (!g.event.acknowledge(observed)) {
                     return -TU_EINVAL;
                 }
                 const bool changed = display && d.provider->take_display_change(regs(d), d.queues);
+                if (d.provider->queue_edges) {
+                    // Only a raced scan masked this vector. Unmasking also
+                    // delivers any later edge held in the PCI pending array.
+                    if (g.event.pending && !d.message_registers.pause_vector(false)) {
+                        mask(d);
+                        g.event.revoke();
+                    }
+                    if (g.event.readable())
+                        g.notify_irq(d.provider->take_display_change != nullptr);
+                    return g.event.terminal ? -TU_EIO : changed;
+                }
                 // For a controller that latches causes while masked, hand a fresh
                 // burst back to the queue owner without toggling PCI MSI or
                 // unmasking the MAC between two immediately runnable scans.
@@ -2098,6 +2130,10 @@ bool initialize(iommu::Engine* const* units, iommu::Domain* domains, const acpi:
                 pci::retained_acquisition(pci::platform_catalog().epoch, d.record))
             d.firmware_display = acquired->firmware_display;
         if (!d.provider)
+            return false;
+        if (d.provider->queue_edges &&
+            (!d.provider->message_msix || d.provider->driver_controls_msix ||
+             d.provider->latched_irq))
             return false;
         d.limits = d.provider->policy->limits;
         if (d.provider->driver_class == DriverClass::graphics)

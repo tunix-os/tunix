@@ -7,6 +7,7 @@
 #include <sys/mman.h>
 #include <sys/wait.h>
 #include <tunix/display_surface.h>
+#include <tunix/event.h>
 #include <tunix/render_selection.h>
 #include <tunix/virgl.h>
 
@@ -243,6 +244,119 @@ static int probe_mapping(struct RenderProbe* p, void* lane, int storage) {
     return 0;
 }
 
+/* Publish a pair of differently colored rows in each frame. The first
+ * descriptor stays live while later frames are discarded without sampling.
+ * The last descriptor leaves the producer with a potentially live fence. */
+enum { probe_frames = 12 };
+
+static uint32_t probe_color(unsigned frame, unsigned row) {
+    return 0xff006100u | (frame << 16) | (row + 1);
+}
+
+static int probe_batches(struct RenderProbe* p, void* lane, int held[2]) {
+    const size_t page = getpagesize();
+    struct tunix_virgl_request r = {.operation = TU_RENDER_VIRGL_COPY_LANE};
+    r.arguments.copy_lane.bytes = 3 * page;
+    r.arguments.copy_lane.upload_bytes = page - 1;
+    CHECK(!render_request(p, r, EINVAL, NULL, NULL));
+    r.arguments.copy_lane.upload_bytes = 4 * page;
+    CHECK(!render_request(p, r, EINVAL, NULL, NULL));
+    r.arguments.copy_lane.upload_bytes = 2 * page;
+    CHECK(!render_request(p, r, 0, NULL, NULL));
+    struct tunix_display_surface map = {1, sizeof(map), TU_DISPLAY_ATTACH, -1, 0, 0, 0, 0};
+    memcpy(&map.identity, lane, sizeof(map.identity));
+    CHECK(!tunix_display_mapping(&map) && map.bytes == 3 * page);
+    volatile uint32_t* pixels = (volatile uint32_t*)(uintptr_t)map.address;
+
+    unsigned name;
+    r.operation = TU_RENDER_VIRGL_IMAGE;
+    // PIPE_TEXTURE_2D, B8G8R8A8_UNORM, RENDER_TARGET | SAMPLER_VIEW.
+    r.arguments.image =
+        (struct tunix_virgl_image){2, 1, (1u << 1) | (1u << 3), 1, 2, 1, 1, 0, 0, 0};
+    CHECK(!render_request(p, r, 0, &name, NULL));
+    struct tunix_virgl_box* boxes = lane;
+    for (unsigned y = 0; y < 2; ++y)
+        boxes[y] = (struct tunix_virgl_box){{name, 0, y, 1, 1}, 4, page * y, 0, 0};
+    struct tunix_virgl_request submit = {.operation = TU_RENDER_VIRGL_SUBMIT};
+    submit.arguments.submit = (struct tunix_virgl_submit){2, sizeof(uint32_t), 0, 0};
+    uint32_t* command = (uint32_t*)(boxes + 2);
+    pixels[0] = pixels[page / 4] = UINT32_MAX;
+    *command = UINT32_MAX; // Truncated command after two otherwise legal uploads.
+    CHECK(!render_request(p, submit, EINVAL, NULL, NULL));
+    *command = 0; // VIRGL_CCMD_NOP
+    boxes[1].offset = 2 * page;
+    CHECK(!render_request(p, submit, EINVAL, NULL, NULL));
+    r.operation = TU_RENDER_VIRGL_READ_DIRECT;
+    r.arguments.box = (struct tunix_virgl_box){{name, 0, 0, 1, 2}, 4, page, 0, 0};
+    CHECK(!render_request(p, r, EINVAL, NULL, NULL));
+    r.arguments.box.offset = 2 * page;
+    CHECK(!render_request(p, r, 0, NULL, NULL));
+    CHECK(!pixels[2 * page / 4] && !pixels[2 * page / 4 + 1]);
+
+    uint64_t first = 0;
+    submit.arguments.submit.snapshot = name;
+    for (unsigned frame = 0; frame < probe_frames; ++frame) {
+        for (unsigned y = 0; y < 2; ++y) {
+            // Each frame has its own source ranges, retained through stream close.
+            const unsigned index = y * (page / 4) + frame;
+            pixels[index] = probe_color(frame, y);
+            boxes[y].offset = index * sizeof(*pixels);
+        }
+        int leaf;
+        CHECK(!render_request(p, submit, 0, NULL, &leaf));
+        struct tunix_render_single view = {
+            .image = {.version = TU_RENDER_IMAGE_VERSION, .size = sizeof(view)}};
+        CHECK(!ioctl(leaf, TU_RENDER_DESCRIBE_IMAGE, &view));
+        CHECK(tunix_render_snapshot_layout(&view) == TU_RENDER_BGRA8_ACQUIRE &&
+              view.image.ready.sequence == p->sequence && view.image.allocation != first);
+        if (!frame) {
+            first = view.image.allocation;
+            held[0] = leaf;
+        } else if (frame + 1 == probe_frames)
+            held[1] = leaf;
+        else
+            close(leaf);
+    }
+    return 0;
+}
+
+/* Bind on an independent connection after producer disconnect. The first
+ * frame must still contain its original pixels, even after backing reuse. */
+static int probe_retained(uint64_t provider, int held[2]) {
+    struct tunix_render_provider info;
+    struct RenderProbe p = {.fd = tunix_render_connect(provider, 0, &info)};
+    CHECK(p.fd >= 0);
+    p.sequence = info.result.sequence;
+    struct tunix_virgl_request lane = {.operation = TU_RENDER_LANE};
+    lane.arguments.lane.bytes = getpagesize();
+    int fd;
+    CHECK(!render_request(&p, lane, 0, NULL, &fd));
+    uint32_t* pixels = mmap(NULL, getpagesize(), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    CHECK(pixels != MAP_FAILED);
+    close(fd);
+    for (unsigned i = 0; i < 2; ++i) {
+        struct tunix_render_request r = {.sequence = ++p.sequence,
+                                         .operation = TU_RENDER_BIND_TEXTURE};
+        struct tunix_render_completion reply;
+        CHECK(!tunix_render_exchange(p.fd, &r, sizeof(r), held[i], &reply, NULL) && !reply.error);
+        close(held[i]);
+        r.arguments.transfer.rect = (struct tunix_render_rect){reply.name, 0, 0, 1, 2};
+        r.operation = TU_RENDER_UPLOAD;
+        r.sequence = ++p.sequence;
+        CHECK(!tunix_render_exchange(p.fd, &r, sizeof(r), -1, &reply, NULL) &&
+              reply.error == EPERM);
+        r.operation = TU_RENDER_DOWNLOAD;
+        r.sequence = ++p.sequence;
+        CHECK(!tunix_render_exchange(p.fd, &r, sizeof(r), -1, &reply, NULL) && !reply.error);
+        for (unsigned y = 0; y < 2; ++y)
+            CHECK(pixels[y] == probe_color(i ? probe_frames - 1 : 0, y));
+    }
+    CHECK(!munmap(pixels, getpagesize()));
+    close(p.fd);
+    puts("VirGL ordered uploads and retained snapshots passed");
+    return 0;
+}
+
 static int probe_ownership(uint64_t provider, size_t aperture, int abandon) {
     struct tunix_render_provider info;
     const int fd = tunix_render_connect(provider, 0, &info);
@@ -276,13 +390,33 @@ static int probe_ownership(uint64_t provider, size_t aperture, int abandon) {
     r = (struct tunix_virgl_request){.operation = TU_RENDER_VIRGL_COMMAND};
     r.arguments.batch.count = sizeof(uint32_t);
     for (unsigned trial = 0; trial < 8; ++trial) {
+        // Alternate between arming before submit and racing a completion
+        // after admission. Both cases must work with an idle dispatcher.
+        const int events = (features & TU_VIRGL_TIMELINE_EVENT) != 0;
+        if (events && trial % 2)
+            __atomic_store_n(&shared->wake_at, p.sequence + 1, __ATOMIC_SEQ_CST);
         CHECK(!render_request(&p, r, 0, NULL, NULL));
-        for (unsigned i = 0; i < 3000; ++i) {
-            if (__atomic_load_n(&shared->completed, __ATOMIC_ACQUIRE) == p.sequence)
+        if (events && !(trial % 2))
+            __atomic_store_n(&shared->wake_at, p.sequence, __ATOMIC_SEQ_CST);
+        const uint64_t deadline = benchmark_ns(CLOCK_MONOTONIC) + 3000000000u;
+        for (;;) {
+            const uint64_t done = __atomic_load_n(&shared->completed, __ATOMIC_SEQ_CST);
+            if (done == p.sequence)
                 break;
-            usleep(1000);
+            CHECK(done != UINT64_MAX && benchmark_ns(CLOCK_MONOTONIC) < deadline);
+            if (!events) {
+                usleep(1000);
+                continue;
+            }
+            struct tunix_event_wait wait = {.version = 1,
+                                            .bytes = sizeof(wait),
+                                            .event_address = (uintptr_t)&shared->completed,
+                                            .expected = done,
+                                            .deadline_ns = deadline};
+            CHECK(tunix_wait_events(&wait) == 0 && wait.event_ready);
         }
-        CHECK(__atomic_load_n(&shared->completed, __ATOMIC_ACQUIRE) == p.sequence);
+        if (events)
+            __atomic_store_n(&shared->wake_at, 0, __ATOMIC_RELEASE);
     }
 
     if (aperture) {
@@ -296,8 +430,13 @@ static int probe_ownership(uint64_t provider, size_t aperture, int abandon) {
         if (features & TU_VIRGL_COHERENT_STORAGE)
             CHECK(!probe_mapping(&p, lane, 1));
     }
+    int held[2];
+    if (features & TU_VIRGL_BATCH_UPLOAD)
+        CHECK(!probe_batches(&p, lane, held));
     CHECK(!munmap(lane, getpagesize()));
     close(fd);
+    if (features & TU_VIRGL_BATCH_UPLOAD)
+        CHECK(!probe_retained(info.provider, held));
     puts("VA stream ownership passed");
     return 0;
 }

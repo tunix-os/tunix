@@ -384,5 +384,30 @@ int main() {
     assert(event.readable() && !event.acknowledge(2) && !event.publish());
     event = {UINT64_MAX, false, false};
     assert(!event.publish() && event.terminal && event.readable());
+
+    // The driver scans before acknowledging. An edge on either side of
+    // that scan must leave a fresh, poll-readable generation after ack.
+    using Edge = device::Event::Edge;
+    event = {};
+    assert(event.queue_edge() == Edge::wake);
+    assert(event.acknowledge(1) && !event.readable());
+    assert(event.queue_edge() == Edge::wake);
+    assert(event.queue_edge() == Edge::throttle);
+    for (unsigned i = 0; i < 100000; ++i)
+        assert(event.queue_edge() == Edge::coalesced);
+    assert(!event.acknowledge(1) && event.sequence == 2 && event.rescan);
+    assert(event.acknowledge(2) && event.sequence == 3 && event.pending);
+    // A pending PCI message can fire as soon as the vector resumes.
+    assert(event.queue_edge() == Edge::throttle);
+    assert(!event.acknowledge(2) && event.acknowledge(3));
+    assert(event.acknowledge(4) && !event.readable());
+    event = {UINT64_MAX - 1};
+    assert(event.queue_edge() == Edge::wake && event.queue_edge() == Edge::throttle);
+    assert(event.acknowledge(UINT64_MAX) && event.terminal && !event.pending);
+    assert(event.queue_edge() == Edge::stopped && event.readable());
+    event = {};
+    assert(event.queue_edge() == Edge::wake && event.queue_edge() == Edge::throttle);
+    event.revoke();
+    assert(!event.acknowledge(1) && event.queue_edge() == Edge::stopped);
     std::puts("PASS IOMMU scope paths, aliases, alternatives and refusal gates");
 }

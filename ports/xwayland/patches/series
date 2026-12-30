@@ -2,3 +2,5 @@
 0002-native-glamor.patch
 0003-native-dri3.patch
 0004-tunix-glx.patch
+0005-tunix-queued-snapshots.patch
+0006-tunix-glamor-reservations.patch

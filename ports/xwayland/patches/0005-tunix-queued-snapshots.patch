@@ -1,0 +1,40 @@
+diff --git a/hw/xwayland/xwayland-dri3-tunix.c b/hw/xwayland/xwayland-dri3-tunix.c
+--- a/hw/xwayland/xwayland-dri3-tunix.c
++++ b/hw/xwayland/xwayland-dri3-tunix.c
+@@ -2,7 +2,8 @@
+  * Copyright (c) 2026 Tunix contributors
+  *
+  * DRI3 1.2 for Tunix. Each client opens its own authenticated render
+- * stream. Only immutable, completed images cross the X connection.
++ * stream. Only immutable images cross the X connection. A negotiated
++ * queued image is acquired by the provider before its first use.
+  */
+ #include <xwayland-config.h>
+ #define EGL_NO_X11
+@@ -40,6 +41,8 @@
+     struct tunix_render_provider description = backend->renderer;
+     description.result = (struct tunix_render_completion) { 0 };
+     description.context = 0;
++    /* Both ends and this DRI3 bridge must opt in to deferred acquire. */
++    description.flags |= TU_RENDER_BRIDGE_ACQUIRE;
+     description.imports &= backend->layouts;
+     description.exports &= backend->layouts;
+ 
+@@ -293,7 +296,7 @@
+     static const struct {
+         uint64_t layout, modifier;
+     } contracts[] = {
+-        { TU_RENDER_BGRA8_V1, TU_RENDER_MOD_PRIVATE },
++        { TU_RENDER_BGRA8_V1 | TU_RENDER_BGRA8_ACQUIRE, TU_RENDER_MOD_PRIVATE },
+         { TU_RENDER_LINEAR_V2, TU_RENDER_MOD_LINEAR },
+     };
+     *list = calloc(ARRAY_SIZE(contracts), sizeof(**list));
+@@ -347,7 +350,7 @@
+ {
+     struct xwl_tunix *backend = screen->tunix;
+     if (!(backend->renderer.imports & backend->layouts &
+-          (TU_RENDER_BGRA8_V1 | TU_RENDER_LINEAR_V2)) ||
++          (TU_RENDER_BGRA8_V1 | TU_RENDER_BGRA8_ACQUIRE | TU_RENDER_LINEAR_V2)) ||
+         !dixRegisterPrivateKey(&snapshot_key, PRIVATE_PIXMAP, 0))
+         return FALSE;
+ 

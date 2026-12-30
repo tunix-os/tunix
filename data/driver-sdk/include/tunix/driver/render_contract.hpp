@@ -58,7 +58,7 @@ struct RenderTimeline {
         retired = sequence;
         lost |= failed;
         if (status)
-            __atomic_store_n(&status->completed, lost ? UINT64_MAX : retired, __ATOMIC_RELEASE);
+            __atomic_store_n(&status->completed, lost ? UINT64_MAX : retired, __ATOMIC_SEQ_CST);
         return true;
     }
 };
