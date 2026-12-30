@@ -47,6 +47,12 @@ public:
             apply(*d, TU_AUDIO_TOGGLE_MUTE, 0);
     }
 
+    /// Absolute percent for the active playback endpoint. Pending slider writes coalesce.
+    Q_INVOKABLE void setVolume(int percent) {
+        if (const auto* d = selected(TU_AUDIO_PLAYBACK))
+            apply(*d, TU_AUDIO_VOLUME, qBound(0, percent, 100) * 10000);
+    }
+
     Q_INVOKABLE void step(int delta) {
         if (const auto* d = selected(TU_AUDIO_PLAYBACK))
             apply(*d, delta > 0 ? TU_AUDIO_RAISE : TU_AUDIO_LOWER,

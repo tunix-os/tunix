@@ -18,6 +18,7 @@ qt_add_qml_module(TunixShell
     IMPORT_PATH "${CMAKE_SYSROOT}/usr/qml"
     QML_FILES Panel.qml Style.qml Bar.qml Workspaces.qml Tasks.qml
               Icon.qml Label.qml Button.qml Dashboard.qml Meter.qml
+              Monitor.qml CalendarView.qml NetworkView.qml VolumeView.qml
               Session.qml Tray.qml Applets.qml Launcher.qml LauncherRow.qml)
 target_link_libraries(TunixShell PRIVATE Qt6::Quick)
 install(TARGETS TunixShell LIBRARY DESTINATION qml/Tunix/Shell)

@@ -28,6 +28,26 @@ def exercise(d):
         d.expect((104, 220, 236), visible=False, **region)
 
     check("audioctl > ~/.apps; pactl info >> ~/.apps; pw-link -i >> ~/.apps", 51)
+    # Orbit places the speaker immediately left of the network control.
+    # Read back via the native mixer, independently of the slider preview.
+    width, _, _ = d.frame()
+    d.move_to(width - 154, 20)
+    d.button("left")
+    d.expect(d.panels["quickshell"][1], rows=(60, 170), minimum=14000)
+    d.move_to(width - 200, 150)
+    d.button("left")
+    time.sleep(0.3)
+    capture(d, "slider")
+    d.keyboard.key("esc")
+    check("audioctl >> ~/.apps", 60)
+    d.move_to(width - 154, 20)
+    d.button("left")
+    d.expect(d.panels["quickshell"][1], rows=(60, 170), minimum=14000)
+    d.move_to(width - 100, 150)
+    d.button("left")
+    d.keyboard.key("end")
+    time.sleep(0.25)
+    d.keyboard.key("esc")
     d.keyboard.type_text("tvvt-settings --page sound 2>> ~/.apps\n")
     time.sleep(1)
     capture(d, "settings")
@@ -102,7 +122,8 @@ def collect(report):
     ):
         raise RuntimeError("Capture did not end on lock or review did not reconnect: " + report)
     if not (
-        re.search(r"output\* .*volume=95% muted", report)
+        re.search(r"output\* .*volume=(4[0-9]|5[0-9])%", report)
+        and re.search(r"output\* .*volume=95% muted", report)
         and "Protocol error" not in report
         and "expired" in report.splitlines()
         and "denied" in report.splitlines()

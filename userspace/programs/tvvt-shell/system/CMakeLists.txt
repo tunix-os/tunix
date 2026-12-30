@@ -32,6 +32,7 @@ qt_add_qml_module(TunixSystem
     PLUGIN_TARGET TunixSystem
     OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/Tunix/System"
     SOURCES sound.hpp sound_model.cpp sound_model.hpp desktop.cpp desktop.hpp media.cpp media.hpp telemetry.cpp telemetry.hpp
+            task_monitor.cpp task_monitor.hpp
             catalog.cpp catalog.hpp calculate.cpp calculate.hpp match.hpp process.hpp
             results.cpp results.hpp scanner.cpp scanner.hpp launcher.cpp launcher.hpp launcher_preferences.hpp
             shell.h shell.c workspace.h workspace.c appearance.h appearance.c)

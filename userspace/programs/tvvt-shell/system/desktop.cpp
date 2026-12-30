@@ -38,6 +38,7 @@ QVariantMap Desktop::clockText() const {
     tunix_time_settings settings{};
     const bool twelve = !time_config::read_preferences(settings) && settings.hours == 12;
     return {{"time", clock.toString(twelve ? "h:mm AP" : "HH:mm")},
+            {"year", day.year()}, {"month", day.month()}, {"today", day.day()},
             {"day", day.toString("ddd, MMM d")},
             {"date", day.toString("ddd, d MMM yyyy")}};
 }

@@ -39,10 +39,14 @@ PanelWindow {
             console.log("TVVT scene graph=" + backend);
     }
 
-    function toggle() {
+    property string page: "session"
+    property real origin: 0
+    function toggle(kind = "session", source = null) {
         if (dashboard.active) dashboard.active = false;
         else {
-            Telemetry.refresh();
+            page = kind;
+            origin = source ? source.mapToItem(contentItem, source.width / 2, 0).x : width;
+            if (kind === "network" || kind === "monitor") Telemetry.refresh();
             dashboard.active = true;
         }
     }
@@ -130,8 +134,9 @@ PanelWindow {
         icon: bar.slim || Style.compact ? "" : "time"
         glyph: Style.highlight
         subtle: !bar.centered
-        description: "Date, time and session controls"
-        onClicked: bar.toggle()
+        description: "Show calendar"
+        active: dashboard.active && bar.page === "calendar"
+        onClicked: bar.toggle("calendar", this)
     }
 
     Row {
@@ -157,7 +162,8 @@ PanelWindow {
             description: "CPU usage"
             width: 76 + 3 * Style.growth
             subtle: !Style.light
-            onClicked: bar.toggle()
+            active: dashboard.active && bar.page === "monitor"
+            onClicked: bar.toggle("monitor", this)
         }
         Button {
             visible: bar.wide
@@ -167,7 +173,8 @@ PanelWindow {
             description: "Memory in use"
             width: 108 + 6 * Style.growth
             subtle: !Style.light
-            onClicked: bar.toggle()
+            active: dashboard.active && bar.page === "monitor"
+            onClicked: bar.toggle("monitor", this)
         }
         Button {
             visible: Sound.microphone
@@ -182,7 +189,8 @@ PanelWindow {
             description: Sound.device + "    " + Sound.volume + "%"
             glyph: Sound.muted ? Style.muted : Style.highlight
             subtle: !Style.light
-            onClicked: Sound.toggle()
+            active: dashboard.active && bar.page === "audio"
+            onClicked: bar.toggle("audio", this)
             onWheelStep: step => Sound.step(-step * 5)
         }
         Button {
@@ -191,7 +199,8 @@ PanelWindow {
             description: "Network status"
             glyph: Style.connected ? Style.highlight : Style.muted
             subtle: !Style.light
-            onClicked: bar.toggle()
+            active: dashboard.active && bar.page === "network"
+            onClicked: bar.toggle("network", this)
         }
         Button {
             visible: !bar.slim
@@ -204,7 +213,7 @@ PanelWindow {
             icon: "sliders"
             iconSize: 18
             description: "Session controls"
-            active: dashboard.active
+            active: dashboard.active && bar.page === "session"
             solid: Style.light
             onClicked: bar.toggle()
         }

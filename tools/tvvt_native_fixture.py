@@ -496,7 +496,7 @@ class NativeDesktopFixture(GraphicalLoginFixture):
         before = self.serial.read_bytes().count(b'Desktop panel launched pid=')
         if self.panel == 'quickshell':
             width, _ = self.open_dashboard()
-            self.move_to(width - 264, 417)
+            self.move_to(width - 264, 192)
         else:
             self.move_to(51, 16)
         self.button('left')
@@ -675,7 +675,7 @@ class NativeDesktopFixture(GraphicalLoginFixture):
         # Both actions require exclusive input. A request sent before unmapping
         # the grabbed popup fails with EBUSY.
         width, height = self.open_dashboard()
-        right, y = {'run': (307, 126), 'sharing': (108, 414)}[control]
+        right, y = {'run': (307, 126), 'sharing': (108, 192)}[control]
         self.move_to(width - right, y)
         self.button('left')
         top = (height - 92) // 4
@@ -827,6 +827,19 @@ class NativeDesktopFixture(GraphicalLoginFixture):
         self.move_to(width - 36, 81)
         self.button('left')
         self.expect(self.panels[self.panel][1], rows=(60, 700), minimum=16000, visible=False)
+
+        # Orbit uses a centered clock and right-aligned status controls.
+        # Exercise the actual popup grab and verify Escape returns to the bar.
+        for name, x in [('calendar', width // 2), ('network', width - 112),
+                        ('monitor', width - 290)]:
+            self.move_to(x, 20)
+            self.button('left')
+            self.expect(color, rows=(60, 500), minimum=16000)
+            if name == 'monitor':
+                time.sleep(1.2)  # A process CPU delta needs two observations.
+            record(name)
+            self.keyboard.key('esc')
+            self.expect(color, rows=(60, 500), minimum=16000, visible=False)
 
         for control in ('run', 'sharing'):
             rule = self.dashboard_prompt(control)

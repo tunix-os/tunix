@@ -25,11 +25,11 @@ Waybar and leaves the preference intact. For an explicitly bare session use
 
 ## Pick a layout
 
-Click the clock and open **TVVT Settings → Appearance**. Choose a shell theme
+Click the sliders at the far right and open **TVVT Settings → Appearance**. Choose a shell theme
 and lock screen, then press **Apply**. The shell theme selector offers
 the same layouts as `tvvt-shell --style`. Preferences live in
 `tvvt-shell/settings.ini` in the account's configuration directory.
-Press **Escape** or click outside to close the dashboard and resume typing.
+Press **Escape** or click outside to close the popup and resume typing.
 
 | Name | Edge and default height in logical pixels | Appearance |
 | --- | --- | --- |
@@ -60,10 +60,13 @@ decorations and terminal. Waybar's stylesheet setting affects Waybar only.
 | Grid | Show the compositor overview. |
 | Workspace | Click to activate. Use the wheel to cycle on this output. |
 | Window | Click to minimize the active task or activate another. Right-click toggles maximize. Middle-click closes it. Scroll through crowded lists. |
-| CPU, memory, network or clock | Open the dashboard for usage, available space, live interfaces and addresses. Smaller displays move details into the dashboard. |
+| Clock | Browse months with the arrows. **Today** returns to the local date. |
+| CPU or memory | Open System Monitor for CPU, RAM and root storage. The eight busiest visible tasks show PID, CPU and resident memory. A full logical processor counts as 100%. |
+| Network | Inspect interfaces, link status, MTU, MAC, IPv4 and IPv6 addresses and frame counters. Click **Refresh** for a new reading. |
+| Sliders | Open session controls and settings. On narrow panels this menu also links to the individual views. |
 | Tray icon | Click for the primary action, middle-click for the secondary action or right-click for a menu when supplied. |
 | Notifications | See recent messages in the bar. Open the dashboard for actions and dismissal. |
-| Speaker | Click to mute or unmute the default output. Scroll to change volume in five percent steps. The dashboard also shows the selected device. |
+| Speaker | Click for the playback device, mute button and volume slider. Scroll on the speaker to adjust in five percent steps. |
 | Microphone | Appears during recording. Click to revoke microphone access for this login. See [Sound settings and permissions](audio.md). |
 | Media player | Use the dashboard for MPRIS play/pause, previous and next where the player supports them. |
 | USB filesystem | Use the dashboard to request read-only, writable or unmount. Confirm the compositor prompt with **Alt+Y** or cancel with **Escape**. |

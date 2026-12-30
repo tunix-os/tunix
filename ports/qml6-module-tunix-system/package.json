@@ -2,7 +2,7 @@
   "version": 1,
   "name": "qml6-module-tunix-system",
   "package_version": "1.0",
-  "package_revision": 9,
+  "package_revision": 10,
   "source": {"kind": "local", "path": "userspace/programs/tvvt-shell/system",
     "files": [
       {"repo_path": "userspace/programs/sound/sound_model.cpp", "path": "sound_model.cpp"},

@@ -138,18 +138,22 @@ int interfaces(int fd, QVariantList& result) {
         if (row.kind != TU_NET_LINK)
             continue;
         // Keep 64-bit identities lossless in JS, including after a service restart.
-        result.append(QVariantMap{{"id", QStringLiteral("%1/%2/%3")
-                                             .arg(page.provider)
-                                             .arg(row.interface_id)
-                                             .arg(row.attachment)},
-                                  {"name", QString::fromUtf8(row.name)},
-                                  {"up", bool(row.flags & TUNIX_NET_UP)},
-                                  {"loopback", bool(row.flags & TUNIX_NET_LOOPBACK)},
-                                  {"mtu", row.mtu},
-                                  {"ipv4", link.ipv4},
-                                  {"ipv6", link.ipv6},
-                                  {"rxFrames", qulonglong(row.received)},
-                                  {"txFrames", qulonglong(row.transmitted)}});
+        result.append(QVariantMap{
+            {"id", QStringLiteral("%1/%2/%3")
+                       .arg(page.provider)
+                       .arg(row.interface_id)
+                       .arg(row.attachment)},
+            {"name", QString::fromUtf8(row.name)},
+            {"up", bool(row.flags & TUNIX_NET_UP)},
+            {"loopback", bool(row.flags & TUNIX_NET_LOOPBACK)},
+            {"mtu", row.mtu},
+            {"mac",
+             QString::fromLatin1(
+                 QByteArray(reinterpret_cast<const char*>(row.mac), sizeof(row.mac)).toHex(':'))},
+            {"ipv4", link.ipv4},
+            {"ipv6", link.ipv6},
+            {"rxFrames", qulonglong(row.received)},
+            {"txFrames", qulonglong(row.transmitted)}});
     }
     return 0;
 }
