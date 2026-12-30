@@ -285,6 +285,12 @@ package. Its external dependencies remain visible to the solver. Private
 libraries never supply system-wide SONAMEs.
 Source builds and port tests use exact build keys.
 
+After all outputs reach the package cache, the builder removes that build’s
+compiler work directory and private SDK copy. Failed builds retain both for
+diagnosis. Use `TPKG_KEEP_WORK=1` to inspect a successful build too.
+Source archives, prepared source trees and saved native products are separate.
+A package cache hit still skips compilation.
+
 Each source build snapshots the SDK and selected inputs into a private sysroot.
 Linux inotify watches record files opened there, including the compiler's
 headers, the linker's archives and inputs to host generators. Keep all such

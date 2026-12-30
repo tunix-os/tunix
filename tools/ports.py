@@ -38,6 +38,15 @@ from port_resolver import Resolver
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def host_tool_path(recipe):
+    """Use the same host tool search for exact provenance and compilation."""
+    path = os.environ.get('PATH', os.defpath)
+    if recipe.get('build_system') == 'firefox' and os.environ.get('FIREFOX_HOST'):
+        host = Path(os.environ['FIREFOX_HOST']).absolute()
+        path = os.pathsep.join((str(host / 'bin'), str(host / 'usr/bin'), path))
+    return path
+
+
 def extract_zip(archive, destination):
     """Extract regular files and directories from a pinned release ZIP."""
     with zipfile.ZipFile(archive) as data:
@@ -716,7 +725,8 @@ class Ports:
         # Only host-executable SDK tools enter PATH, never sysroot/usr/bin.
         # Bare tool names also avoid embedding a possibly spaced SDK directory
         # into upstream Make/compiler command variables.
-        environment['PATH'] = str(sdk / 'bin') + os.pathsep + environment.get('PATH', os.defpath)
+        host_path = host_tool_path(recipe)
+        environment['PATH'] = str(sdk / 'bin') + os.pathsep + host_path
         for key in ('MAKEOVERRIDES', 'CPATH', 'C_INCLUDE_PATH', 'CPLUS_INCLUDE_PATH', 'LIBRARY_PATH',
                     'CFLAGS', 'CPPFLAGS', 'LDFLAGS', 'LIBS', 'CONFIG_SITE', 'PKG_CONFIG_PATH'):
             environment.pop(key, None)
@@ -742,7 +752,7 @@ class Ports:
         environment['CFLAGS'] = shlex.join(recipe.get('cflags', []))
         environment['LDFLAGS'] = shlex.join(recipe.get('ldflags', []))
         for tool in recipe.get('host_tools', ['make']):
-            if not shutil.which(tool):
+            if not shutil.which(tool, path=host_path):
                 raise ValueError('missing build-host tool: ' + tool)
         return environment
 
@@ -996,8 +1006,10 @@ class Ports:
             return Build(tpkg.key(dict(selection=selection_key, sdk=sdk['exact'])),
                          selection_key, dependencies, {}, {})
         selection_key = tpkg.key(dict(request.selection, dependencies=dependencies))
+        host_path = host_tool_path(recipe)
         host_tools = {name: dict(path=path, sha256=tpkg.file_hash(Path(path)))
-                      for name in recipe.get('host_tools', ['make']) if (path := shutil.which(name))}
+                      for name in recipe.get('host_tools', ['make'])
+                      if (path := shutil.which(name, path=host_path))}
         host_cc = os.environ.get('HOST_CC', 'gcc')
         sdk_tools = dict(sdk['tools'])
         if 'TUNIX_CC' in os.environ:
@@ -1044,6 +1056,7 @@ class Ports:
         # Each port gets an isolated dependency view. Adding a later port must
         # not change an earlier port's cache key or retain obsolete libraries.
         view = self.work / 'sdk' / name
+        output = self.work / 'build' / (name + '-' + build.key[:20])
         if view.exists():
             shutil.rmtree(view)
         view.parent.mkdir(exist_ok=True)
@@ -1056,7 +1069,7 @@ class Ports:
         with tempfile.TemporaryDirectory(prefix=name + '-', dir=package.parent) as temporary:
             stage = Path(temporary)
             with port_inputs.observe(view / 'sysroot', dependency_records, sdk['headers']) as opened:
-                manifest = self.compile_port(request, build, sdk, view, source, provenance, stage)
+                manifest = self.compile_port(request, build, sdk, view, source, provenance, stage, output)
             if not manifest.get('standalone_static') and not port_contracts.packaged_product(manifest):
                 headers = port_inputs.selection(sdk['headers'], opened)
                 if headers['paths']:
@@ -1067,14 +1080,20 @@ class Ports:
                 (stage / 'cargo-notices').unlink()
             self.publish_outputs(stage, manifest, recipe, dependency_records, interfaces, opened, notice)
 
-    def compile_port(self, request, build, sdk, view, source, provenance, stage):
+        # Only a complete publication (including all split outputs) makes
+        # these two private trees disposable. Keep failed builds for diagnosis.
+        if self.cache and os.environ.get('TPKG_KEEP_WORK') != '1':
+            for scratch in (view, output):
+                if scratch.is_dir():
+                    shutil.rmtree(scratch)
+
+    def compile_port(self, request, build, sdk, view, source, provenance, stage, output):
         name, directory, recipe = request.name, request.directory, request.recipe
         inputs = request.source
-        key, tool_inputs = build.key, build.tool_inputs
+        tool_inputs = build.tool_inputs
         enabled = request.selection.get('features', {})
         standalone = request.selection.get('standalone_static', False)
         environment = self.environment(recipe, directory, view)
-        output = self.work / 'build' / (name + '-' + key[:20])
         if output.exists():
             shutil.rmtree(output)
         output.parent.mkdir(exist_ok=True)
@@ -1135,9 +1154,9 @@ class Ports:
                                  '-DPKG_CONFIG_EXECUTABLE=' + str(view / 'bin' / environment['PKG_CONFIG'])])
                 if recipe.get('qt_linguist'):
                     import qt_linguist
-                    tools, key = self.prepare('qt6-l10n-tools')
+                    tools, source_key = self.prepare('qt6-l10n-tools')
                     pins = request.generator_cache['qt_linguist']
-                    if key != pins['source']:
+                    if source_key != pins['source']:
                         raise ValueError('Qt translation source changed during build')
                     lrelease = qt_linguist.prepare(host_root, pins, tools, prefix, ninja_jobs)
                     cxx_args.append('-DTUNIX_LRELEASE=' + str(lrelease))
@@ -1286,7 +1305,7 @@ class Ports:
             raise ValueError('standalone static variant has no audited static payload: ' + name)
         files = inventory(payload)
         manifest = dict(version=tpkg.FORMAT, format='tpkg', **tpkg.identity(dict(recipe, name=name)),
-                        build_key=key, request_key=tpkg.key(request.selection),
+                        build_key=build.key, request_key=tpkg.key(request.selection),
                         selection_key=selection_key,
                         static_runtime=sdk['static_runtime'] if static_runtime else None,
                         source_key=inputs.key, source=inputs.spec,

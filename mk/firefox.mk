@@ -10,14 +10,12 @@ firefox-vm:
 	  ROOT_DISK=1 ROOT_TRANSPORT=ahci ROOT_BOOT_TEST=1 BUSYBOX=1 BASH=0 \
 	  SELF_TESTS=0 SCHED_DEBUG=0 USER_LTO=1 KERNEL_LTO=1
 
-# Only a cache miss requires the native Rust slot and Mozilla's host tools.
-# Self-contained host tool installations may live under FIREFOX_HOST.
-FIREFOX_HOST ?= $(FIREFOX_DIR)/host
-FIREFOX_ENV = PATH="$(FIREFOX_HOST)/bin:$(FIREFOX_HOST)/usr/bin:$$PATH" \
-  RUST_CROSS_DIR="$(abspath $(or $(RUST_CROSS_DIR),build/rust))"
+# Keep the outer workspace when demo or a test changes BUILD_DIR. The ports
+# builder adds these tools to PATH only while building the browser itself.
+export FIREFOX_HOST ?= $(abspath $(FIREFOX_DIR)/host)
 .PHONY: firefox
 firefox:
-	+$(FIREFOX_ENV) $(MAKE) ports-stage BUILD_DIR="$(FIREFOX_DIR)/esr" \
+	+$(MAKE) ports-stage BUILD_DIR="$(FIREFOX_DIR)/esr" \
 	  LTO_DEFAULT=1 SELF_TESTS=0 SCHED_DEBUG=0 PORTS=firefox-esr
 	$(PYTHON) -B tools/firefox/verify.py "$(FIREFOX_DIR)/esr/ports-root"
 
@@ -33,8 +31,8 @@ FIREFOX_QUALIFY = $(PYTHON) -B tools/firefox/qualify.py "$(FIREFOX_DIR)"
 
 .PHONY: test-firefox test-firefox-uefi test-firefox-desktop test-firefox-audio test-firefox-webgl benchmark-firefox
 test-firefox test-firefox-uefi benchmark-firefox: check-qemu
-	+$(FIREFOX_ENV) $(MAKE) firefox-vm
-	+$(FIREFOX_ENV) $(MAKE) ports-stage BUILD_DIR="$(FIREFOX_DIR)/vm" \
+	+$(MAKE) firefox-vm
+	+$(MAKE) ports-stage BUILD_DIR="$(FIREFOX_DIR)/vm" \
 	  SELF_TESTS=0 SCHED_DEBUG=0 USER_LTO=1 KERNEL_LTO=1 PORTS="$(FIREFOX_TEST_PORTS)"
 	$(FIREFOX_QUALIFY) $(if $(filter benchmark-firefox,$@),benchmark,$(FIREFOX_SUITE)) \
 	  $(if $(FIREFOX_SOURCE),--source "$(FIREFOX_SOURCE)") \
@@ -43,7 +41,7 @@ test-firefox test-firefox-uefi benchmark-firefox: check-qemu
 test-firefox-webgl: FIREFOX_RENDERER = egl
 test-firefox-audio: FIREFOX_RENDERER = pixman
 test-firefox-desktop test-firefox-audio test-firefox-webgl: check-qemu
-	+$(FIREFOX_ENV) $(MAKE) tvvt-native-images LTO_DEFAULT=1 TVVT_NATIVE_PANEL=quickshell TVVT_NATIVE_ROOT_SIZE_MB=2048 \
+	+$(MAKE) tvvt-native-images LTO_DEFAULT=1 TVVT_NATIVE_PANEL=quickshell TVVT_NATIVE_ROOT_SIZE_MB=2048 \
 	  TVVT_NATIVE_DIR="$(FIREFOX_DIR)/$(FIREFOX_RENDERER)" TVVT_NATIVE_RENDERER="$(FIREFOX_RENDERER)" \
 	  TVVT_NATIVE_EXTRA_PORTS="$(FIREFOX_TEST_PORTS)"
 	$(FIREFOX_QUALIFY) $(if $(filter test-firefox-webgl,$@),webgl $(if $(FIREFOX_SOURCE),--source "$(FIREFOX_SOURCE)"),$(if $(filter test-firefox-audio,$@),audio,desktop)) \

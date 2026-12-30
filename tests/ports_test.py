@@ -14,6 +14,7 @@ import sys
 import subprocess
 import tarfile
 import tempfile
+from unittest import mock
 import zipfile
 import sqlite3
 
@@ -66,6 +67,45 @@ def check_rust_ports(base):
     # The Make target supplies the same roots it uses for both image types.
     if sys.argv[1:]:
         assert set(rust_products.SPLITS) <= set(sys.argv[1:])
+
+
+def check_firefox_tools(ports, base):
+    """A demo cache miss must find the same private tools as make firefox."""
+    # Exercise the real Make defaults with the workspace change made by demo.
+    # Drop the invoking make's exports so they cannot mask a missing export.
+    probe = base / 'host.mk'
+    probe.write_text("""include mk/firefox.mk
+outer:
+	+@$(MAKE) --no-print-directory -f "$(firstword $(MAKEFILE_LIST))" inner BUILD_DIR="$(BUILD_DIR)/demo"
+inner:
+	@printf '%s\\n' "$$FIREFOX_HOST"
+""")
+    clean = {k: v for k, v in os.environ.items()
+             if k not in ('FIREFOX_HOST', 'FIREFOX_DIR', 'MAKEFLAGS', 'MAKEOVERRIDES', 'MFLAGS')}
+    output = subprocess.check_output(['make', '-j32', '--no-print-directory', '-f', probe,
+                                      'outer', f'BUILD_DIR={base}'], cwd=ROOT, env=clean, text=True)
+    host = base / 'firefox/host'
+    assert output.strip() == str(host)
+    name = 'test-tunix-autoconf'
+    for directory in ('bin', 'usr/bin'):
+        tool = host / directory / name
+        tool.parent.mkdir(parents=True)
+        tool.write_text('#!/bin/sh\nexit 0\n')
+        tool.chmod(0o755)
+    sdk = ports.sdk_inputs()
+    request = ports.request('a', sdk)
+    request.recipe.update(build_system='firefox', host_tools=[name])
+    with mock.patch.dict(os.environ, FIREFOX_HOST=str(host)), mock.patch.object(
+            rust_products, 'cross_tools', return_value={}):
+        for expected in (host / 'bin' / name, host / 'usr/bin' / name):
+            env = ports.environment(request.recipe, request.directory, ports.sdk)
+            assert shutil.which(name, path=env['PATH']) == str(expected)
+            build = ports.exact_build(request, sdk, [])
+            assert build.host_tools[name] == dict(path=str(expected), sha256=tpkg.file_hash(expected))
+            # The browser's tools cannot shadow system tools for other ports.
+            rejected(lambda: ports.environment(dict(host_tools=[name]), request.directory, ports.sdk))
+            expected.unlink()
+        rejected(lambda: ports.environment(request.recipe, request.directory, ports.sdk))
 
 
 with tempfile.TemporaryDirectory(prefix='ports-test-', dir=ROOT / 'build') as temporary:
@@ -262,6 +302,7 @@ with tempfile.TemporaryDirectory(prefix='ports-test-', dir=ROOT / 'build') as te
     assert (ports.build / 'ports-root/usr/share/a/data').read_text() == 'patched\n'
     assert (ports.build / 'ports-root/usr/share/b/generated').read_text() == 'host generated data\n'
     assert ports.environment(value_b, b, sdk)['TUNIX_SYSROOT'] == str(sdk / 'sysroot')
+    check_firefox_tools(ports, base)
     manifest = ports.build / 'packages/b/manifest.json'
     previous = manifest.read_bytes()
     timestamp = manifest.stat().st_mtime_ns
@@ -305,7 +346,13 @@ with tempfile.TemporaryDirectory(prefix='ports-test-', dir=ROOT / 'build') as te
 
     cache = base / 'tpkg'
     producer = Ports(base / 'producer', sdk, recipes, cache=cache)
-    producer.execute('build', ['binary'])
+    with mock.patch.dict(os.environ, TPKG_KEEP_WORK='1'):
+        producer.execute('build', ['a'])
+    assert (producer.work / 'sdk/a').is_dir()
+    with mock.patch.dict(os.environ, TPKG_KEEP_WORK='0'):
+        producer.execute('build', ['binary'])
+    assert not (producer.work / 'sdk/binary').exists()
+    assert not list((producer.work / 'build').glob('binary-*'))
     receipt = json.loads((producer.build / 'packages/binary/manifest.json').read_text())
     assert receipt['package_version'] == '1.2' and receipt['package_revision'] == 3
     assert receipt['build_dependencies'] == ['a'] and not receipt['runtime_dependencies']

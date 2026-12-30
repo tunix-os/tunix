@@ -46,10 +46,28 @@ A source build uses the Tunix GNU cross compiler, the Linux-hosted Tunix Rust
 slot and Mozilla's vendored crates. Have GCC, G++, Python, Perl, GNU Make,
 pkg-config, Autoconf 2.13, NASM, LLVM/Clang 22 with libclang, bindgen and
 cbindgen on the host. Known working tool versions include NASM 3.01,
-bindgen 0.72.1 and cbindgen 0.29.4. The build searches `bin` and `usr/bin` under
-`FIREFOX_HOST` (default `build/firefox/host`). Set `RUST_CROSS_DIR` for a
-nonstandard compiler workspace. A binary hit needs neither cross Rust nor
-Mozilla's build tools. Source builds also fetch the pinned x86-64 Linux
+bindgen 0.72.1 and cbindgen 0.29.4. Set `RUST_CROSS_DIR` for a nonstandard
+compiler workspace.
+
+### Host tools for source builds
+
+`make firefox` and `make demo FIREFOX=1` use the same host tools. Only the
+Firefox recipe searches `$FIREFOX_HOST/bin` and `$FIREFOX_HOST/usr/bin`
+before the system `PATH`. The default is `build/firefox/host` in the outer
+workspace. These local files are outside Git. To keep them across build
+cleanups, set `FIREFOX_HOST` to a persistent directory.
+
+For example, to use a local Autoconf 2.13 package on a Debian-based host,
+extract its complete tree so that the matching macros accompany the script.
+
+```sh
+dpkg-deb -x /path/to/autoconf2.13.deb build/firefox/host
+make -j32 ports-plan FIREFOX=1
+```
+
+A compatible binary hit needs neither cross Rust nor Mozilla's build tools.
+Changes to consumed development headers can require a fresh Firefox build.
+Source builds also fetch the pinned x86-64 Linux
 [WASI SDK](https://github.com/WebAssembly/wasi-sdk/releases/tag/wasi-sdk-30)
 for the isolated libraries. The `firefox` target checks the assembled package
 on both source and binary builds. This includes the interpreter, CET notes,
