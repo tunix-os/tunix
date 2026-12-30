@@ -13,6 +13,7 @@
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <sys/un.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -991,6 +992,31 @@ static void competing_writers(void) {
     CHECK(!close(pair[0]) && !close(pair[1]));
 }
 
+// Keep an input packet unread after its edge. Neither sending a reply nor
+// the client collecting it may manufacture another request notification.
+static void packet_readiness(void) {
+    int pair[2];
+    CHECK(!socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_NONBLOCK, 0, pair));
+    int requests = epoll_create1(EPOLL_CLOEXEC);
+    struct epoll_event e = {.events = EPOLLIN | EPOLLET, .data.fd = pair[1]};
+    CHECK(requests >= 0 && !epoll_ctl(requests, EPOLL_CTL_ADD, pair[1], &e));
+    CHECK(!epoll_wait(requests, &e, 1, 0));
+    CHECK(send(pair[0], "a", 1, 0) == 1);
+    CHECK(epoll_wait(requests, &e, 1, 0) == 1 && e.events == EPOLLIN);
+    CHECK(send(pair[1], "b", 1, 0) == 1);
+    CHECK(!epoll_wait(requests, &e, 1, 0));
+    char byte;
+    CHECK(recv(pair[0], &byte, 1, 0) == 1 && byte == 'b');
+    CHECK(!epoll_wait(requests, &e, 1, 0));
+    CHECK(recv(pair[1], &byte, 1, 0) == 1 && byte == 'a');
+    CHECK(send(pair[0], "c", 1, 0) == 1);
+    CHECK(epoll_wait(requests, &e, 1, 0) == 1 && e.events == EPOLLIN);
+    CHECK(recv(pair[1], &byte, 1, 0) == 1 && byte == 'c');
+    CHECK(!shutdown(pair[0], SHUT_WR));
+    CHECK(epoll_wait(requests, &e, 1, 0) == 1 && (e.events & EPOLLHUP));
+    CHECK(!close(requests) && !close(pair[1]) && !close(pair[0]));
+}
+
 static void direct_readiness(void) {
     int pair[2];
     direct_pair(pair);
@@ -1034,6 +1060,8 @@ static void direct_readiness(void) {
     CHECK(!tunix_fd_rights_limit(rx, TU_RIGHT_READ | TU_RIGHT_WRITE));
     struct pollfd poller = {rx, POLLOUT, 0};
     CHECK(poll(&poller, 1, 0) == -1 && errno == EPERM);
+    poller.events = POLLIN;
+    CHECK(ppoll(&poller, 1, NULL, NULL) == -1 && errno == EPERM);
     CHECK(!close(tx) && !close(rx));
 }
 
@@ -1161,7 +1189,8 @@ static void active_peers(void) {
     const int profiled = ipc_stats(&first);
     for (unsigned i = 0; i < sizeof(buffer) / 2 / sizeof(record); ++i) {
         struct pollfd p = {s, POLLIN | POLLOUT, 0};
-        CHECK(poll(&p, 1, 0) == 1 && p.revents == (POLLIN | POLLOUT));
+        int ready = i % 2 ? poll(&p, 1, 0) : ppoll(&p, 1, NULL, NULL);
+        CHECK(ready == 1 && p.revents == (POLLIN | POLLOUT));
         CHECK(recv(s, record, sizeof(record), 0) == sizeof(record));
         CHECK(record[0] == (pid ? 'B' : 'A'));
         struct iovec v[] = {{record, 17}, {record + 17, sizeof(record) - 17}};
@@ -1189,6 +1218,12 @@ static void active_peers(void) {
 
 static uint64_t monotonic_ns(void);
 
+static volatile sig_atomic_t poll_signal;
+
+static void interrupt_poll(int signal) {
+    poll_signal = signal;
+}
+
 static void direct_parked_peer(void) {
     int server = offer_stream();
     pid_t pid = fork();
@@ -1201,6 +1236,11 @@ static void direct_parked_peer(void) {
         CHECK(recv(s, &byte, 1, 0) == 1 && byte == 'R');
         CHECK(stream_info(s).active);
         const struct timespec delay = {.tv_nsec = 20000000};
+        for (unsigned i = 0; i < 2; ++i) {
+            CHECK(!nanosleep(&delay, NULL));
+            CHECK(write(s, "P", 1) == 1);
+            CHECK(read(s, &byte, 1) == 1 && byte == 'R');
+        }
         CHECK(nanosleep(&delay, NULL) == 0);
         CHECK(write(s, "E", 1) == 1);
         CHECK(read(s, &byte, 1) == 1 && byte == 'X');
@@ -1210,6 +1250,26 @@ static void direct_parked_peer(void) {
     int rx = accept(server, NULL, NULL);
     CHECK(rx >= 0 && close(server) == 0 && unlink(service.sun_path) == 0);
     CHECK(read(rx, &byte, 1) == 1 && byte == '!');
+    // The underlying read may be nonblocking even when the event loop
+    // wants to sleep. Neither wait can consume the byte it announced.
+    CHECK(!fcntl(rx, F_SETFL, O_NONBLOCK));
+    // Unlike a blocking read, poll must report EINTR even for SA_RESTART.
+    // The child waits for our acknowledgement before sending the next byte.
+    struct sigaction action = {.sa_handler = interrupt_poll, .sa_flags = SA_RESTART}, saved;
+    CHECK(!sigemptyset(&action.sa_mask) && !sigaction(SIGALRM, &action, &saved));
+    struct pollfd interrupted = {rx, POLLIN, 0};
+    struct itimerval timer = {.it_value.tv_usec = 20000};
+    CHECK(!setitimer(ITIMER_REAL, &timer, NULL));
+    CHECK(ppoll(&interrupted, 1, NULL, NULL) == -1 && errno == EINTR && poll_signal == SIGALRM);
+    CHECK(!sigaction(SIGALRM, &saved, NULL));
+    for (unsigned i = 0; i < 2; ++i) {
+        struct pollfd item = {rx, POLLIN, 0};
+        CHECK(write(rx, "R", 1) == 1);
+        int ready = i ? ppoll(&item, 1, NULL, NULL) : poll(&item, 1, -1);
+        CHECK(ready == 1 && item.revents == POLLIN);
+        CHECK(read(rx, &byte, 1) == 1 && byte == 'P');
+    }
+    CHECK(!fcntl(rx, F_SETFL, 0));
     int events = epoll_create1(EPOLL_CLOEXEC);
     struct epoll_event event = {.events = EPOLLIN, .data.fd = rx};
     CHECK(events >= 0 && epoll_ctl(events, EPOLL_CTL_ADD, rx, &event) == 0);
@@ -1440,6 +1500,7 @@ int main(int argc, char** argv) {
     byte_stream_pair();
     stream_or_packet(SOCK_STREAM);
     stream_or_packet(SOCK_SEQPACKET);
+    packet_readiness();
     for (anonymous_streams = 1; anonymous_streams >= 0; --anonymous_streams) {
         direct_exchange();
         process_lifetime();

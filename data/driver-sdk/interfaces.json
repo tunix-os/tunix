@@ -28,8 +28,8 @@
     "fingerprint": "9238a79d562f0ec7dab02d8d1170bde05bfc5c96c4aab09590cd789934bcbb21"
   },
   "virgl": {
-    "revision": 5,
-    "fingerprint": "8a4a19434b63dd63f2fd7a4dda97be4797772c00134734fd0d097f04b96fd304"
+    "revision": 6,
+    "fingerprint": "5daee9a158a2efe49a65d8e0b4387f634fbe6da6ab7dd48855151be35f18a14c"
   },
   "virtio-gpu": {
     "revision": 1,
@@ -40,8 +40,8 @@
     "fingerprint": "8cff20204926341f7fc39d014ab802bb8f1c0b65dc2b769cb240e11e244ef579"
   },
   "render": {
-    "revision": 3,
-    "fingerprint": "67c3db6b059c7dd5bf29a4ead0f05e94e2715ddedfd002e741df73d4b8221322"
+    "revision": 4,
+    "fingerprint": "1a958f200dd84a1a00ce312f3c7dffce24781cdb219e5eb3aee7421ca5b70de1"
   },
   "intel-display": {
     "revision": 4,

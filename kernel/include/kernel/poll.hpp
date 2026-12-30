@@ -11,9 +11,9 @@ struct PollWait {
     bool pending = false;
     thread::WaitQueue queue;
 
-    void notify() {
+    void notify(thread::WakePlacement placement = thread::WakePlacement::ordinary) {
         if (!__atomic_exchange_n(&pending, true, __ATOMIC_RELEASE))
-            queue.wake_one();
+            queue.wake_one(placement);
     }
 };
 
@@ -25,7 +25,7 @@ struct PollLink {
     // Trusted wrapper links only. Their target is a leaf under this source.
     PollSource* relay = nullptr;
     /// Optional persistent observer. Called under the source lock.
-    void (*callback)(void*) = nullptr;
+    void (*callback)(void*, thread::WakePlacement) = nullptr;
     void* context = nullptr;
     // Read and write are the only transitions that data publication can
     // produce. Error, hangup and retirement always notify from the kernel.
@@ -38,7 +38,10 @@ class PollSource {
 public:
     void subscribe(PollLink& link);
     void unsubscribe(PollLink& link);
-    void notify();
+    /// A nonzero transition filters ordinary data hints only. Always broadcast
+    /// invalidation, hangup, errors and lifetime changes (zero).
+    void notify(thread::WakePlacement placement = thread::WakePlacement::ordinary,
+                unsigned transition = 0);
 
     /// Counters are kernel-owned, pinned through detach and read-only to
     /// peers. Installation also accounts for links subscribed before connect.

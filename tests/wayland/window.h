@@ -112,7 +112,7 @@ static void destroy_window(struct Window* window) {
     wl_display_disconnect(window->display);
 }
 
-static int backing(const struct Window* window, uint32_t color) {
+static inline int backing(const struct Window* window, uint32_t color) {
     char path[128];
     CHECK(snprintf(path, sizeof(path), "%s/buffer-XXXXXX", getenv("XDG_RUNTIME_DIR")) <
           (int)sizeof(path));

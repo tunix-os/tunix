@@ -217,6 +217,10 @@ public:
         return !failed_ && queue_.needs_kick(before);
     }
 
+    void suppress_interrupts() {
+        queue_.suppress_interrupts();
+    }
+
     bool arm_interrupts() {
         return !failed_ && queue_.arm_interrupts();
     }

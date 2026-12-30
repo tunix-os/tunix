@@ -142,7 +142,7 @@ const Adapter local_adapter{
         return scalar(p, const_cast<void*>(data), bytes, true);
     }};
 
-Result local_poll(pollfd* descriptor, bool immediate) {
+Result local_poll(pollfd* descriptor, bool immediate, bool infinite) {
     pollfd p;
     if (tunix_copy_checked(&p, descriptor, sizeof(p)))
         return Result::completed(-EFAULT);
@@ -160,9 +160,26 @@ Result local_poll(pollfd* descriptor, bool immediate) {
         return {};
 
     const auto head = wire::load(local->consumed.position);
-    const auto in = wire::distance(head, !immediate && p.events == POLLIN
-                                             ? incoming(*remote, head)
-                                             : wire::load(remote->produced.position));
+    auto in = wire::distance(head, !immediate && p.events == POLLIN
+                                       ? incoming(*remote, head)
+                                       : wire::load(remote->produced.position));
+    if (infinite && p.events == POLLIN && !in && !wire::load(signal->end[side].sealed) &&
+        !wire::load(signal->end[1 - side].sealed)) {
+        // Arm a single reader before the kernel's final predicate check.
+        // No temporary poll set, local cursor claim or userspace pointer
+        // survives the sleep. This is a hint, never a reservation.
+        const auto status = local_notify(TU_BINDING_POLL_READ, wire::load(v.identity));
+        if (status == -EINTR || status == -ECANCELED)
+            return Result::completed(status);
+        if (!wire::load(v.open)) {
+            p.revents = POLLNVAL;
+            return Result::completed(tunix_copy_checked(descriptor, &p, sizeof(p)) ? -EFAULT : 1);
+        }
+        if (status)
+            return {};
+        in = wire::distance(wire::load(local->consumed.position),
+                            wire::load(remote->produced.position));
+    }
     const auto out =
         wire::distance(wire::load(remote->consumed.position), wire::load(local->produced.position));
     // A seal can imply a mediated tail, a half-close or an error. Recheck
@@ -226,6 +243,16 @@ Result local_message(void* binding, msghdr* header, unsigned flags, bool sending
         return {};
     if (sending)
         grow(v, mine, peer, wire::load(producer.limit), id, bytes);
+    else if (flags & MSG_DONTWAIT) {
+        // Drain loops typically end in one empty recvmsg. Avoid claiming
+        // and then dirtying the consumer cursor just to report EAGAIN.
+        // The empty snapshot precedes the final seal/revocation check.
+        const auto head = wire::load(mine.position);
+        const auto tail = wire::load(peer.position);
+        if ((head & ~wire::mask) == wire::valid && (tail & ~wire::mask) == wire::valid &&
+            !wire::distance(head, tail) && !wire::load(producer.sealed) && wire::load(v.active))
+            return Result::completed(-EAGAIN);
+    }
 
     // A contended cursor goes through the normal syscall. In particular
     // a signal handler must never spin on its interrupted thread.

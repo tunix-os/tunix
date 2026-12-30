@@ -46,6 +46,10 @@
  * or forwarding the leaf does not wait. The provider must establish successful
  * completion before admitting a sampler, readback or scanout. Private only. */
 #define TU_RENDER_QUEUED_SNAPSHOT 2u
+/** Presentation registration. Geometry and the initial producing point are
+ * immutable. No pixels can be bound, read or scanned out through this FD.
+ * Only TU_RENDER_ACQUIRE_SLOT may turn a point into a sampleable leaf. */
+#define TU_RENDER_PRESENTATION_SLOT 4u
 
 /** Reissue within one producer context. Geometry, rights and backing are
  * unchanged. All old leaves (including queued transfers) must be gone.
@@ -79,9 +83,9 @@ struct tunix_render_image {
     uint64_t provider, grant, allocation; ///< Kernel assigned. Supply zeros at creation.
     uint32_t width, height, format, planes;
     uint64_t modifier;
-    uint64_t bytes; ///< Charged storage including padding and gaps, in bytes.
+    uint64_t bytes; ///< Logical backing extent. Slot backing is charged separately.
     uint32_t rights, flags;
-    struct tunix_render_point ready; ///< Exact producing submission for a snapshot, zero otherwise.
+    struct tunix_render_point ready; ///< Snapshot point, initial slot point or zero.
 };
 
 /** Convenience buffer for consumers supporting a single plane. */
@@ -115,11 +119,13 @@ static inline int tunix_render_image_header(const struct tunix_render_image* ima
         (image->modifier != TU_RENDER_MOD_LINEAR && image->modifier != TU_RENDER_MOD_PRIVATE) ||
         !image->rights || (image->rights & ~(TU_RENDER_SAMPLE | TU_RENDER_TARGET)) ||
         (image->flags && image->flags != TU_RENDER_SNAPSHOT &&
-         image->flags != TU_RENDER_QUEUED_SNAPSHOT))
+         image->flags != TU_RENDER_QUEUED_SNAPSHOT && image->flags != TU_RENDER_PRESENTATION_SLOT))
         return 0;
     /* Reads must pass through the provider's acquire. The particular
      * pixel formats eligible for exchange are negotiated separately. */
-    if (image->flags == TU_RENDER_QUEUED_SNAPSHOT && image->modifier != TU_RENDER_MOD_PRIVATE)
+    if ((image->flags == TU_RENDER_QUEUED_SNAPSHOT ||
+         image->flags == TU_RENDER_PRESENTATION_SLOT) &&
+        image->modifier != TU_RENDER_MOD_PRIVATE)
         return 0;
     if (image->flags)
         return image->rights == TU_RENDER_SAMPLE && image->ready.context && image->ready.sequence &&
@@ -161,8 +167,9 @@ static inline int tunix_render_image_valid(const struct tunix_render_image* imag
  * counts, modifiers or formats require their own negotiated support. */
 static inline uint64_t tunix_render_snapshot_layout(const struct tunix_render_single* view) {
     const struct tunix_render_image* image = &view->image;
-    if (image->planes != 1 || !image->flags || !image->provider || !image->grant ||
-        !image->allocation || !tunix_render_image_valid(image, &view->plane))
+    if (image->planes != 1 || !image->flags || image->flags == TU_RENDER_PRESENTATION_SLOT ||
+        !image->provider || !image->grant || !image->allocation ||
+        !tunix_render_image_valid(image, &view->plane))
         return 0;
     if (image->modifier == TU_RENDER_MOD_PRIVATE) {
         if (image->format != TU_RENDER_ARGB8888 || view->plane.offset ||
@@ -182,4 +189,26 @@ static inline uint64_t tunix_render_snapshot_layout(const struct tunix_render_si
     default:
         return 0;
     }
+}
+
+/** Compare the complete storage geometry of two validated single-plane views.
+ * The image identity and submission point can change between uses of a slot.
+ * This comparison does not validate rights, ownership or synchronization. */
+static inline int tunix_render_same_layout(const struct tunix_render_single* a,
+                                           const struct tunix_render_single* b) {
+    return a->image.planes == 1 && b->image.planes == 1 && a->image.width == b->image.width &&
+           a->image.height == b->image.height && a->image.format == b->image.format &&
+           a->image.modifier == b->image.modifier && a->image.bytes == b->image.bytes &&
+           a->plane.offset == b->plane.offset && a->plane.stride == b->plane.stride &&
+           a->plane.bytes == b->plane.bytes;
+}
+
+/** Layout of each immutable image produced by this registration. The
+ * registration itself is never a valid input to snapshot import. */
+static inline uint64_t tunix_render_slot_layout(const struct tunix_render_single* view) {
+    if (view->image.flags != TU_RENDER_PRESENTATION_SLOT)
+        return 0;
+    struct tunix_render_single snapshot = *view;
+    snapshot.image.flags = TU_RENDER_QUEUED_SNAPSHOT;
+    return tunix_render_snapshot_layout(&snapshot);
 }

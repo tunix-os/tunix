@@ -253,6 +253,131 @@ static uint32_t probe_color(unsigned frame, unsigned row) {
     return 0xff006100u | (frame << 16) | (row + 1);
 }
 
+// Observe progress through shared memory only. Never issue a new request
+// that could make an otherwise stranded completion visible to the caller.
+static int probe_completion(struct tunix_render_status* shared, uint64_t point, int events) {
+    const uint64_t deadline = benchmark_ns(CLOCK_MONOTONIC) + 3000000000u;
+    for (;;) {
+        const uint64_t done = __atomic_load_n(&shared->completed, __ATOMIC_SEQ_CST);
+        if (done == point)
+            break;
+        CHECK(done != UINT64_MAX && benchmark_ns(CLOCK_MONOTONIC) < deadline);
+        if (!events) {
+            usleep(1000);
+            continue;
+        }
+        struct tunix_event_wait wait = {.version = 1,
+                                        .bytes = sizeof(wait),
+                                        .event_address = (uintptr_t)&shared->completed,
+                                        .expected = done,
+                                        .deadline_ns = deadline};
+        CHECK(tunix_wait_events(&wait) == 0 && wait.event_ready);
+    }
+    if (events)
+        __atomic_store_n(&shared->wake_at, 0, __ATOMIC_RELEASE);
+    return 0;
+}
+
+struct SlotConsumer {
+    struct RenderProbe reader;
+    int token, first;
+    uint64_t allocation, last;
+};
+
+// Pin the first frame, skip subsequent ones and leave the last frame queued.
+// The consumer must still be able to acquire it after the producer exits.
+static int probe_slots(struct RenderProbe* p, uint64_t provider, uint32_t* lane,
+                       struct SlotConsumer* consumer, struct tunix_render_status* shared,
+                       int events) {
+    struct tunix_render_provider info;
+    struct RenderProbe reader = {.fd = tunix_render_connect(provider, 0, &info)};
+    CHECK(reader.fd >= 0 && (info.flags & TU_RENDER_PRESENT_SLOTS));
+    reader.sequence = info.result.sequence;
+    struct tunix_virgl_request image = {.operation = TU_RENDER_VIRGL_IMAGE};
+    image.arguments.image =
+        (struct tunix_virgl_image){2, 1, (1u << 1) | (1u << 3), 1, 2, 1, 1, 0, 0, 0};
+    unsigned name;
+    CHECK(!render_request(p, image, 0, &name, NULL));
+    struct tunix_virgl_request upload = {.operation = TU_RENDER_VIRGL_WRITE_BOX};
+    upload.arguments.box = (struct tunix_virgl_box){{name, 0, 0, 1, 2}, 4, 0, 0, 0};
+    struct tunix_virgl_request present = {.operation = TU_RENDER_VIRGL_PRESENT};
+    present.arguments.present.batch.snapshot = name;
+    struct tunix_render_slot_status* status = NULL;
+    int token = -1;
+    for (unsigned frame = 0; frame < probe_frames; ++frame) {
+        for (unsigned row = 0; row < 2; ++row)
+            lane[row] = probe_color(frame, row);
+        CHECK(!render_request(p, upload, 0, NULL, NULL));
+        CHECK(!render_request(p, present, 0, NULL, frame ? NULL : &token));
+        const uint64_t point = p->sequence;
+        struct tunix_render_single view = {
+            .image = {.version = TU_RENDER_IMAGE_VERSION, .size = sizeof(view)}};
+        struct tunix_render_completion done;
+        if (!frame) {
+            CHECK(!ioctl(token, TU_RENDER_DESCRIBE_IMAGE, &view));
+            CHECK(!tunix_render_snapshot_layout(&view) &&
+                  tunix_render_slot_layout(&view) == TU_RENDER_BGRA8_ACQUIRE);
+            present.arguments.present.allocation = view.image.allocation;
+            struct tunix_render_allocation old;
+            CHECK(ioctl(token, TU_RENDER_DESCRIBE, &old) < 0 && errno == ENOTSUP);
+            CHECK(!render_request(p, present, EBUSY, NULL, NULL));
+            struct tunix_render_request claim = {.operation = TU_RENDER_CLAIM_SLOT,
+                                                 .sequence = ++reader.sequence};
+            int fd;
+            CHECK(!tunix_render_exchange(reader.fd, &claim, sizeof(claim), token, &done, &fd) &&
+                  !done.error);
+            status = mmap(NULL, getpagesize(), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+            CHECK(status != MAP_FAILED);
+            close(fd);
+            claim.sequence = ++p->sequence;
+            CHECK(!tunix_render_exchange(p->fd, &claim, sizeof(claim), token, &done, &fd) &&
+                  done.error == EBUSY);
+        }
+        CHECK(__atomic_load_n(&status->published, __ATOMIC_ACQUIRE) == point);
+        CHECK(!render_request(p, present, EBUSY, NULL, NULL));
+        struct tunix_render_request acquire = {
+            .operation = TU_RENDER_ACQUIRE_SLOT,
+            .arguments.slot = {present.arguments.present.allocation, point}};
+        int fd;
+        if (!frame) {
+            acquire.sequence = ++p->sequence;
+            CHECK(!tunix_render_exchange(p->fd, &acquire, sizeof(acquire), -1, &done, &fd) &&
+                  done.error == ESTALE);
+            acquire.sequence = ++reader.sequence;
+            CHECK(!tunix_render_exchange(reader.fd, &acquire, sizeof(acquire), -1, &done, &fd) &&
+                  !done.error);
+            CHECK(!ioctl(fd, TU_RENDER_DESCRIBE_IMAGE, &view) &&
+                  tunix_render_snapshot_layout(&view) == TU_RENDER_BGRA8_ACQUIRE &&
+                  view.image.ready.sequence == point);
+            consumer->first = fd;
+        }
+        __atomic_store_n(&status->released, point, __ATOMIC_RELEASE);
+        acquire.sequence = ++reader.sequence;
+        CHECK(!tunix_render_exchange(reader.fd, &acquire, sizeof(acquire), -1, &done, &fd) &&
+              done.error == ESTALE);
+    }
+    // Continuous submissions can suppress completion IRQs. Stop abruptly
+    // after a burst with no uploads, pins or driver requests between frames.
+    for (unsigned frame = 0; frame < probe_frames; ++frame) {
+        CHECK(!render_request(p, present, 0, NULL, NULL));
+        CHECK(__atomic_load_n(&status->published, __ATOMIC_ACQUIRE) == p->sequence);
+        if (frame + 1 != probe_frames)
+            __atomic_store_n(&status->released, p->sequence, __ATOMIC_RELEASE);
+    }
+    if (events)
+        __atomic_store_n(&shared->wake_at, p->sequence, __ATOMIC_SEQ_CST);
+    CHECK(!probe_completion(shared, p->sequence, events));
+    CHECK(!munmap(status, getpagesize()));
+    consumer->reader = reader;
+    consumer->token = token;
+    consumer->allocation = present.arguments.present.allocation;
+    consumer->last = p->sequence;
+    struct tunix_virgl_request release = {.operation = TU_RENDER_VIRGL_RELEASE};
+    release.arguments.name = name;
+    CHECK(!render_request(p, release, 0, NULL, NULL));
+    return 0;
+}
+
 static int probe_batches(struct RenderProbe* p, void* lane, int held[2]) {
     const size_t page = getpagesize();
     struct tunix_virgl_request r = {.operation = TU_RENDER_VIRGL_COPY_LANE};
@@ -357,6 +482,32 @@ static int probe_retained(uint64_t provider, int held[2]) {
     return 0;
 }
 
+static int probe_delayed_slot(uint64_t provider, struct SlotConsumer* consumer) {
+    struct tunix_render_request acquire = {
+        .operation = TU_RENDER_ACQUIRE_SLOT,
+        .arguments.slot = {consumer->allocation, consumer->last - 1},
+        .sequence = ++consumer->reader.sequence};
+    struct tunix_render_completion result;
+    int fd;
+    CHECK(
+        !tunix_render_exchange(consumer->reader.fd, &acquire, sizeof(acquire), -1, &result, &fd) &&
+        result.error == ESTALE);
+    acquire.sequence = ++consumer->reader.sequence;
+    acquire.arguments.slot.sequence = consumer->last;
+    CHECK(
+        !tunix_render_exchange(consumer->reader.fd, &acquire, sizeof(acquire), -1, &result, &fd) &&
+        !result.error);
+    close(consumer->token);
+    close(consumer->reader.fd);
+    struct tunix_render_single view = {
+        .image = {.version = TU_RENDER_IMAGE_VERSION, .size = sizeof(view)}};
+    CHECK(!ioctl(fd, TU_RENDER_DESCRIBE_IMAGE, &view) &&
+          tunix_render_snapshot_layout(&view) == TU_RENDER_BGRA8_ACQUIRE &&
+          view.image.ready.sequence == consumer->last);
+    int retained[2] = {consumer->first, fd};
+    return probe_retained(provider, retained);
+}
+
 static int probe_ownership(uint64_t provider, size_t aperture, int abandon) {
     struct tunix_render_provider info;
     const int fd = tunix_render_connect(provider, 0, &info);
@@ -398,25 +549,7 @@ static int probe_ownership(uint64_t provider, size_t aperture, int abandon) {
         CHECK(!render_request(&p, r, 0, NULL, NULL));
         if (events && !(trial % 2))
             __atomic_store_n(&shared->wake_at, p.sequence, __ATOMIC_SEQ_CST);
-        const uint64_t deadline = benchmark_ns(CLOCK_MONOTONIC) + 3000000000u;
-        for (;;) {
-            const uint64_t done = __atomic_load_n(&shared->completed, __ATOMIC_SEQ_CST);
-            if (done == p.sequence)
-                break;
-            CHECK(done != UINT64_MAX && benchmark_ns(CLOCK_MONOTONIC) < deadline);
-            if (!events) {
-                usleep(1000);
-                continue;
-            }
-            struct tunix_event_wait wait = {.version = 1,
-                                            .bytes = sizeof(wait),
-                                            .event_address = (uintptr_t)&shared->completed,
-                                            .expected = done,
-                                            .deadline_ns = deadline};
-            CHECK(tunix_wait_events(&wait) == 0 && wait.event_ready);
-        }
-        if (events)
-            __atomic_store_n(&shared->wake_at, 0, __ATOMIC_RELEASE);
+        CHECK(!probe_completion(shared, p.sequence, events));
     }
 
     if (aperture) {
@@ -431,12 +564,20 @@ static int probe_ownership(uint64_t provider, size_t aperture, int abandon) {
             CHECK(!probe_mapping(&p, lane, 1));
     }
     int held[2];
+    struct SlotConsumer consumer = {0};
+    if (info.flags & TU_RENDER_PRESENT_SLOTS)
+        CHECK(!probe_slots(&p, info.provider, lane, &consumer, shared,
+                           features & TU_VIRGL_TIMELINE_EVENT));
     if (features & TU_VIRGL_BATCH_UPLOAD)
         CHECK(!probe_batches(&p, lane, held));
     CHECK(!munmap(lane, getpagesize()));
     close(fd);
     if (features & TU_VIRGL_BATCH_UPLOAD)
         CHECK(!probe_retained(info.provider, held));
+    if (info.flags & TU_RENDER_PRESENT_SLOTS) {
+        CHECK(!probe_delayed_slot(info.provider, &consumer));
+        puts("Presentation slots and retained points passed");
+    }
     puts("VA stream ownership passed");
     return 0;
 }

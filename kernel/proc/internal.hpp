@@ -14,6 +14,7 @@
 #include <kernel/fair_policy.hpp>
 #include <kernel/realtime_policy.hpp>
 #include <kernel/scheduler_peers.hpp>
+#include <kernel/scheduler_placement.hpp>
 #include <kernel/shared_policy.hpp>
 
 namespace kernel::thread {
@@ -52,6 +53,10 @@ struct Thread {
 
         explicit RealtimeTask(Thread* value) : thread(value) {}
     } realtime{this};
+
+#if TUNIX_SCHED_EEVDF
+    sched::HandoffHistory handoff;
+#endif
 
     bool realtime_yield = false; ///< Published by the on-stack owner before an explicit yield.
     Scheduling scheduling;

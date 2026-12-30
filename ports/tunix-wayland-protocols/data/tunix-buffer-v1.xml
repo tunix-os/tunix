@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <protocol name="tunix_buffer_v1">
   <copyright>SPDX-License-Identifier: MIT</copyright>
-  <interface name="tunix_buffer_manager_v1" version="2">
+  <interface name="tunix_buffer_manager_v1" version="3">
     <description summary="import a Tunix render allocation">
-      Private Mesa/compositor protocol for immutable color snapshots.
+      Private Mesa/compositor protocol for color presentation.
       The allocation descriptor identifies the provider, geometry, sampling
       rights and producing submission. Pixel channels use premultiplied alpha.
       The resulting wl_buffer has ordinary attachment and release semantics.
@@ -28,6 +28,7 @@
         Bit 2 permits packed BGRA8 snapshots with a deferred acquire. The
         provider must confirm completion before sampling or scanout. A
         compositor can release a superseded attachment without acquiring it.
+        Bit 3 (version 3) permits persistent packed BGRA8 registrations.
         Use only advertised layouts. The compositor may sample an allocation
         even when the output cannot scan it out directly.
       </description>
@@ -35,5 +36,16 @@
       <arg name="provider_lo" type="uint"/>
       <arg name="formats" type="uint"/>
     </event>
+    <request name="create_slot" since="3">
+      <description summary="register a reusable presentation buffer">
+        Register exactly once with the advertised provider. Each attachment
+        takes the current published point. Publish the next point only after
+        wl_buffer.release for the previous attachment. The compositor can
+        acquire an immutable snapshot of that point or skip it entirely.
+        A change in geometry, format or producer requires a new registration.
+      </description>
+      <arg name="buffer" type="new_id" interface="wl_buffer"/>
+      <arg name="registration" type="fd" summary="presentation slot capability"/>
+    </request>
   </interface>
 </protocol>

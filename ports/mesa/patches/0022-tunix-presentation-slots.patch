@@ -1,0 +1,399 @@
+--- a/src/egl/drivers/dri2/platform_tunix_wayland.c
++++ b/src/egl/drivers/dri2/platform_tunix_wayland.c
+@@ -2,6 +2,8 @@
+ #include <stdlib.h>
+ #include <string.h>
+ #include <unistd.h>
++#include <sys/ioctl.h>
++#include <tunix/render_image.h>
+ #include <wayland-client.h>
+ #include <wayland-egl-backend.h>
+ 
+@@ -17,6 +19,9 @@
+ struct tunix_buffer {
+    struct tunix_present pending;
+    struct wl_buffer *buffer;
++   struct tunix_window *window;
++   uint64_t allocation;
++   int width, height;
+ };
+ 
+ struct tunix_window {
+@@ -25,7 +30,7 @@
+    struct tunix_buffer_manager_v1 *manager;
+    struct wl_surface *surface;
+    struct wl_callback *frame;
+-   struct list_head submitted;
++   struct list_head submitted, released;
+    struct dri_image *back;
+    uint64_t provider;
+    struct winsys_handle *exporting;
+@@ -80,8 +85,10 @@
+        texture->screen->tunix.provider != window->provider)
+       return;
+    window->exporting = NULL;
+-   if (!tunix_window_export(pipe, texture, handle))
++   if (!tunix_window_export(pipe, texture, handle)) {
+       handle->handle = -1;
++      handle->tunix_slot = 0;
++   }
+ }
+ 
+ static const struct dri_loader_funcs loader = {
+@@ -92,11 +99,38 @@
+ };
+ 
+ static void
++retire_buffer(struct tunix_buffer *item)
++{
++   if (item->buffer)
++      wl_buffer_destroy(item->buffer);
++   free(item);
++}
++
++static void
++drain(struct list_head *buffers)
++{
++   list_for_each_entry_safe(struct tunix_buffer, item, buffers, pending.link) {
++      list_del(&item->pending.link);
++      retire_buffer(item);
++   }
++}
++
++static void
+ resized(struct wl_egl_window *native, void *opaque)
+ {
+    struct tunix_window *window = opaque;
+    if (native->width == window->egl.base.Width && native->height == window->egl.base.Height)
+       return;
++   /* Toolkit code can issue GL commands before the first xdg configure,
++    * then skip the swap because the surface is not mapped yet. A drawable
++    * stamp alone does not dirty the state tracker's validated framebuffer.
++    * Join glthread and invalidate framebuffer state on the owning context
++    * without submitting, presenting or waiting for the old frame. */
++   _EGLContext *ctx = _eglGetCurrentContext();
++   if (ctx && (ctx->DrawSurface == &window->egl.base || ctx->ReadSurface == &window->egl.base))
++      dri_flush(dri2_egl_context(ctx)->dri_context, window->egl.dri_drawable,
++                0, __DRI2_NOTHROTTLE_SWAPBUFFER);
++   drain(&window->released);
+    window->egl.base.Width = native->width;
+    window->egl.base.Height = native->height;
+    if (window->back)
+@@ -141,6 +175,7 @@
+    window->egl.base.Height = handle->height;
+    window->egl.visual = ((const struct gl_config *)dri)->color_format;
+    list_inithead(&window->submitted);
++   list_inithead(&window->released);
+    window->queue = wl_display_create_queue(dpy->wl_dpy);
+    window->surface = wl_proxy_create_wrapper(handle->surface);
+    window->manager = wl_proxy_create_wrapper(dpy->tunix_buffer_manager);
+@@ -181,11 +216,8 @@
+    }
+    if (window->frame)
+       wl_callback_destroy(window->frame);
+-   list_for_each_entry_safe(struct tunix_buffer, item, &window->submitted, pending.link) {
+-      wl_buffer_destroy(item->buffer);
+-      list_del(&item->pending.link);
+-      free(item);
+-   }
++   drain(&window->submitted);
++   drain(&window->released);
+    if (window->back)
+       dri2_destroy_image(window->back);
+    wl_proxy_wrapper_destroy(window->surface);
+@@ -210,16 +242,69 @@
+ static void
+ buffer_released(void *opaque, struct wl_buffer *buffer)
+ {
+-   /* Releases can arrive in any order. The compositor holds its own
+-    * reference to the immutable snapshot through the last device read. */
+    struct tunix_buffer *item = opaque;
++   struct tunix_window *window = item->window;
+    list_del(&item->pending.link);
+-   wl_buffer_destroy(buffer);
+-   free(item);
++   if (!item->allocation || item->width != window->egl.base.Width ||
++       item->height != window->egl.base.Height) {
++      retire_buffer(item);
++      return;
++   }
++   /* Oldest release first. A release permits resubmission, but only the
++    * provider can verify retirement of the previous write. */
++   item->pending.queued = os_time_get_nano();
++   list_addtail(&item->pending.link, &window->released);
+ }
+ 
+ static const struct wl_buffer_listener buffer_listener = {buffer_released};
+ 
++static struct tunix_buffer *
++take_buffer(struct tunix_window *window)
++{
++   int64_t now = os_time_get_nano();
++   while (!list_is_empty(&window->released)) {
++      struct tunix_buffer *item = list_first_entry(&window->released, struct tunix_buffer,
++                                                   pending.link);
++      list_del(&item->pending.link);
++      /* Keep one suitable buffer across idle, trim excess after one
++       * second like the resource cache. No fixed swapchain depth. */
++      if (list_is_empty(&window->released) || now - item->pending.queued < INT64_C(1000000000))
++         return item;
++      retire_buffer(item);
++   }
++   return NULL;
++}
++
++static struct tunix_buffer *
++register_buffer(struct tunix_window *window, const struct winsys_handle *handle)
++{
++   struct tunix_buffer *item = calloc(1, sizeof(*item));
++   if (!item)
++      return NULL;
++   item->window = window;
++   item->width = window->egl.base.Width;
++   item->height = window->egl.base.Height;
++   if (handle->type == WINSYS_HANDLE_TYPE_TUNIX_SLOT) {
++      struct tunix_render_single view = {
++         .image = {.version = TU_RENDER_IMAGE_VERSION, .size = sizeof(view)}
++      };
++      if (ioctl(handle->handle, TU_RENDER_DESCRIBE_IMAGE, &view) ||
++          view.image.provider != window->provider ||
++          !(tunix_render_slot_layout(&view) & handle->tunix_layouts) ||
++          view.image.width != (unsigned)item->width || view.image.height != (unsigned)item->height)
++         goto fail;
++      item->allocation = view.image.allocation;
++      item->buffer = tunix_buffer_manager_v1_create_slot(window->manager, handle->handle);
++   } else {
++      item->buffer = tunix_buffer_manager_v1_create_buffer(window->manager, handle->handle);
++   }
++   if (item->buffer && !wl_buffer_add_listener(item->buffer, &buffer_listener, item))
++      return item;
++fail:
++   retire_buffer(item);
++   return NULL;
++}
++
+ static EGLBoolean
+ swap(_EGLDisplay *disp, _EGLSurface *surface, const EGLint *damage, EGLint count)
+ {
+@@ -238,35 +323,37 @@
+       if (wl_display_dispatch_queue(dpy->wl_dpy, window->queue) < 0)
+          return _eglError(EGL_BAD_NATIVE_WINDOW, "Wayland connection lost");
+    }
+-   if (!list_is_singular(&window->submitted) &&
++   if (list_is_empty(&window->released) && !list_is_singular(&window->submitted) &&
+        tunix_present_wait(&window->submitted, surface->SwapInterval > 0) &&
+        wl_display_roundtrip_queue(dpy->wl_dpy, window->queue) < 0)
+       return _eglError(EGL_BAD_NATIVE_WINDOW, "Wayland connection lost");
+ 
+    struct dri2_egl_context *ctx = dri2_egl_context(_eglGetCurrentContext());
++   bool slots = dpy->tunix_formats & TU_RENDER_BGRA8_SLOT;
++   struct tunix_buffer *item = slots ? take_buffer(window) : NULL;
+    struct winsys_handle handle = {
+-      .type = WINSYS_HANDLE_TYPE_TUNIX_LEAF, .handle = -1,
+-      .tunix_layouts = dpy->tunix_formats
++      .type = slots ? WINSYS_HANDLE_TYPE_TUNIX_SLOT : WINSYS_HANDLE_TYPE_TUNIX_LEAF,
++      .handle = -1, .tunix_layouts = dpy->tunix_formats,
++      .tunix_slot = item ? item->allocation : 0
+    };
+    window->exporting = &handle;
+    dri_flush(ctx->dri_context, window->egl.dri_drawable, __DRI2_FLUSH_DRAWABLE |
+              __DRI2_FLUSH_INVALIDATE_ANCILLARY | DRI_FLUSH_TUNIX_PRESENT,
+              __DRI2_NOTHROTTLE_SWAPBUFFER);
++   bool exported = !window->exporting;
+    window->exporting = NULL;
+-   if (!window->back)
+-      return _eglError(EGL_BAD_SURFACE, "Wayland back buffer has no contents");
+-   if ((int)handle.handle < 0)
+-      return _eglError(EGL_BAD_ALLOC, "Wayland allocation export");
+-
+-   struct tunix_buffer *item = calloc(1, sizeof(*item));
+-   if (item)
+-      item->buffer = tunix_buffer_manager_v1_create_buffer(window->manager, handle.handle);
+-   close(handle.handle);
+-   if (!item || !item->buffer || wl_buffer_add_listener(item->buffer, &buffer_listener, item)) {
+-      if (item && item->buffer)
+-         wl_buffer_destroy(item->buffer);
+-      free(item);
+-      return _eglError(EGL_BAD_ALLOC, "Wayland buffer");
++   if (!exported || !window->back || ((int)handle.handle < 0 && !handle.tunix_slot)) {
++      if (item)
++         retire_buffer(item);
++      if ((int)handle.handle >= 0)
++         close(handle.handle);
++      return _eglError(window->back ? EGL_BAD_ALLOC : EGL_BAD_SURFACE, "Wayland allocation export");
++   }
++   if (!item) {
++      item = register_buffer(window, &handle);
++      close(handle.handle);
++      if (!item)
++         return _eglError(EGL_BAD_ALLOC, "Wayland buffer");
+    }
+ 
+    if (surface->SwapInterval > 0) {
+@@ -276,8 +363,7 @@
+             wl_callback_destroy(window->frame);
+             window->frame = NULL;
+          }
+-         wl_buffer_destroy(item->buffer);
+-         free(item);
++         retire_buffer(item);
+          return _eglError(EGL_BAD_ALLOC, "Wayland frame callback");
+       }
+    }
+@@ -312,6 +398,8 @@
+    struct dri2_egl_display *dpy = opaque;
+    dpy->tunix_provider = ((uint64_t)hi << 32) | lo;
+    dpy->tunix_formats = formats;
++   if (tunix_buffer_manager_v1_get_version(manager) < 3)
++      dpy->tunix_formats &= ~TU_RENDER_BGRA8_SLOT;
+ }
+ 
+ static const struct tunix_buffer_manager_v1_listener feedback = {device};
+@@ -322,7 +410,7 @@
+ {
+    struct dri2_egl_display *dpy = opaque;
+    if (version >= 2 && !dpy->tunix_buffer_manager && !strcmp(interface, tunix_buffer_manager_v1_interface.name)) {
+-      dpy->tunix_buffer_manager = wl_registry_bind(registry, name, &tunix_buffer_manager_v1_interface, 2);
++      dpy->tunix_buffer_manager = wl_registry_bind(registry, name, &tunix_buffer_manager_v1_interface, MIN2(version, 3));
+       if (dpy->tunix_buffer_manager)
+          tunix_buffer_manager_v1_add_listener(dpy->tunix_buffer_manager, &feedback, dpy);
+    }
+@@ -374,6 +462,9 @@
+    if (pipe->tunix.provider != dpy->tunix_provider ||
+        !(pipe->tunix.exports & dpy->tunix_formats) || !pipe->resource_get_handle)
+       return _eglError(EGL_NOT_INITIALIZED, "No common Tunix buffer layout");
++   if (!(pipe->tunix.flags & TU_RENDER_PRESENT_SLOTS) ||
++       !(pipe->tunix.exports & dpy->tunix_formats & TU_RENDER_BGRA8_ACQUIRE))
++      dpy->tunix_formats &= ~TU_RENDER_BGRA8_SLOT;
+    dri2_setup_screen(disp);
+    dpy->min_swap_interval = 0;
+    dpy->max_swap_interval = 1;
+--- a/src/gallium/drivers/virgl/virgl_resource.c
++++ b/src/gallium/drivers/virgl/virgl_resource.c
+@@ -1207,7 +1207,8 @@
+       stride = res->metadata.stride[0];
+ 
+ #ifdef __tunix__
+-   if (context && whandle->type == WINSYS_HANDLE_TYPE_TUNIX_LEAF &&
++   bool slot = whandle->type == WINSYS_HANDLE_TYPE_TUNIX_SLOT;
++   if (context && (slot || whandle->type == WINSYS_HANDLE_TYPE_TUNIX_LEAF) &&
+        (whandle->tunix_layouts & TU_RENDER_BGRA8_ACQUIRE)) {
+       /* The loader finished GLthread and the resolve. Hand the target to
+        * the same submission as its final writes, before releasing any of
+@@ -1216,9 +1217,13 @@
+       struct virgl_cmd_buf *batch = ctx->cbuf;
+       batch->snapshot = res->hw_res;
+       batch->snapshot_fd = -1;
++      batch->present = slot;
++      batch->presented = false;
++      batch->allocation = slot ? whandle->tunix_slot : 0;
+       virgl_flush_eq(ctx, ctx, NULL);
+       batch->snapshot = NULL;
+-      if (batch->snapshot_fd < 0)
++      batch->present = false;
++      if (!batch->presented && batch->snapshot_fd < 0)
+          return false;
+       whandle->handle = batch->snapshot_fd;
+       whandle->stride = stride;
+--- a/src/gallium/drivers/virgl/virgl_winsys.h
++++ b/src/gallium/drivers/virgl/virgl_winsys.h
+@@ -46,6 +46,8 @@
+    /* Borrowed by a single flush, never shared between contexts. */
+    struct virgl_hw_res *snapshot;
+    int snapshot_fd;
++   bool present, presented;
++   uint64_t allocation;
+ #endif
+    bool pending_upload;
+    unsigned cdw;
+--- a/src/gallium/include/frontend/winsys_handle.h
++++ b/src/gallium/include/frontend/winsys_handle.h
+@@ -20,6 +20,7 @@
+ #define WINSYS_HANDLE_TYPE_WIN32_NAME 5
+ #define WINSYS_HANDLE_TYPE_UNBACKED 5
+ #define WINSYS_HANDLE_TYPE_TUNIX_LEAF 6
++#define WINSYS_HANDLE_TYPE_TUNIX_SLOT 7
+ 
+ /**
+  * For use with pipe_screen::{resource_from_handle|resource_get_handle}.
+@@ -113,6 +114,9 @@
+     * allocation FD against its own current grant before exposing storage. */
+    const struct tunix_render_single *tunix_image;
+    uint64_t tunix_layouts;
++   /* SLOT only: zero registers a new wl_buffer. A nonzero identity
++    * publishes a new point without transferring an FD. */
++   uint64_t tunix_slot;
+ #endif
+ };
+ 
+--- a/src/gallium/winsys/virgl/vtest/virgl_tunix_wire.c
++++ b/src/gallium/winsys/virgl/vtest/virgl_tunix_wire.c
+@@ -48,7 +48,8 @@
+    struct tunix_render_completion reply;
+    if (tunix_render_exchange(ws->sock_fd, req, sizeof(*req), input, &reply, fd))
+       goto lost;
+-   if (reply.error == EAGAIN && req->operation == TU_RENDER_VIRGL_SUBMIT && result) {
++   if (reply.error == EAGAIN && result &&
++       (req->operation == TU_RENDER_VIRGL_SUBMIT || req->operation == TU_RENDER_VIRGL_PRESENT)) {
+       *result = reply.name;
+       return -EAGAIN;
+    }
+@@ -803,12 +804,24 @@
+  * The mutex orders all contexts sharing a winsys, including empty flushes. */
+ static int
+ exchange_snapshot(struct virgl_vtest_winsys *ws, struct tunix_virgl_request *req,
+-                  int *fd)
++                  struct virgl_cmd_buf *presentation)
+ {
+-   if (!fd || !(ws->features & TU_VIRGL_TIMELINE_EVENT))
++   if (!presentation)
++      return exchange_now(ws, req, NULL, NULL, -1);
++
++   int *fd = &presentation->snapshot_fd;
++   struct tunix_virgl_submit *batch = &req->arguments.submit;
++   if (presentation->present) {
++      req->operation = TU_RENDER_VIRGL_PRESENT;
++      req->arguments.present.allocation = presentation->allocation;
++      batch = &req->arguments.present.batch;
++      if (presentation->allocation)
++         fd = NULL;
++   }
++   if (!(ws->features & TU_VIRGL_TIMELINE_EVENT))
+       return exchange_now(ws, req, NULL, fd, -1);
+    unsigned delta = 0;
+-   req->arguments.submit.flags = TU_VIRGL_YIELD_REUSE;
++   batch->flags = TU_VIRGL_YIELD_REUSE;
+    int error = exchange_now(ws, req, &delta, fd, -1);
+    if (error != -EAGAIN || !delta || delta >= req->sequence)
+       return error;
+@@ -819,7 +832,7 @@
+    error = wait_sequence(ws, req->sequence - delta);
+    if (error)
+       return error;
+-   req->arguments.submit.flags = 0;
++   batch->flags = 0;
+    return exchange_now(ws, req, NULL, fd, -1);
+ }
+ 
+@@ -868,16 +881,18 @@
+       char *dest = (char *)ws->lane + batch.uploads * sizeof(struct tunix_virgl_box);
+       memcpy(dest, cbuf->base.buf, batch.commands);
+       ws->upload_count = 0;
+-      error = exchange_snapshot(ws, &req, batch.snapshot ? &cbuf->base.snapshot_fd : NULL);
++      error = exchange_snapshot(ws, &req, batch.snapshot ? &cbuf->base : NULL);
+       if (!error && split) {
+          req = (struct tunix_virgl_request){.operation = TU_RENDER_VIRGL_SUBMIT};
+          req.arguments.submit.snapshot = snapshot->res_handle;
+-         error = exchange_snapshot(ws, &req, &cbuf->base.snapshot_fd);
++         error = exchange_snapshot(ws, &req, &cbuf->base);
+       }
+       if (!error) {
+          __atomic_store_n(&ws->submitted, req.sequence, __ATOMIC_RELEASE);
+-         if (snapshot)
++         if (snapshot) {
+             __atomic_store_n(&snapshot->submitted, req.sequence, __ATOMIC_RELEASE);
++            cbuf->base.presented = cbuf->base.present && cbuf->base.allocation;
++         }
+          for (unsigned i = 0; i < cbuf->cres; i++)
+             __atomic_store_n(&cbuf->res_bo[i]->submitted, req.sequence, __ATOMIC_RELEASE);
+       }

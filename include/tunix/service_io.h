@@ -34,9 +34,19 @@ struct tunix_service_control_page {
  * and KICK the native TU_SERVICE_CONTROL call also accepts (TU_SERVICE_BINDING,
  * operation, identity, TU_INTERFACE_UNIX) in place of the record pointer and
  * zero scope. Both forms check the same live, process-owned binding. */
-enum { TU_BINDING_ENROLL, TU_BINDING_WAIT, TU_BINDING_KICK, TU_BINDING_RELEASE, TU_BINDING_RECEIVE_WINDOW,
-       /* Return the client VA with the page count in its low 12 bits. */
-       TU_BINDING_TRANSMIT_WINDOW };
+enum {
+    TU_BINDING_ENROLL,
+    TU_BINDING_WAIT,
+    TU_BINDING_KICK,
+    TU_BINDING_RELEASE,
+    TU_BINDING_RECEIVE_WINDOW,
+    /// Return the client VA with the page count in its low 12 bits.
+    TU_BINDING_TRANSMIT_WINDOW,
+    /** UNIX scalar notification only. Wait for readable data on a
+     * poll-authorized binding, even on O_NONBLOCK. Recheck readiness
+     * on return. Unlike a read, interruption is never auto-restarted. */
+    TU_BINDING_POLL_READ
+};
 
 enum {
     TU_INTERFACE_TERMINAL = 1,

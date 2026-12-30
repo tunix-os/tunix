@@ -26,7 +26,6 @@
 #include <kernel/apic.hpp>
 #include <kernel/cpu_policy.hpp>
 #include <kernel/scheduler_peers.hpp>
-#include <kernel/scheduler_placement.hpp>
 #include <kernel/userspace.hpp>
 #include <kernel/task_index.hpp>
 #include <new> // Placement construction only; no global allocating new/delete.
@@ -164,6 +163,7 @@ struct Scheduler {
     uint64_t last_probe = 0;
     unsigned mobile_ready = 0; // Published demand hint; never a Thread pointer.
     sched::PeerCursor peers;
+    sched::PeerCursor stream_peers;    // Owner CPU, under IRQ exclusion.
     uint64_t balance_due = UINT64_MAX; // Owner CPU only.
 #endif
 #endif
@@ -1727,6 +1727,13 @@ void reschedule_if_needed() {
     reschedule();
 }
 
+#if TUNIX_SCHED_EEVDF
+static uint64_t handoff_ticks() {
+    const auto ns = tuning::get(tuning::scheduler_handoff_ns);
+    return ns ? clock::common_tsc_frequency() * ns / 1000000000 : 0;
+}
+#endif
+
 #if TUNIX_SCHED_EEVDF || TUNIX_SCHED_WAKE_PROFILE
 // Load is a routing hint. The caller holds the thread lock and enqueue revalidates affinity.
 static bool cpu_has_runnable(unsigned cpu) {
@@ -1768,7 +1775,7 @@ void wake_locked(Thread& t, [[maybe_unused]] WakePlacement placement) {
         mode = tuning::get(tuning::scheduler_idle_wake);
         // RPC clients and workers may otherwise keep exchanging the same
         // occupied CPU while idle peers have nothing runnable to steal.
-        if (!mode && placement == WakePlacement::handoff)
+        if (!mode && placement != WakePlacement::ordinary)
             mode = 1;
     }
 #endif
@@ -1786,6 +1793,24 @@ void wake_locked(Thread& t, [[maybe_unused]] WakePlacement placement) {
 #if TUNIX_SCHED_EEVDF
         if (mode)
             target = idle;
+#if TUNIX_SCHED_LLC_ASSIST && TUNIX_SCHED_TOPOLOGY
+        // A pair can otherwise exchange the same CPU indefinitely. Probe
+        // one additional cache domain only for an off-stack stream waiter
+        // that has already seen a burst and shares the caller's busy CPU.
+        if (mode && busy && placement == WakePlacement::stream &&
+            target.value == automatic_cpu.value && t.cpu.value == x86::current_cpu().id.value &&
+            t.handoff.active(clock::tsc(), handoff_ticks()) &&
+            x86::topology::get(t.cpu.value).cache_known) {
+            const auto candidates =
+                topology_peers(t.cpu.value, scheduler().stream_peers, &t.affinity);
+            for (size_t i = 0; i < candidates.count; ++i) {
+                if (empty_core(candidates.cpus[i])) {
+                    target = {candidates.cpus[i]};
+                    break;
+                }
+            }
+        }
+#endif
         if (mode == 2 && movable && !busy) {
             // An idle logical CPU can still share a core with runnable work.
             const auto home = x86::topology::get(t.cpu.value);
@@ -2443,6 +2468,45 @@ unsigned* runnable_hint() {
     return &scheduler().load;
 #endif
 }
+}
+
+void handoff(const uint64_t& word, uint64_t expected) {
+#if TUNIX_SCHED_EEVDF
+    const auto window = handoff_ticks();
+    if (!window || smp::online_count() < 2 || !preempt::can_block())
+        return;
+
+    auto& history = current()->handoff;
+    const auto start = clock::tsc();
+    if (!history.begin(start, window))
+        return;
+
+    // This is running time, charged as usual. Keep interrupts enabled, stay
+    // on the CPU whose capabilities were checked and yield to runnable work
+    // between hardware attempts. Neither a store wake nor progress by the
+    // remote thread is required for correctness.
+    preempt::Guard pin;
+    const auto& cpu = x86::current_cpu();
+    for (;;) {
+        if (__atomic_load_n(&word, __ATOMIC_ACQUIRE) != expected) {
+            history.hit();
+            return;
+        }
+        if (__atomic_load_n(&scheduler().load, __ATOMIC_RELAXED) != 1 || preempt::pending() ||
+            interruption_pending() || cpu.deferred.pending())
+            return;
+        const auto elapsed = clock::tsc() - start;
+        if (elapsed >= window)
+            break;
+        if (!x86::monitor_slice(cpu.capabilities, word, expected, start + elapsed,
+                                window - elapsed))
+            return;
+    }
+    history.miss();
+#else
+    (void)word;
+    (void)expected;
+#endif
 }
 
 void initialize_domains() {

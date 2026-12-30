@@ -55,6 +55,24 @@ The wlroots desktop measurements compare these settings using GPU completion
 tails and background CPU progress.
 [W9 graphics measurements](graphics-render-plan.md#wayland-w9)
 
+## IPC handoffs
+
+CPU-local EEVDF can overlap a short request and reply when spare cores
+are available. The kernel derives the destination from a live stream
+binding. Programs cannot name a thread to boost. Priority, affinity,
+workload accounting and eligibility stay unchanged.
+
+| Condition | Policy |
+| --- | --- |
+| One parked peer | An off-stack, untimed fair waiter can move from a busy home CPU to an allowed idle core in the same LLC. A broadcast keeps ordinary placement. |
+| Both ends repeatedly share a busy CPU | If there is no idle local core, topology-aware LLC assistance may check a rotating peer outside the LLC. The hint expires across idle intervals. |
+| Repeated indefinite input or event-set waits | After two short gaps, monitor the progress word with MWAITX or WAITPKG for up to `kern.sched.handoff_ns`. Require a common TSC and no other local runnable work. Check for pending work between hardware attempts. |
+| No progress | Use the normal arm, recheck and sleep path. Misses skip successively more probes. The waiting thread pays for the time it runs. |
+
+For comparisons, set [`kern.sched.handoff_ns`](runtime-tuning.md#scheduler)
+to zero. This disables the kernel monitor window and the associated remote
+probe. Same-LLC placement and userspace wait policies remain independent.
+
 ## Physical input wakeups
 
 Only the current signed input owner can nominate its calling thread through

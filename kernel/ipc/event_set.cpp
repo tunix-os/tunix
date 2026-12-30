@@ -87,6 +87,7 @@ struct EventSet {
     Watch* tail = nullptr;
     unsigned count = 0;
     uint64_t next_version = 1;
+    uint64_t activity = 0; // Empty-to-ready hint only. No watch escapes ready_lock.
     thread::WaitQueue ready;
     PollSource events;
     bool closed = false;
@@ -121,7 +122,7 @@ void dequeue(EventSet& set, Watch& watch) {
     --set.count;
 }
 
-void notify(void* raw) {
+void notify(void* raw, thread::WakePlacement placement = thread::WakePlacement::ordinary) {
     auto& watch = *static_cast<Watch*>(raw);
     auto& set = *watch.set;
     bool wake = false;
@@ -138,11 +139,17 @@ void notify(void* raw) {
             set.tail = &watch;
             watch.queued = true;
             ++set.count;
+            if (wake) {
+                // ready_lock serializes writers. The fast wait never
+                // consumes a hint, and always rechecks the actual list.
+                const auto seq = __atomic_load_n(&set.activity, __ATOMIC_RELAXED);
+                __atomic_store_n(&set.activity, seq + 1, __ATOMIC_RELEASE);
+            }
         }
     }
     if (wake) {
-        set.ready.wake_all();
-        set.events.notify();
+        set.ready.wake_all(placement);
+        set.events.notify(placement);
     }
 }
 
@@ -527,6 +534,7 @@ long event_set_wait_until(int fd, uintptr_t output, int capacity, uint64_t deadl
     {
         user::InterruptWait wait(set->ready);
         for (;;) {
+            const auto previous = __atomic_load_n(&set->activity, __ATOMIC_ACQUIRE);
             unsigned candidates;
             {
                 LockedIrq guard(set->ready_lock);
@@ -545,6 +553,8 @@ long event_set_wait_until(int fd, uintptr_t output, int capacity, uint64_t deadl
                     retry_claims(*set, results.claims, count);
                 break;
             }
+            if (deadline == UINT64_MAX)
+                thread::handoff(set->activity, previous);
             const auto waited = set->ready.wait(
                 [](void* raw) {
                     auto& set = *static_cast<EventSet*>(raw);

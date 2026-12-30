@@ -42,7 +42,11 @@ static int wait_record(int fd, short events) {
 // Once it succeeds, an interrupted receive must only retry the receive.
 static int send_record(int fd, const struct msghdr* message, size_t bytes) {
     for (;;) {
-        const ssize_t n = sendmsg(fd, message, MSG_NOSIGNAL);
+        // Both callers supply one complete record. Only an import needs
+        // ancillary data and the extra msghdr and vector copy-in.
+        const ssize_t n = message->msg_controllen
+                              ? sendmsg(fd, message, MSG_NOSIGNAL)
+                              : send(fd, message->msg_iov->iov_base, bytes, MSG_NOSIGNAL);
         if (n == (ssize_t)bytes)
             return 0;
         if (n < 0 && (errno == EINTR || (errno == EAGAIN && wait_record(fd, POLLOUT))))
@@ -150,7 +154,7 @@ int tunix_render_connect(uint64_t exact, uint64_t after, struct tunix_render_pro
 }
 
 /* All registered backends use the same record framing. Keep the success
- * path to one sendmsg and one reply, including when a leaf travels with
+ * path to one request and one reply, including when a leaf travels with
  * either record. A short or malformed reply makes the channel unusable. */
 int tunix_render_exchange(int fd, const void* packet, size_t size, int input,
                           struct tunix_render_completion* reply, int* output) {

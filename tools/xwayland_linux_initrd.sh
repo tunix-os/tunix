@@ -25,9 +25,10 @@ meson setup "$tmp/build" "$tmp/glmark2" --prefix=/usr --buildtype=release \
 ninja -j"${JOBS:-32}" -C "$tmp/build"
 DESTDIR="$root" meson install -C "$tmp/build" --no-rebuild
 gcc -O2 tests/xwayland-render/latency.c -o "$root/usr/bin/x11-roundtrip" -lxcb
-cp tests/wayland/{Makefile,latency.c,latency_load.c,latency_load.h,renderer.h,seat_events.h,window.h} "$tmp"
-make -j"${JOBS:-32}" -C "$tmp" wayland-latency PKG_CONFIG=pkg-config CFLAGS=-O2
-install "$tmp/wayland-latency" "$root/usr/bin/"
+gcc -O2 tests/xwayland-render/roundtrip.c -o "$root/usr/bin/wayland-roundtrip" -lwayland-client
+cp tests/wayland/{Makefile,swaps.c,latency.c,latency_load.c,latency_load.h,renderer.h,seat_events.h,window.h} "$tmp"
+make -j"${JOBS:-32}" -C "$tmp" wayland-latency wayland-swaps PKG_CONFIG=pkg-config CFLAGS=-O2
+install "$tmp/wayland-latency" "$tmp/wayland-swaps" "$root/usr/bin/"
 
 lib=/usr/lib/$(gcc -print-multiarch)
 export LD_LIBRARY_PATH="$sdk$lib:$sdk$lib/weston"
@@ -47,7 +48,7 @@ for file in /usr/bin/{Xwayland,x11perf,glxinfo,xkbcomp} "${plugins[0]#"$sdk"}" \
     install -D "$source" "$root$file"
     dependencies "$source"
 done
-for program in "$root"/usr/bin/{glmark*,x11-roundtrip,wayland-latency}; do
+for program in "$root"/usr/bin/{glmark*,x11-roundtrip,wayland-roundtrip,wayland-latency,wayland-swaps}; do
     dependencies "$program"
 done
 unset LD_LIBRARY_PATH

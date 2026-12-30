@@ -53,9 +53,9 @@ def exercise(desktop):
         desktop.keyboard.type_text(
             "glxinfo -B > ~/.apps 2>&1 && x11-benchmark >> ~/.apps 2>&1 && " + marker(160) + " || tail ~/.apps\n")
         # Repeated full-screen RFB captures compete with the last scene.
-        # Leave a second per client for setup and the initial XCB tests
-        # before looking for the success marker. Only the marker ends the run.
-        time.sleep(len(BENCH_CLIENTS) * (len(BENCH_SCENES) * SCENE_SECONDS + 1))
+        # Allow two seconds each for solo and concurrent swaps, and a second
+        # per glmark2 client for setup. Only the guest's marker ends the run.
+        time.sleep(4 + len(BENCH_CLIENTS) * (len(BENCH_SCENES) * SCENE_SECONDS + 1))
         desktop.expect((18, 201, 160), minimum=300, timeout=90)
 
         markers = {'x11': 163, 'wayland': 164}
@@ -146,7 +146,33 @@ def x11_recovery(desktop):
     desktop.expect((18, 201, 162), timeout=10, minimum=300)
 
 
-def collect_x11_benchmark(report, directory):
+def swap_rates(report, renderer):
+    """Compute aggregate throughput over the union of both clients' intervals."""
+    runs = []
+    for size, frames, start, elapsed, cpu, driver in re.findall(
+            r'^Wayland swaps (\S+) frames=(\d+) start=(\d+) elapsed=(\d+) cpu=(\d+) ns '
+            r'renderer=(.+)$', report, re.M):
+        if size != '640x480' or driver != renderer:
+            raise RuntimeError('mismatched Wayland swap workload')
+        frames, start, elapsed, cpu = map(int, (frames, start, elapsed, cpu))
+        if min(frames, cpu) <= 0 or elapsed < 2_000_000_000:
+            raise RuntimeError('invalid Wayland swap sample')
+        runs.append(dict(frames=frames, start_ns=start, elapsed_ns=elapsed, cpu_ns=cpu,
+                         submissions_per_second=frames * 1e9 / elapsed))
+    if len(runs) != 3:
+        raise RuntimeError('expected solo and concurrent Wayland swaps')
+    solo, *pair = runs
+    starts = [r['start_ns'] for r in pair]
+    ends = [r['start_ns'] + r['elapsed_ns'] for r in pair]
+    overlap = min(ends) - max(starts)
+    span = max(ends) - min(starts)
+    if solo['start_ns'] + solo['elapsed_ns'] > min(starts) or overlap < span / 2:
+        raise RuntimeError('insufficient Wayland swap concurrency')
+    return solo, dict(clients=pair, overlap_ns=overlap, elapsed_ns=span,
+                      submissions_per_second=sum(r['frames'] for r in pair) * 1e9 / span)
+
+
+def collect_x11_benchmark(report, directory, *, compositor_log=''):
     """Parse the common Linux and Tunix workload. Reject software fallback."""
     timing = re.search(r'XCB GetGeometry n=(\d+) p50=(\d+) p95=(\d+) p99=(\d+) ns', report)
     create = re.search(r'XCB create\+destroy n=(\d+) mean=(\d+) ns', report)
@@ -163,8 +189,33 @@ def collect_x11_benchmark(report, directory):
             int(create[2]) <= 0):
         raise RuntimeError('invalid XCB sample counts or timings')
     out = dict(get_geometry=stats, create_destroy_count=int(create[1]),
-               create_destroy_mean_ns=int(create[2]), uploads={}, scenes={})
+               create_destroy_mean_ns=int(create[2]), wayland={}, uploads={}, scenes={})
     print(f'XCB GetGeometry {stats}, create+destroy {create[2]} ns')
+    trips = re.findall(r'^Wayland (\w+) n=(\d+) mean=(\d+) p50=(\d+) p95=(\d+) p99=(\d+) '
+                       r'cpu=(\d+) ns$', report, re.M)
+    if [t[0] for t in trips] != ['sync', 'commit', 'descriptor']:
+        raise RuntimeError('incomplete Wayland round trips')
+    for op, *values in trips:
+        count, mean, p50, p95, p99, cpu = map(int, values)
+        if count != int(trips[0][1]) or min(count, mean, cpu) <= 0 or not 0 < p50 <= p95 <= p99:
+            raise RuntimeError('invalid Wayland timings for ' + op)
+        out['wayland'][op] = dict(count=count, mean_ns=mean, p50_ns=p50, p95_ns=p95,
+                                  p99_ns=p99, cpu_ns=cpu)
+        print(f'Wayland {op}', out['wayland'][op])
+    solo, concurrent = swap_rates(report, driver[1])
+    out['wayland'].update(swaps=solo, concurrent_swaps=concurrent)
+    print('Wayland swaps', solo, concurrent)
+    # Session-wide TVVT counters. A reference compositor or an older
+    # provider need not implement the optional registration protocol.
+    slots = re.findall(r'^Desktop slots: registrations=(\d+) attachments=(\d+) acquisitions=(\d+)',
+                       compositor_log, re.M)
+    if slots:
+        registrations, attachments, acquisitions = map(int, slots[0])
+        if len(slots) != 1 or acquisitions > attachments or (attachments and not registrations):
+            raise RuntimeError('inconsistent Wayland presentation counters')
+        out['wayland']['slots'] = dict(registrations=registrations, attachments=attachments,
+                                       acquisitions=acquisitions)
+        print('Wayland presentation', out['wayland']['slots'])
     for count, ms, rate, name in uploads:
         if count != uploads[0][0] or min(int(count), float(ms), float(rate)) <= 0:
             raise RuntimeError('inconsistent x11perf uploads: ' + name)
@@ -192,9 +243,10 @@ def collect_x11_benchmark(report, directory):
 
 def collect(desktop, report):
     if desktop.suite == 'xwayland-benchmark':
-        if 'first direct DRI3 Present' not in desktop.serial.read_text(errors='replace'):
+        log = desktop.serial.read_text(errors='replace')
+        if 'first direct DRI3 Present' not in log:
             raise RuntimeError('expected direct DRI3 Present: ' + report)
-        return collect_x11_benchmark(report, desktop.results)
+        return collect_x11_benchmark(report, desktop.results, compositor_log=log)
     areas = [line for line in report.splitlines() if line.startswith('_NET_WORKAREA(CARDINAL)')]
     if 'input:xwayland' not in report.splitlines() or len(areas) != 2 or areas[0] != areas[1]:
         raise RuntimeError('Xterm input or D-Bus display mismatch: ' + report)

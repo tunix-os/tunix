@@ -8,8 +8,9 @@
 
 namespace kernel::thread {
 /// Synchronous handoffs can use a spare same-LLC core when the old CPU is busy.
+/// Repeated direct stream exchanges may also use an idle core beyond that LLC.
 /// This is a placement hint, with no priority or affinity change.
-enum class WakePlacement { ordinary, handoff };
+enum class WakePlacement { ordinary, handoff, stream };
 
 enum class WaitResult { ready, timed_out, invalid, interrupted, clock_unavailable };
 
@@ -36,7 +37,7 @@ public:
     /// Make one queued waiter runnable; caller does not acquire its execution budget.
     void wake_one(WakePlacement = WakePlacement::ordinary);
     /// Notify every currently queued waiter; predicates must still be rechecked.
-    void wake_all();
+    void wake_all(WakePlacement = WakePlacement::ordinary);
     /// A physical event can expedite a waiter enrolled for its owner snapshot.
     void wake_latency_sensitive(sched::WakeSource&, uint64_t event_owner);
 

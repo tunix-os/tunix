@@ -139,6 +139,7 @@ Setting settings[] = {
      bool(TUNIX_SCHED_EEVDF)},
     {"kern.sched.input_wakeup", "bool", 0, 1, 0, 0, bool(TUNIX_SCHED_EEVDF)},
     {"kern.sched.idle_wake", "mode", 0, 2, 0, 0, bool(TUNIX_SCHED_EEVDF)},
+    {"kern.sched.handoff_ns", "ns", 0, 20000, 5000, 5000, bool(TUNIX_SCHED_EEVDF)},
     {"kern.sched.smt", "mode", 0, 2, 1, 1, bool(TUNIX_SCHED_EEVDF&& TUNIX_SCHED_LLC_ASSIST)},
     {"kern.sched.smt_process", "bool", 0, 1, 1, 1,
      bool(TUNIX_SCHED_EEVDF && TUNIX_SCHED_LLC_ASSIST && TUNIX_SCHED_TOPOLOGY)},

@@ -187,7 +187,7 @@ and host CPU placements.
 
 | Result | Interpretation |
 | --- | --- |
-| `xwayland.json` | XCB round trips, batched child-window creation and destruction, image uploads and unpaced glmark2 submission rates. |
+| `xwayland.json` | XCB round trips, window creation and destruction, image uploads, Wayland protocol latency, EGL swaps and glmark2 submission rates. |
 | `xwayland-benchmark.log` | Raw guest output including the actual renderer and measured frame counts. |
 | `xwayland-keys.json` | Key injection to the first matching RFB pixel in the same guest. The test compares X11 pixmap copies with Wayland shared-memory commits. Both clients show 96×64 pre-painted patches. |
 | `x11-keys.jsonl`, `wayland-keys.jsonl` | Individual observations after a full warmup color cycle. The first record measures forced refreshes separately. RFB timing includes composition and the host frontend. |
@@ -197,8 +197,27 @@ Each glmark2 process runs `build`, `texture`, `desktop`, `buffer` and
 from textures to streamed vertex updates. Compare the two GLES2 clients at
 the same size. Submitted frames can outnumber visible refreshes.
 
+The `wayland` section separates protocol costs from drawing. The first
+three probes use 128 warmups and 4096 timed transactions each. Compare
+the wall-clock distribution with calling-thread CPU time per transaction.
+
+| Measurement | Work included |
+| --- | --- |
+| `sync` | Empty Wayland round trip. |
+| `commit` | Commit and flush a roleless surface before the sync. |
+| `descriptor` | Create and destroy a one-page SHM pool with descriptor transfer before the sync. |
+| `swaps` | A moving GLES rectangle on a 640×480 surface, swap interval zero, without the application's per-frame round trip in glmark2. Reports submitted frames and total elapsed and thread CPU nanoseconds. |
+| `concurrent_swaps` | Two independent clients repeat the swap test at once. The combined rate uses the first start through the last finish. Inspect the overlap and both individual rates to spot serialization or starvation. |
+| `slots` | Optional TVVT session totals for [persistent presentation](render-contract.md#persistent-presentation-slots). Compare registrations (descriptor transfers), attachments (uses) and acquisitions (immutable images actually needed). Other clients in the session also contribute. |
+
+For diagnostic builds, `SCHED_WAKE_PROFILE=1` adds client-thread IPC counters
+to the raw report, including the sampling calls. `PERF_TESTS=1` also reports
+wake-to-dispatch time. Compare production throughput with profiling off.
+
 To repeat the throughput workload on another X11 and Wayland desktop,
-build `tests/xwayland-render/latency.c` as `x11-roundtrip` with `-lxcb`.
+build `x11-roundtrip` and `wayland-roundtrip` in `tests/xwayland-render`
+and `wayland-swaps` in `tests/wayland`. Use `PKG_CONFIG=pkg-config` and
+put the resulting commands on `PATH`.
 Run `glxinfo -B` and `sh tests/xwayland-render/bench.sh` with both displays
 available. Use the same glmark2 release, flavors and frame-count reporting
 patch as the [Tunix port](ports.md). For separate key delivery and frame

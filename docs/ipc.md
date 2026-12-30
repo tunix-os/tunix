@@ -290,6 +290,17 @@ sources to the tail. An idle set performs no descriptor walk. Only a batch
 with more than sixteen ready candidates needs temporary result storage. On
 allocation failure, wait returns a smaller batch.
 
+Use `tunix_event_set_wait_until` from `<tunix/event_deadline.h>` when a
+service must also check timed work. Pass an absolute `CLOCK_MONOTONIC`
+deadline in nanoseconds, zero to inspect or `UINT64_MAX` to wait indefinitely.
+Ready events take precedence over expiry. Retrying after `EINTR` with the
+original deadline preserves the remaining budget.
+
+Packet pairs notify the opposite endpoint when new input or writable
+credit becomes available. An input-only watch does not wake because the
+peer read a reply. Hangup, error and retirement still cause a recheck
+regardless of the requested data direction.
+
 The process that created the set controls it in its original descriptor table.
 Registrations borrow the exact source slot with POLL rights. Slot replacement,
 close and removal of POLL rights retire the registration and discard queued

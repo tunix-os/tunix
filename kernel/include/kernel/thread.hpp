@@ -147,6 +147,10 @@ process::Process& owner(const Thread& thread);
 // that contract even if a later thread occupies the same slot.
 void retain(Thread& thread);
 void release(Thread& thread);
+/// Bridge a short IPC dependency while no other thread can run locally. The
+/// caller holds no locks, pins the monitored kernel address, and must always
+/// recheck its real predicate after registering a normal wait.
+void handoff(const uint64_t& word, uint64_t expected);
 void yield();
 bool sleep_until(uint64_t deadline);
 

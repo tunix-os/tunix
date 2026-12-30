@@ -65,6 +65,7 @@ for GPU limits. Mesa intersects the two before advertising extensions.
 | `QUEUE_UPLOAD` | Transfer from an opted-in stream's pixel window. Keep the source range unchanged until its timeline sequence retires. |
 | `COPY_LANE` | Attach a page-aligned prefix of the pixel window to a driver-owned staging resource. Reserve any suffix for readback. Requires `TU_VIRGL_BATCH_UPLOAD`. |
 | `SUBMIT` | Validate upload boxes, commands and an optional final snapshot together. The driver encodes the transfers and blit. One fence covers the entire submission. |
+| `PRESENT` | Submit a batch with a mandatory snapshot to a [presentation slot](render-contract.md#persistent-presentation-slots). Use allocation zero to register and receive the FD, then the returned ID for reuse. `EBUSY` means the consumer has yet to release the previous point. |
 | `COMMAND` | Copy once into private DMA storage, check the packet structure and replace resource operands with provider-owned names. Account state and shader fragments before publication. No client-supplied DMA addresses, attachment, blob-management or video commands pass through. |
 | `EXPORT`, `IMPORT` | Export produces a fenced, immutable color snapshot. Another context may sample the leaf. It cannot write it or gain presentation rights. |
 | `STORAGE` | Persistent coherent buffer with page-rounded, initialized host storage. Requires both a negotiated host-visible window and renderer support. No raw BAR offset or device handle crosses the application interface. |
@@ -89,6 +90,13 @@ without making the provider wait inside dispatch. One waiter publishes
 the connection. Recheck after every wake. Driver loss invalidates the
 stream. Mesa can fall back to `WAIT` to engage the device watchdog.
 
+An isolated submission uses ordinary completion interrupts. When asynchronous
+snapshots arrive less than 125 µs apart, the driver can suppress notifications
+and harvest completed descriptors on the next submit. Each scan with work
+outstanding also schedules a final check at the end of that interval. This
+check rearms interrupts and rechecks the used ring before sleeping. An idle
+queue needs no timer. Only device replies advance the timeline.
+
 ### Window snapshots
 
 An asynchronous export requires [deferred acquire](render-contract.md#immutable-color-exchange)
@@ -96,8 +104,15 @@ at both ends. A driver-private receipt follows the snapshot even if its
 producer exits. First use waits for the blit and fails if it or any earlier
 command on the stream failed.
 
+The driver appends one device-local blit to the producer's command stream.
+The client can still draw through bindings to its original texture after
+the swap. Exporting that texture directly would let subsequent writes change
+a frame being sampled or scanned out. A slot reuses the registration and
+eligible storage without exposing a writable texture to the consumer.
+
 | Situation | Driver action |
 | --- | --- |
+| Reusing a released slot | A skipped frame's backing is still private. After the previous write retires the driver can use it again. On first acquire, issue the immutable leaf for the current point and detach it from the slot. |
 | Released without sampling | Keep the charged texture on its producing resource. Only a retired write and the last leaf's disappearance permit reissue. |
 | Prior write still pending | With `TU_VIRGL_YIELD_REUSE`, the driver can refuse before publication. On `EAGAIN` with a nonzero `name`, wait for `request.sequence - name` and submit with a fresh sequence. |
 | Binding for sampling | Remove the texture from reuse. GPU sampler views can outlive an imported name. |

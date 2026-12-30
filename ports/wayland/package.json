@@ -2,7 +2,7 @@
   "version": 1,
   "name": "wayland",
   "package_version": "1.26.0",
-  "package_revision": 2,
+  "package_revision": 3,
   "source": {
     "kind": "archive",
     "url": "https://gitlab.freedesktop.org/wayland/wayland/-/releases/1.26.0/downloads/wayland-1.26.0.tar.xz",

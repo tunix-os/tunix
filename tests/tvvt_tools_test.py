@@ -140,6 +140,11 @@ class ReportTests(unittest.TestCase):
                   'XCB create+destroy n=10 mean=12 ns\n'
                   '32 reps @ 0.1 msec ( 10000.0/sec): PutImage 100x100 square\n'
                   '32 reps @ 0.2 msec ( 5000.0/sec): ShmPutImage 100x100 square\n')
+        for start, frames in ((0, 400), (3200000000, 390), (3000000000, 380)):
+            report += (f'Wayland swaps 640x480 frames={frames} start={start} '
+                       'elapsed=2000000000 cpu=500 ns renderer=GPU\n')
+        for op in ('sync', 'commit', 'descriptor'):
+            report += f'Wayland {op} n=100 mean=12 p50=10 p95=20 p99=31 cpu=4 ns\n'
         for name in ('glmark2', 'glmark2-egl', 'glmark2-es2', 'glmark2-es2-wayland'):
             report += (f'Begin {name}\nGL_RENDERER: GPU\nSurface Size: 640x480 windowed\n'
                        '[build] duration=2: FPS: 100 FrameTime: 10.00 ms Frames: 200\n'
@@ -153,11 +158,31 @@ class ReportTests(unittest.TestCase):
             xwayland_fixture.collect_x11_benchmark(report, root)
             results = json.loads((root / 'xwayland.json').read_text())
             self.assertEqual(results['uploads']['PutImage']['count'], 32)
+            self.assertEqual(results['wayland']['descriptor']['p95_ns'], 20)
+            self.assertEqual(results['wayland']['swaps']['submissions_per_second'], 200)
+            pair = results['wayland']['concurrent_swaps']
+            self.assertEqual(pair['overlap_ns'], 1800000000)
+            self.assertEqual(pair['submissions_per_second'], 350)
+            self.assertNotIn('slots', results['wayland'])
+            counters = 'Desktop slots: registrations=5 attachments=800 acquisitions=60\n'
+            xwayland_fixture.collect_x11_benchmark(report, root, compositor_log=counters)
+            stats = json.loads((root / 'xwayland.json').read_text())['wayland']['slots']
+            self.assertEqual(stats, dict(registrations=5, attachments=800, acquisitions=60))
+            for log in (counters * 2, counters.replace('=5 ', '=0 '),
+                        counters.replace('=60', '=801')):
+                with self.assertRaisesRegex(RuntimeError, 'presentation counters'):
+                    xwayland_fixture.collect_x11_benchmark(report, root, compositor_log=log)
             self.assertEqual(results['scenes']['glmark2-egl']['results'][1]['frames'], 400)
             self.assertEqual(results['scenes']['glmark2-es2-wayland']['results'][-1]['scene'],
                              'terrain')
             for old, new in [('Accelerated: yes', 'Accelerated: no'), ('p95=6', 'p95=10'),
                              ('32 reps', '16 reps'), ('ShmPutImage', 'PutImage'),
+                             ('descriptor n=100', 'descriptor n=10'), ('p99=31', 'p99=9'),
+                             ('Wayland sync', 'Wayland commit'),
+                             ('start=3200000000', 'start=5100000000'),
+                             ('start=3000000000', 'start=1900000000'),
+                             ('elapsed=2000000000', 'elapsed=1000'), ('renderer=GPU', 'renderer=CPU'),
+                             ('frames=400', 'frames=0'),
                              ('GL_RENDERER: GPU', 'GL_RENDERER: CPU'), ('640x480', '800x600'),
                              ('Frames: 200', 'Frames: 0'), ('End glmark2-egl', ''),
                              ('[texture]', '[build]'), ('[buffer]', '[desktop]'),

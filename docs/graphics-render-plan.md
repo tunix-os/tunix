@@ -305,10 +305,10 @@ The fullscreen terminal and its PTY latency checks are described in the
 
 Mesa implements `EGL_PLATFORM_WAYLAND_KHR` using `wl_egl_window`.
 The compositor exposes `tunix_buffer_manager_v1` from
-`tunix-wayland-protocols`. Version 2 sends its render incarnation and
-accepted image layouts before the first client buffer. Mesa binds the
-corresponding backend, checks compatibility and exports an immutable
-sample-only FD. The compositor turns the validated FD into a `wl_buffer`.
+`tunix-wayland-protocols`. Version 2 sends the render incarnation and
+accepted image layouts before the first client buffer. Version 3 adds
+[persistent slots](render-contract.md#persistent-presentation-slots).
+Mesa selects a matching backend and uses the intersection of their capabilities.
 
 A provider mismatch or empty layout intersection precludes this exchange.
 A software compositor can still accept ordinary Wayland SHM. See
@@ -316,8 +316,9 @@ A software compositor can still accept ordinary Wayland SHM. See
 
 | Stage | Ownership and cost |
 | --- | --- |
-| Client swap | Mesa resolves the drawable and exports a fresh immutable image. Compatible providers can queue the render and snapshot together. Multiple buffers may await release. |
-| Compositor import | TVVT validates the leaf at creation and retains it for the lifetime of the sampled image. A superseded commit may never need a GPU binding. |
+| Client swap | Mesa resolves the drawable and publishes a frame. Compatible providers can queue the render and snapshot together. Without slots, each frame transfers an immutable leaf. |
+| Registration | Each slot needs one FD transfer and one `wl_buffer`. Mesa reuses released matching buffers, retires old sizes and trims excess idle registrations. Several buffers can await release. |
+| Compositor import | TVVT validates geometry and provider at creation. A slot attachment acquires an immutable leaf only on first use. Superseded commits can skip this step. |
 | Composition | GLES blends premultiplied XRGB8888 and ARGB8888 windows. Damage limits repaint. Software buffers upload changed rectangles. VirGL texture imports avoid a CPU pixel copy. |
 | Output | A composed frame gets a separate output snapshot. An eligible fullscreen buffer can go directly to the output lease. The provider acquires the image before scanout. Device completion supplies no vblank timestamp. |
 
@@ -326,6 +327,15 @@ with the server. If submissions outpace releases, Mesa synchronizes its
 private Wayland queue. This proves protocol progress only. A compositor
 can hold the current buffer until the next commit, and releases may arrive
 out of order. Each release retires only its own attachment.
+
+The Wayland server tracks clients with pending output. Each flush visits
+those clients once and watches blocked sockets for writable credit. Sync
+replies follow the ordinary event-loop flush, so configure events can
+travel in the same batch. Clients must still handle them separately.
+
+A toolkit can draw into an unmapped surface and skip its first swap.
+On resize, Mesa invalidates the current GL framebuffer as well as the
+drawable so the next draw uses the new dimensions even in that case.
 
 `test-wayland-egl` checks compositor crash and replacement, then captures a
 mixed 1920×1080 scene with independently colored client, overlap and exposed

@@ -184,13 +184,16 @@ void Pair::kick(unsigned side) const {
     // both regardless of what the client reports. The interest counters are
     // kernel-owned and armed before each final readiness check.
     const unsigned peer = 1 - side;
+    // A live binding kicked its actual peer. Preserve the placement hint
+    // through epoll without granting either side scheduling authority.
+    constexpr auto placement = thread::WakePlacement::stream;
     const auto& interest = signals().end[peer];
     if (wire::load(interest.readers))
-        lanes[side].readable->wake_all();
+        lanes[side].readable->wake_all(placement);
     if (wire::load(interest.writers))
-        lanes[peer].writable->wake_all();
+        lanes[peer].writable->wake_all(placement);
     if (wire::load(interest.poll_read) || wire::load(interest.poll_write))
-        (peer && peer_events ? peer_events : events)->notify();
+        (peer && peer_events ? peer_events : events)->notify(placement);
 }
 
 void Pair::notify() const {

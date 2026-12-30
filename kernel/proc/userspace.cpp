@@ -3189,7 +3189,7 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint
         return stream_service::control(unsigned(target), output, scope);
     }
     if (operation == TU_SERVICE_BINDING) {
-        if (target > TU_BINDING_TRANSMIT_WINDOW)
+        if (target > (scope ? TU_BINDING_POLL_READ : TU_BINDING_TRANSMIT_WINDOW))
             return -TU_EINVAL;
         if (scope)
             return service_binding::notify(unsigned(target), scope, output);

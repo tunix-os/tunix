@@ -51,10 +51,14 @@ void WaitQueue::wake_one(WakePlacement placement) {
         wake(*head_, WaitResult::ready, {}, placement);
 }
 
-void WaitQueue::wake_all() {
+void WaitQueue::wake_all(WakePlacement placement) {
     LockedIrq guard(lock_);
+    // A single parked peer can accept a handoff. Never fan out placement
+    // searches for a broadcast, or change which waiters are notified.
+    if (head_ != tail_)
+        placement = WakePlacement::ordinary;
     while (head_)
-        wake(*head_, WaitResult::ready);
+        wake(*head_, WaitResult::ready, {}, placement);
 }
 
 void WaitQueue::wake_latency_sensitive(sched::WakeSource& source, uint64_t event_owner) {

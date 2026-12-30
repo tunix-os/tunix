@@ -30,6 +30,7 @@
 #include <tunix/network_management.h>
 #include <tunix/network_socket.hpp>
 #include <tunix/event.h>
+#include <tunix/event_deadline.h>
 #include <tunix/network_service.h>
 #include <tunix/service_io.h>
 #include <tunix/checked_copy.h>
@@ -261,7 +262,7 @@ template <class Match> bool run_callback(Match matches) {
 }
 
 long tunix::dispatch::local_notify(unsigned operation, uint64_t identity) {
-    if (operation == TU_BINDING_WAIT)
+    if (operation == TU_BINDING_WAIT || operation == TU_BINDING_POLL_READ)
         return invoke_cancel_number(cancel_number(TU_SERVICE_CONTROL), TU_SERVICE_BINDING,
                                     operation, identity, TU_INTERFACE_UNIX);
     return tunix_syscall6(TU_SERVICE_CONTROL, TU_SERVICE_BINDING, operation, identity,
@@ -854,7 +855,15 @@ ssize_t pwritev(int fd, const struct iovec* vectors, int count, off_t offset) {
 
 int ppoll(struct pollfd* descriptors, nfds_t count, const struct timespec* time,
           const sigset_t* mask) {
-    return call_cancel(TU_PPOLL, pointer(descriptors), count, pointer(time), pointer(mask));
+    const auto number = cancel_number(TU_PPOLL);
+    // Let the kernel validate timeout values and install masks atomically.
+    if (number >= 0 && count == 1 && !mask && !time) {
+        const auto ready = tunix::dispatch::local_poll(descriptors, false, true);
+        if (!ready.fallback())
+            return translate(ready.value);
+    }
+    return translate(
+        invoke_cancel_number(number, pointer(descriptors), count, pointer(time), pointer(mask)));
 }
 
 int pselect(int count, fd_set* reads, fd_set* writes, fd_set* exceptions,
@@ -866,7 +875,7 @@ int pselect(int count, fd_set* reads, fd_set* writes, fd_set* exceptions,
 int poll(struct pollfd* descriptors, nfds_t count, int timeout) {
     const auto number = cancel_number(TU_POLL);
     if (number >= 0 && count == 1) {
-        const auto ready = tunix::dispatch::local_poll(descriptors, !timeout);
+        const auto ready = tunix::dispatch::local_poll(descriptors, !timeout, timeout < 0);
         if (!ready.fallback())
             return translate(ready.value);
     }
@@ -1927,6 +1936,12 @@ extern "C" int tunix_event_set_control(int set, unsigned operation, int fd,
 extern "C" int tunix_event_set_wait(int set, tunix_ready_event* events, int maxevents, int timeout,
                                     const uint64_t* mask) {
     return call_cancel(TU_EVENT_SET_WAIT, set, pointer(events), maxevents, timeout, pointer(mask));
+}
+
+extern "C" int tunix_event_set_wait_until(int set, tunix_ready_event* events, int maxevents,
+                                          uint64_t deadline, const uint64_t* mask) {
+    return call_cancel(TU_EVENT_SET_WAIT, set, pointer(events), maxevents, deadline, pointer(mask),
+                       TU_TIMER_ABSTIME);
 }
 
 int futex(uint32_t* a, int op, uint32_t value, const timespec* timeout) {

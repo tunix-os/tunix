@@ -9,6 +9,23 @@
 using namespace kernel::sched;
 
 int main() {
+    HandoffHistory history;
+    assert(!history.begin(100, 5) && !history.begin(110, 5));
+    assert(history.begin(120, 5) && history.active(137, 5));
+    assert(!history.active(140, 0) && !history.active(141, 5));
+    history.miss();
+    assert(!history.begin(130, 5) && history.begin(140, 5));
+    history.miss();
+    for (unsigned i = 1; i <= 3; ++i)
+        assert(!history.begin(140 + 10 * i, 5));
+    assert(history.begin(180, 5));
+    history.hit();
+    assert(history.begin(190, 5));
+    history.miss();
+    assert(!history.begin(200, 5) && history.begin(210, 5));
+    assert(!history.begin(1000, 5) && !history.begin(1001, 5));
+    assert(history.begin(1002, 5) && !history.begin(990, 5));
+
     PlacementCpu cpus[] = {{1, 3}, {0, 3}, {0, 12}, {0, 12}};
     // A fully idle physical core wins over an idle sibling near the last CPU.
     assert(place(cpus, 4, 15, 3, 1) == 2);

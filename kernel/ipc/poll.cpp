@@ -84,17 +84,19 @@ void PollSource::unsubscribe(PollLink& link) {
         adjust_interest(link.interest, 0);
 }
 
-void PollSource::notify() {
+void PollSource::notify(thread::WakePlacement placement, unsigned transition) {
     LockedIrq guard(lock_);
     for (auto* link = head_; link; link = link->next) {
+        if (transition && !(transition & link->interest))
+            continue;
         if (link->relay)
-            link->relay->notify();
+            link->relay->notify(placement, transition);
         else if (link->callback) {
             // A queued persistent hint covers any further changes until
             // collect() arms the subscription and samples actual readiness.
             adjust_interest(link->interest, 0);
             link->interest = 0;
-            link->callback(link->context);
+            link->callback(link->context, placement);
         } else {
             // A transient poller is going to recheck ALL its descriptors.
             // Disarm this source before waking it, so a burst arriving
@@ -103,7 +105,7 @@ void PollSource::notify() {
                 adjust_interest(link->interest, 0);
                 __atomic_store_n(&link->interest, 0u, __ATOMIC_RELEASE);
             }
-            link->waiter->notify();
+            link->waiter->notify(placement);
         }
     }
 }

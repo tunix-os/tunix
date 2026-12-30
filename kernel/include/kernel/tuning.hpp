@@ -105,6 +105,7 @@ enum Key : unsigned {
     scheduler_adaptive,
     scheduler_input_wakeup,
     scheduler_idle_wake,
+    scheduler_handoff_ns,
     scheduler_smt,
     scheduler_smt_process,
     cache_frames,

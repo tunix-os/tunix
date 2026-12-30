@@ -14,6 +14,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/ioctl.h>
+#include <sys/mman.h>
+#include <tunix/render.h>
 #include <time.h>
 #include <tunix/display_inventory.h>
 #include <unistd.h>
@@ -27,6 +29,9 @@ struct Accel {
     struct wlr_renderer renderer;
     struct wlr_drm_format_set formats;
     struct tunix_render_provider renderer_info;
+    int slots;
+    uint64_t slot_sequence;
+    uint64_t registrations, attachments, acquisitions;
     EGLDisplay display;
     EGLContext context;
     GLuint program, vertices;
@@ -46,6 +51,12 @@ struct Imported {
     uint64_t layout;
     int leaf;
     bool released;
+    // Only a reusable Wayland buffer has a registration and mailbox.
+    // leaf (when present) always refers to one immutable image.
+    int registration;
+    struct tunix_render_slot_status* status;
+    struct tunix_render_single registered;
+    uint64_t sequence;
 };
 
 struct Texture {
@@ -202,8 +213,68 @@ static struct AccelTarget* prepare_frame(struct Accel* gpu, struct wlr_buffer* b
     return target;
 }
 
+static int slot_request(struct Accel* gpu, struct tunix_render_request request, int input) {
+    struct tunix_render_completion reply;
+    int fd;
+    if (gpu->slots < 0)
+        return -1;
+    request.sequence = ++gpu->slot_sequence;
+    if (tunix_render_exchange(gpu->slots, &request, sizeof(request), input, &reply, &fd)) {
+        // An indeterminate mutation must not be replayed on a new context.
+        close(gpu->slots);
+        gpu->slots = -1;
+        return -1;
+    }
+    return reply.error ? -1 : fd;
+}
+
+// Materialize only frames reaching scanout or texture sampling. Subsequent
+// reads of this point use the same immutable leaf, even if the producer exits.
+static int pin_image(struct Imported* buffer) {
+    if (buffer->leaf >= 0)
+        return buffer->leaf;
+    struct tunix_render_request request = {
+        .operation = TU_RENDER_ACQUIRE_SLOT,
+        .arguments.slot = {buffer->registered.image.allocation, buffer->sequence},
+    };
+    int fd = slot_request(buffer->owner, request, -1);
+    if (fd < 0)
+        return -1;
+    struct tunix_render_single view = {
+        .image = {.version = TU_RENDER_IMAGE_VERSION, .size = sizeof(view)}};
+    if (ioctl(fd, TU_RENDER_DESCRIBE_IMAGE, &view) ||
+        view.image.provider != buffer->owner->renderer_info.provider ||
+        view.image.ready.context != buffer->registered.image.ready.context ||
+        view.image.ready.sequence != buffer->sequence ||
+        !tunix_render_same_layout(&buffer->registered, &view) ||
+        tunix_render_snapshot_layout(&view) != buffer->layout) {
+        close(fd);
+        return -1;
+    }
+    ++buffer->owner->acquisitions;
+    buffer->leaf = fd;
+    return fd;
+}
+
+static void drop_image(struct Imported* buffer) {
+    if (buffer->texture) {
+        glDeleteTextures(1, &buffer->texture);
+        buffer->texture = 0;
+    }
+    if (buffer->leaf >= 0) {
+        close(buffer->leaf);
+        buffer->leaf = -1;
+    }
+}
+
 static void notify_release(struct Imported* buffer) {
     if (buffer->resource && !buffer->released) {
+        if (buffer->status) {
+            // This runs only after the final wlroots buffer lock is gone.
+            // GPU samplers and scanout keep their own immutable references.
+            drop_image(buffer);
+            __atomic_store_n(&buffer->status->released, buffer->sequence, __ATOMIC_RELEASE);
+        }
         wl_buffer_send_release(buffer->resource);
         buffer->released = true;
     }
@@ -219,9 +290,11 @@ static void free_import(struct wlr_buffer* base) {
     struct Imported* buffer = wl_container_of(base, buffer, base);
     wl_list_remove(&buffer->release.link);
     wlr_buffer_finish(base);
-    if (buffer->texture)
-        glDeleteTextures(1, &buffer->texture);
-    close(buffer->leaf);
+    drop_image(buffer);
+    if (buffer->status) {
+        munmap(buffer->status, getpagesize());
+        close(buffer->registration);
+    }
     free(buffer);
 }
 
@@ -231,7 +304,7 @@ int accel_scanout_leaf(struct Accel* gpu, struct wlr_buffer* base, uint64_t layo
     if (base->impl != &import_impl)
         return -1;
     struct Imported* import = wl_container_of(base, import, base);
-    return import->owner == gpu && (import->layout & layouts) ? import->leaf : -1;
+    return import->owner == gpu && (import->layout & layouts) ? pin_image(import) : -1;
 }
 
 static void close_resource(struct wl_client* client, struct wl_resource* resource) {
@@ -247,6 +320,14 @@ static bool is_import(struct wl_resource* resource) {
 
 static struct wlr_buffer* import_resource(struct wl_resource* resource) {
     struct Imported* import = wl_resource_get_user_data(resource);
+    if (import->status) {
+        uint64_t next = __atomic_load_n(&import->status->published, __ATOMIC_ACQUIRE);
+        if (!next || (import->released ? next <= import->sequence : next != import->sequence))
+            return NULL;
+        import->sequence = next;
+        import->released = false;
+        ++import->owner->attachments;
+    }
     return &import->base;
 }
 
@@ -262,14 +343,22 @@ static void release_resource(struct wl_resource* resource) {
     wlr_buffer_drop(&buffer->base);
 }
 
-static void wire_import(struct wl_client* client, struct wl_resource* object, uint32_t id, int fd) {
+static void register_buffer(struct wl_client* client, struct wl_resource* object, uint32_t id,
+                            int fd, bool slot) {
     struct Accel* gpu = wl_resource_get_user_data(object);
-    // A newer commit may replace this one before the next repaint. Pin and
-    // validate the immutable image now, acquire it only if we actually draw it.
+    // Validate stable geometry once. A registration cannot be attached as
+    // a legacy snapshot, even if the provider supports both protocols.
     struct tunix_render_single view = {
         .image = {.version = TU_RENDER_IMAGE_VERSION, .size = sizeof(view)}};
     if (fcntl(fd, F_SETFD, FD_CLOEXEC) || ioctl(fd, TU_RENDER_DESCRIBE_IMAGE, &view) ||
-        !renderer_accepts(&gpu->renderer_info, gpu->texture_limit, &view)) {
+        view.image.provider != gpu->renderer_info.provider ||
+        view.image.width > (uint32_t)gpu->texture_limit ||
+        view.image.height > (uint32_t)gpu->texture_limit) {
+        close(fd);
+        goto invalid;
+    }
+    uint64_t layout = slot ? tunix_render_slot_layout(&view) : tunix_render_snapshot_layout(&view);
+    if (!(layout & renderer_imports(&gpu->renderer_info))) {
         close(fd);
         goto invalid;
     }
@@ -281,8 +370,30 @@ static void wire_import(struct wl_client* client, struct wl_resource* object, ui
         return;
     }
     buffer->owner = gpu;
-    buffer->leaf = fd;
-    buffer->layout = tunix_render_snapshot_layout(&view);
+    buffer->layout = layout;
+    buffer->leaf = slot ? -1 : fd;
+    if (slot) {
+        struct tunix_render_request request = {.operation = TU_RENDER_CLAIM_SLOT};
+        int control = slot_request(gpu, request, fd);
+        if (control < 0) {
+            free(buffer);
+            close(fd);
+            goto invalid;
+        }
+        void* page = mmap(NULL, getpagesize(), PROT_READ | PROT_WRITE, MAP_SHARED, control, 0);
+        close(control);
+        if (page == MAP_FAILED) {
+            free(buffer);
+            close(fd);
+            wl_client_post_no_memory(client);
+            return;
+        }
+        buffer->registration = fd;
+        buffer->status = page;
+        buffer->registered = view;
+        buffer->released = true;
+        ++gpu->registrations;
+    }
     wlr_buffer_init(&buffer->base, &import_impl, view.image.width, view.image.height);
     buffer->release.notify = release_import;
     wl_signal_add(&buffer->base.events.release, &buffer->release);
@@ -299,7 +410,16 @@ invalid:
                            "expected a sample-only image from the desktop renderer's provider");
 }
 
+static void wire_import(struct wl_client* client, struct wl_resource* object, uint32_t id, int fd) {
+    register_buffer(client, object, id, fd, false);
+}
+
+static void wire_slot(struct wl_client* client, struct wl_resource* object, uint32_t id, int fd) {
+    register_buffer(client, object, id, fd, true);
+}
+
 static const struct tunix_buffer_manager_v1_interface manager_wire = {
+    .create_slot = wire_slot,
     .create_buffer = wire_import,
     .destroy = close_resource,
 };
@@ -314,8 +434,11 @@ static void bind_manager(struct wl_client* client, void* opaque, uint32_t versio
     wl_resource_set_implementation(resource, &manager_wire, opaque, NULL);
     if (version >= 2) {
         const struct tunix_render_provider* info = &((struct Accel*)opaque)->renderer_info;
+        uint32_t formats = renderer_imports(info);
+        if (version >= 3 && ((struct Accel*)opaque)->slots >= 0)
+            formats |= TU_RENDER_BGRA8_SLOT;
         tunix_buffer_manager_v1_send_device(resource, info->provider >> 32,
-                                            (uint32_t)info->provider, renderer_imports(info));
+                                            (uint32_t)info->provider, formats);
     }
 }
 
@@ -448,7 +571,8 @@ static struct wlr_texture* create_texture(struct wlr_renderer* renderer,
         texture->import = wlr_buffer_lock(buffer);
         // EGL export is an immutable device snapshot. Our texture pin keeps
         // it available for redraw after Mesa retires its Wayland object.
-        notify_release(import);
+        if (!import->status)
+            notify_release(import);
     } else {
         glGenTextures(1, &texture->texture);
         glBindTexture(GL_TEXTURE_2D, texture->texture);
@@ -492,7 +616,10 @@ static GLuint acquire_texture(struct wlr_buffer* base) {
         return buffer->texture;
 
     struct Accel* gpu = buffer->owner;
-    EGLImage image = eglImportTunixSnapshotTUNIX(gpu->display, buffer->leaf, NULL);
+    int fd = pin_image(buffer);
+    if (fd < 0)
+        return 0;
+    EGLImage image = eglImportTunixSnapshotTUNIX(gpu->display, fd, NULL);
     if (image == EGL_NO_IMAGE)
         return 0;
 
@@ -606,6 +733,12 @@ static void destroy_renderer(struct wlr_renderer* renderer) {
         fprintf(stderr, "Desktop SHM damage: uploads=%llu copied=%llu whole=%llu\n",
                 (unsigned long long)gpu->damage_uploads, (unsigned long long)gpu->damage_bytes,
                 (unsigned long long)gpu->whole_bytes);
+    if (gpu->profile)
+        fprintf(stderr, "Desktop slots: registrations=%llu attachments=%llu acquisitions=%llu\n",
+                (unsigned long long)gpu->registrations, (unsigned long long)gpu->attachments,
+                (unsigned long long)gpu->acquisitions);
+    if (gpu->slots >= 0)
+        close(gpu->slots);
     if (gpu->context) {
         glDeleteBuffers(1, &gpu->vertices);
         glDeleteProgram(gpu->program);
@@ -630,6 +763,7 @@ struct Accel* accel_create(uint64_t provider) {
     struct Accel* gpu = calloc(1, sizeof(*gpu));
     if (!gpu)
         return NULL;
+    gpu->slots = -1;
     gpu->profile = getenv("TUNIX_DESKTOP_PROFILE") != NULL;
     if (!renderer_open(&gpu->display, provider, &gpu->renderer_info))
         goto failed;
@@ -664,7 +798,14 @@ bool accel_supports(const struct Accel* gpu, uint64_t provider, uint64_t layouts
 bool accel_publish(struct Accel* gpu, struct wl_display* wayland) {
     if (!renderer_imports(&gpu->renderer_info))
         return true; // SHM composition remains usable on an export-only renderer.
-    if (!wl_global_create(wayland, &tunix_buffer_manager_v1_interface, 2, gpu, bind_manager))
+    if ((gpu->renderer_info.flags & TU_RENDER_PRESENT_SLOTS) &&
+        (renderer_imports(&gpu->renderer_info) & TU_RENDER_BGRA8_ACQUIRE)) {
+        struct tunix_render_provider info;
+        gpu->slots = tunix_render_connect(gpu->renderer_info.provider, 0, &info);
+        if (gpu->slots >= 0)
+            gpu->slot_sequence = info.result.sequence;
+    }
+    if (!wl_global_create(wayland, &tunix_buffer_manager_v1_interface, 3, gpu, bind_manager))
         return false;
     wlr_buffer_register_resource_interface(&import_wire);
     return true;

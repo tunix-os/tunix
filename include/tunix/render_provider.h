@@ -29,6 +29,9 @@ enum {
     /** Set only by an intermediary which understands queued snapshots.
      * Earlier bridges blindly intersect live renderer and display masks. */
     TU_RENDER_BRIDGE_ACQUIRE = 1u << 6,
+    /** Persistent registrations. A slot is a control capability, never an
+     * immutable layout. Only advertise it to consumers which negotiate it. */
+    TU_RENDER_PRESENT_SLOTS = 1u << 7,
 };
 
 /** Intersection with the layout mask advertised by the display consumer.
@@ -38,6 +41,9 @@ enum {
 /** Packed private BGRA8 with a provider-enforced acquire at first use.
  * Negotiate separately from the already completed BGRA8_V1 path. */
 #define TU_RENDER_BGRA8_ACQUIRE (UINT64_C(1) << 2)
+/** Wayland device bit for slots resolved to TU_RENDER_BGRA8_ACQUIRE.
+ * Never put this bit in the provider's immutable imports/exports masks. */
+#define TU_RENDER_BGRA8_SLOT (UINT64_C(1) << 3)
 
 struct tunix_render_provider {
     struct tunix_render_completion result; ///< name is zero. Sequence matches IDENTIFY.

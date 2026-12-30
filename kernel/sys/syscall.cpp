@@ -518,6 +518,10 @@ long dispatch_native(x86::InterruptFrame& frame) {
     case TU_EVENT_SET_CONTROL:
         return ipc::event_set_control(int(a), unsigned(b), int(c), d);
     case TU_EVENT_SET_WAIT:
+        if (frame.r9 == TU_TIMER_ABSTIME)
+            return ipc::event_set_wait_until(int(a), b, int(c), d, e);
+        if (frame.r9)
+            return -TU_EINVAL;
         return ipc::event_set_wait(int(a), b, int(c), int(d), e);
     case TU_GETRLIMIT:
     case TU_SETRLIMIT:

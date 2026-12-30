@@ -79,8 +79,9 @@ void release(vfs::File& file) {
 long describe(const Leaf& leaf, tunix_render_allocation& result) {
     const auto& image = leaf.object->info;
     const auto& first = *leaf.object->planes();
-    if (image.format != TU_RENDER_ARGB8888 || image.modifier != TU_RENDER_MOD_PRIVATE ||
-        first.offset || first.stride != uint64_t(image.width) * 4)
+    if (image.flags == TU_RENDER_PRESENTATION_SLOT || image.format != TU_RENDER_ARGB8888 ||
+        image.modifier != TU_RENDER_MOD_PRIVATE || first.offset ||
+        first.stride != uint64_t(image.width) * 4)
         return -TU_ENOTSUP;
     result = {image.provider, image.grant, image.allocation,
               {image.width, image.height, leaf.rights, 0}};
@@ -295,10 +296,12 @@ long create(Allocation*& first, user::Process& driver, uint64_t grant, vfs::Tran
     const auto metadata = sizeof(Allocation) + tail;
     if (image.bytes > UINT64_MAX - metadata)
         return -TU_EOVERFLOW;
-    // Account the actual storage footprint, including alignment and gaps.
-    // No leaf escapes until the complete private snapshot has been validated.
+    // Slots own a control page, never pixel storage. Their backing is always
+    // an independently charged image which can outlive the registration.
+    const auto charge =
+        image.flags == TU_RENDER_PRESENTATION_SLOT ? memory::page_size : image.bytes;
     Allocation* object{};
-    if (auto error = allocate(first, driver, image.bytes + metadata, object, tail))
+    if (auto error = allocate(first, driver, charge + metadata, object, tail))
         return error;
     if (!versioned) {
         *object->planes() = {0, uint64_t(image.width) * 4, image.bytes};

@@ -7,6 +7,7 @@
 #include "render_contract.hpp"
 #include <tunix/capability.h>
 #include <tunix/event.h>
+#include <tunix/event_deadline.h>
 #include <tunix/ipc.h>
 #include <tunix/service.h>
 #include <tunix/service_peer.h>
@@ -69,13 +70,11 @@ template <class Backend> class Server {
     size_t capacity_{}, count_{1}, free_{};
     int events_{-1};
 
-    // Called only during listener backoff. Client traffic must not reset
-    // the deadline, even when the ready queue is continuously occupied.
-    static int64_t milliseconds() {
+    static uint64_t monotonic_ns() {
         timespec now{};
         if (clock_gettime(CLOCK_MONOTONIC, &now) < 0)
-            return -1;
-        return now.tv_sec * 1000 + now.tv_nsec / 1000000;
+            return UINT64_MAX;
+        return uint64_t(now.tv_sec) * 1000000000 + now.tv_nsec;
     }
 
     // Allocation failures are safe to retry before publication. Allow
@@ -317,30 +316,44 @@ public:
           caps_(backend.capabilities()), issued_(issued) {}
 
     bool run(int listener) {
+        constexpr bool timed_progress = requires { backend_.service_deadline(); };
         sockets_.data[0] = {listener, POLLIN, 0};
         events_ = tunix_event_set_create(O_CLOEXEC);
         subscribe(0);
-        int64_t accept_after = 0;
+        uint64_t accept_after = UINT64_MAX;
         for (;;) {
-            int timeout = -1;
-            if (accept_after) {
-                const auto now = milliseconds();
-                if (now < 0)
+            int retry_ms = -1;
+            if (accept_after != UINT64_MAX) {
+                const auto now = monotonic_ns();
+                if (now == UINT64_MAX)
                     return false;
                 if (now >= accept_after) {
-                    accept_after = 0;
+                    accept_after = UINT64_MAX;
                     sockets_.data[0].events = POLLIN;
                     subscribe(0, true);
-                } else {
-                    timeout = int(accept_after - now);
+                } else if constexpr (!timed_progress) {
+                    retry_ms = int((accept_after - now + 999999) / 1000000);
                 }
+            }
+            // Check due work between ready batches too. A busy client
+            // must not postpone hardware progress or listener backoff.
+            auto deadline = accept_after;
+            if constexpr (timed_progress) {
+                const auto progress = backend_.service_deadline();
+                if (progress < deadline)
+                    deadline = progress;
             }
             if (events_ >= 0) {
                 // Match the kernel's inline result batch. More ready entries
                 // stay queued in FIFO order, independently of client count.
                 tunix_ready_event ready[16];
-                const int n = tunix_event_set_wait(events_, ready, sizeof(ready) / sizeof(ready[0]),
-                                                   timeout, nullptr);
+                constexpr int count = sizeof(ready) / sizeof(ready[0]);
+                // A synchronous backend only times listener backoff. Keep
+                // its static link independent of the optional deadline API.
+                const int n =
+                    timed_progress
+                        ? tunix_event_set_wait_until(events_, ready, count, deadline, nullptr)
+                        : tunix_event_set_wait(events_, ready, count, retry_ms, nullptr);
                 if (n < 0) {
                     if (errno == EINTR)
                         continue;
@@ -354,7 +367,17 @@ public:
                         return false;
                 }
             } else {
-                if (poll(sockets_.data, count_, timeout) < 0) {
+                timespec delay{};
+                if (deadline != UINT64_MAX) {
+                    const auto now = monotonic_ns();
+                    if (now == UINT64_MAX)
+                        return false;
+                    const auto ns = deadline > now ? deadline - now : 0;
+                    delay.tv_sec = ns / 1000000000;
+                    delay.tv_nsec = ns % 1000000000;
+                }
+                if (ppoll(sockets_.data, count_, deadline == UINT64_MAX ? nullptr : &delay,
+                          nullptr) < 0) {
                     if (errno == EINTR)
                         continue;
                     return false;
@@ -375,10 +398,10 @@ public:
                 if (error == EMFILE || error == ENFILE || error == ENOMEM) {
                     // The unaccepted endpoint is still queued. Suppress
                     // listener readiness while existing clients retire.
-                    const auto now = milliseconds();
-                    if (now < 0)
+                    const auto now = monotonic_ns();
+                    if (now >= UINT64_MAX - packets::admission_retry_ns)
                         return false;
-                    accept_after = now + packets::admission_retry_ns / 1000000;
+                    accept_after = now + packets::admission_retry_ns;
                     sockets_.data[0].events = 0;
                     subscribe(0, true);
                     continue;
@@ -403,6 +426,8 @@ public:
  * Backend owns device commands. open rolls back on refusal. submit borrows its
  * input FD, accepts one request and places ordinary errors in Reply. Returning
  * false from submit or disconnect requires immediate whole-grant retirement.
+ * Optional service_deadline() services due work and returns the next absolute
+ * monotonic deadline in ns or UINT64_MAX when no timed work remains.
  * The loop returns only on such a fatal error or loss of the listener. */
 template <class Backend>
 bool serve(Backend& backend, int operating, int listener, uint64_t provider,

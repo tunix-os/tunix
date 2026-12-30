@@ -218,6 +218,88 @@ static int stop_server(int fd, uint32_t mask, void* opaque) {
     return 0;
 }
 
+static size_t fill_socket(int fd) {
+    char fill[1024] = {0};
+    size_t queued = 0;
+    ssize_t n;
+    while ((n = write(fd, fill, sizeof(fill))) > 0)
+        queued += n;
+    CHECK(queued && n == -1 && errno == EAGAIN);
+    return queued;
+}
+
+static void drain_socket(int fd, size_t queued) {
+    char fill[1024];
+    while (queued) {
+        ssize_t n = read(fd, fill, queued < sizeof(fill) ? queued : sizeof(fill));
+        CHECK(n > 0);
+        queued -= n;
+    }
+}
+
+// Exercise the server's output scheduler independently of client dispatch.
+// Use a raw peer so we can deliberately stop draining one socket, inspect
+// byte order, and distinguish queue-only events from a requested flush.
+static void scheduled_output(void) {
+    struct wl_display* display = wl_display_create();
+    CHECK(display);
+    struct wl_event_loop* loop = wl_display_get_event_loop(display);
+    int slow[2], fast[2];
+    CHECK(!socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, slow));
+    CHECK(!socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, fast));
+    struct wl_client* a = wl_client_create(display, slow[0]);
+    struct wl_client* b = wl_client_create(display, fast[0]);
+    CHECK(a && b);
+    struct wl_resource* first = wl_client_get_object(a, 1);
+    struct wl_resource* second = wl_client_get_object(b, 1);
+    CHECK(first && second);
+
+    // Fill the send queue before posting any events. The other client
+    // must still make progress after the first one gets EAGAIN.
+    size_t queued = fill_socket(slow[0]);
+
+    enum { delete_id = 1 }; // wl_display.delete_id(uint32_t)
+
+    uint32_t wire[6];
+    wl_resource_queue_event(second, delete_id, 11u);
+    wl_display_flush_clients(display);
+    CHECK(read(fast[1], wire, sizeof(wire)) == -1 && errno == EAGAIN);
+    wl_resource_post_event(first, delete_id, 21u);
+    wl_resource_post_event(second, delete_id, 12u);
+    wl_display_flush_clients(display);
+    CHECK(read(fast[1], wire, sizeof(wire)) == sizeof(wire));
+    CHECK(wire[2] == 11 && wire[5] == 12);
+    wl_resource_post_event(first, delete_id, 22u);
+    wl_display_flush_clients(display);
+    drain_socket(slow[1], queued);
+    // Only the writable notification can deliver the blocked batch.
+    CHECK(!wl_event_loop_dispatch(loop, 1000));
+    CHECK(read(slow[1], wire, sizeof(wire)) == sizeof(wire));
+    CHECK(wire[2] == 21 && wire[5] == 22);
+
+    // A compositor can also flush explicitly before dispatching the
+    // writable event. Retry once per call and disarm the watch on success.
+    queued = fill_socket(slow[0]);
+    wl_resource_post_event(first, delete_id, 23u);
+    wl_client_flush(a);
+    wl_display_flush_clients(display);
+    drain_socket(slow[1], queued);
+    wl_display_flush_clients(display);
+    CHECK(read(slow[1], wire, sizeof(wire)) == 12 && wire[2] == 23);
+    CHECK(!wl_event_loop_dispatch(loop, 0));
+    CHECK(read(slow[1], wire, sizeof(wire)) == -1 && errno == EAGAIN);
+
+    wl_resource_post_event(first, delete_id, 24u);
+    wl_resource_post_event(second, delete_id, 13u);
+    wl_client_destroy(a);
+    wl_display_flush_clients(display);
+    CHECK(read(fast[1], wire, sizeof(wire)) == 12 && wire[2] == 13);
+    wl_client_destroy(b);
+    close(fast[1]);
+    close(slow[1]);
+    wl_display_destroy(display);
+}
+
 static void wayland_roundtrip(const char* directory) {
     CHECK(!setenv("XDG_RUNTIME_DIR", directory, 1));
     int ready[2], stop[2];
@@ -255,6 +337,14 @@ static void wayland_roundtrip(const char* directory) {
     socklen_t size = sizeof(info);
     CHECK(!getsockopt(wl_display_get_fd(client), SOL_SOCKET, SO_TUNIX_STREAM_INFO, &info, &size) &&
           size == sizeof(info) && info.active && info.send_calls && info.receive_calls);
+    // The private sync callback must follow the requested queue, including
+    // repeated use of a non-default queue and its eventual destruction.
+    struct wl_event_queue* queue = wl_display_create_queue(client);
+    CHECK(queue);
+    for (int i = 0; i < 128; ++i)
+        CHECK(wl_display_roundtrip_queue(client, queue) >= 0);
+    wl_event_queue_destroy(queue);
+    CHECK(wl_display_roundtrip(client) >= 0);
     wl_display_disconnect(client);
     close(stop[1]);
     int status;
@@ -293,6 +383,7 @@ int main(void) {
     stream_wire(directory, 0);
     stream_wire(directory, 1);
     event_sources();
+    scheduled_output();
     wayland_roundtrip(directory);
     scanner(directory);
     CHECK(!rmdir(directory));

@@ -3,6 +3,7 @@
 
 #pragma once
 #include "../../../../data/driver-sdk/include/tunix/driver/render_budget.hpp"
+#include "../../../../data/driver-sdk/include/tunix/driver/render_slots.hpp"
 #include "render_commands.hpp"
 #include "virgl_batch.hpp"
 #include "virgl_state.hpp"
@@ -58,6 +59,17 @@ template <class Driver> class RenderObjects {
         }
     };
 
+    // Only the provider sees the backing leaf until a consumer actually
+    // reads the image. A skipped frame can therefore reuse the same charge,
+    // storage and watch without churning kernel objects.
+    struct Slot {
+        Node node;
+        tunix::render::Presentation registration;
+        Texture* backing{};
+        uint64_t leaf_sequence{};
+        int leaf = -1;
+    };
+
     struct Binding {
         // A device attachment is unique per (context, allocation). Each
         // import owns a separately retiring name, even if Mesa is still
@@ -82,7 +94,7 @@ template <class Driver> class RenderObjects {
     Index private_;
     SurfaceArena windows_;
     bool have_windows_{};
-    Index textures_, names_, attached_;
+    Index textures_, names_, attached_, slots_;
     Texture* idle_{};
     Texture** idle_tail_ = &idle_;
     Driver& driver_;
@@ -175,6 +187,25 @@ template <class Driver> class RenderObjects {
         return 0;
     }
 
+    int reuse(Texture& t, uint64_t sequence, uint32_t* wait_distance) {
+        const uint64_t distance = sequence - t.written.sequence;
+        const bool yield = wait_distance && distance && distance <= UINT32_MAX;
+        switch (driver_.acquire_snapshot(t.result, !yield)) {
+        case SnapshotResult::pending:
+            // No mutation or command publication yet. The client can
+            // wait on its own timeline without blocking other producers.
+            if (!yield)
+                _exit(1);
+            *wait_distance = uint32_t(distance);
+            return EAGAIN;
+        case SnapshotResult::failed:
+            return EIO;
+        case SnapshotResult::ready:
+            return 0;
+        }
+        _exit(1);
+    }
+
     // The watch is disarmed after HUP. Complete the last device
     // write before rearming it. The kernel verifies that the exact old leaf
     // generation is gone, including references in SCM_RIGHTS messages.
@@ -182,19 +213,10 @@ template <class Driver> class RenderObjects {
                  uint32_t* wait_distance) {
         if (source && source->spare) {
             auto& t = *source->spare;
-            const uint64_t distance = image.image.ready.sequence - t.written.sequence;
-            const bool yield = wait_distance && distance && distance <= UINT32_MAX;
-            switch (driver_.acquire_snapshot(t.result, !yield)) {
-            case SnapshotResult::pending:
-                // No mutation, allocation or command publication yet. The
-                // client can wait without holding up unrelated producers.
-                *wait_distance = uint32_t(distance);
-                return EAGAIN;
-            case SnapshotResult::failed:
-                destroy(t);
-                return EIO;
-            case SnapshotResult::ready:
-                break;
+            if (int error = reuse(t, image.image.ready.sequence, wait_distance)) {
+                if (error == EIO)
+                    destroy(t);
+                return error;
             }
             tunix_render_reissue next{t.watch, 0, uint64_t(t.node.key), image.image.ready.sequence};
             leaf = ioctl(0, TU_RENDER_REISSUE_IMAGE, &next);
@@ -226,6 +248,63 @@ template <class Driver> class RenderObjects {
     bool acquire(Texture& texture) {
         return !texture.immutable ||
                driver_.acquire_snapshot(texture.result, true) == SnapshotResult::ready;
+    }
+
+    // A private backing has a charged watch but no dispatcher subscription.
+    // Slot destruction and failed publication take this path. Detach fences
+    // any still outstanding write before the receipt can disappear.
+    void discard(Slot& slot) {
+        if (slot.leaf >= 0)
+            close(slot.leaf);
+        if (slot.backing) {
+            if (!textures_.remove(slot.backing->node))
+                _exit(1);
+            destroy(*slot.backing);
+        }
+        slot.leaf = -1;
+        slot.backing = nullptr;
+    }
+
+    void destroy(Slot& slot) {
+        discard(slot);
+        slot.~Slot();
+        free(&slot);
+    }
+
+    int new_slot(const tunix_render_single& image, Slot*& slot, uint64_t& id, int& fd) {
+        auto* storage = malloc(sizeof(Slot));
+        if (!storage)
+            return ENOMEM;
+        slot = new (storage) Slot{};
+        int error = slot->registration.create(0, image, id, fd);
+        if (error && reclaim(error))
+            error = slot->registration.create(0, image, id, fd);
+        if (error)
+            destroy(*slot);
+        return error;
+    }
+
+    // No previous holder can name this private leaf. It may still describe
+    // the slot's first frame. Give it the current immutable point on first
+    // use, with a fresh identity and the same backing reservation.
+    int materialize(Slot& slot, uint64_t sequence) {
+        if (slot.leaf_sequence == sequence)
+            return 0;
+        auto& t = *slot.backing;
+        if (!acquire(t))
+            return EIO;
+        if (slot.leaf >= 0) {
+            close(slot.leaf);
+            slot.leaf = -1;
+        }
+        tunix_render_reissue next{t.watch, 0, uint64_t(t.node.key), sequence};
+        slot.leaf = allocate_fd([&] { return ioctl(0, TU_RENDER_REISSUE_IMAGE, &next); });
+        if (slot.leaf < 0)
+            return errno;
+        if (!textures_.remove(t.node) || !textures_.insert(t.node, next.allocation, &t))
+            _exit(1);
+        slot.leaf_sequence = sequence;
+        return 0;
     }
 
 public:
@@ -450,9 +529,42 @@ public:
         return 0;
     }
 
+    int claim_slot(uint32_t context, int input, int& output) {
+        uint64_t id{};
+        if (int error = tunix::render::Presentation::identify(0, input, id))
+            return error;
+        auto* node = slots_.find(id);
+        if (!node)
+            return ESTALE;
+        auto& slot = *static_cast<Slot*>(node->object);
+        return slot.registration.claim(context, output);
+    }
+
+    int acquire_slot(uint32_t context, uint64_t allocation, uint64_t sequence, int& watch,
+                     uint64_t& identity, int& output) {
+        auto* node = slots_.find(allocation);
+        if (!node)
+            return ESTALE;
+        auto& slot = *static_cast<Slot*>(node->object);
+        if (!slot.registration.readable(context, sequence) || !slot.backing)
+            return ESTALE;
+        if (int error = materialize(slot, sequence))
+            return error;
+        // Hand the private watch to the general dispatcher. The backing
+        // now has ordinary immutable lifetime, independent of slot release,
+        // client disconnect and resource deletion.
+        watch = slot.backing->watch;
+        identity = uint64_t(slot.backing->node.key);
+        output = slot.leaf;
+        slot.backing = nullptr;
+        slot.leaf = -1;
+        return 0;
+    }
+
     int export_private(uint32_t context, uint64_t sequence, uint32_t source_name, int& watch,
                        uint64_t& identity, int& reply, VirglState* stream, const char* lane,
-                       tunix_virgl_submit batch, uint32_t& wait_distance) {
+                       tunix_virgl_submit batch, uint32_t& wait_distance,
+                       const uint64_t* registration) {
         auto* node = private_.find(key(context, source_name));
         if (!node)
             return ENOENT;
@@ -484,13 +596,45 @@ public:
                                    stream ? TU_RENDER_QUEUED_SNAPSHOT : TU_RENDER_SNAPSHOT,
                                    {context, sequence}},
                                   {0, pitch, bytes}};
-        int leaf;
-        Texture* target{};
-        if (auto error = snapshot(stream ? &source : nullptr, image, target, leaf,
-                                  batch.flags & TU_VIRGL_YIELD_REUSE ? &wait_distance : nullptr))
-            return error;
-        watch = target->watch;
-        identity = uint64_t(target->node.key);
+        auto* wait = batch.flags & TU_VIRGL_YIELD_REUSE ? &wait_distance : nullptr;
+        Slot* slot{};
+        const bool first = registration && !*registration;
+        if (first) {
+            if (auto error = new_slot(image, slot, identity, reply))
+                return error;
+        } else if (registration) {
+            auto* member = slots_.find(*registration);
+            if (!member)
+                return ESTALE;
+            slot = static_cast<Slot*>(member->object);
+            if (auto error = slot->registration.writable(image))
+                return error;
+            // A window may rotate between multiple source resources of
+            // equal size. Only reuse a still-attached context-local backing.
+            if (slot->backing && slot->backing->producer != &source)
+                discard(*slot);
+        }
+
+        int leaf = -1;
+        Texture* target = slot ? slot->backing : nullptr;
+        if (target) {
+            if (auto error = reuse(*target, sequence, wait))
+                return error;
+        } else {
+            if (auto error = snapshot(stream ? &source : nullptr, image, target, leaf, wait)) {
+                if (first)
+                    destroy(*slot);
+                return error;
+            }
+            if (slot) {
+                slot->backing = target;
+                slot->leaf = leaf;
+                slot->leaf_sequence = sequence;
+            } else {
+                watch = target->watch;
+                identity = uint64_t(target->node.key);
+            }
+        }
         if (!stream)
             driver_.render_resource(gpu_cmd::attach_resource, context, target->handle);
         RenderBlit region{{1, 0, 0, width, height}, {2, 0, 0, width, height}};
@@ -508,10 +652,16 @@ public:
             const int error =
                 virgl(context, *stream, sequence, lane, batch, &draw, &target->result);
             if (error) {
-                // Keep the watch registered for ordinary retirement. No
-                // consumer receives a leaf or observes the previous pixels.
-                disown(*target);
-                close(leaf);
+                if (first)
+                    destroy(*slot);
+                else if (slot)
+                    discard(*slot);
+                else {
+                    // Only a regular export has already promised the
+                    // dispatcher a backing watch on this path.
+                    disown(*target);
+                    close(leaf);
+                }
                 return error;
             }
         } else {
@@ -521,7 +671,15 @@ public:
         }
         target->immutable = true;
         target->written = {context, sequence};
-        reply = leaf;
+        if (first) {
+            if (!slots_.insert(slot->node, identity, slot))
+                _exit(1);
+            watch = slot->registration.watch();
+        }
+        if (slot)
+            slot->registration.publish(sequence);
+        else
+            reply = leaf;
         return 0;
     }
 
@@ -720,6 +878,12 @@ public:
     }
 
     void retire(uint64_t allocation) {
+        if (auto* slot = slots_.find(allocation)) {
+            if (!slots_.remove(*slot))
+                _exit(1);
+            destroy(*static_cast<Slot*>(slot->object));
+            return;
+        }
         auto* node = textures_.find(allocation);
         if (!node)
             _exit(1);

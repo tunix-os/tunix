@@ -174,7 +174,7 @@ void initialize_cpu_local(CpuLocal& cpu) {
     // Cap each user wait at 4096 TSC ticks and disallow deeper C0.2. This
     // per-CPU policy is immutable; userspace still supplies a shorter deadline.
     if (caps.waitpkg)
-        wrmsr(0xe1, 4096 | 1); // IA32_UMWAIT_CONTROL.
+        wrmsr(0xe1, monitor_slice_ticks | 1); // IA32_UMWAIT_CONTROL.
 
     if (basic.a >= 5)
         caps.mwait_interrupt_break = (cpuid(5).c & 3) == 3;

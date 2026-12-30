@@ -1716,6 +1716,10 @@ void drop_transfer(Descriptor& descriptor) {
 long install_received(Files& files, const Descriptor* descriptions, unsigned count, bool cloexec,
                       bool (*copyout)(void*, const int*, unsigned), void* context) {
     Reservation reservation{};
+    // Plain recvmsg and credentials-only messages change no descriptor slots.
+    // Still copy out the complete payload and any truncation indicators.
+    if (!count)
+        return copyout(context, reservation.slots(), 0) ? 0 : -TU_EFAULT;
     if (const auto error = reserve_slots(files, count, reservation, true))
         return error;
     const auto found = reservation.count;

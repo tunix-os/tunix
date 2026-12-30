@@ -107,6 +107,7 @@ bool verify_render_leaf(uint64_t provider) {
 class Driver {
     ControlQueue queue_;
     VirglFlights flights_;
+    PresentationBurst burst_;
     volatile uint16_t* doorbell_{};
     int irq_{-1};
     bool pending_{};
@@ -458,7 +459,7 @@ private:
     // Only async VirGL descriptors use the extra arena while flights are
     // outstanding. Synchronous control and scanout commands acquire it back
     // through fence(), before touching staging or publishing descriptors.
-    template <class Waiting> void collect_until(Waiting waiting) {
+    template <class Waiting> void collect_until(Waiting waiting, bool defer_irq = false) {
         if (!flights_.pending())
             return;
         auto record = [&](uint64_t id, const uint8_t* data, size_t) {
@@ -479,18 +480,34 @@ private:
             const auto result = queue_.collect(record);
             if (result == ControlQueue::Result::uncertain)
                 _exit(1);
-            if (result == ControlQueue::Result::empty && queue_.arm_interrupts())
+            if (result == ControlQueue::Result::empty && (defer_irq || queue_.arm_interrupts()))
                 return;
         }
         if (!queue_.staging_extent(nullptr, 0, 0))
             _exit(1);
     }
 
-    void collect_flights(bool block) {
-        collect_until([block] { return block; });
+    void collect_flights(bool block, bool defer_irq = false) {
+        collect_until([block] { return block; }, defer_irq);
+    }
+
+    static uint64_t monotonic_ns() {
+        timespec now{};
+        if (clock_gettime(CLOCK_MONOTONIC, &now))
+            return UINT64_MAX;
+        return uint64_t(now.tv_sec) * 1000000000 + now.tv_nsec;
     }
 
 public:
+    // No registry lock. This is the same arm-and-recheck used by the IRQ
+    // worker. An unfinished tail gets a real interrupt after the deadline.
+    uint64_t render_deadline() {
+        return burst_.deadline(monotonic_ns, [&] {
+            QueueLock lock(queue_lock_);
+            collect_flights(false);
+        });
+    }
+
     int render_wait(RenderTimeline& client, uint64_t sequence, bool block) {
         QueueLock lock(queue_lock_);
         if (!client.status || !sequence || sequence > client.submitted)
@@ -559,6 +576,13 @@ private:
                 !queue_.staging_extent(memory, iova_ + render_stage_.offset, render_stage_.bytes))
                 _exit(1);
             const auto before = queue_.published();
+            // Suppress only notifications for work we are about to harvest.
+            // A blocking queue user always arms and rechecks before sleeping.
+            const bool block =
+                synchronous || !timeline.status || operation == gpu_cmd::transfer_from_host_3d;
+            const bool defer = snapshot && !block && burst_.begin(monotonic_ns());
+            if (defer)
+                queue_.suppress_interrupts();
             if (!queue_.submit_staged(offset, slot, span, sizeof(Header), gpu_reply::ok) ||
                 !flights_.publish(id, timeline, sequence, offset + stride, snapshot))
                 _exit(1);
@@ -567,8 +591,8 @@ private:
             // fence covers the draw as well as the DMA into the pixel window.
             // It is the last flight under this lock, so retire through it
             // before replying without a separate pre-submit drain.
-            collect_flights(synchronous || !timeline.status ||
-                            operation == gpu_cmd::transfer_from_host_3d);
+            collect_flights(block, defer);
+            burst_.scanned(defer && flights_.pending());
             return timeline.lost ? EIO : 0;
         });
     }

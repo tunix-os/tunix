@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Tunix contributors
 
 #include <tunix/ipc.h>
+#include <tunix/event_deadline.h>
 #include <tunix/capability.h>
 #include "../services/shared_event.hpp"
 #include <pthread.h>
@@ -29,6 +30,24 @@ uint64_t monotonic_ns() {
 
 uint64_t deadline() {
     return monotonic_ns() + 2000000000;
+}
+
+void set_deadlines() {
+    const int set = tunix_event_set_create(O_CLOEXEC);
+    int fds[2];
+    check(set >= 0 && !pipe(fds), "deadline fixtures");
+    tunix_ready_event interest{POLLIN, 0, 42}, result{};
+    check(!tunix_event_set_control(set, TUNIX_EVENT_ADD, fds[0], &interest), "deadline watch");
+    const auto due = monotonic_ns() + 125000;
+    check(!tunix_event_set_wait_until(set, &result, 1, due, nullptr) && monotonic_ns() >= due,
+          "absolute deadline");
+    check(write(fds[1], "x", 1) == 1 &&
+              tunix_event_set_wait_until(set, &result, 1, due, nullptr) == 1 &&
+              result.token == 42 && result.events == POLLIN,
+          "readiness wins over expired deadline");
+    close(fds[0]);
+    close(fds[1]);
+    close(set);
 }
 
 // Many independent consumers share a producer and a private completion event.
@@ -344,6 +363,7 @@ void* interrupt(void* pointer) {
 
 extern "C" void event_wait_tests(int mode) {
     using namespace tunix::service;
+    set_deadlines();
     const int object = tunix_shm_create(4096, O_CLOEXEC);
     check(object >= 0, "shared allocation");
     auto* state = static_cast<EventState*>(

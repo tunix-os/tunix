@@ -36,7 +36,8 @@ INTERFACES = {
                 'display_surface.h', 'display_layout.h', 'display_pool.h', 'display_metadata.h', 'display_presentation.hpp')] +
                [DATA / 'include/tunix/driver/directional_event.hpp'],
     'render': [INCLUDE / f for f in ('render_allocation.h', 'render_completion.h', 'render.h',
-               'render_image.h', 'render_provider.h', 'render_sync.h', 'render_memory.h', 'display_surface.h', 'service_peer.h')],
+               'event_deadline.h', 'render_image.h', 'render_provider.h', 'render_sync.h',
+               'render_memory.h', 'display_surface.h', 'service_peer.h')],
     'intel-display': [INCLUDE / 'intel_display.h'],
     'virgl': [INCLUDE / 'virgl.h'],
     'virtio-gpu': [INCLUDE / 'virtio_gpu_layout.hpp', INCLUDE / 'virtio_ring_layout.hpp'],

@@ -48,6 +48,14 @@ extern "C" ssize_t render_test_send(int fd, const msghdr* message, int flags) {
     return sendmsg(fd, message, flags);
 }
 
+extern "C" ssize_t render_test_bytes(int fd, const void* bytes, size_t size, int flags) {
+    iovec payload{const_cast<void*>(bytes), size};
+    msghdr message{};
+    message.msg_iov = &payload;
+    message.msg_iovlen = 1;
+    return render_test_send(fd, &message, flags);
+}
+
 extern "C" ssize_t render_test_receive(int fd, msghdr* message, int flags) {
     if (interrupt_receive) {
         --interrupt_receive;
@@ -194,7 +202,25 @@ void snapshots() {
     assert(tunix_render_snapshot_layout(&view) == TU_RENDER_BGRA8_V1);
     view.image.flags = TU_RENDER_QUEUED_SNAPSHOT;
     assert(tunix_render_snapshot_layout(&view) == TU_RENDER_BGRA8_ACQUIRE);
+    assert(!tunix_render_slot_layout(&view));
+    view.image.flags = TU_RENDER_PRESENTATION_SLOT;
+    assert(!tunix_render_snapshot_layout(&view));
+    assert(tunix_render_slot_layout(&view) == TU_RENDER_BGRA8_ACQUIRE);
+    auto next = view;
+    next.image.flags = TU_RENDER_QUEUED_SNAPSHOT;
+    ++next.image.ready.sequence;
+    ++next.image.allocation;
+    assert(tunix_render_same_layout(&view, &next));
+    next.plane.stride += 4;
+    assert(!tunix_render_same_layout(&view, &next));
+    next.plane = view.plane;
+    --next.plane.bytes;
+    assert(!tunix_render_same_layout(&view, &next));
     view.image.format = TU_RENDER_RGB565;
+    next.plane = view.plane;
+    assert(!tunix_render_same_layout(&view, &next));
+    assert(!tunix_render_slot_layout(&view));
+    view.image.flags = TU_RENDER_QUEUED_SNAPSHOT;
     assert(tunix_render_image_valid(&view.image, &view.plane));
     assert(!tunix_render_snapshot_layout(&view));
     view.image.format = TU_RENDER_ARGB8888;

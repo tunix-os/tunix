@@ -471,7 +471,44 @@ static void verify_virgl_flights() {
     assert(!work.pending() && first.lost && first.retired == 12);
 }
 
+static void verify_completion_deadline() {
+    PresentationBurst burst;
+    uint64_t time = 1;
+    unsigned rearms = 0, reads = 0;
+    auto deadline = [&] {
+        return burst.deadline(
+            [&] {
+                ++reads;
+                return time;
+            },
+            [&] { ++rearms; });
+    };
+    assert(deadline() == UINT64_MAX && !reads);
+    assert(!burst.begin(time));
+    burst.scanned(false);
+    assert(deadline() == UINT64_MAX && !reads);
+    assert(burst.begin(++time));
+    burst.scanned(true);
+    const auto first = deadline();
+    assert(first == time + PresentationBurst::interval_ns);
+    time = first - 1;
+    assert(deadline() == first && !rearms);
+    assert(burst.begin(time));
+    burst.scanned(true); // Another scan can cover the first deadline.
+    time = first;
+    assert(deadline() > first && !rearms);
+    time = deadline();
+    assert(deadline() == UINT64_MAX && rearms == 1);
+    assert(!burst.begin(time));
+    assert(burst.begin(++time));
+    burst.scanned(true);
+    time = UINT64_MAX; // No clock. Stop deferring and return to interrupts.
+    assert(deadline() == UINT64_MAX && rearms == 2);
+    assert(!burst.begin(time) && !burst.begin(1));
+}
+
 int main() {
+    verify_completion_deadline();
     verify_virgl_layout();
     verify_virgl_flights();
     verify_submission_size();

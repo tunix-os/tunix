@@ -27,13 +27,17 @@ template <class Driver> struct VirglBackend {
     tunix::render::Capabilities capabilities() const {
         return {TU_VIRGL_PROTOCOL, TU_VIRGL_REVISION,
                 TU_RENDER_ACCELERATED | TU_RENDER_SHARED_LANE | TU_RENDER_BLITS |
-                    TU_RENDER_TIMELINE | TU_RENDER_DMA |
+                    TU_RENDER_TIMELINE | TU_RENDER_DMA | TU_RENDER_PRESENT_SLOTS |
                     (driver.host_bytes() ? unsigned(TU_RENDER_APERTURE) : 0u),
                 snapshot_layouts, snapshot_layouts};
     }
 
     uint32_t batch_limit() const {
         return Driver::batch_limit;
+    }
+
+    uint64_t service_deadline() {
+        return driver.render_deadline();
     }
 
     /// One page of validated blit commands per context.
@@ -76,7 +80,8 @@ template <class Driver> struct VirglBackend {
 
     bool submit(Client& client, int fd, const tunix_render_request& request, int input, bool room,
                 tunix::render::Reply& reply) {
-        const bool imports = request.operation == TU_RENDER_BIND_TEXTURE ||
+        const bool imports = request.operation == TU_RENDER_CLAIM_SLOT ||
+                             request.operation == TU_RENDER_BIND_TEXTURE ||
                              request.operation == TU_RENDER_VIRGL_IMPORT;
         if (imports != (input >= 0))
             return true;
@@ -84,6 +89,16 @@ template <class Driver> struct VirglBackend {
         const auto extension = __builtin_bit_cast(tunix_virgl_request, request);
         auto& done = reply.done;
         switch (request.operation) {
+        case TU_RENDER_CLAIM_SLOT:
+            done.error = objects.claim_slot(client.context, input, reply.fd);
+            break;
+        case TU_RENDER_ACQUIRE_SLOT: {
+            const auto& slot = request.arguments.slot;
+            done.error = room ? objects.acquire_slot(client.context, slot.allocation, slot.sequence,
+                                                     reply.watch, reply.allocation, reply.fd)
+                              : ENOMEM;
+            break;
+        }
         case TU_RENDER_SUBMIT: {
             const auto& batch = request.arguments.batch;
             if (!client.lane || batch.reserved || batch.offset > client.bytes ||
@@ -127,10 +142,14 @@ template <class Driver> struct VirglBackend {
             done.error = objects.create_private(client.context, client.names,
                                                 extension.arguments.image, done.name);
             break;
+        case TU_RENDER_VIRGL_PRESENT:
         case TU_RENDER_VIRGL_SUBMIT:
         case TU_RENDER_VIRGL_EXPORT: {
-            const bool queued = request.operation == TU_RENDER_VIRGL_SUBMIT;
-            const auto& batch = extension.arguments.submit;
+            const bool queued = request.operation != TU_RENDER_VIRGL_EXPORT;
+            const auto* present = request.operation == TU_RENDER_VIRGL_PRESENT
+                                      ? &extension.arguments.present
+                                      : nullptr;
+            const auto& batch = present ? present->batch : extension.arguments.submit;
             const auto* lane = static_cast<const char*>(client.lane);
             if (queued) {
                 if (!client.virgl || !client.virgl->timeline.status ||
@@ -138,20 +157,23 @@ template <class Driver> struct VirglBackend {
                     (batch.uploads && !client.virgl->transfer.staging))
                     break;
                 if (!batch.snapshot) {
+                    if (present)
+                        break;
                     done.error =
                         objects.virgl(client.context, *client.virgl, client.sequence, lane, batch);
                     reply.lost = done.error == EIO;
                     break;
                 }
             }
-            if (!room) {
+            if (!room && (!present || !present->allocation)) {
                 done.error = ENOMEM;
                 break;
             }
             done.error = objects.export_private(
                 client.context, client.sequence, queued ? batch.snapshot : extension.arguments.name,
                 reply.watch, reply.allocation, reply.fd, queued ? client.virgl : nullptr, lane,
-                queued ? batch : tunix_virgl_submit{}, done.name);
+                queued ? batch : tunix_virgl_submit{}, done.name,
+                present ? &present->allocation : nullptr);
             reply.lost = done.error == EIO;
             if (done.error == EMFILE || done.error == ENFILE)
                 objects.report_pressure();

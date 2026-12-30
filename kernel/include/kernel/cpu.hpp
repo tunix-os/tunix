@@ -44,6 +44,35 @@ struct CpuCapabilities {
     bool mwait = false, mwaitx = false, mwait_interrupt_break = false;
 };
 
+/// Maximum shallow wait per attempt, also programmed into IA32_UMWAIT_CONTROL.
+constexpr unsigned monitor_slice_ticks = 4096;
+
+/** Attempt one timed monitor on a pinned word. Caller pins this CPU, leaves
+ * interrupts enabled and supplies a positive remaining budget in TSC ticks.
+ * False means no timed hardware wait. Always recheck after a wake or IRQ. */
+inline bool monitor_slice(const CpuCapabilities& caps, const uint64_t& word, uint64_t expected,
+                          uint64_t now, uint64_t budget) {
+    const unsigned ticks = budget > monitor_slice_ticks ? monitor_slice_ticks : unsigned(budget);
+    if (caps.mwaitx) {
+        // AMD takes a relative timeout in EBX. ECX bit 1 enables it and
+        // the 0xf0 hint avoids entering an idle C-state for a short wait.
+        asm volatile("monitorx" : : "a"(&word), "c"(0), "d"(0) : "memory");
+        if (__atomic_load_n(&word, __ATOMIC_ACQUIRE) == expected)
+            asm volatile("mwaitx" : : "a"(0xf0), "c"(2), "b"(ticks) : "memory");
+    } else if (caps.waitpkg) {
+        const auto limit = now + ticks;
+        asm volatile("umonitor %0" : : "r"(&word) : "memory");
+        if (__atomic_load_n(&word, __ATOMIC_ACQUIRE) == expected)
+            asm volatile("umwait %%ecx"
+                         :
+                         : "a"(unsigned(limit)), "d"(unsigned(limit >> 32)), "c"(0)
+                         : "memory", "cc");
+    } else {
+        return false;
+    }
+    return true;
+}
+
 // The processor reads this exact hardware layout. RSP0 tracks normal
 // entry stacks; IST slots supply independent emergency stacks.
 struct [[gnu::packed]] Tss {

@@ -7,6 +7,14 @@
 # transfer reuse that a fresh process per scene would hide.
 set -eu
 x11-roundtrip
+wayland-roundtrip
+wayland-swaps
+# Separate processes, connections and contexts. The host checks overlap
+# using the monotonic interval each client reports after its own warmup.
+wayland-swaps &
+peer=$!
+wayland-swaps
+wait "$peer"
 x11perf -repeat 1 -reps 512 -putimage100 -shmput100
 for api in glmark2 glmark2-egl glmark2-es2 glmark2-es2-wayland; do
     echo "Begin $api"

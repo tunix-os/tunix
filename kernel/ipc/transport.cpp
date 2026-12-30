@@ -586,6 +586,7 @@ struct Pipe : Transport {
 struct Duplex : Transport {
     Queue queues[2];
     direct::Pair* direct_pair{};
+    PollSource peer_events;
 };
 
 // The pair exists independently of enrollment. A persistent event watcher
@@ -593,7 +594,6 @@ struct Duplex : Transport {
 // No shared pages or lane metadata are required for an idle socketpair.
 struct StreamPair : Duplex {
     thread::Mutex setup;
-    PollSource peer_events;
     uint32_t creator_uid{};
     bool offered = true;
 };
@@ -615,6 +615,12 @@ bool byte_stream(const Transport& transport) {
     return transport.kind == TransportKind::pipe || transport.kind == TransportKind::stream;
 }
 
+// A pipe has one source. A connected byte stream also uses one underlying
+// source for both socket relays and the shared lane's lifecycle events.
+bool split_events(const Transport& transport) {
+    return !byte_stream(transport) || stream_pair(transport);
+}
+
 bool socket(const Transport& transport) {
     return transport.kind == TransportKind::stream || transport.kind == TransportKind::packet ||
            transport.kind == TransportKind::datagram;
@@ -627,8 +633,20 @@ bool nonblocking(vfs::File& file, unsigned flags = 0) {
 
 void notify(Transport& transport) {
     transport.events.notify();
-    if (stream_pair(transport))
-        static_cast<StreamPair&>(transport).peer_events.notify();
+    if (split_events(transport))
+        static_cast<Duplex&>(transport).peer_events.notify();
+}
+
+// For a packet pair, only the opposite endpoint gains readable data or
+// writable credit. Waking a request dispatcher because a client consumed
+// its reply can schedule a second, entirely empty dispatch per exchange.
+void notify_peer(Endpoint& actor, unsigned transition) {
+    auto& transport = *actor.transport;
+    if (byte_stream(transport))
+        return notify(transport);
+    auto& peer = &actor == &transport.endpoints[0] ? static_cast<Duplex&>(transport).peer_events
+                                                   : transport.events;
+    peer.notify(thread::WakePlacement::ordinary, transition);
 }
 
 void changed(Transport& transport, Queue& queue) {
@@ -877,7 +895,7 @@ long read_data(vfs::File& file, vfs::Transfer& transfer, size_t bytes, unsigned 
                 // Consuming bytes makes room for writers. Reader admission was
                 // released above; sleepers waiting for data need no wake here.
                 queue.writable.wake_all();
-                notify(transport);
+                notify_peer(endpoint, TU_POLLOUT);
             }
             if (!copied)
                 return delivered;
@@ -1040,7 +1058,7 @@ long write_large_record(vfs::File& file, Endpoint& endpoint, vfs::Transfer& tran
         if (accepted) {
             free_chunks(*queue.accounting, idle);
             queue.readable.wake_all();
-            notify(transport);
+            notify_peer(endpoint, TU_POLLIN);
             return long(bytes);
         }
         if (broken)
@@ -1162,7 +1180,7 @@ long write_data(vfs::File& file, vfs::Transfer& transfer, size_t bytes, unsigned
         }
         done += sent;
         queue.readable.wake_all();
-        notify(transport);
+        notify_peer(endpoint, TU_POLLIN);
         if (thread::interruption_pending())
             return long(done);
     }
@@ -1207,8 +1225,8 @@ unsigned ready(vfs::File& file) {
 PollSource* source(vfs::File& file) {
     auto& endpoint = *static_cast<Endpoint*>(file.context);
     auto& transport = *endpoint.transport;
-    if (stream_pair(transport) && &endpoint == &transport.endpoints[1])
-        return &static_cast<StreamPair&>(transport).peer_events;
+    if (split_events(transport) && &endpoint == &transport.endpoints[1])
+        return &static_cast<Duplex&>(transport).peer_events;
     return &transport.events;
 }
 

@@ -314,7 +314,7 @@ static void run_egl(int crash_ready) {
     EGLint count;
     CHECK(eglChooseConfig(display, attributes, &config, 1, &count) && count);
     struct wl_egl_window* native =
-        wl_egl_window_create(window.surface, window.width, window.height);
+        wl_egl_window_create(window.surface, window.width / 2, window.height / 2);
     CHECK(native);
     EGLSurface surface = eglCreateWindowSurface(display, config, (EGLNativeWindowType)native, NULL);
     CHECK(surface != EGL_NO_SURFACE);
@@ -322,10 +322,20 @@ static void run_egl(int crash_ready) {
     EGLContext context = eglCreateContext(display, config, EGL_NO_CONTEXT, options);
     CHECK(context != EGL_NO_CONTEXT && eglMakeCurrent(display, surface, surface, context));
     CHECK(eglSwapInterval(display, 1));
+    // A toolkit can draw before its first configure and withhold the swap
+    // until the window becomes visible. Exercise that resize without relying
+    // on the order of wl_display.sync and the compositor's configure event.
+    glClearColor(1, 0, 0, 1);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glFlush();
+    wl_egl_window_resize(native, window.width, window.height, 0, 0);
     glViewport(0, 0, window.width, window.height);
     glClearColor(0, 0.5f, 0, 0.5f); /* Premultiplied green at 50% coverage. */
     glClear(GL_COLOR_BUFFER_BIT);
     swap_and_wait(&window, display, surface);
+    int attached_width, attached_height;
+    wl_egl_window_get_attached_size(native, &attached_width, &attached_height);
+    CHECK(attached_width == window.width && attached_height == window.height);
     if (crash_ready >= 0) {
         CHECK(write(crash_ready, "r", 1) == 1);
         close(crash_ready);

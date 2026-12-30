@@ -26,7 +26,24 @@ enum {
     TU_RENDER_CLEAR,
     TU_RENDER_UPLOAD,
     TU_RENDER_DOWNLOAD,
-    TU_RENDER_IDENTIFY = 0x10000
+    TU_RENDER_IDENTIFY = 0x10000,
+    /** Attach one presentation slot FD. Exactly one context can claim it,
+     * once. Returns the consumer's shared control page. Keep the slot open. */
+    TU_RENDER_CLAIM_SLOT,
+    /** Resolve arguments.slot on the claiming context. Success consumes the
+     * right to pin this point and returns an immutable queued snapshot FD. */
+    TU_RENDER_ACQUIRE_SLOT
+};
+
+/** First words of a consumer-only, shared page per presentation slot.
+ * The driver release-stores the exact producer sequence after enqueue.
+ * The consumer acquire-loads it on attachment, then release-stores that
+ * sequence to released after its final use, before wl_buffer.release.
+ * Neither word is evidence of a GPU completion. The driver keeps the
+ * authoritative identity, timeline and hardware receipt privately. */
+struct tunix_render_slot_status {
+    uint64_t published;
+    uint64_t released;
 };
 
 struct tunix_render_rect {
@@ -63,6 +80,10 @@ struct tunix_render_request {
         struct {
             uint32_t version, size;
         } identify;
+
+        struct {
+            uint64_t allocation, sequence;
+        } slot;
 
         /** LANE asks for a page-aligned byte extent. SUBMIT authorizes a
          * slice of blits in that extent. Keep it stable through completion. */

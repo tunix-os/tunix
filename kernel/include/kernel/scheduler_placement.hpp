@@ -6,6 +6,50 @@
 #include <stddef.h>
 
 namespace kernel::sched {
+/** Per-thread timing hint for a synchronous exchange. The running owner
+ * updates it and an off-stack waker may inspect it under the thread lock.
+ * Times use a common TSC. No peer identity, affinity or priority is cached. */
+class HandoffHistory {
+    uint64_t last_{};
+    uint8_t skip_ = 1, backoff_{};
+
+    bool recent(uint64_t now, uint64_t window) const {
+        return last_ && window && now - last_ <= 4 * window;
+    }
+
+public:
+    /// Two short gaps distinguish a conversation from a pair of isolated events.
+    bool begin(uint64_t now, uint64_t window) {
+        const bool warm = recent(now, window);
+        last_ = now;
+        if (!warm) {
+            skip_ = 1;
+            backoff_ = 0;
+            return false;
+        }
+        if (!skip_)
+            return true;
+        --skip_;
+        return false;
+    }
+
+    /// Do not move a previously busy thread to another LLC after a long sleep.
+    bool active(uint64_t now, uint64_t window) const {
+        return !skip_ && recent(now, window);
+    }
+
+    void hit() {
+        backoff_ = 0;
+    }
+
+    /// Skip 1, 3, 7, ... probes on misses. Backoff never delays a normal sleep.
+    void miss() {
+        if (backoff_ < 31)
+            backoff_ = 2 * backoff_ + 1;
+        skip_ = backoff_;
+    }
+};
+
 struct PlacementCpu {
     unsigned load = 0;
     uint64_t siblings = 0;

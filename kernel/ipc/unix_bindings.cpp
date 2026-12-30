@@ -86,7 +86,7 @@ struct Pin {
     unsigned side{};
 
     bool select(const ObjectIndex& index, const void* owner, uint64_t member = 0,
-                bool require_active = false) {
+                bool require_active = false, bool require_poll = false) {
         LockedIrq guard(index_lock);
         auto* node = index.lower_bound(key(owner, member));
         if (!node || (member ? node->key != key(owner, member)
@@ -96,6 +96,8 @@ struct Pin {
         // A dormant socketpair can be reassigned at exec. Never arm a
         // wait on lanes that a later incarnation might activate.
         if (require_active && !wire::load(binding.view().active))
+            return false;
+        if (require_poll && !binding.view().can_poll)
             return false;
         hold(binding);
         return true;
@@ -538,18 +540,34 @@ void Binding::release(bool exposed) {
 // the queue, lane and signal counters alive. Never hold the lifecycle gate
 // or a cursor claim while asleep. A sealed lane requires a mediated read
 // (descriptor, EOF, competing reader or revoked authority).
-static long wait_readable(Pin& pin) {
+static long wait_readable(Pin& pin, bool poll) {
     auto& lane = pin.link->lanes[1 - pin.side];
+    if (poll) {
+        // Only activated endpoints can reach here. Their progress pages
+        // live through the file pin, including after withdrawal. The
+        // ordinary interest/recheck below closes all races with the writer.
+        auto& tx = progress(*pin.link, 1 - pin.side).produced;
+        const auto tail = wire::load(tx.position);
+        const auto head = wire::load(progress(*pin.link, pin.side).consumed.position);
+        if ((tail & (wire::valid | wire::stop)) == wire::valid && !wire::distance(head, tail))
+            thread::handoff(tx.position, tail);
+    }
     Interest armed(&lane.destination->readers);
     user::InterruptWait registration(*lane.readable);
+
+    struct Check {
+        Lane& lane;
+        bool poll;
+    } check{lane, poll};
+
     const auto result = lane.readable->wait(
         [](void* pointer) {
-            auto& lane = *static_cast<Lane*>(pointer);
+            auto& [lane, poll] = *static_cast<Check*>(pointer);
             LockedIrq guard(*lane.lock);
             return !lane.capacity || lane.sealed || lane.borrowed ||
-                   wire::load(lane.destination->nonblocking) || lane.available();
+                   (!poll && wire::load(lane.destination->nonblocking)) || lane.available();
         },
-        &lane, UINT64_MAX, true);
+        &check, UINT64_MAX, true);
     if (result == thread::WaitResult::interrupted)
         return -TU_EINTR;
     return result == thread::WaitResult::ready ? 0 : -TU_EINVAL;
@@ -565,10 +583,12 @@ long control(user::Process& process, unsigned op, const tunix_service_binding& r
         (op != TU_BINDING_TRANSMIT_WINDOW && request.sequence))
         return -TU_EINVAL;
     Pin pin;
-    if (!pin.select(identities, &process, request.identity, op == TU_BINDING_WAIT))
+    const bool poll = op == TU_BINDING_POLL_READ;
+    const bool wait = poll || op == TU_BINDING_WAIT;
+    if (!pin.select(identities, &process, request.identity, wait, poll))
         return -TU_ENOENT;
-    if (op == TU_BINDING_WAIT)
-        return wait_readable(pin);
+    if (wait)
+        return wait_readable(pin, poll);
     if (op == TU_BINDING_KICK) {
         pin.link->kick(pin.side);
         return 0;

@@ -66,7 +66,7 @@ authorized object if the application needs a different ownership protocol.
 | Operation | Fast path | When the kernel participates |
 | --- | --- | --- |
 | `read`, `write`, vector and socket calls | Checked copies, including partial progress, peek and empty nonblocking reads | Growth, conflicting claims, control records, unsupported flags or vectors larger than libc's stack scratch area |
-| Single-FD `poll` | Cached, authorized ready result or immediate timeout | Blocking, errors, shutdown, multiple FDs or a mediated suffix |
+| Single-FD `poll` or indefinite, unmasked `ppoll` | Cached, authorized ready result or immediate `poll` timeout | A blocking input-only wait can use the binding. Timed sleeps, masks, errors, shutdown, multiple FDs and mediated suffixes use ordinary polling. |
 | Empty blocking read | Bounded hardware waits, then a fresh shared receive after waking | Register interest, recheck readiness and park without copying the payload. |
 | Full write | Retry growth at an empty boundary | Queue a suffix or park until the peer makes space. |
 | [Persistent event sets](ipc.md#persistent-event-sets) | Queued level readiness suppresses redundant kicks | Rearm interest before rechecking readiness. Edge watchers remain armed and one-shot watchers need explicit rearming. |
@@ -78,7 +78,7 @@ A missed or failed kick after publication never causes a second send.
 
 ### Sleeping without transferring the payload
 
-Only an empty blocking read spends the full handoff budget. Each qualified
+Only an empty blocking read spends the full libc handoff budget. Each qualified
 MWAITX or WAITPKG attempt requests at most 500 ns. The calling thread can
 still be preempted.
 
@@ -91,10 +91,16 @@ still be preempted.
 | Wake | Revalidate the mapping and take a fresh claim. A competing reader, shutdown or ancillary boundary can require a mediated receive. Closing the binding while asleep cannot redirect the waiter to a reused descriptor. |
 
 The kernel holds a file reference across the wait. It never retains a
-pointer into a retired binding. The wait can be interrupted, restarted
+pointer into a retired binding. A read wait can be interrupted, restarted
 with `SA_RESTART`, or cancelled by pthreads. It never commits bytes.
 Normal notifications use a register argument for the binding identity.
 The original [binding record](service-dispatch.md) remains supported.
+
+For indefinite `POLLIN`, `TU_BINDING_POLL_READ` checks the binding's
+poll right and waits even on an `O_NONBLOCK` socket. Poll interruption
+returns `EINTR` regardless of `SA_RESTART`. The result reserves no data.
+Libc checks the original mapping and cursors again before reporting readiness.
+Repeated exchanges may use a short [scheduler handoff](scheduler-interactive.md#ipc-handoffs).
 
 See [application qualification](platform-qualification.md) for measured
 handoff costs under load.

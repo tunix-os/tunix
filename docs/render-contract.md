@@ -112,6 +112,35 @@ An image valid for accounting may still be unsuitable for presentation.
 Cross-device import and vendor-specific tiling need explicit contracts.
 An output with no compatible layout can still offer software presentation.
 
+### Persistent presentation slots
+
+A slot names a stream of frames with one producer, one consumer and fixed
+geometry. It carries **no pixels**. An application that needs an independent
+image should export an immutable snapshot.
+
+The provider must advertise `TU_RENDER_PRESENT_SLOTS`. The Wayland v3
+buffer manager can then advertise `TU_RENDER_BGRA8_SLOT` alongside
+`TU_RENDER_BGRA8_ACQUIRE`. Older peers keep using ordinary snapshots.
+
+| Step | Owner and action |
+| --- | --- |
+| Register | The producer submits the first frame through the backend. Send the returned registration FD **once**. The kernel charges a control page and metadata separately from the backing image. |
+| Claim | The consumer validates the registration via `tunix_render_slot_layout`, keeps the FD open and sends it with `TU_RENDER_CLAIM_SLOT`. Exactly one context can claim it. Only the consumer maps the returned shared status page. |
+| Attach | Load `published` with acquire ordering. The provider privately records the allocation, producer, consumer and submission sequence. The page cannot authorize a different point. |
+| Sample or scan out | Send `TU_RENDER_ACQUIRE_SLOT` with the allocation and sequence. The first successful acquire detaches an immutable leaf. Retain that leaf for subsequent uses. Device completion is still required before reading pixels. |
+| Skip | A superseded frame needs no acquire, texture import or new image descriptor. |
+| Release | After the final attachment retires, store its sequence to `released` with release ordering before sending `wl_buffer.release`. The producer can then reuse the registration. The provider separately checks hardware retirement before reusing storage. |
+| Retire | Close the registration on resize, context change or teardown. A new consumer must claim a new registration. Detached images retain their ordinary lifetime. |
+
+The SDK's `tunix::render::Presentation` implements registration, claim and
+sequence checks. Both producer and consumer use `tunix_render_same_layout`
+to check dimensions, format, modifier, plane offset, stride and byte extents.
+A layout change needs a new registration. The backend owns device receipts
+and backing retirement.
+
+Use `TU_RENDER_DESCRIBE_IMAGE` for registrations. Legacy pixel import refuses
+them, and a registration ID by itself grants no sampling rights.
+
 ### Reusing backing
 
 1. Wait for the allocation watch to report hangup. A derived leaf, a
@@ -136,6 +165,7 @@ descriptors if it cannot register a subscription, including after submission.
 | Allocation | A one-shot hangup returns the watch to the backend. Reissue rearms it with the new allocation's slot. Closing the watch unregisters it. |
 | New connection or lane | Charge before admission. A backend with reusable storage can implement `reclaim(error)` to free idle reservations before one allocation retry. |
 | Listener under pressure | If accept runs out of descriptors or memory, temporarily stop watching the listener. Continue processing clients and releases until the admission retry deadline. |
+| Timed progress | An optional backend `service_deadline()` services due work between batches and returns the next absolute monotonic deadline in nanoseconds. Return `UINT64_MAX` when idle. |
 
 ## Adding a backend
 

@@ -15,6 +15,38 @@ using tunix::render::RenderTimeline;
  * so a failed earlier command also poisons a dependent blit. */
 enum class SnapshotResult : uint8_t { ready, pending, failed };
 
+/** Render dispatcher only. Isolated presentations interrupt normally. During
+ * a burst, each submit harvests the previous completions and the dispatcher
+ * schedules one last scan if submissions stop. This bounds the extra delay
+ * to a small fraction of a display frame without a periodic idle timer.
+ * All times are monotonic ns. A missing clock always selects interrupts. */
+class PresentationBurst {
+    uint64_t recent_until_{};
+    uint64_t poll_at_ = UINT64_MAX;
+
+public:
+    static constexpr uint64_t interval_ns = 125000;
+
+    bool begin(uint64_t now) {
+        const auto previous = recent_until_;
+        recent_until_ = now < UINT64_MAX - interval_ns ? now + interval_ns : 0;
+        return recent_until_ && now < previous;
+    }
+
+    // Call only after a fresh used-ring check. A timeout never retires work.
+    void scanned(bool deferred) {
+        poll_at_ = deferred ? recent_until_ : UINT64_MAX;
+    }
+
+    template <class Clock, class Rearm> uint64_t deadline(Clock now, Rearm rearm) {
+        if (poll_at_ != UINT64_MAX && now() >= poll_at_) {
+            poll_at_ = UINT64_MAX;
+            rearm();
+        }
+        return poll_at_;
+    }
+};
+
 /** One record per available command/reply descriptor pair. The active range
  * consists of consecutive device fences. Out-of-order used entries release
  * descriptors immediately, but retire client sequences only in issue order.

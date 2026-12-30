@@ -61,7 +61,12 @@ enum {
     TU_RENDER_VIRGL_COPY_LANE,
     /** One ordered stream submission. See tunix_virgl_submit. The timeline
      * covers every transfer, command and the optional snapshot as a unit. */
-    TU_RENDER_VIRGL_SUBMIT
+    TU_RENDER_VIRGL_SUBMIT,
+    /** Requires TU_RENDER_PRESENT_SLOTS. Like SUBMIT with a mandatory
+     * snapshot. Zero allocation registers and publishes, returning one slot
+     * FD. Later calls on this context publish to the released slot without
+     * passing descriptors. EBUSY or yield EAGAIN submits no commands. */
+    TU_RENDER_VIRGL_PRESENT
 };
 
 /** A submit can contain one full Mesa VirGL command buffer, including its
@@ -154,6 +159,11 @@ struct tunix_virgl_request {
         struct tunix_virgl_image image;
         struct tunix_virgl_box box;
         struct tunix_virgl_submit submit;
+
+        struct {
+            struct tunix_virgl_submit batch;
+            uint64_t allocation;
+        } present;
 
         struct {
             uint64_t sequence;

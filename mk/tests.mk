@@ -3297,7 +3297,8 @@ test-render-portability: $(BUILD_DIR)/tests/render_portability_test
 $(BUILD_DIR)/tests/render_client.o: userspace/libc/render_client.c $(wildcard include/tunix/render*.h) userspace/include/tunix/ipc.h
 	@mkdir -p "$(@D)"
 	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -Iinclude -idirafter userspace/include \
-	  -Dgetsockopt=render_test_stamp -Dsendmsg=render_test_send -Drecvmsg=render_test_receive -c "$<" -o "$@"
+	  -Dgetsockopt=render_test_stamp -Dsend=render_test_bytes -Dsendmsg=render_test_send \
+	  -Drecvmsg=render_test_receive -c "$<" -o "$@"
 
 $(BUILD_DIR)/tests/render_portability_test: tests/render_portability_test.cpp $(BUILD_DIR)/tests/render_client.o \
     kernel/include/kernel/render_resources.hpp kernel/include/kernel/retained_display.hpp \
