@@ -35,7 +35,12 @@ static bool release(Port&, block::Ticket);
 
 namespace {
 constexpr size_t dma_pages = 17, data_bytes = 65536;
-constexpr uint64_t timeout_ns = 2000000000ull;
+constexpr uint64_t timeout_ns = 2'000'000'000ull;
+// FLUSH CACHE drains earlier writes to persistent media. Use the first
+// libata ata_eh_flush_timeouts interval, without retrying an uncertain command.
+constexpr uint64_t flush_timeout_ns = 15'000'000'000ull;
+constexpr uint32_t task_error = 1 | 0x20; // ERR, DF
+constexpr uint32_t task_busy = 0x80 | 8;  // BSY, DRQ
 constexpr device::RegisterRegion regions[]{{0, 4096, 5, true}};
 constexpr device::DevicePolicy policy{
     0x414843490001,
@@ -172,7 +177,7 @@ bool irq_handler(void* context) {
 
 // Single command per port. DMA arena is boot-owned and never handed to clients.
 // Only this worker/control thread writes command structures; IRQ only acks/wakes.
-bool issue(Port& port, const Command& packet, size_t bytes) {
+bool issue(Port& port, const Command& packet, size_t bytes, uint64_t budget_ns) {
     auto& c = *port.owner;
     if (packet.entries > max_segments || (packet.entries && !packet.prdt) || failed(c) ||
         port.regs[0x38 / 4] || port.regs[0x34 / 4])
@@ -204,7 +209,8 @@ bool issue(Port& port, const Command& packet, size_t bytes) {
         port.regs[0x38 / 4] = 1;
     }
     __atomic_add_fetch(&port.issued, uint64_t(1), __ATOMIC_RELAXED);
-    const auto end = clock::now() + timeout_ns;
+    const auto start = clock::now();
+    const auto end = start + budget_ns;
     // Commands that complete before wait are observed via sticky completion.
     // On failure the command arena remains reachable until independent containment.
     while (port.regs[0x38 / 4] & 1) {
@@ -212,10 +218,20 @@ bool issue(Port& port, const Command& packet, size_t bytes) {
             return false;
         const auto wake = port.interrupt.wait(end);
         port.interrupt.reset();
-        if (wake != thread::WaitResult::ready || clock::now() >= end) {
-            KLOG(error, "ahci", "port=%u command=%x wait ended CI=%x TFD=%x", uint64_t(port.number),
-                 uint64_t(packet.fis[2]), uint64_t(port.regs[0x38 / 4]),
-                 uint64_t(port.regs[0x20 / 4]));
+        // A timeout can race the completion IRQ or a slow dispatch. PxCI
+        // decides whether the slot retired. Still check DMA and status below.
+        const auto ci = port.regs[0x38 / 4];
+        if (!(ci & 1))
+            break;
+        // A task-file error can leave PxCI set. Do not wait out the flush
+        // budget for an error the device has already reported.
+        const auto status = port.regs[0x20 / 4];
+        const auto now = clock::now();
+        if ((!(status & task_busy) && (status & task_error)) || wake != thread::WaitResult::ready ||
+            now >= end) {
+            KLOG(error, "ahci", "port=%u command=%x wait ended CI=%x TFD=%x elapsed-ms=%u wake=%u",
+                 uint64_t(port.number), uint64_t(packet.fis[2]), uint64_t(ci), uint64_t(status),
+                 (now - start) / 1000000, uint64_t(wake));
             return false;
         }
     }
@@ -229,7 +245,7 @@ bool issue(Port& port, const Command& packet, size_t bytes) {
     }
     asm volatile("lfence" ::: "memory");
     const bool okay =
-        !failed(c) && !(port.regs[0x20 / 4] & (1 | 0x20 | 0x80 | 8)) && header[1] == bytes;
+        !failed(c) && !(port.regs[0x20 / 4] & (task_error | task_busy)) && header[1] == bytes;
     if (okay && c.live) {
         LockedIrq guard(c.state_lock);
         if (!c.lifetime.finish(port.command_work))
@@ -302,9 +318,11 @@ void worker(void* context) {
         Command packet;
         Prdt descriptor;
         const Segment segment{port.iova + 4096, uint32_t(request.bytes)};
+        const auto budget =
+            request.operation == block::Operation::flush ? flush_timeout_ns : timeout_ns;
         bool okay = encode(port.identity, request, request.bytes ? &segment : nullptr,
                            request.bytes ? 1 : 0, c.address64, packet, &descriptor, 1) &&
-                    issue(port, packet, request.bytes);
+                    issue(port, packet, request.bytes, budget);
         if (!okay)
             contain_controller(c);
         {
@@ -546,7 +564,7 @@ static bool start_controller(Controller& c) {
         const Prdt identify_data{uint32_t(port.iova + 4096), uint32_t((port.iova + 4096) >> 32), 0,
                                  511};
         identify_packet.prdt = &identify_data;
-        if (!issue(port, identify_packet, 512) ||
+        if (!issue(port, identify_packet, 512, timeout_ns) ||
             !identify(static_cast<uint8_t*>(port.dma.base) + 4096, 512, port.identity))
             return startup_failed(c, __LINE__);
         port.identity.geometry.max_sectors = data_bytes / port.identity.geometry.sector_bytes;

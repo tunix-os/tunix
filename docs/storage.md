@@ -129,7 +129,14 @@ entrypoints are private: runtime clients use the common block API.
 
 ## Error and containment policy
 
-Commands have a two-second deadline. ATA errors, failed flushes, timeouts and
+AHCI allows two seconds for IDENTIFY and data transfers. FLUSH CACHE and
+FLUSH CACHE EXT get 15 seconds because they can drain many earlier writes.
+This matches the first [Linux libata flush interval](https://github.com/torvalds/linux/blob/master/drivers/ata/libata-eh.c).
+The worker uses one deadline per command and checks the hardware slot again
+after waking. A timer racing a completed command still requires successful
+task-file status, byte count and IOMMU checks.
+
+ATA errors, failed flushes, outstanding commands at timeout and
 attributed IOMMU faults permanently close controller admission. Containment
 disables controller interrupts and clears bus mastering with readback. It retains
 all DMA backing and uncertain request staging; clearing BME alone does not prove
@@ -285,6 +292,9 @@ producers, write-buffer snapshots, queue growth/cancellation, retained uncertain
 backing, BME readback, late completion, untouched disk extents, keyboard
 progress and NIC admission.
 The normal profile checks both directions of cache admission pressure.
+The storage-only run also delays a successful flush by three seconds and
+verifies the delay in QEMU block statistics. The same delay on a write
+must trigger containment in the timeout profile.
 
 | Held resources | Required behavior |
 | --- | --- |

@@ -1298,7 +1298,8 @@ test-ahci test-ahci-uefi: ahci-images
 	    --disk "$(BUILD_DIR)/ahci/images/tunix$(if $(filter %-uefi,$@),-uefi).img" --output "$(BUILD_DIR)/ahci/results"; \
 	done
 	@set -e; for profile in normal requester-fault iommu-fault; do \
-	  PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/ahci_test.py --vendor "$(IOMMU_TEST_VENDOR)" --profile "$$profile" \
+	  extra=; if [ "$$profile" = normal ]; then extra=--slow-flush; fi; \
+	  PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/ahci_test.py --vendor "$(IOMMU_TEST_VENDOR)" --profile "$$profile" $$extra \
 	    $(if $(filter %-uefi,$@),--uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)") \
 	    --disk "$(BUILD_DIR)/ahci/images/tunix$(if $(filter %-uefi,$@),-uefi).img" --output "$(BUILD_DIR)/ahci/results"; \
 	done

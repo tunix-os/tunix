@@ -38,6 +38,7 @@ QT_PRODUCTS = ('qt6', 'qt6-egl', 'quickshell', 'quickshell-egl', 'pgo-egl')
 
 FAILURE_MODES = {'io-error': 1, 'timeout': 2, 'iommu-fault': 3,
                  'requester-fault': 4, 'flush-error': 5}
+SLOW_IO_NS = 3_000_000_000  # Beyond the data deadline, within the flush deadline.
 
 
 def disk_digest(path):
@@ -543,6 +544,8 @@ def run(args):
                                                'wayland-wire', 'wayland-scene', 'wlroots', 'xwayland', 'tvvt-desktop', 'tvvt-upgrade', *QT_PRODUCTS)
     args.output.mkdir(parents=True, exist_ok=True)
     label = ('uefi' if args.uefi else 'bios') + '-' + args.vendor + '-' + args.profile + ('-nvme' if args.transport == 'nvme' else '') + ('-nic' if args.nic else '') + ('-production' if args.production else '') + ('-shell' if args.shell else '') + ('-one-disk' if args.one_disk else '')
+    if args.slow_flush:
+        label += '-slow-flush'
     if args.wayland_greeter:
         label += '-greeter'
     if args.multi_controller:
@@ -769,11 +772,14 @@ def run(args):
         if args.profile not in ('normal', 'group-denied', 'root', 'root-recovery'):
             command += ['-fw_cfg', f'name=opt/tunix/ahci-test,string={"ext2" if args.profile in ("exec", "ext2-write") else "fat32" if args.profile == "fat32-write" else args.profile}']
         for n, path in enumerate(data):
-            if n == 0 and args.profile in ('io-error', 'timeout', 'flush-error'):
+            if n == 0 and (args.slow_flush or args.profile in ('io-error', 'timeout', 'flush-error')):
+                # errno=0 makes blkdebug delay a real flush and then forward it.
+                rule = {'event': 'flush_to_disk' if args.slow_flush or args.profile == 'flush-error' else 'write_aio',
+                        'errno': 0 if args.slow_flush else errno.EIO, 'once': True,
+                        'delay-ns': SLOW_IO_NS if args.slow_flush or args.profile == 'timeout' else 0}
                 command += ['-blockdev', json.dumps({'driver': 'file', 'node-name': 'file0', 'filename': str(path)}),
                             '-blockdev', json.dumps({'driver': 'blkdebug', 'node-name': 'debug0', 'image': 'file0',
-                             'inject-error': [{'event': 'flush_to_disk' if args.profile == 'flush-error' else 'write_aio', 'errno': 5, 'once': True,
-                                              'delay-ns': 3000000000 if args.profile == 'timeout' else 0}]}),
+                                                  'inject-error': [rule]}),
                             '-blockdev', json.dumps({'driver': 'raw', 'node-name': 'data0', 'file': 'debug0'})]
             else:
                 command += ['-drive', f'file={path},format=raw,if=none,id=data{n},cache=writeback']
@@ -1367,6 +1373,11 @@ def run(args):
                 else:
                     raise RuntimeError('AHCI timeout; see serial')
                 qmp_commands(qmp, [('stop', {})])
+                if args.slow_flush:
+                    stats = qmp_commands(qmp, [('query-blockstats', {})])[0]
+                    assert any(d.get('node-name') == 'data0' and
+                               d['stats']['flush_total_time_ns'] >= SLOW_IO_NS
+                               for d in stats), 'missing delayed flush on data0'
                 if args.transport == 'nvme':
                     from nvme_test import readback as nvme_readback
                     hardware = nvme_readback(qmp, qtest)[0]
@@ -1810,6 +1821,8 @@ if __name__ == '__main__':
     parser.add_argument('--root-options', default=None)
     parser.add_argument('--root-pass', type=int, choices=(0, 1), default=1)
     parser.add_argument('--root-count', type=int, default=1)
+    parser.add_argument('--slow-flush', action='store_true',
+                        help='delay the first successful AHCI flush beyond the write deadline')
     parser.add_argument('--profile', choices=['normal', 'io-error', 'timeout', 'iommu-fault', 'requester-fault', 'flush-error', 'group-denied', 'partitions', 'fat32', 'fat32-write', 'ext2', 'exec', 'ext2-write', 'root', 'root-recovery'], default='normal')
     parser.add_argument('--shell', action='store_true')
     parser.add_argument('--network-recovery', action='store_true')
@@ -2050,6 +2063,8 @@ if __name__ == '__main__':
         parser.error('--linux-benchmark requires --linux-qualifier')
     if args.linux_qualifier and args.profile != 'exec':
         parser.error('--linux-qualifier requires --profile exec')
+    if args.slow_flush and (args.profile != 'normal' or args.production):
+        parser.error('--slow-flush requires the normal AHCI self-test')
     if args.production and args.profile != 'normal':
         parser.error('--production requires --profile normal')
     if args.busybox_default and args.profile != 'fat32-write':
