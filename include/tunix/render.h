@@ -32,7 +32,10 @@ enum {
     TU_RENDER_CLAIM_SLOT,
     /** Resolve arguments.slot on the claiming context. Success consumes the
      * right to pin this point and returns an immutable queued snapshot FD. */
-    TU_RENDER_ACQUIRE_SLOT
+    TU_RENDER_ACQUIRE_SLOT,
+    /** Ordered control operations. Only FD-free data commands use the queue. */
+    TU_RENDER_OPEN_QUEUE,
+    TU_RENDER_CLOSE_QUEUE
 };
 
 /** First words of a consumer-only, shared page per presentation slot.
@@ -84,6 +87,10 @@ struct tunix_render_request {
         struct {
             uint64_t allocation, sequence;
         } slot;
+
+        struct {
+            uint64_t offer; ///< The connecting side's binding identity on OPEN_QUEUE.
+        } queue;
 
         /** LANE asks for a page-aligned byte extent. SUBMIT authorizes a
          * slice of blits in that extent. Keep it stable through completion. */

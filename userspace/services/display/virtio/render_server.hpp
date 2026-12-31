@@ -12,9 +12,6 @@ namespace tunix::display::virtio {
 /// Hardware-side render operations. Keep all protocol interpretation, object
 /// validation and GPU queue ordering inside the driver.
 template <class Driver> struct VirglBackend {
-    // Sampling and direct scanout both acquire the same immutable snapshots.
-    static constexpr uint64_t snapshot_layouts = TU_RENDER_BGRA8_V1 | TU_RENDER_BGRA8_ACQUIRE;
-
     Driver& driver;
     RenderObjects<Driver>& objects;
     pthread_mutex_t& registry;
@@ -25,15 +22,40 @@ template <class Driver> struct VirglBackend {
     };
 
     tunix::render::Capabilities capabilities() const {
+        const auto layouts = snapshot_layouts(driver.caps());
         return {TU_VIRGL_PROTOCOL, TU_VIRGL_REVISION,
                 TU_RENDER_ACCELERATED | TU_RENDER_SHARED_LANE | TU_RENDER_BLITS |
                     TU_RENDER_TIMELINE | TU_RENDER_DMA | TU_RENDER_PRESENT_SLOTS |
-                    (driver.host_bytes() ? unsigned(TU_RENDER_APERTURE) : 0u),
-                snapshot_layouts, snapshot_layouts};
+                    TU_RENDER_QUEUES | (driver.host_bytes() ? unsigned(TU_RENDER_APERTURE) : 0u),
+                layouts, layouts};
     }
 
     uint32_t batch_limit() const {
         return Driver::batch_limit;
+    }
+
+    void dispatch_batch(unsigned count) {
+        driver.dispatch_batch(count);
+    }
+
+    // Most steady-state commands carry only a reference into an admitted
+    // lane. First registration and snapshot exports return a new leaf.
+    bool queueable(const tunix_render_request& request) const {
+        const auto extension = __builtin_bit_cast(tunix_virgl_request, request);
+        switch (request.operation) {
+        case TU_RENDER_VIRGL_PRESENT:
+            return extension.arguments.present.allocation != 0;
+        case TU_RENDER_VIRGL_SUBMIT:
+            return !extension.arguments.submit.snapshot;
+        case TU_RENDER_VIRGL_COMMAND:
+        case TU_RENDER_VIRGL_QUEUE_UPLOAD:
+        case TU_RENDER_SUBMIT:
+        case TU_RENDER_BLIT:
+        case TU_RENDER_CLEAR:
+            return true;
+        default:
+            return false;
+        }
     }
 
     uint64_t service_deadline() {
@@ -297,6 +319,11 @@ template <class Driver> struct VirglBackend {
             break;
         }
         }
+        // A later command buffer can reference state established by this
+        // one. On rejection stop the queued stream before translating the
+        // next buffer. No later fence can acknowledge the missing change.
+        if (reply.queued && request.operation == TU_RENDER_VIRGL_COMMAND && done.error)
+            reply.lost = true;
         return true;
     }
 };

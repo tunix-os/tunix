@@ -164,6 +164,7 @@ int main(int argc, char** argv) {
         }                                                                                          \
     } while (0)
     const int pressure = argc == 3 && !strcmp(argv[1], "--pressure");
+    const int benchmark = argc == 2 && !strcmp(argv[1], "--benchmark");
     const int staging = argc == 2 && !strcmp(argv[1], "--staging");
     const size_t aperture = pressure ? strtoul(argv[2], NULL, 10) : 0;
     if (pressure) {
@@ -173,10 +174,10 @@ int main(int argc, char** argv) {
         const pid_t child = fork();
         CHECK(child >= 0);
         if (!child)
-            _exit(probe_ownership(0, aperture, 1));
+            _exit(probe_ownership(0, aperture, 1, 0));
         int status;
         CHECK(waitpid(child, &status, 0) == child && !status);
-        CHECK(aperture && !probe_ownership(0, aperture, 0));
+        CHECK(aperture && !probe_ownership(0, aperture, 0, 0));
     }
 
     const uint64_t exact = control >= 0 ? strtoull(argv[5], NULL, 10) : 0;
@@ -202,7 +203,7 @@ int main(int argc, char** argv) {
     CHECK(!(pressure || staging) || (info.flags & TU_RENDER_ACCELERATED));
     if (!pressure && !staging && info.protocol == TU_VIRGL_PROTOCOL &&
         info.revision == TU_VIRGL_REVISION)
-        CHECK(!probe_ownership(info.provider, 0, 0));
+        CHECK(!probe_ownership(info.provider, 0, 0, benchmark));
     if (staging) {
         // The disposable guest has restricted new service mappings.
         // Drawing and texture transfers must still use the real renderer.
@@ -212,7 +213,7 @@ int main(int argc, char** argv) {
         return 0;
     }
     probe_profiles(display);
-    if (argc == 2 && !strcmp(argv[1], "--benchmark"))
+    if (benchmark)
         CHECK(!benchmark_gl(display));
     struct Test tests[] = {{display, EGL_OPENGL_ES_API}, {display, EGL_OPENGL_API}};
     pthread_t workers[sizeof(tests) / sizeof(tests[0])];

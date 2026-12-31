@@ -32,6 +32,21 @@ def load(path):
     return data
 
 
+def submissions(path):
+    """Tunix-only control comparison. The Linux guest runs the GL workloads."""
+    data = defaultdict(list)
+    for batch, sample, count, elapsed, cpu in re.findall(
+            r'^render NOP batch=(\d+) sample=(\d+) count=(\d+) ns=(\d+) cpu_ns=(\d+)',
+            path.read_text(errors='replace'), re.M):
+        values = data[int(batch)]
+        if not int(count) or int(sample) != len(values) + 1 or not int(elapsed):
+            raise ValueError(f'invalid render transport sample in {path}')
+        values.append((int(elapsed) / int(count), int(cpu) / int(count)))
+    if data and (set(data) != {0, 1, 4, 32, 128} or any(len(v) != 5 for v in data.values())):
+        raise ValueError(f'incomplete render transport comparison in {path}')
+    return data
+
+
 def profiles(path):
     """Return both real EGL profiles. Never time silent fallback as VirGL."""
     rows = re.findall(r'^VA (GL|GLES) version=(.+?) shading=.*? renderer=(.+)$',
@@ -56,6 +71,10 @@ def show(paths):
     for row in reports:
         if row.keys() != reports[0].keys():
             raise ValueError('workloads must match in size and operation count')
+    for width, rows in submissions(paths[0]).items():
+        transport = f'queue x{width}' if width else 'packet'
+        wall, cpu = map(statistics.median, zip(*rows))
+        print(f'NOP {transport:<10} wall {wall / 1000:.3f} us/op, app CPU {cpu / 1000:.3f} us/op')
     for (name, n, size), samples in reports[0].items():
         med = statistics.median(t[0] for t in samples)
         cpu = statistics.median(t[1] for t in samples)

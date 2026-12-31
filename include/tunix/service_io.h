@@ -57,7 +57,10 @@ enum {
     /** ENROLL only. Select a built-in protocol by descriptor in one call.
      * The result names the actual interface to use for later operations.
      * Returns ENOTSUP when the descriptor has no eligible direct provider. */
-    TU_INTERFACE_FD = 6
+    TU_INTERFACE_FD = 6,
+    /** Render ENROLL takes a minimum record count in sequence on the client,
+     * or a peer offer identity on the provider. KICK accepts the scalar form. */
+    TU_INTERFACE_RENDER_QUEUE = 7
 };
 
 /** Version-1 operation record; initialize all reserved and unused fields to zero. */
@@ -66,7 +69,10 @@ struct tunix_service_binding {
     int32_t descriptor; ///< ENROLL source FD; -1 for operations on an existing identity.
     uint32_t reserved;
     uint64_t identity, control; ///< Binding key and ENROLL-only protected control output.
-    uint32_t sequence, reserved2; ///< WAIT response sequence; RELEASE/KICK require zero; RECEIVE_WINDOW uses requested read size.
+    /** WAIT response sequence or RECEIVE_WINDOW read size. Render queue
+     * enrollment passes the minimum and returns the actual record count.
+     * RELEASE and KICK require zero. */
+    uint32_t sequence, reserved2;
 };
 #ifdef __cplusplus
 static_assert(sizeof(tunix_service_binding) == 48);

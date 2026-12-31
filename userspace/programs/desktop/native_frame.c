@@ -251,6 +251,22 @@ static void* present_worker(void* opaque) {
     return NULL;
 }
 
+void native_feedback(struct NativeDesktop* native, uint64_t pressed_ns) {
+    if (!native->enabled || native->seat->sleep_requested)
+        return;
+    const bool pending = native_frame_pending(native);
+    if (!pending && !native->presented)
+        return; // After idle, wlroots can already draw immediately.
+
+    struct timespec sample;
+    if (clock_gettime(CLOCK_MONOTONIC, &sample))
+        return;
+    if (advance_feedback(&native->pacing, frame_period_ns(native->output.refresh),
+                         as_ns(native->frame_started_at), pressed_ns, as_ns(sample), pending) &&
+        wl_event_source_timer_update(native->frame_timer, 1) < 0)
+        native_fail(native);
+}
+
 static bool accept_present(struct NativeDesktop* native) {
     const struct PresentJob* job = &native->job;
     native->timing = job->timing;
@@ -285,13 +301,9 @@ static bool accept_present(struct NativeDesktop* native) {
     if (!native->enabled)
         return true;
 
-    int delay_ms = 1;
-    // An output without vblank feedback still needs a software frame clock.
-    const int32_t refresh = native->output.refresh > 0 ? native->output.refresh : 60000;
-    const int64_t elapsed_ns = as_ns(job->retired) - as_ns(job->started);
-    const int64_t remaining_ns = 1000000000000ll / refresh - elapsed_ns;
-    if (remaining_ns > 0)
-        delay_ms = (remaining_ns + 999999) / 1000000;
+    const uint64_t elapsed_ns = as_ns(job->retired) - as_ns(job->started);
+    const int delay_ms =
+        next_frame_delay_ms(&native->pacing, frame_period_ns(native->output.refresh), elapsed_ns);
     return wl_event_source_timer_update(native->frame_timer, delay_ms) == 0;
 }
 
@@ -483,6 +495,7 @@ bool native_enable(struct NativeDesktop* native) {
     // Enabling can attach an empty modeset image outside render_frame.
     // Never attribute the whole VT absence to the last scene's frame.
     native->timing = (struct NativeFrameTiming){0};
+    native->pacing = (struct NativePacing){0};
     native->delay_present = false;
     clock_gettime(CLOCK_MONOTONIC, &native->frame_started_at);
     struct wlr_output_state state;

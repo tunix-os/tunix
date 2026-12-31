@@ -104,7 +104,7 @@ public:
     using Client = Channel<uint64_t>;
 
     Capabilities capabilities() const {
-        return {TU_LINEAR_PROTOCOL, TU_LINEAR_REVISION, 0, TU_RENDER_LINEAR_V2,
+        return {TU_LINEAR_PROTOCOL, TU_LINEAR_REVISION, TU_RENDER_QUEUES, TU_RENDER_LINEAR_V2,
                 TU_RENDER_LINEAR_V2};
     }
 
@@ -124,9 +124,17 @@ public:
         return true;
     }
 
+    bool queueable(const tunix_render_request& packet) const {
+        return packet.operation == TU_RENDER_FENCE;
+    }
+
     bool submit(Client& client, int, const tunix_render_request& packet, int input, bool room,
                 Reply& reply) {
         const auto a = __builtin_bit_cast(tunix_linear_request, packet);
+        // This CPU provider has no asynchronous hardware work. All previous
+        // exports have already published immutable pixels by this point.
+        if (queueable(packet) && input < 0)
+            reply.done.error = 0;
         if (input < 0)
             return true;
         if (a.operation == TU_LINEAR_EXPORT)

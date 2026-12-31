@@ -19,11 +19,14 @@ xdg-shell-client.h: $(XDG)
 xdg-shell-protocol.c: $(XDG)
 	wayland-scanner private-code $< $@
 
-wayland-latency: latency.c latency_load.c latency_load.h renderer.h window.h seat_events.h xdg-shell-client.h xdg-shell-protocol.c
-	$(CC) $(CFLAGS) $(LDFLAGS) -Wall -Wextra -o $@ latency.c latency_load.c xdg-shell-protocol.c -lwayland-client -lxkbcommon -lEGL -lGLESv2
+SWAP_INPUTS = swaps.c latency_load.h renderer.h window.h seat_events.h xdg-shell-client.h xdg-shell-protocol.c
+SWAP_LIBS = -lwayland-client -lxkbcommon -lwayland-egl -lEGL -lGLESv2
 
-wayland-swaps: swaps.c window.h seat_events.h xdg-shell-client.h xdg-shell-protocol.c
-	$(CC) $(CFLAGS) $(LDFLAGS) -Wall -Wextra -Werror -o $@ swaps.c xdg-shell-protocol.c -lwayland-client -lxkbcommon -lwayland-egl -lEGL -lGLESv2
+wayland-latency: latency.c latency_load.c $(SWAP_INPUTS)
+	$(CC) $(CFLAGS) $(LDFLAGS) -Wall -Wextra -o $@ latency.c latency_load.c swaps.c xdg-shell-protocol.c $(SWAP_LIBS)
+
+wayland-swaps: swaps_main.c $(SWAP_INPUTS)
+	$(CC) $(CFLAGS) $(LDFLAGS) -Wall -Wextra -Werror -o $@ swaps_main.c swaps.c xdg-shell-protocol.c $(SWAP_LIBS)
 
 wayland-session-test: session.c
 	$(CC) $(CFLAGS) $(LDFLAGS) -Wall -Wextra -Werror -o $@ $<

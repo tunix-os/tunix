@@ -15,7 +15,7 @@ import tempfile
 
 import pci_group_fixture
 from qemu_affinity import Qmp
-from qemu_platform import gpu_aperture
+from qemu_platform import gpu_device_options
 import uefi
 
 
@@ -29,7 +29,7 @@ def display_device(model, modes, single=False):
         width, height = map(int, match.groups())
         outputs.append(dict(name=f'Screen {index}', xres=width, yres=height))
     device = dict(driver=model, bus='gpurp', id='display0', iommu_platform=True,
-                  max_outputs=len(outputs), **gpu_aperture(model))
+                  max_outputs=len(outputs), **gpu_device_options(model))
     if single:
         if len(outputs) != 1:
             raise ValueError('single-viewer display requires exactly one output')

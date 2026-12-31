@@ -21,6 +21,11 @@ int main() {
     ControlQueue queue;
     assert(queue.initialize(arena, iova, sizeof(arena), depth));
     Ring ring(arena, tunix::virtio::RingLayout::for_depth(depth));
+    auto monitor = [&](const volatile uint32_t* word, uint32_t expected) {
+        assert(reinterpret_cast<const volatile void*>(word) == ring.used);
+        return uint16_t(expected) == ring.used[0] && uint16_t(expected >> 16) == ring.used[1];
+    };
+    assert(!queue.monitor_used(monitor));
     auto submit = [&](uint64_t fence) {
         return queue.submit(detach(3, fence), fence, 0x1100, sizeof(Header));
     };
@@ -30,6 +35,7 @@ int main() {
     assert(submit(1) && queue.needs_kick(before));
     const auto first = ring.available[2];
     ring.used[0] = 1; // VIRTQ_USED_F_NO_NOTIFY
+    assert(queue.monitor_used(monitor));
     assert(!queue.needs_kick(before));
     ring.used[0] = 0;
     assert(queue.needs_kick(before) && queue.published() == 1 && ring.available[1] == 1 &&
@@ -48,13 +54,53 @@ int main() {
         last = fence;
     };
     finish(0, 2, 2, 0x1203);
+    assert(!queue.monitor_used(monitor));
     assert(queue.collect(consume) == ControlQueue::Result::rejected && last == 2);
+    assert(queue.monitor_used(monitor));
     assert(submit(3));
     finish(1, 0, 1, 0x1100);
     assert(queue.collect(consume) == ControlQueue::Result::done && last == 1);
     finish(2, 2, 2, 0x1100); // Old reply in a reused slot.
     assert(queue.collect(consume) == ControlQueue::Result::uncertain && last == 1);
-    assert(!submit(4) && !queue.arm_interrupts());
+    assert(!submit(4) && !queue.arm_interrupts() && !queue.monitor_used(monitor));
+
+    // Membership is a control acknowledgement. It cannot retire a draw
+    // or authorize guest memory reuse. Only the private cookie identifies it.
+    alignas(16) uint8_t control[ControlQueue::arena_bytes(depth)]{};
+    ControlQueue bindings;
+    assert(bindings.initialize(control, iova, sizeof(control), depth));
+    Ring resources(control, tunix::virtio::RingLayout::for_depth(depth));
+    auto bind = [&](uint32_t op, uint32_t context, uint64_t cookie) {
+        const Resource cmd{{op, 0, 0, context, 0, {}}, 8, 0};
+        return bindings.submit(cmd, cookie, gpu_reply::ok, sizeof(Header));
+    };
+    assert(!bind(gpu_cmd::detach_backing, 0, 1));
+    assert(!bind(gpu_cmd::attach_resource, 0, 1));
+    assert(!bind(gpu_cmd::unmap_blob, 1, 1));
+    assert(!bind(gpu_cmd::unref, 1, 1));
+    assert(bind(gpu_cmd::detach_resource, 1, 1));
+    assert(bind(gpu_cmd::attach_resource, 2, 2));
+    Header ack{gpu_reply::ok, 0, 0, 0, 0, {}};
+    auto acknowledge = [&](unsigned pos, unsigned head) {
+        memcpy(control + (resources.descriptors[head + 1].address - iova), &ack, sizeof(ack));
+        resources.completed()[pos].id = head;
+        resources.completed()[pos].length = sizeof(ack);
+        resources.used[1] = pos + 1;
+    };
+    acknowledge(0, 2);
+    assert(bindings.collect(consume) == ControlQueue::Result::done && last == 2);
+    acknowledge(1, 0);
+    assert(bindings.collect(consume) == ControlQueue::Result::done && last == 1);
+    assert(!bind(gpu_cmd::detach_resource, 2, 2));
+    assert(bind(gpu_cmd::detach_resource, 2, 3));
+    acknowledge(2, 0);
+    assert(bindings.collect(consume) == ControlQueue::Result::done && last == 3);
+    assert(bind(gpu_cmd::unref, 0, 4));
+    // Return the descriptor without writing a new response.
+    resources.completed()[3].id = 0;
+    resources.completed()[3].length = sizeof(ack);
+    resources.used[1] = 4;
+    assert(bindings.collect(consume) == ControlQueue::Result::uncertain && last == 3);
 
     constexpr size_t offset = ControlQueue::arena_bytes(depth);
     alignas(16) uint8_t extended[offset + 4096]{};
@@ -119,4 +165,29 @@ int main() {
         assert(fence == 3 && size == large_reply && data[size - 1] == 0xa5);
     }) == ControlQueue::Result::done);
     assert(staged.staging_extent(nullptr, 0, 0));
+
+    // A staged request owns both its command and reply. Complete the middle
+    // slice first, then fit a new request exactly between its live neighbors.
+    constexpr unsigned wide_depth = 16;
+    constexpr size_t start = ControlQueue::arena_bytes(wide_depth);
+    constexpr size_t stride = sizeof(command) + sizeof(Header);
+    alignas(16) uint8_t pool[start + 5 * stride]{};
+    ControlQueue wide;
+    assert(wide.initialize(pool, iova, sizeof(pool), wide_depth, 5 * stride));
+    Ring layout(pool, tunix::virtio::RingLayout::for_depth(wide_depth));
+    auto post = [&](size_t pos, uint64_t fence) {
+        command.header.fence = fence;
+        return wide.submit_staged(start + pos, &command, sizeof(command), sizeof(Header), 0x1103);
+    };
+    assert(post(2 * stride, 1));
+    assert(!post(stride + 1, 2) && !post(3 * stride - 1, 2));
+    assert(post(stride, 2) && post(3 * stride, 3));
+    response.fence = 1;
+    memcpy(pool + start + 2 * stride + sizeof(command), &response, sizeof(response));
+    layout.completed()[0].id = 0;
+    layout.completed()[0].length = sizeof(Header);
+    layout.used[1] = 1;
+    assert(wide.collect([](auto...) {}) == ControlQueue::Result::done);
+    assert(!post(2 * stride - 1, 4) && !post(2 * stride + 1, 4));
+    assert(post(2 * stride, 4));
 }

@@ -893,6 +893,12 @@ class NativeDesktopFixture(GraphicalLoginFixture):
             # PNG/PPM gives RGB, while the RFB observer compares its raw BGR bytes.
             at = pixels.find(bytes((64, 32, 128)) * 32)
             if at >= 0 and at % 3 == 0:
+                if case == 'terminal-render':
+                    # The last unpaced toplevel got focus. Click the exposed
+                    # terminal without raising it over the competing clients.
+                    # Keep the cursor clear of the RFB sample at x + 15.
+                    self.move_to(at // 3 % width + 30, at // 3 // width + 3)
+                    self.button('left')
                 task = self.aim_taskbar if self.panel_profile and case.startswith('gui-') else None
                 self.measure(at // 3 % width + 15, at // 3 // width, case=case, samples=samples,
                              task=task)
@@ -927,7 +933,7 @@ class NativeDesktopFixture(GraphicalLoginFixture):
             return
         for workload in (('keys',) if self.key_latency else ('gui', 'terminal')):
             for load in self.loads or ('idle', 'loaded'):
-                workers = self.workers if load in ('cpu', 'loaded') else int(load in ('io', 'gpu'))
+                workers = self.workers if load in ('cpu', 'loaded', 'render') else int(load in ('io', 'gpu'))
                 case = f'{workload}-{load}'
                 kind = ' ' + load if self.loads else ''
                 command = f'/usr/bin/wayland-latency {workload} {self.interactive_samples} {workers}{kind}'

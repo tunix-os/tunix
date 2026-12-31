@@ -32,6 +32,8 @@
         }                                                                                          \
     } while (0)
 
+#include "render_queue.h"
+
 enum { width = 17, height = 11 };
 
 // The reference protocol publishes an immutable object. A valid layout alone
@@ -49,6 +51,8 @@ static int check_linear_storage(uint64_t provider) {
                                            .format = TU_RENDER_ARGB8888,
                                            .plane = {0, 4, 4},
                                            .bytes = 4};
+    const struct tunix_render_request fence = {.operation = TU_RENDER_FENCE};
+    CHECK(!check_render_queue(fd, &info, &request.sequence, &fence));
     struct tunix_render_completion reply;
     int leaf;
     // A provider can exchange images without offering shared command lanes.

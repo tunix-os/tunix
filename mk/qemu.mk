@@ -76,7 +76,10 @@ QEMU_VIRGL ?= 0
 # A PCI address range, populated only for live persistent buffers. Use 0
 # to qualify the plain VirGL transport without host-visible storage.
 QEMU_GPU_HOSTMEM ?= 1G
-export QEMU_GPU_HOSTMEM
+# KVM can deliver virtqueue kicks without routing each write through QEMU's
+# MMIO exit handler. Disable for transport comparisons, even with no blob BAR.
+QEMU_GPU_IOEVENTFD ?= 1
+export QEMU_GPU_HOSTMEM QEMU_GPU_IOEVENTFD
 QEMU_GPU_MODEL := $(if $(filter 1,$(QEMU_VIRGL)),virtio-vga-gl,virtio-vga)
 ifeq ($(QEMU_VIRGL),1)
 QEMU_GPU_DISPLAY ?= gtk,zoom-to-fit=off,gl=on

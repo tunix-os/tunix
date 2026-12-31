@@ -33,6 +33,12 @@ The word signals a possible change. It does not assign ownership. A wider
 atomic using its low word for notification must still perform its state
 transitions on the full value. [Qt](qt6.md) uses this pattern for QMutex.
 
+For callers that already have their own blocking path, `tunix_monitor32`
+attempts a single bounded MWAITX or WAITPKG wait. Use a live, aligned word
+in coherent write-back memory. Never monitor MMIO. A return of one means
+the hardware path ran. Zero skips the wait. In both cases recheck the
+predicate and retain the usual race-free sleep or interrupt path.
+
 ### TLS and thread registration
 
 Static executables, static PIE and the startup dynamic graph use native auxv

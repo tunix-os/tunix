@@ -1,0 +1,238 @@
+--- a/src/egl/drivers/dri2/egl_dri2.c
++++ b/src/egl/drivers/dri2/egl_dri2.c
+@@ -2192,7 +2192,7 @@
+       /* Public EGL exports still promise completed images. Only window
+        * transports negotiate deferred acquire with an actual consumer. */
+       .type = WINSYS_HANDLE_TYPE_TUNIX_LEAF,
+-      .tunix_layouts = screen->tunix.exports & layouts & ~TU_RENDER_BGRA8_ACQUIRE
++      .tunix_layouts = screen->tunix.exports & layouts & ~TU_RENDER_PRIVATE_COLOR_ACQUIRE
+    };
+    bool success = handle.tunix_layouts && !image->level && !image->layer && !image->texture->next &&
+                   screen->resource_get_handle &&
+--- a/src/egl/drivers/dri2/platform_tunix_wayland.c
++++ b/src/egl/drivers/dri2/platform_tunix_wayland.c
+@@ -12,6 +12,7 @@
+ #include "dri_util.h"
+ #include "egl_dri2.h"
+ #include "pipe/p_screen.h"
++#include "frontend/tunix_backend.h"
+ #include "frontend/tunix_present.h"
+ #include <tunix/render_selection.h>
+ #include "tunix-buffer-v1-client.h"
+@@ -67,7 +68,16 @@
+    return 1;
+ }
+ 
++/* Let DRI enumerate both byte orders. The compositor and the backend
++ * still have to agree on an export before a visual becomes an EGLConfig. */
++static unsigned
++loader_capability(void *opaque, enum dri_loader_cap cap)
++{
++   return cap == DRI_LOADER_CAP_RGBA_ORDERING;
++}
++
+ static const __DRIimageLoaderExtension image_loader = {
++   .getCapability = loader_capability,
+    .getBuffers = get_buffers,
+ };
+ 
+@@ -329,7 +339,7 @@
+       return _eglError(EGL_BAD_NATIVE_WINDOW, "Wayland connection lost");
+ 
+    struct dri2_egl_context *ctx = dri2_egl_context(_eglGetCurrentContext());
+-   bool slots = dpy->tunix_formats & TU_RENDER_BGRA8_SLOT;
++   bool slots = dpy->tunix_formats & TU_RENDER_COLOR_SLOT;
+    struct tunix_buffer *item = slots ? take_buffer(window) : NULL;
+    struct winsys_handle handle = {
+       .type = slots ? WINSYS_HANDLE_TYPE_TUNIX_SLOT : WINSYS_HANDLE_TYPE_TUNIX_LEAF,
+@@ -399,7 +409,7 @@
+    dpy->tunix_provider = ((uint64_t)hi << 32) | lo;
+    dpy->tunix_formats = formats;
+    if (tunix_buffer_manager_v1_get_version(manager) < 3)
+-      dpy->tunix_formats &= ~TU_RENDER_BGRA8_SLOT;
++      dpy->tunix_formats &= ~TU_RENDER_COLOR_SLOT;
+ }
+ 
+ static const struct tunix_buffer_manager_v1_listener feedback = {device};
+@@ -463,8 +473,8 @@
+        !(pipe->tunix.exports & dpy->tunix_formats) || !pipe->resource_get_handle)
+       return _eglError(EGL_NOT_INITIALIZED, "No common Tunix buffer layout");
+    if (!(pipe->tunix.flags & TU_RENDER_PRESENT_SLOTS) ||
+-       !(pipe->tunix.exports & dpy->tunix_formats & TU_RENDER_BGRA8_ACQUIRE))
+-      dpy->tunix_formats &= ~TU_RENDER_BGRA8_SLOT;
++       !(pipe->tunix.exports & dpy->tunix_formats & TU_RENDER_PRIVATE_COLOR_ACQUIRE))
++      dpy->tunix_formats &= ~TU_RENDER_COLOR_SLOT;
+    dri2_setup_screen(disp);
+    dpy->min_swap_interval = 0;
+    dpy->max_swap_interval = 1;
+@@ -473,13 +483,15 @@
+    unsigned configs = 0;
+    for (unsigned i = 0; dpy->driver_configs[i]; ++i) {
+       const struct gl_config *gl = (const struct gl_config *)dpy->driver_configs[i];
+-      const bool rgba = (pipe->tunix.exports & dpy->tunix_formats & TU_RENDER_LINEAR_V2) &&
+-                        (gl->color_format == PIPE_FORMAT_R8G8B8A8_UNORM ||
+-                         gl->color_format == PIPE_FORMAT_R8G8B8X8_UNORM);
+-      if ((!rgba && gl->color_format != PIPE_FORMAT_B8G8R8A8_UNORM &&
+-           gl->color_format != PIPE_FORMAT_B8G8R8X8_UNORM) ||
+-          gl->samples ||
+-          !gl->doubleBufferMode)
++      /* Exact private exports may be the only common color. Preserve
++       * the existing BGRA conversion route for legacy window systems. */
++      uint64_t exact = tunix_pipe_color_layout(gl->color_format);
++      uint64_t accepted = exact | TU_RENDER_LINEAR_V2;
++      if (gl->color_format == PIPE_FORMAT_B8G8R8A8_UNORM ||
++          gl->color_format == PIPE_FORMAT_B8G8R8X8_UNORM)
++         accepted |= TU_RENDER_BGRA8_V1 | TU_RENDER_BGRA8_ACQUIRE;
++      if (!exact || !(pipe->tunix.exports & dpy->tunix_formats & accepted) ||
++          gl->samples || !gl->doubleBufferMode)
+          continue;
+       const EGLint attributes[] = {EGL_NATIVE_VISUAL_ID, gl->color_format, EGL_NONE};
+       if (dri2_add_config(disp, dpy->driver_configs[i], EGL_WINDOW_BIT, attributes))
+--- a/src/gallium/drivers/virgl/virgl_resource.c
++++ b/src/gallium/drivers/virgl/virgl_resource.c
+@@ -28,6 +28,7 @@
+ #include "virgl_context.h"
+ #ifdef __tunix__
+ #include "frontend/winsys_handle.h"
++#include "frontend/tunix_backend.h"
+ #include <tunix/render_provider.h>
+ #endif
+ #include "virgl_resource.h"
+@@ -1209,7 +1210,8 @@
+ #ifdef __tunix__
+    bool slot = whandle->type == WINSYS_HANDLE_TYPE_TUNIX_SLOT;
+    if (context && (slot || whandle->type == WINSYS_HANDLE_TYPE_TUNIX_LEAF) &&
+-       (whandle->tunix_layouts & TU_RENDER_BGRA8_ACQUIRE)) {
++       (whandle->tunix_layouts & screen->tunix.exports &
++        (TU_RENDER_BGRA8_ACQUIRE | tunix_pipe_color_layout(resource->format)))) {
+       /* The loader finished GLthread and the resolve. Hand the target to
+        * the same submission as its final writes, before releasing any of
+        * the referenced resources. An empty draw still takes a snapshot. */
+@@ -1218,6 +1220,7 @@
+       batch->snapshot = res->hw_res;
+       batch->snapshot_fd = -1;
+       batch->present = slot;
++      batch->present_layouts = whandle->tunix_layouts & screen->tunix.exports;
+       batch->presented = false;
+       batch->allocation = slot ? whandle->tunix_slot : 0;
+       virgl_flush_eq(ctx, ctx, NULL);
+--- a/src/gallium/drivers/virgl/virgl_winsys.h
++++ b/src/gallium/drivers/virgl/virgl_winsys.h
+@@ -47,7 +47,7 @@
+    struct virgl_hw_res *snapshot;
+    int snapshot_fd;
+    bool present, presented;
+-   uint64_t allocation;
++   uint64_t allocation, present_layouts;
+ #endif
+    bool pending_upload;
+    unsigned cdw;
+--- a/src/gallium/include/frontend/tunix_backend.h
++++ b/src/gallium/include/frontend/tunix_backend.h
+@@ -2,7 +2,23 @@
+ #ifndef TUNIX_BACKEND_H
+ #define TUNIX_BACKEND_H
+ 
++#include "util/format/u_formats.h"
+ #include <tunix/render_provider.h>
++
++/* Exact storage and sampling interpretation. X is always opaque.
++ * sRGB conversion still goes through the provider's original BGRA blit. */
++static inline uint64_t
++tunix_pipe_color_layout(enum pipe_format format)
++{
++   switch (format) {
++   case PIPE_FORMAT_B8G8R8A8_UNORM: return TU_RENDER_BGRA8_ACQUIRE;
++   case PIPE_FORMAT_B8G8R8X8_UNORM: return TU_RENDER_BGRX8_ACQUIRE;
++   case PIPE_FORMAT_R8G8B8A8_UNORM: return TU_RENDER_RGBA8_ACQUIRE;
++   case PIPE_FORMAT_R8G8B8X8_UNORM: return TU_RENDER_RGBX8_ACQUIRE;
++   default: return 0;
++   }
++}
++
+ struct pipe_screen;
+ struct sw_winsys;
+ 
+--- a/src/gallium/include/frontend/tunix_present.h
++++ b/src/gallium/include/frontend/tunix_present.h
+@@ -21,7 +21,7 @@
+    handle->tunix_layouts &= screen->tunix.exports;
+    if (!handle->tunix_layouts || !screen->resource_get_handle)
+       return false;
+-   if (pipe && !(handle->tunix_layouts & TU_RENDER_BGRA8_ACQUIRE)) {
++   if (pipe && !(handle->tunix_layouts & TU_RENDER_PRIVATE_COLOR_ACQUIRE)) {
+       pipe->flush(pipe, NULL, 0);
+       pipe = NULL;
+    }
+--- a/src/gallium/winsys/virgl/vtest/virgl_tunix_wire.c
++++ b/src/gallium/winsys/virgl/vtest/virgl_tunix_wire.c
+@@ -4,6 +4,7 @@
+  * Tunix transport for Gallium's virpipe winsys. The native driver owns the
+  * virtqueue and translates the client names in each command snapshot.
+  */
++#include "frontend/tunix_backend.h"
+ #include "virgl_vtest_winsys.h"
+ #include "pipe/p_state.h"
+ #include "virtio-gpu/virgl_protocol.h"
+@@ -843,10 +844,13 @@
+       if (presentation->allocation)
+          fd = NULL;
+    }
++   const uint64_t color = tunix_pipe_color_layout(presentation->snapshot->format);
++   if (color != TU_RENDER_BGRA8_ACQUIRE && (color & presentation->present_layouts))
++      batch->flags |= TU_VIRGL_NATIVE_COLOR;
+    if (!(ws->features & TU_VIRGL_TIMELINE_EVENT))
+       return exchange_now(ws, req, NULL, fd, -1);
+    unsigned delta = 0;
+-   batch->flags = TU_VIRGL_YIELD_REUSE;
++   batch->flags |= TU_VIRGL_YIELD_REUSE;
+    int error = exchange_now(ws, req, &delta, fd, -1);
+    if (error != -EAGAIN || !delta || delta >= req->sequence)
+       return error;
+@@ -857,7 +861,7 @@
+    error = wait_sequence(ws, req->sequence - delta);
+    if (error)
+       return error;
+-   batch->flags = 0;
++   batch->flags &= ~TU_VIRGL_YIELD_REUSE;
+    return exchange_now(ws, req, NULL, fd, -1);
+ }
+ 
+--- a/src/gallium/winsys/virgl/vtest/virgl_vtest_winsys.c
++++ b/src/gallium/winsys/virgl/vtest/virgl_vtest_winsys.c
+@@ -936,9 +936,10 @@
+ {
+    const struct tunix_render_single *view = handle->tunix_image;
+    if (handle->type != WINSYS_HANDLE_TYPE_TUNIX_LEAF || !image || !view ||
+-       !(tunix_render_snapshot_layout(view) & (TU_RENDER_BGRA8_V1 | TU_RENDER_BGRA8_ACQUIRE)) ||
++       !(tunix_render_snapshot_layout(view) &
++         (TU_RENDER_BGRA8_V1 | TU_RENDER_PRIVATE_COLOR_ACQUIRE)) ||
+        view->image.width != image->width0 || view->image.height != image->height0 ||
+-       image->format != PIPE_FORMAT_B8G8R8A8_UNORM)
++       tunix_pipe_color_layout(image->format) != tunix_render_color_layout(view->image.format))
+       return NULL;
+ 
+    struct virgl_hw_res *res = CALLOC_STRUCT(virgl_hw_res);
+@@ -1081,7 +1082,7 @@
+ 
+ const struct tunix_backend virgl_tunix_backend = {
+    "virpipe", TU_VIRGL_PROTOCOL, TU_VIRGL_REVISION, TU_RENDER_SHARED_LANE,
+-   TU_RENDER_BGRA8_V1 | TU_RENDER_BGRA8_ACQUIRE,
+-   TU_RENDER_BGRA8_V1 | TU_RENDER_BGRA8_ACQUIRE, virgl_tunix_create
++   TU_RENDER_BGRA8_V1 | TU_RENDER_PRIVATE_COLOR_ACQUIRE,
++   TU_RENDER_BGRA8_V1 | TU_RENDER_PRIVATE_COLOR_ACQUIRE, virgl_tunix_create
+ };
+ #endif
+--- a/src/x11/tunix_x11.c
++++ b/src/x11/tunix_x11.c
+@@ -127,7 +127,9 @@
+       /* Older Xwayland intersects live endpoints' masks without knowing
+        * whether it can forward a queued image. Require explicit support. */
+       if (!(description.flags & TU_RENDER_BRIDGE_ACQUIRE))
+-         description.imports &= ~TU_RENDER_BGRA8_ACQUIRE;
++         description.imports &= ~TU_RENDER_PRIVATE_COLOR_ACQUIRE;
++      else if (!(description.flags & TU_RENDER_BRIDGE_COLOR))
++         description.imports &= ~(TU_RENDER_PRIVATE_COLOR_ACQUIRE & ~TU_RENDER_BGRA8_ACQUIRE);
+       *out = description;
+    }
+    return ok;

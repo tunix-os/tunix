@@ -12,6 +12,7 @@
 #include <kernel/credentials.hpp>
 #include <kernel/posix_acl.hpp>
 #include <kernel/poll.hpp>
+#include <kernel/object_index.hpp>
 #include <kernel/fd_table.hpp>
 #include <kernel/owned_array.hpp>
 
@@ -276,6 +277,11 @@ struct Files {
     RecordRange* record_ranges =
         nullptr; ///< Descriptor-table membership under the record-lock gate.
     RecordWaiter* record_waiters = nullptr; ///< Blocked requests under the record-lock gate.
+    // Direct render wakeups only search the caller's table. These roots
+    // own no storage in an idle process. The queue lock protects short
+    // index operations only, independent of descriptor setup and teardown.
+    SpinLock render_queue_lock;
+    ObjectIndex render_identities, render_descriptors;
     unsigned service_bindings = 0; ///< Atomic hint; authority gate serializes actual bindings.
     unsigned references = 1;
     unsigned process_owners = 1; ///< Includes unpublished process creation reservations.

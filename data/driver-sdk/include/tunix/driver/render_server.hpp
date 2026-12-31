@@ -4,6 +4,7 @@
 #pragma once
 #include "control_packet.hpp"
 #include "poll_array.hpp"
+#include "render_queue.hpp"
 #include "render_contract.hpp"
 #include <tunix/capability.h>
 #include <tunix/event.h>
@@ -36,6 +37,7 @@ struct Reply {
     int fd = -1, watch = -1;
     uint64_t allocation{};
     bool lost{}; ///< Report the error if possible, then retire just this context.
+    bool queued{}; ///< This request may have dependent work already in the SQ.
 };
 
 namespace detail {
@@ -51,6 +53,7 @@ template <class Backend> class Server {
     static_assert(Context(-1) > 0 && sizeof(Context) <= sizeof(uint64_t));
 
     struct Slot {
+        SubmissionQueue submissions;
         Client client;
         uint64_t allocation, mapped_bytes;
         int reservation, lane_charge;
@@ -218,8 +221,9 @@ template <class Backend> class Server {
             close(slot.reply_fd);
         const bool ok = n == ssize_t(slot.length);
         slot.length = 0;
-        if (socket.events != POLLIN) {
-            socket.events = POLLIN;
+        const short wanted = POLLIN | (slot.submissions.attached() ? POLLPRI : 0);
+        if (socket.events != wanted) {
+            socket.events = wanted;
             subscribe(i, true);
         }
         return ok;
@@ -227,11 +231,68 @@ template <class Backend> class Server {
 
     enum class Step { Next, Drop, Fatal };
 
+    // Give each ready context a turn. The quantum bounds latency for
+    // unrelated work and is independent of the funded queue capacity.
+    static constexpr unsigned quantum = 4;
+
+    Step drain(size_t i, unsigned& remaining) {
+        auto& slot = slots_[i];
+        auto& submissions = slot.submissions;
+        auto& client = slot.client;
+        if (!ring::active(submissions.queue)) {
+            // A shared-address-space transition can withdraw direct access
+            // while leaving the ordinary connection usable.
+            if (!ring::release(submissions.queue))
+                return Step::Drop;
+            sockets_.data[i].events = POLLIN;
+            subscribe(i, true);
+            return Step::Next;
+        }
+        uint64_t available;
+        if (!submissions.available(available))
+            return Step::Drop;
+        for (unsigned j = 0; remaining && j < available; ++j, --remaining) {
+            tunix_render_request request;
+            submissions.read(request);
+            if (request.sequence == UINT64_MAX || request.sequence != client.sequence + 1 ||
+                !ring::active(submissions.queue))
+                return Step::Drop;
+            client.sequence = request.sequence;
+            Reply reply{{client.sequence, EINVAL, 0}};
+            reply.queued = true;
+            if constexpr (requires { backend_.queueable(request); }) {
+                if (!request.reserved && backend_.queueable(request) &&
+                    !backend_.submit(client, sockets_.data[i].fd, request, -1, false, reply))
+                    return Step::Fatal;
+            }
+            // An incorrect backend contract cannot silently lose a
+            // capability or a retirement watch through a memory record.
+            if (reply.watch >= 0 || reply.fd >= 0)
+                return Step::Fatal;
+            if (reply.lost)
+                return Step::Drop;
+            submissions.record(reply.done);
+        }
+        return !available || submissions.publish() ? Step::Next : Step::Drop;
+    }
+
     Step dispatch(size_t i) {
-        if (sockets_.data[i].revents != sockets_.data[i].events)
+        const auto events = sockets_.data[i].revents;
+        if (!events || (events & ~sockets_.data[i].events))
             return Step::Drop;
         if (slots_[i].length)
             return flush(i) ? Step::Next : Step::Drop;
+        if (events & POLLPRI) {
+            unsigned budget = quantum;
+            const auto step = drain(i, budget);
+            if (step != Step::Next || !(events & POLLIN))
+                return step;
+        }
+        // Control is only legal after the last queued completion was
+        // consumed. Do not let a packet overtake a queued mutation.
+        auto& submissions = slots_[i].submissions;
+        if (submissions.attached() && !submissions.drained())
+            return Step::Drop;
 
         const bool room = reserve(); // may move both arrays
         auto& slot = slots_[i];
@@ -257,6 +318,13 @@ template <class Backend> class Server {
                     if (!reply.done.error)
                         slot.length = sizeof(slot.pending);
                 }
+            } else if (request.operation == TU_RENDER_OPEN_QUEUE ||
+                       request.operation == TU_RENDER_CLOSE_QUEUE) {
+                const uint64_t offer = request.arguments.queue.offer;
+                if (!received.count && (caps_.flags & TU_RENDER_QUEUES))
+                    reply.done.error = request.operation == TU_RENDER_OPEN_QUEUE
+                                           ? slot.submissions.open(fd, offer)
+                                           : slot.submissions.close(offer);
             } else if (request.operation == TU_RENDER_LANE) {
                 if (!received.count)
                     reply.done.error = map_lane(slot, request.arguments.lane.bytes, reply);
@@ -310,6 +378,69 @@ template <class Backend> class Server {
         return step == Step::Next || (step == Step::Drop && remove(i));
     }
 
+    // The event set has already placed each selected level-triggered watch
+    // at its ready tail. Keep only those active indices for one bounded turn.
+    // A client may refill after consuming its first CQ response while we are
+    // handling a neighbour. No scan of idle queues and no wait for new work.
+    struct Turn {
+        size_t index;
+        unsigned remaining;
+    };
+
+    bool serve(Turn& turn) {
+        const auto i = turn.index;
+        const auto step = drain(i, turn.remaining);
+        if (step == Step::Next && slots_[i].submissions.attached())
+            return true;
+        turn.index = 0;
+        return step == Step::Next || (step == Step::Drop && remove(i));
+    }
+
+    template <size_t N>
+    bool dispatch_ready(tunix_ready_event (&ready)[N], int count, uint64_t deadline) {
+        Turn active[N];
+        unsigned used = 0;
+        sockets_.data[0].revents = 0;
+        for (int j = 0; j < count; ++j) {
+            const size_t i = ready[j].token;
+            auto& socket = sockets_.data[i];
+            socket.revents = short(ready[j].events);
+            if (!i)
+                continue;
+            if (count > 1 && socket.revents == POLLPRI && (socket.events & POLLPRI)) {
+                ring::disarm(slots_[i].submissions.queue);
+                active[used] = {i, quantum};
+                if (!serve(active[used++]))
+                    return false;
+            } else if (!process(i)) {
+                return false;
+            }
+        }
+
+        // Socket control, inactive clients and fence progress get another
+        // turn after at most one quantum per selected context. Never spin
+        // if all producers are waiting, sleeping or out of CQ credits.
+        bool progress = used > 1;
+        while (progress && (deadline == UINT64_MAX || monotonic_ns() < deadline)) {
+            progress = false;
+            for (unsigned j = 0; j < used; ++j) {
+                auto& turn = active[j];
+                if (!turn.index || !turn.remaining)
+                    continue;
+                const auto before = turn.remaining;
+                if (!serve(turn))
+                    return false;
+                progress |= turn.remaining != before;
+            }
+        }
+        // Level-triggered collection rechecks these tails after the arms,
+        // including when a client published while notifications were off.
+        for (unsigned j = 0; j < used; ++j)
+            if (active[j].index)
+                ring::arm(slots_[active[j].index].submissions.queue);
+        return true;
+    }
+
 public:
     Server(Backend& backend, int operating, uint64_t provider, Context issued)
         : backend_(backend), operating_(operating), provider_(provider),
@@ -359,13 +490,16 @@ public:
                         continue;
                     return false;
                 }
-                sockets_.data[0].revents = 0;
-                for (int j = 0; j < n; ++j) {
-                    const size_t i = ready[j].token;
-                    sockets_.data[i].revents = short(ready[j].events);
-                    if (i && !process(i))
-                        return false;
+                if constexpr (requires { backend_.dispatch_batch(unsigned{}); }) {
+                    unsigned active = 0;
+                    for (int j = 0; j < n; ++j)
+                        if (ready[j].token && !slots_[ready[j].token].allocation &&
+                            (ready[j].events & (POLLIN | POLLPRI)))
+                            ++active;
+                    backend_.dispatch_batch(active);
                 }
+                if (!dispatch_ready(ready, n, deadline))
+                    return false;
             } else {
                 timespec delay{};
                 if (deadline != UINT64_MAX) {
@@ -382,6 +516,8 @@ public:
                         continue;
                     return false;
                 }
+                if constexpr (requires { backend_.dispatch_batch(unsigned{}); })
+                    backend_.dispatch_batch(1);
                 for (size_t i = count_; i-- > 1;)
                     if (sockets_.data[i].revents && !process(i))
                         return false;
@@ -426,6 +562,9 @@ public:
  * Backend owns device commands. open rolls back on refusal. submit borrows its
  * input FD, accepts one request and places ordinary errors in Reply. Returning
  * false from submit or disconnect requires immediate whole-grant retirement.
+ * Advertising TU_RENDER_QUEUES requires queueable(request) to opt in
+ * only operations which never accept or produce FDs or change watches.
+ * dispatch_batch(active) optionally hints at the current ready context count.
  * Optional service_deadline() services due work and returns the next absolute
  * monotonic deadline in ns or UINT64_MAX when no timed work remains.
  * The loop returns only on such a fatal error or loss of the listener. */

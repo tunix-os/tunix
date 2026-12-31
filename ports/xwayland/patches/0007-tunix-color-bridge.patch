@@ -1,0 +1,44 @@
+--- a/hw/xwayland/xwayland-dri3-tunix.c
++++ b/hw/xwayland/xwayland-dri3-tunix.c
+@@ -41,10 +41,14 @@
+     struct tunix_render_provider description = backend->renderer;
+     description.result = (struct tunix_render_completion) { 0 };
+     description.context = 0;
+-    /* Both ends and this DRI3 bridge must opt in to deferred acquire. */
+-    description.flags |= TU_RENDER_BRIDGE_ACQUIRE;
+-    description.imports &= backend->layouts;
+-    description.exports &= backend->layouts;
++    /* Advertise only contracts the bridge can validate. Older bridges
++     * forwarded unknown bits from the live endpoints without decoding
++     * the corresponding images. */
++    const uint64_t known = backend->layouts & (TU_RENDER_BGRA8_V1 |
++                           TU_RENDER_PRIVATE_COLOR_ACQUIRE | TU_RENDER_LINEAR_V2);
++    description.flags |= TU_RENDER_BRIDGE_ACQUIRE | TU_RENDER_BRIDGE_COLOR;
++    description.imports &= known;
++    description.exports &= known;
+ 
+     int info = memfd_create("DRI3 provider", MFD_ALLOW_SEALING | MFD_CLOEXEC);
+     if (info < 0)
+@@ -293,10 +297,12 @@
+     *list = NULL;
+     if (format != TU_RENDER_XRGB8888 && format != TU_RENDER_ARGB8888)
+         return TRUE;
++    if (format == TU_RENDER_ARGB8888)
++        layouts &= ~(TU_RENDER_BGRX8_ACQUIRE | TU_RENDER_RGBX8_ACQUIRE);
+     static const struct {
+         uint64_t layout, modifier;
+     } contracts[] = {
+-        { TU_RENDER_BGRA8_V1 | TU_RENDER_BGRA8_ACQUIRE, TU_RENDER_MOD_PRIVATE },
++        { TU_RENDER_BGRA8_V1 | TU_RENDER_PRIVATE_COLOR_ACQUIRE, TU_RENDER_MOD_PRIVATE },
+         { TU_RENDER_LINEAR_V2, TU_RENDER_MOD_LINEAR },
+     };
+     *list = calloc(ARRAY_SIZE(contracts), sizeof(**list));
+@@ -350,7 +356,7 @@
+ {
+     struct xwl_tunix *backend = screen->tunix;
+     if (!(backend->renderer.imports & backend->layouts &
+-          (TU_RENDER_BGRA8_V1 | TU_RENDER_BGRA8_ACQUIRE | TU_RENDER_LINEAR_V2)) ||
++          (TU_RENDER_BGRA8_V1 | TU_RENDER_PRIVATE_COLOR_ACQUIRE | TU_RENDER_LINEAR_V2)) ||
+         !dixRegisterPrivateKey(&snapshot_key, PRIVATE_PIXMAP, 0))
+         return FALSE;
+ 

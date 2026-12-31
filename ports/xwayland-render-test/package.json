@@ -2,7 +2,7 @@
   "version": 1,
   "name": "xwayland-render-test",
   "package_version": "1",
-  "package_revision": 3,
+  "package_revision": 4,
   "source": {"kind": "local", "path": "tests/xwayland-render"},
   "host_tools": ["make", "pkg-config"],
   "build_system": "make",

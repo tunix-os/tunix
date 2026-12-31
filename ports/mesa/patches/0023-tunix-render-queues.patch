@@ -1,0 +1,64 @@
+--- a/src/gallium/winsys/virgl/vtest/virgl_tunix_wire.c
++++ b/src/gallium/winsys/virgl/vtest/virgl_tunix_wire.c
+@@ -46,6 +46,21 @@
+       return -EIO;
+    req->sequence = ++ws->sequence;
+    struct tunix_render_completion reply;
++#ifndef TUNIX_RENDER_CONTROL_ONLY
++   /* First registration, new allocations and every FD exchange stay on
++    * the packet socket. A queue completion admits the contents of the
++    * shared lane. Only then may another caller overwrite those bytes.
++    * The device timeline still owns pixel and presentation retirement. */
++   if (ws->queue.view && input < 0 && !fd &&
++       (req->operation == TU_RENDER_VIRGL_COMMAND ||
++        req->operation == TU_RENDER_VIRGL_QUEUE_UPLOAD ||
++        (req->operation == TU_RENDER_VIRGL_SUBMIT && !req->arguments.submit.snapshot) ||
++        (req->operation == TU_RENDER_VIRGL_PRESENT && req->arguments.present.allocation))) {
++      if (tunix_render_queue_submit(&ws->queue, req, 1) ||
++          tunix_render_queue_receive(&ws->queue, &reply, 0))
++         goto lost;
++   } else
++#endif
+    if (tunix_render_exchange(ws->sock_fd, req, sizeof(*req), input, &reply, fd))
+       goto lost;
+    if (reply.error == EAGAIN && result &&
+@@ -201,6 +216,16 @@
+       }
+       ws->lane_bytes -= sizeof(*ws->timeline);
+       ws->timeline = (struct tunix_render_status *)((char *)ws->lane + ws->lane_bytes);
++#ifndef TUNIX_RENDER_CONTROL_ONLY
++      /* Queue enrollment is optional. Only a definite refusal can
++       * fall back to control exchanges on this same connection. */
++      const char *mode = getenv("TUNIX_RENDER_QUEUE");
++      if ((ws->transport & TU_RENDER_QUEUES) && (!mode || strcmp(mode, "0")) &&
++          tunix_render_queue_open(&ws->queue, ws->sock_fd, &ws->sequence, 0) < 0) {
++         munmap(ws->lane, ws->lane_bytes + sizeof(*ws->timeline));
++         goto failed;
++      }
++#endif
+    }
+    return 0;
+ 
+--- a/src/gallium/winsys/virgl/vtest/virgl_vtest_winsys.h
++++ b/src/gallium/winsys/virgl/vtest/virgl_vtest_winsys.h
+@@ -34,6 +34,10 @@
+ #include "vtest/vtest_protocol.h"
+ #include "virgl_resource_cache.h"
+ 
++#if defined(__tunix__) && !defined(TUNIX_RENDER_CONTROL_ONLY)
++#include <tunix/render_queue.h>
++#endif
++
+ struct pipe_fence_handle;
+ struct sw_winsys;
+ struct sw_displaytarget;
+@@ -46,6 +50,9 @@
+    /* fd to remote renderer */
+    int sock_fd;
+ #ifdef __tunix__
++#ifndef TUNIX_RENDER_CONTROL_ONLY
++   struct tunix_render_queue queue;
++#endif
+    mtx_t wire_mutex;
+    bool lost;
+    unsigned features, transport;

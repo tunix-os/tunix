@@ -11,11 +11,14 @@
 #include <cstddef>
 #include <cstdio>
 #include <cstring>
+#include <utility>
+#include <initializer_list>
 #include <fcntl.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
 #include <tunix/driver/render_contract.hpp>
+#include <tunix/driver/render_queue.hpp>
 #include <tunix/render_selection.h>
 #include <cerrno>
 
@@ -206,6 +209,20 @@ void snapshots() {
     view.image.flags = TU_RENDER_PRESENTATION_SLOT;
     assert(!tunix_render_snapshot_layout(&view));
     assert(tunix_render_slot_layout(&view) == TU_RENDER_BGRA8_ACQUIRE);
+    // Storage order and alpha interpretation are independently negotiated.
+    // No additional format is projected as a completed legacy BGRA image.
+    for (const auto& [format, layout] : {std::pair{TU_RENDER_XRGB8888, TU_RENDER_BGRX8_ACQUIRE},
+                                         std::pair{TU_RENDER_ABGR8888, TU_RENDER_RGBA8_ACQUIRE},
+                                         std::pair{TU_RENDER_XBGR8888, TU_RENDER_RGBX8_ACQUIRE}}) {
+        auto packed = view;
+        packed.image.format = format;
+        assert(tunix_render_slot_layout(&packed) == layout);
+        assert(!tunix_render_same_layout(&view, &packed));
+        packed.image.flags = TU_RENDER_QUEUED_SNAPSHOT;
+        assert(tunix_render_snapshot_layout(&packed) == layout);
+        packed.image.flags = TU_RENDER_SNAPSHOT;
+        assert(!tunix_render_snapshot_layout(&packed));
+    }
     auto next = view;
     next.image.flags = TU_RENDER_QUEUED_SNAPSHOT;
     ++next.image.ready.sequence;
@@ -448,7 +465,60 @@ static_assert(sizeof(tunix_render_completion) == 16);
 static_assert(sizeof(tunix_render_allocation) == 40);
 static_assert(TU_RENDER_FENCE == 1 && TU_RENDER_LANE == 6 && TU_RENDER_DOWNLOAD == 10);
 
+static unsigned doorbells;
+
+extern "C" int tunix_render_queue_kick(uint64_t identity) {
+    assert(identity == 7);
+    ++doorbells;
+    return 0;
+}
+
 namespace {
+// Model both halves of one queue at the 32-bit boundary. The SQ head
+// acknowledges receipt, but the client cannot reuse a credit until it
+// reads the CQ record. Notification interest is independent of both.
+void queue_edges() {
+    namespace ring = tunix::render::ring;
+    tunix_render_cursor client{}, driver{};
+    tunix::render::detail::SubmissionQueue server{};
+    auto& q = server.queue;
+    q.local = &driver;
+    q.peer = &client;
+    q.identity = 7;
+    q.capacity = 4;
+    const uint64_t start = UINT32_MAX - 1;
+    q.sent = driver.published = driver.consumed = client.consumed = client.published = start;
+    assert(server.drained());
+
+    client.armed = 1;
+    client.published += q.capacity;
+    uint64_t available;
+    assert(server.available(available) && available == q.capacity);
+    for (unsigned i = 0; i < q.capacity; ++i) {
+        assert(ring::index(q, q.sent) == (start + i) % q.capacity);
+        ++q.sent;
+        assert(server.publish() && doorbells == 1);
+    }
+    assert(!server.drained() && server.available(available) && !available);
+    ++client.published;
+    assert(!server.available(available)); // Unread completions still fill the ring.
+    client.consumed = q.sent;
+    assert(server.available(available) && available == 1);
+    ++q.sent;
+    assert(server.publish() && doorbells == 2);
+
+    client.armed = 0;
+    client.consumed = q.sent;
+    ++client.published;
+    ++q.sent;
+    assert(server.publish() && doorbells == 2);
+    client.consumed = q.sent + 1;
+    assert(!server.available(available)); // Unissued credits cannot be returned.
+    client.consumed = q.sent;
+    client.published = q.sent - 1;
+    assert(!server.available(available)); // The tail cannot retreat.
+}
+
 // Decode a v1 transfer as an independent wire peer would. The layout of
 // backend-specific arguments must never move the generic transfer offset.
 void legacy_packet() {
@@ -469,6 +539,7 @@ void legacy_packet() {
 }
 
 int main() {
+    queue_edges();
     legacy_packet();
     grants();
     retained_outputs();

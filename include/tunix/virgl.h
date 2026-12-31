@@ -19,6 +19,8 @@ enum {
     TU_RENDER_VIRGL_CAPS = 11,
     TU_RENDER_VIRGL_RESOURCE,
     TU_RENDER_VIRGL_RELEASE,
+    /** Byte offset and length in arguments.batch. A rejected queued
+     * command loses the context before any dependent command can run. */
     TU_RENDER_VIRGL_COMMAND,
     TU_RENDER_VIRGL_UPLOAD,
     TU_RENDER_VIRGL_DOWNLOAD,
@@ -121,6 +123,11 @@ struct tunix_virgl_box {
  * and submit again with a new sequence. Unknown outcomes are never retried. */
 #define TU_VIRGL_YIELD_REUSE 1u
 
+/** Request an exact UNORM color snapshot of a presentation target. Both
+ * peers must support its private acquire layout. With this bit clear the
+ * driver converts to BGRA8, including for older consumers and sRGB. */
+#define TU_VIRGL_NATIVE_COLOR 2u
+
 /** The ordinary lane starts with `uploads` boxes followed by `commands`
  * bytes of the usual command language. The provider generates the DMA
  * commands. Each box references an upload range in COPY_LANE, which the
@@ -141,7 +148,8 @@ struct tunix_virgl_submit {
 static inline int tunix_virgl_submit_fits(struct tunix_virgl_submit batch, uint64_t lane_bytes) {
     const uint64_t encoded = (uint64_t)batch.uploads * TU_VIRGL_UPLOAD_BYTES + batch.commands +
                              (batch.snapshot ? TU_VIRGL_SNAPSHOT_BYTES : 0);
-    return (!batch.flags || (batch.snapshot && batch.flags == TU_VIRGL_YIELD_REUSE)) &&
+    return (!batch.flags ||
+            (batch.snapshot && !(batch.flags & ~(TU_VIRGL_YIELD_REUSE | TU_VIRGL_NATIVE_COLOR)))) &&
            !(batch.commands % 4) && encoded && encoded <= TU_RENDER_VIRGL_COMMAND_BYTES &&
            (uint64_t)batch.uploads * sizeof(struct tunix_virgl_box) + batch.commands <= lane_bytes;
 }

@@ -28,6 +28,7 @@
 #include <tunix/ipc.h>
 #include <tunix/service.h>
 #include <tunix/service_peer.h>
+#include <tunix/sync.h>
 #include <tunix/capability.h>
 #include <sys/ioctl.h>
 #include <time.h>
@@ -108,6 +109,8 @@ class Driver {
     ControlQueue queue_;
     VirglFlights flights_;
     PresentationBurst burst_;
+    bool concurrent_{}; ///< Render dispatch thread only. Never a hardware capacity hint.
+    QueueNotification notification_;
     volatile uint16_t* doorbell_{};
     int irq_{-1};
     bool pending_{};
@@ -188,9 +191,17 @@ class Driver {
             false, kind == Query::first_after_reset ? &before : nullptr);
     }
 
-    void kick(uint16_t before) {
+    // The notify address is stable for the entire control queue lifetime.
+    // Only this naturally aligned MMIO write can run outside queue_lock_.
+    void notify_device() {
+        notification_.flush([&] { __atomic_store_n(doorbell_, uint16_t(0), __ATOMIC_RELAXED); });
+    }
+
+    void kick(uint16_t before, bool defer = false) {
         if (queue_.needs_kick(before))
-            *doorbell_ = 0;
+            notification_.request();
+        if (!defer)
+            notify_device();
     }
 
     // A surfaceless client may flush once and then observe only its shared
@@ -215,7 +226,10 @@ class Driver {
 
     template <class Consumer>
     bool drain(unsigned remaining, Consumer consume, bool routed = false,
-               const uint16_t* first_kick = nullptr) {
+               const uint16_t* first_kick = nullptr, unsigned monitors = 0) {
+        // Another context, scanout or an arena resize can need the last
+        // asynchronous command before we reach the dispatch boundary.
+        notify_device();
         // Read the clock only when a completion is missing. A batch already
         // present in the used ring needs neither a time read nor an IRQ ioctl.
         int64_t deadline = -1;
@@ -233,6 +247,11 @@ class Driver {
             }
             if (result != ControlQueue::Result::empty)
                 break;
+            if (monitors && queue_.monitor_used(tunix_monitor32)) {
+                --monitors;
+                continue;
+            }
+            monitors = 0;
             const auto now = milliseconds();
             if (now < 0)
                 break;
@@ -282,6 +301,22 @@ class Driver {
         return false;
     }
 
+    // Short control operations often return before an IRQ round trip. Try
+    // at most ten libc waits (each programmed for <= 500 ns) for the whole
+    // batch. Never spin on a missing wait backend, a draw or a slow device.
+    // An IRQ remains the progress mechanism after that one initial window.
+    bool finish_control(uint16_t before, unsigned count, bool brief) {
+        const bool monitor = brief && tunix_sync_usable_waits();
+        if (monitor)
+            queue_.suppress_interrupts();
+        kick(before);
+        const bool ok =
+            drain(count, [](uint64_t, const uint8_t*, size_t) {}, false, nullptr, monitor ? 10 : 0);
+        if (monitor)
+            queue_.arm_interrupts();
+        return ok;
+    }
+
 public:
     template <class Command>
     bool render_command(Command& cmd, uint32_t type, uint32_t context, bool* rejected = nullptr) {
@@ -294,8 +329,7 @@ public:
         if (!queue_.submit_staged(render_scratch_, &cmd, sizeof(cmd), sizeof(Header),
                                   gpu_reply::ok))
             return false;
-        kick(before);
-        const bool ok = drain(1, [](uint64_t, const uint8_t*, size_t) {});
+        const bool ok = finish_control(before, 1, type == gpu_cmd::create_3d);
         // A timeout or malformed used entry does not retire this descriptor.
         // Leave its staging, backing and IOVA intact for whole-device reset.
         if (!ok && !refused_)
@@ -333,20 +367,55 @@ public:
         return host_bytes_;
     }
 
-    void unmap_storage(uint32_t handle) {
+private:
+    // Like Linux virtgpu_vq, keep context membership acknowledgements
+    // separate from renderer fences. First retire actual GPU use. Changes
+    // to two distinct contexts can complete in either order, but both must
+    // succeed before the new name is published.
+    void resource_control(uint32_t type, uint32_t context, uint32_t handle, uint32_t from = 0) {
         QueueLock lock(queue_lock_);
+        collect_flights(true);
+        auto before = queue_.published();
+        unsigned count = 0;
+        auto finish = [&] {
+            if (!finish_control(before, count, type != gpu_cmd::unmap_blob))
+                _exit(1);
+            count = 0;
+            before = queue_.published();
+        };
+        auto publish = [&](uint32_t op, uint32_t id) {
+            const Resource cmd{{op, 0, 0, id, 0, {}}, handle, 0};
+            if (!queue_.submit(cmd, ++fence_, gpu_reply::ok, sizeof(Header)))
+                _exit(1);
+            ++count;
+        };
+        if (from) {
+            publish(gpu_cmd::detach_resource, from);
+            if (from == context || count == queue_.capacity())
+                finish();
+        }
+        publish(type, context);
+        finish();
+    }
+
+public:
+    void render_rebind(uint32_t handle, uint32_t from, uint32_t to) {
+        resource_control(gpu_cmd::attach_resource, to, handle, from);
+    }
+
+    // Host-only texture names have no attached DMA storage, aliases or
+    // reusable handles. Waiting for the unref acknowledgement is sufficient
+    // after draining every use. Guest-backed resources keep the fenced path.
+    void render_drop_texture(uint32_t handle) {
+        resource_control(gpu_cmd::unref, 0, handle);
+    }
+
+    void unmap_storage(uint32_t handle) {
         // MAP aliases are already inaccessible to the client. Drain all GPU
         // fences before UNMAP_BLOB. Virtio may suspend this request during a
         // host memory-region grace period. QEMU can resume it only without a
         // renderer fence. The used descriptor and OK response prove retirement.
-        const auto cookie = fence();
-        const Resource cmd{{gpu_cmd::unmap_blob, 0, 0, 0, 0, {}}, handle, 0};
-        const auto before = queue_.published();
-        if (!queue_.submit(cmd, cookie, gpu_reply::ok, sizeof(Header)))
-            _exit(1);
-        kick(before);
-        if (!drain(1, [](uint64_t, const uint8_t*, size_t) {}))
-            _exit(1);
+        resource_control(gpu_cmd::unmap_blob, 0, handle);
     }
 
     int map_storage(uint32_t handle, uint64_t offset, uint32_t& cache) {
@@ -411,8 +480,11 @@ public:
         return ENOMEM;
     }
 
-    int render_texture(const tunix_render_layout& layout, uint32_t& handle) {
-        return render_image({2, 1, 10, layout.width, layout.height, 1, 1, 0, 0, 0}, handle);
+    int render_texture(const tunix_render_layout& layout, uint32_t& handle,
+                       uint32_t format = VIRGL_FORMAT_B8G8R8A8_UNORM) {
+        return render_image({plane, format, VIRGL_BIND_RENDER_TARGET | VIRGL_BIND_SAMPLER_VIEW,
+                             layout.width, layout.height, 1, 1, 0, 0, 0},
+                            handle);
     }
 
     /** Grow one private DMA staging mapping on demand. Reuse it for an
@@ -501,7 +573,14 @@ private:
 public:
     // No registry lock. This is the same arm-and-recheck used by the IRQ
     // worker. An unfinished tail gets a real interrupt after the deadline.
+    void dispatch_batch(unsigned count) {
+        concurrent_ = count > 1;
+    }
+
     uint64_t render_deadline() {
+        // Every ready batch ends here, before sleeping or fetching more.
+        // Acknowledging queue acceptance did not signal device retirement.
+        notify_device();
         return burst_.deadline(monotonic_ns, [&] {
             QueueLock lock(queue_lock_);
             collect_flights(false);
@@ -536,7 +615,7 @@ private:
     // neither a GPU fence number nor arena space.
     template <class Prepare>
     int enqueue(RenderTimeline& timeline, uint64_t sequence, size_t span, Prepare prepare,
-                bool synchronous = false, SnapshotResult* snapshot = nullptr) {
+                bool synchronous = false, SnapshotReceipt* snapshot = nullptr) {
         const auto stride = tunix::virtio::align(span + sizeof(Header), alignof(Submission));
         QueueLock queue(queue_lock_);
         if (!flights_.prepare(queue_.capacity()))
@@ -586,7 +665,9 @@ private:
             if (!queue_.submit_staged(offset, slot, span, sizeof(Header), gpu_reply::ok) ||
                 !flights_.publish(id, timeline, sequence, offset + stride, snapshot))
                 _exit(1);
-            kick(before);
+            // Do not hold the registry and queue mutexes across the MMIO
+            // exit for a burst. No timer or wait for another request.
+            kick(before, defer && concurrent_);
             // A direct read joins the issuing context's draw stream. Its
             // fence covers the draw as well as the DMA into the pixel window.
             // It is the last flight under this lock, so retire through it
@@ -602,7 +683,7 @@ public:
      * finish before publish, including for a submission with a snapshot. */
     template <class Prepare>
     int render_virgl(uint32_t context, RenderTimeline& timeline, uint64_t sequence, uint32_t bytes,
-                     Prepare prepare, SnapshotResult* snapshot, bool synchronous) {
+                     Prepare prepare, SnapshotReceipt* snapshot, bool synchronous) {
         static_assert(offsetof(BlitSubmission, opcode) == sizeof(Submission));
         static_assert(sizeof(BlitSubmission) - sizeof(Submission) == TU_VIRGL_SNAPSHOT_BYTES);
         return enqueue(
@@ -617,6 +698,8 @@ public:
     }
 
     void render_resource(uint32_t type, uint32_t context, uint32_t handle) {
+        if (type == gpu_cmd::attach_resource || type == gpu_cmd::detach_resource)
+            return resource_control(type, context, handle);
         Resource cmd{{}, handle, 0};
         if (!render_command(cmd, type, context))
             _exit(1);
@@ -822,8 +905,9 @@ public:
     /** Sample the private receipt under the queue lock. The registry pins
      * the texture across this call. A producer may elect to wait on its
      * own stream outside dispatch. A new consumer always acquires here. */
-    SnapshotResult acquire_snapshot(SnapshotResult& result, bool block) {
+    SnapshotResult acquire_snapshot(SnapshotReceipt& receipt, bool block) {
         QueueLock lock(queue_lock_);
+        auto& result = receipt.state;
         if (result == SnapshotResult::pending)
             collect_until([&] { return block && result == SnapshotResult::pending; });
         if (block && result == SnapshotResult::pending)
@@ -1645,7 +1729,7 @@ public:
                 if (render_scratch_) {
                     m.flags |= TU_DISPLAY_RENDER_IMPORT;
                     m.render_provider = inventory_.header.provider;
-                    m.import_layouts = VirglBackend<Driver>::snapshot_layouts;
+                    m.import_layouts = snapshot_layouts(caps());
                 }
                 m.physical_width_mm = physical_size_[query.connector].width;
                 m.physical_height_mm = physical_size_[query.connector].height;

@@ -2,7 +2,7 @@
   "version": 1,
   "name": "mesa",
   "package_version": "26.3.1",
-  "package_revision": 6,
+  "package_revision": 7,
   "source": {
     "kind": "archive",
     "url": "https://archive.mesa3d.org/mesa-26.3.1.tar.xz",
@@ -45,31 +45,31 @@
     ["install", "-Dm644", "{source}/include/EGL/egltunix_render.h", "{destdir}/usr/include/EGL/egltunix_render.h"]
   ],
   "package_name": "mesa-libgallium",
-  "breaks": ["libegl-mesa0<0:26.3.1-6", "libgl1<0:26.3.1-6"],
+  "breaks": ["libegl-mesa0<0:26.3.1-7", "libgl1<0:26.3.1-7"],
   "subpackages": {
     "libegl-mesa0": {
       "globs": ["usr/lib/libEGL.so.*"],
-      "runtime_dependencies": ["mesa-libgallium=0:26.3.1-6", "libwayland-client0", "libx11-6", "libx11-xcb1",
+      "runtime_dependencies": ["mesa-libgallium=0:26.3.1-7", "libwayland-client0", "libx11-6", "libx11-xcb1",
         "libxcb1", "libxcb-shm0", "libxcb-dri3-0", "libxcb-present0"]
     },
     "libgles2": {
       "globs": ["usr/lib/libGLESv2.so.*"],
-      "runtime_dependencies": ["mesa-libgallium=0:26.3.1-6"]
+      "runtime_dependencies": ["mesa-libgallium=0:26.3.1-7"]
     },
     "libgl1": {
       "globs": ["usr/lib/libGL.so.*"],
-      "runtime_dependencies": ["mesa-libgallium=0:26.3.1-6", "libx11-6", "libx11-xcb1", "libxext6",
+      "runtime_dependencies": ["mesa-libgallium=0:26.3.1-7", "libx11-6", "libx11-xcb1", "libxext6",
         "libxcb1", "libxcb-glx0", "libxcb-shm0", "libxcb-dri3-0", "libxcb-present0"]
     },
     "libopengl0": {
       "globs": ["usr/lib/libOpenGL.so.*"],
-      "runtime_dependencies": ["mesa-libgallium=0:26.3.1-6"]
+      "runtime_dependencies": ["mesa-libgallium=0:26.3.1-7"]
     },
     "mesa-dev": {
       "paths": ["usr/include", "usr/lib/pkgconfig", "usr/lib/libEGL.so", "usr/lib/libGLESv2.so", "usr/lib/libGL.so", "usr/lib/libOpenGL.so"],
       "runtime_dependencies": [
-        "libegl-mesa0=0:26.3.1-6", "libgles2=0:26.3.1-6", "libgl1=0:26.3.1-6",
-        "libopengl0=0:26.3.1-6", "libx11-xcb-dev",
+        "libegl-mesa0=0:26.3.1-7", "libgles2=0:26.3.1-7", "libgl1=0:26.3.1-7",
+        "libopengl0=0:26.3.1-7", "libx11-xcb-dev",
         "libxext-dev", "libxfixes-dev", "libxcb-glx0-dev", "libxcb-shm0-dev", "libxcb-present0-dev"]
     }
   }

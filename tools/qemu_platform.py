@@ -25,10 +25,21 @@ def gpu_aperture(model):
     return dict(blob=True, hostmem=length)
 
 
-def gpu_aperture_options(model):
-    """The same negotiated aperture for -device key/value and JSON callers."""
-    options = gpu_aperture(model)
-    return f',blob=on,hostmem={options["hostmem"]}' if options else ''
+def gpu_device_options(model):
+    """VirGL host transport options, independent of the optional buffer BAR."""
+    if model != 'virtio-vga-gl':
+        return {}
+    event = os.environ.get('QEMU_GPU_IOEVENTFD', '1')
+    if event not in ('0', '1'):
+        raise ValueError('QEMU_GPU_IOEVENTFD must be 0 or 1')
+    return dict(gpu_aperture(model), ioeventfd=event == '1')
+
+
+def gpu_device_suffix(model):
+    """Match JSON display devices when QEMU takes comma-separated options."""
+    def value(option):
+        return ('on' if option else 'off') if isinstance(option, bool) else str(option)
+    return ''.join(f',{key}={value(opt)}' for key, opt in gpu_device_options(model).items())
 
 
 def native_wait_profile(profile=None):

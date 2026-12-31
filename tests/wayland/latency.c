@@ -276,6 +276,8 @@ int main(int argc, char** argv) {
         enum LoadKind kind = LOAD_CPU;
         if (!strcmp(name, "gpu"))
             kind = LOAD_GPU;
+        else if (!strcmp(name, "render"))
+            kind = LOAD_RENDER;
         else if (!strcmp(name, "io"))
             kind = LOAD_IO;
         else

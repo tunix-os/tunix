@@ -291,6 +291,8 @@ static void verify_submission_size() {
     assert(!tunix_virgl_submit_fits({UINT32_MAX, UINT32_MAX - 3, 1, 0}, UINT64_MAX));
     assert(tunix_virgl_submit_fits({0, 0, 9, 0}, 0));
     assert(tunix_virgl_submit_fits({0, 0, 9, TU_VIRGL_YIELD_REUSE}, 0));
+    assert(tunix_virgl_submit_fits({0, 0, 9, TU_VIRGL_NATIVE_COLOR | TU_VIRGL_YIELD_REUSE}, 0));
+    assert(!tunix_virgl_submit_fits({0, 4, 0, TU_VIRGL_NATIVE_COLOR}, 4));
     assert(!tunix_virgl_submit_fits({0, 0, 9, ~TU_VIRGL_YIELD_REUSE}, 0));
     assert(!tunix_virgl_submit_fits({0, 0, 0, 0}, lane));
     assert(!tunix_virgl_submit_fits({0, 7, 0, 0}, lane));
@@ -457,21 +459,43 @@ static void verify_virgl_flights() {
 
     // The producer may exit after receiving the leaf. Its private receipt
     // must cover earlier draws even when the device completes the blit first.
-    SnapshotResult good{}, bad{};
+    SnapshotReceipt good{}, bad{};
     assert(work.publish(110, first, 9, 32, &good));
-    assert(!work.publish(111, first, 10, 64, &good));
-    assert(work.publish(111, first, 11, 64));
-    assert(work.publish(112, first, 12, 96, &bad));
-    assert(complete(112, false));
+    RenderTimeline unrelated{};
+    assert(!work.publish(111, unrelated, 10, 64, &good));
+    assert(!unrelated.submitted);
+    // A consumer released an unsampled frame. Completing the old write
+    // must not signal the new one. A pinned leaf gets a different receipt.
+    assert(work.publish(111, first, 10, 64, &good));
+    assert(complete(110, false) && good.state == SnapshotResult::pending);
+    assert(complete(111, false) && good.state == SnapshotResult::ready && !good.writer);
+    assert(work.publish(112, first, 11, 64, &bad));
+    assert(work.publish(113, first, 12, 96, &bad));
+    assert(complete(113, false));
     a.completed = UINT64_MAX;
-    assert(bad == SnapshotResult::pending && good == SnapshotResult::pending);
-    assert(complete(110, false) && good == SnapshotResult::ready);
-    assert(bad == SnapshotResult::pending && complete(111, true));
-    assert(bad == SnapshotResult::failed && good == SnapshotResult::ready);
+    assert(bad.state == SnapshotResult::pending && complete(112, true));
+    assert(bad.state == SnapshotResult::failed && !bad.writer &&
+           good.state == SnapshotResult::ready);
     assert(!work.pending() && first.lost && first.retired == 12);
 }
 
 static void verify_completion_deadline() {
+    QueueNotification kick;
+    unsigned bells = 0;
+    auto ring = [&] { ++bells; };
+    kick.flush(ring);
+    assert(!bells);
+    kick.request();
+    kick.request();
+    kick.flush([&] {
+        ring();
+        kick.request(); // A command published during the MMIO exit needs a new kick.
+    });
+    assert(bells == 1);
+    kick.flush(ring);
+    kick.flush(ring);
+    assert(bells == 2);
+
     PresentationBurst burst;
     uint64_t time = 1;
     unsigned rearms = 0, reads = 0;

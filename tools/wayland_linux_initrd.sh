@@ -22,7 +22,7 @@ elf() {
         install -D "$dep" "$root${dep#"$sdk"}"
     done < <(ldd "$1" | awk '/=> \// {print $3} /^[[:space:]]*\// {print $1}')
 }
-cp tests/wayland/{Makefile,latency.c,latency_load.c,latency_load.h,renderer.h,seat_events.h,window.h} "$out"
+cp tests/wayland/{Makefile,swaps.c,latency.c,latency_load.c,latency_load.h,renderer.h,seat_events.h,window.h} "$out"
 make -j32 -C "$out" wayland-latency PKG_CONFIG=pkg-config CFLAGS=-O2
 elf "$out/wayland-latency" /probe
 elf "$sdk/usr/bin/weston" /usr/bin/weston

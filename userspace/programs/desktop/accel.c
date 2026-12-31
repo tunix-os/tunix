@@ -44,6 +44,7 @@ struct Accel {
 
 struct Imported {
     struct wlr_buffer base;
+    struct wlr_addon opaque;
     struct Accel* owner;
     struct wl_resource* resource;
     struct wl_listener release;
@@ -395,6 +396,11 @@ static void register_buffer(struct wl_client* client, struct wl_resource* object
         ++gpu->registrations;
     }
     wlr_buffer_init(&buffer->base, &import_impl, view.image.width, view.image.height);
+    // Native leaves expose neither a SHM format nor a DMA-BUF. Tell the
+    // scene graph when it can cull covered content using the image's
+    // validated format. Every acquisition must match this registration.
+    if (view.image.format == TU_RENDER_XRGB8888 || view.image.format == TU_RENDER_XBGR8888)
+        wlr_tunix_buffer_mark_opaque(&buffer->base, &buffer->opaque);
     buffer->release.notify = release_import;
     wl_signal_add(&buffer->base.events.release, &buffer->release);
     buffer->resource = wl_resource_create(client, &wl_buffer_interface, 1, id);
@@ -436,7 +442,7 @@ static void bind_manager(struct wl_client* client, void* opaque, uint32_t versio
         const struct tunix_render_provider* info = &((struct Accel*)opaque)->renderer_info;
         uint32_t formats = renderer_imports(info);
         if (version >= 3 && ((struct Accel*)opaque)->slots >= 0)
-            formats |= TU_RENDER_BGRA8_SLOT;
+            formats |= TU_RENDER_COLOR_SLOT;
         tunix_buffer_manager_v1_send_device(resource, info->provider >> 32,
                                             (uint32_t)info->provider, formats);
     }
@@ -569,6 +575,7 @@ static struct wlr_texture* create_texture(struct wlr_renderer* renderer,
             return NULL;
         }
         texture->import = wlr_buffer_lock(buffer);
+        texture->opaque = wlr_buffer_is_opaque(buffer);
         // EGL export is an immutable device snapshot. Our texture pin keeps
         // it available for redraw after Mesa retires its Wayland object.
         if (!import->status)
@@ -799,7 +806,7 @@ bool accel_publish(struct Accel* gpu, struct wl_display* wayland) {
     if (!renderer_imports(&gpu->renderer_info))
         return true; // SHM composition remains usable on an export-only renderer.
     if ((gpu->renderer_info.flags & TU_RENDER_PRESENT_SLOTS) &&
-        (renderer_imports(&gpu->renderer_info) & TU_RENDER_BGRA8_ACQUIRE)) {
+        (renderer_imports(&gpu->renderer_info) & TU_RENDER_PRIVATE_COLOR_ACQUIRE)) {
         struct tunix_render_provider info;
         gpu->slots = tunix_render_connect(gpu->renderer_info.provider, 0, &info);
         if (gpu->slots >= 0)

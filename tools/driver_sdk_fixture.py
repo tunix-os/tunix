@@ -38,6 +38,14 @@ def run(root, vm, package, cpus):
         if owners.get('lib/libc.so.1') == ['@sdk']:
             shutil.copyfile(vm / 'userspace/libc.so.1', overlay / 'lib/libc.so.1')
             (overlay / 'lib/libc.so.1').chmod(0o755)
+        # Native GCC can come from an older demo. Drivers link static PIE,
+        # so selecting just the VM's shared libc leaves them using the demo's
+        # headers and archive. Keep the test SDK separate from package-owned
+        # files, which can be hard links to the developer's existing tree.
+        sdk = vm / 'sdk/sysroot/usr'
+        target = overlay / 'usr/libexec/driver-test'
+        shutil.copytree(sdk / 'include', target / 'include')
+        shutil.copytree(sdk / 'lib', target / 'lib', ignore=shutil.ignore_patterns('*.so'))
         create(image, vm / 'userspace', 'busybox', packages=overlay,
                login='autologin', fixture_files=[(package, 'tmp/driver-dev.tpkg'),
                (Path('tests/driver-sdk/pitched-display.cpp'), 'tmp/pitched-display.cpp'),

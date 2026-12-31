@@ -3,6 +3,7 @@
 
 #include "funded.hpp"
 #include "unix_lanes.hpp"
+#include <kernel/debug.hpp>
 #include <kernel/frame_cache.hpp>
 #include <kernel/heap.hpp>
 #include <kernel/memory.hpp>
@@ -58,6 +59,17 @@ void Pages::release() {
                                    funded::flags);
     local_socket_accounting.uncharge(size_t(count) * sizeof(*frames));
     *this = {};
+}
+
+uintptr_t Pages::map(user::Space& space, void* binding, bool writable) const {
+    auto va = user::reserve_stream_pages(space, frames, count, binding);
+    const unsigned rights = user::read | (writable ? unsigned(user::write) : 0u);
+    if (va && !user::activate_service_mapping(space, va, binding, rights)) {
+        if (!user::revoke_service_mapping(space, va, binding))
+            debug::panic("direct", "lost unpublished mapping");
+        return 0;
+    }
+    return va;
 }
 
 void* Pages::at(size_t offset) const {

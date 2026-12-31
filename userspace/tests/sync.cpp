@@ -348,6 +348,15 @@ void attributes() {
 
 void suite(int mode) {
     check(!tunix_sync_set_wait(mode), "select wait backend");
+    tunix_wait_info info{};
+    check(!tunix_syscall6(TU_ARCH_PRCTL, TU_ARCH_WAIT_INFO, uintptr_t(&info), 0, 0, 0, 0),
+          "bounded wait capabilities");
+    const bool attempted = info.cpus > 1 && tunix_sync_usable_waits() && mode != TUNIX_SYNC_PARK &&
+                           mode != TUNIX_SYNC_PAUSE;
+    uint32_t probe = 1;
+    check(tunix_monitor32(&probe, 1) == attempted && tunix_monitor32(&probe, 0) == attempted &&
+              !tunix_monitor32(nullptr, 0),
+          "bounded wait uses only a qualified hardware backend");
     pthread_t threads[12];
     count = 0;
     spawn(threads, 12, increment);

@@ -67,7 +67,8 @@ USER_TIME_OBJECTS := $(patsubst userspace/%.c,$(BUILD_DIR)/userspace/%.o,$(USER_
 USER_COMMON += $(patsubst userspace/%.c,$(BUILD_DIR)/userspace/%.o,$(wildcard userspace/libc/upstream/musl/pattern/*.c)) $(BUILD_DIR)/userspace/libc/port.o $(BUILD_DIR)/userspace/libc/auxiliary.o $(BUILD_DIR)/userspace/libc/acl.o $(BUILD_DIR)/userspace/libc/xattr.o $(USER_TIME_OBJECTS) $(BUILD_DIR)/userspace/libc/time.o $(BUILD_DIR)/userspace/libc/account.o $(BUILD_DIR)/userspace/libc/posix.o $(BUILD_DIR)/userspace/libc/pty.o $(BUILD_DIR)/userspace/libc/prng.o $(USER_SORT_OBJECTS) $(BUILD_DIR)/userspace/libc/jump.o $(USER_SCAN_OBJECTS) $(USER_FORMAT_OBJECTS) $(BUILD_DIR)/userspace/libc/environment.o $(BUILD_DIR)/userspace/libc/locale.o $(BUILD_DIR)/userspace/libc/convert.o $(BUILD_DIR)/userspace/libc/errors.o $(BUILD_DIR)/userspace/libc/format.o $(USER_STRING_OBJECTS) $(USER_ALLOC_OBJECTS) $(BUILD_DIR)/userspace/libc/allocate.o $(BUILD_DIR)/userspace/libc/stdio.o
 USER_COMMON += $(BUILD_DIR)/userspace/libc/syscall_entry.o
 USER_COMMON += $(BUILD_DIR)/userspace/libc/epoll.o
-USER_COMMON += $(BUILD_DIR)/userspace/libc/display_client.o $(BUILD_DIR)/userspace/libc/render_client.o
+USER_COMMON += $(BUILD_DIR)/userspace/libc/display_client.o $(BUILD_DIR)/userspace/libc/render_client.o \
+  $(BUILD_DIR)/userspace/libc/render_queue.o
 # Compile the same provider discovery code for libc and the GNU-ABI bridge.
 $(BUILD_DIR)/userspace/libc/render_client.o: userspace/libc/render_client.c $(BUILD_DIR)/userspace/flags mk/userspace.mk
 	@mkdir -p "$(@D)"

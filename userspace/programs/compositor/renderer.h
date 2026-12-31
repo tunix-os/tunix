@@ -30,7 +30,7 @@ static inline bool renderer_open(EGLDisplay* display, uint64_t provider,
  * scanout requirements apply only to the final frame or a direct presentation. */
 static inline uint32_t renderer_imports(const struct tunix_render_provider* info) {
     return (uint32_t)(info->imports &
-                      (TU_RENDER_BGRA8_V1 | TU_RENDER_BGRA8_ACQUIRE | TU_RENDER_LINEAR_V2));
+                      (TU_RENDER_BGRA8_V1 | TU_RENDER_PRIVATE_COLOR_ACQUIRE | TU_RENDER_LINEAR_V2));
 }
 
 /** Check a kernel description without binding the image to a GPU context.

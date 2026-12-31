@@ -2148,6 +2148,11 @@ extern "C" int tunix_service_query(int scope, struct tunix_service_endpoint* res
     return int(call(TU_SERVICE_CONTROL, TU_SERVICE_QUERY, scope, pointer(result)));
 }
 
+extern "C" int tunix_render_queue_kick(uint64_t identity) {
+    return int(call(TU_SERVICE_CONTROL, TU_SERVICE_BINDING, TU_BINDING_KICK, identity,
+                    TU_INTERFACE_RENDER_QUEUE));
+}
+
 extern "C" long tunix_service_binding_control(unsigned operation, tunix_service_binding* message) {
     return call(TU_SERVICE_CONTROL, TU_SERVICE_BINDING, operation, pointer(message));
 }

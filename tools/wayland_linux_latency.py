@@ -13,7 +13,7 @@ from pathlib import Path
 
 from interactive_fixture import configure_topology
 from qemu_affinity import Qmp, host_topology, pin_helpers, pin_vcpus, validate_pins, verify_affinity
-from qemu_platform import gpu_aperture_options, native_wait_args, native_wait_profile
+from qemu_platform import gpu_device_suffix, native_wait_args, native_wait_profile
 from wayland_latency import observe, renderer_environment, renderer_helpers
 
 
@@ -29,7 +29,7 @@ def main():
     parser.add_argument("--match-topology", action="store_true",
                         help="expose the LLC/core/SMT shape of the pinned CPUs to the guest")
     parser.add_argument("--helpers", default="0,8,16,24")
-    parser.add_argument("--load", choices=("idle", "cpu", "io", "gpu"))
+    parser.add_argument("--load", choices=("idle", "cpu", "io", "gpu", "render"))
     parser.add_argument("--xwayland", action="store_true",
                         help="run the X11 and Wayland pair with the Xwayland initrd")
     parser.add_argument("--samples", type=int)
@@ -45,7 +45,7 @@ def main():
         parser.error("a variable sample count requires a W9 load case or Xwayland comparison")
     if args.keys and not args.load:
         parser.error("key latency requires an explicit load case")
-    workers = len(pins) if args.load == "cpu" else int(args.load in ("io", "gpu"))
+    workers = len(pins) if args.load in ("cpu", "render") else int(args.load in ("io", "gpu"))
     helpers = renderer_helpers(pins, helpers)
     validate_pins(pins, helpers, host_topology())
     args.results.mkdir(parents=True, exist_ok=True)
@@ -65,7 +65,7 @@ def main():
                "-smp", str(len(pins)), "-m", "8192", "-vga", "none", "-nic", "none",
                "-device", "pcie-root-port,id=gpurp,bus=pcie.0,addr=2,chassis=1",
                "-device", "virtio-vga-gl,bus=gpurp,iommu_platform=on,xres=1920,yres=1080"
-               + gpu_aperture_options("virtio-vga-gl"),
+               + gpu_device_suffix("virtio-vga-gl"),
                "-device", ("amd-iommu,intremap=on,dma-remap=on,xtsup=on,device-iotlb=off"
                            if args.vendor == "amd" else "intel-iommu,intremap=on,device-iotlb=off"),
                "-display", "egl-headless", "-vnc", f"unix:{rfb}", "-serial", f"file:{serial}",

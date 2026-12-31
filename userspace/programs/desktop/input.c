@@ -17,6 +17,14 @@ void request_selection(struct wl_listener* listener, void* data) {
 // wlroots preserves the pointer grab across motion and button releases.
 enum { PRIMARY_BUTTON = 0x110 }; // evdev BTN_LEFT
 
+// Associate a press with the actual seat recipient. Neither a client
+// timestamp nor an unrelated window commit can request an earlier frame.
+static void expect_feedback(struct Desktop* desktop, struct wlr_surface* recipient) {
+    struct View* view = desktop->input.focus;
+    if (view && recipient && wlr_surface_get_root_surface(recipient) == view->surface)
+        view->feedback_ns = clock_sample(CLOCK_MONOTONIC);
+}
+
 struct Keyboard {
     struct Desktop* desktop;
     struct wlr_keyboard* device;
@@ -75,6 +83,8 @@ static void keyboard_key(struct wl_listener* listener, void* data) {
                     wl_resource_get_client(desktop->input.focus->surface->resource);
         }
     }
+    if (pressed)
+        expect_feedback(desktop, desktop->input.seat->keyboard_state.focused_surface);
     wlr_seat_keyboard_notify_key(desktop->input.seat, key->time_msec, key->keycode, key->state);
 }
 
@@ -614,6 +624,8 @@ static void pointer_button(struct wl_listener* listener, void* data) {
     // For guest-local latency joins, timestamp the actual forwarding point.
     // The VNC/host clock and the compositor's relative log clock differ.
     const uint64_t dispatch = desktop->probe.rows && !consumed ? probe_clock() : 0;
+    if (!consumed && event->state == WL_POINTER_BUTTON_STATE_PRESSED)
+        expect_feedback(desktop, desktop->input.seat->pointer_state.focused_surface);
     if (!consumed)
         wlr_seat_pointer_notify_button(desktop->input.seat, event->time_msec, event->button,
                                        event->state);

@@ -28,7 +28,10 @@
         Bit 2 permits packed BGRA8 snapshots with a deferred acquire. The
         provider must confirm completion before sampling or scanout. A
         compositor can release a superseded attachment without acquiring it.
-        Bit 3 (version 3) permits persistent packed BGRA8 registrations.
+        Bit 3 (version 3) permits persistent registration of an advertised
+        packed private layout with deferred acquire. Bits 4, 5 and 6 add
+        BGRX8, RGBA8 and RGBX8 respectively with the same acquire contract.
+        X pixels sample as opaque. Ignore unknown bits.
         Use only advertised layouts. The compositor may sample an allocation
         even when the output cannot scan it out directly.
       </description>

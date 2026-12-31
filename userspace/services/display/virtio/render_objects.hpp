@@ -28,11 +28,11 @@ template <class Driver> class RenderObjects {
     struct Private;
     struct Texture {
         Node node;
-        uint32_t handle;
+        uint32_t handle, format;
         int watch;
         tunix_render_point written;
         bool immutable;
-        SnapshotResult result;
+        SnapshotReceipt result;
 
         // Only snapshots which have never had a consumer attachment may
         // remain on a producer context. A sampler view can outlive its name.
@@ -41,6 +41,7 @@ template <class Driver> class RenderObjects {
         Texture** link;
         Texture* returned;
         uint64_t idle_since;
+        uint64_t streaming_slot; ///< Slot ID only. A materialized leaf can outlive the slot.
 
         void insert(Texture*& list) {
             next = list;
@@ -88,7 +89,17 @@ template <class Driver> class RenderObjects {
         tunix_virgl_image layout;
         VirglStorage* storage;
         Texture* exports;
-        Texture *spare, *last;
+
+        // A source may supply both unconverted snapshots and a BGRA
+        // conversion. Keep each returned FIFO in its own storage layout.
+        // Neither kind can strand the other behind an incompatible head.
+        struct Pool {
+            Texture *first, *last;
+        } native, converted;
+
+        Pool& pool(uint32_t format) {
+            return layout.format == format ? native : converted;
+        }
     };
 
     Index private_;
@@ -104,15 +115,15 @@ template <class Driver> class RenderObjects {
         return (static_cast<unsigned __int128>(context) << 64) | value;
     }
 
-    // Returned slots form a FIFO per source and one global FIFO for eviction.
+    // Returned slots form a FIFO per source layout and one global FIFO for eviction.
     // The oldest returned write is the most likely to have retired already.
     // Removing the global head also removes the head on that producer.
     void take(Texture& texture) {
-        auto& source = *texture.producer;
-        if (source.spare != &texture)
+        auto& pool = texture.producer->pool(texture.format);
+        if (pool.first != &texture)
             _exit(1);
-        if (!(source.spare = texture.returned))
-            source.last = nullptr;
+        if (!(pool.first = texture.returned))
+            pool.last = nullptr;
         texture.returned = nullptr;
         if (!texture.next)
             idle_tail_ = texture.link;
@@ -121,12 +132,13 @@ template <class Driver> class RenderObjects {
 
     void recycle(Texture& texture) {
         texture.unlink();
-        auto& source = *texture.producer;
-        if (source.last)
-            source.last->returned = &texture;
+        texture.streaming_slot = 0;
+        auto& pool = texture.producer->pool(texture.format);
+        if (pool.last)
+            pool.last->returned = &texture;
         else
-            source.spare = &texture;
-        source.last = &texture;
+            pool.first = &texture;
+        pool.last = &texture;
         texture.insert(*idle_tail_);
         idle_tail_ = &texture.next;
 
@@ -141,12 +153,16 @@ template <class Driver> class RenderObjects {
         }
     }
 
-    // Called under the registry lock. The detach fence covers all submitted
+    // Called under the registry lock. The membership change drains submitted
     // writes, including one still referencing result during producer teardown.
-    void disown(Texture& texture) {
+    void disown(Texture& texture, uint32_t consumer = 0) {
+        if (consumer)
+            driver_.render_rebind(texture.handle, texture.producer ? texture.producer->context : 0,
+                                  consumer);
         if (auto* source = texture.producer) {
-            driver_.render_resource(gpu_cmd::detach_resource, source->context, texture.handle);
-            if (source->spare == &texture)
+            if (!consumer)
+                driver_.render_resource(gpu_cmd::detach_resource, source->context, texture.handle);
+            if (source->pool(texture.format).first == &texture)
                 take(texture);
             else
                 texture.unlink();
@@ -156,19 +172,57 @@ template <class Driver> class RenderObjects {
 
     void destroy(Texture& texture) {
         disown(texture);
-        driver_.render_resource(gpu_cmd::unref, 0, texture.handle);
+        driver_.render_drop_texture(texture.handle);
         close(texture.watch);
         free(&texture);
     }
 
+    // Authenticate the leaf against this operating grant, even for images the
+    // driver just created. Keep the actual storage format in the private
+    // texture. Never interpret a legacy, untyped client request as XRGB.
+    static int import_image(int fd, tunix_render_allocation& info,
+                            tunix_render_single* layout = nullptr) {
+        struct {
+            tunix_render_image_source source;
+            tunix_render_single view;
+        } query{};
+
+        query.source.fd = fd;
+        query.view.image.version = TU_RENDER_IMAGE_VERSION;
+        query.view.image.size = sizeof(query.view);
+        if (ioctl(0, TU_RENDER_IMPORT_IMAGE, &query))
+            return errno;
+        const auto& image = query.view.image;
+        if (image.modifier != TU_RENDER_MOD_PRIVATE || image.flags == TU_RENDER_PRESENTATION_SLOT ||
+            !tunix_render_color_layout(image.format) || image.planes != 1 ||
+            query.view.plane.offset || query.view.plane.stride != uint64_t(image.width) * 4)
+            return EINVAL;
+        if (layout)
+            *layout = query.view;
+        info = {image.provider,
+                image.grant,
+                image.allocation,
+                {image.width, image.height, image.rights, 0}};
+        return 0;
+    }
+
+    enum class Demand { required, ahead };
+
+    // An optional allocation may fail. It must never evict another
+    // producer's idle textures or trigger a descriptor-pressure sweep.
+    template <class Allocate> int image_fd(Demand demand, Allocate allocate) {
+        return demand == Demand::required ? allocate_fd(allocate) : allocate();
+    }
+
     int create_texture(int fd, const tunix_render_allocation& allocation, Texture*& result,
-                       Private* source = nullptr) {
-        const int watch = allocate_fd([&] { return ioctl(fd, TU_RENDER_WATCH, nullptr); });
+                       Private* source = nullptr, uint32_t format = VIRGL_FORMAT_B8G8R8A8_UNORM,
+                       Demand demand = Demand::required) {
+        const int watch = image_fd(demand, [&] { return ioctl(fd, TU_RENDER_WATCH, nullptr); });
         if (watch < 0)
             return errno;
         auto* texture = static_cast<Texture*>(calloc(1, sizeof(Texture)));
         const int error =
-            texture ? driver_.render_texture(allocation.layout, texture->handle) : ENOMEM;
+            texture ? driver_.render_texture(allocation.layout, texture->handle, format) : ENOMEM;
         if (error) {
             close(watch);
             free(texture);
@@ -179,6 +233,7 @@ template <class Driver> class RenderObjects {
             texture->producer = source;
         }
         texture->watch = watch;
+        texture->format = format;
         if (source)
             texture->insert(source->exports);
         if (!textures_.insert(texture->node, allocation.allocation, texture))
@@ -209,10 +264,14 @@ template <class Driver> class RenderObjects {
     // The watch is disarmed after HUP. Complete the last device
     // write before rearming it. The kernel verifies that the exact old leaf
     // generation is gone, including references in SCM_RIGHTS messages.
-    int snapshot(Private* source, const tunix_render_single& image, Texture*& target, int& leaf,
-                 uint32_t* wait_distance) {
-        if (source && source->spare) {
-            auto& t = *source->spare;
+    int snapshot(Private* source, const tunix_render_single& image, uint32_t format,
+                 Texture*& target, int& leaf, uint32_t* wait_distance) {
+        // A single source may also supply older consumers that only accept
+        // BGRA. Reissue changes the identity, never the underlying layout.
+        if (auto* spare = source ? source->pool(format).first : nullptr) {
+            auto& t = *spare;
+            if (t.format != format)
+                _exit(1);
             if (int error = reuse(t, image.image.ready.sequence, wait_distance)) {
                 if (error == EIO)
                     destroy(t);
@@ -233,16 +292,47 @@ template <class Driver> class RenderObjects {
             if (errno != EBUSY && !reclaim(errno))
                 return errno;
         }
-        leaf = allocate_fd([&] { return ioctl(0, TU_RENDER_CREATE_IMAGE, &image); });
+        return new_snapshot(source, image, format, target, leaf, Demand::required);
+    }
+
+    int new_snapshot(Private* source, const tunix_render_single& image, uint32_t format,
+                     Texture*& target, int& leaf, Demand demand) {
+        leaf = image_fd(demand, [&] { return ioctl(0, TU_RENDER_CREATE_IMAGE, &image); });
         if (leaf < 0)
             return errno;
-        tunix_render_import allocation{leaf, 0, {}};
-        const int error = ioctl(0, TU_RENDER_IMPORT, &allocation)
-                              ? errno
-                              : create_texture(leaf, allocation.allocation, target, source);
+        tunix_render_allocation allocation{};
+        int error = import_image(leaf, allocation);
+        if (!error)
+            error = create_texture(leaf, allocation, target, source, format, demand);
         if (error)
             close(leaf);
         return error;
+    }
+
+    // A slot that replaced skipped frames is still in demand. The first
+    // consumer attachment has just retired earlier GPU work. Prepare the
+    // next private texture at that boundary instead of draining unrelated
+    // draws again on the next present. Never recycle the sampled texture.
+    void replenish(Private& producer, const Texture& sampled, tunix_render_single& image) {
+        if (producer.pool(sampled.format).first || image.image.flags != TU_RENDER_QUEUED_SNAPSHOT)
+            return;
+        auto* member = slots_.find(sampled.streaming_slot);
+        if (!member)
+            return;
+        auto& slot = *static_cast<Slot*>(member->object);
+        if (slot.backing || slot.leaf_sequence != sampled.written.sequence)
+            return;
+
+        // Charge a distinct allocation with this exact layout. No peer
+        // receives this temporary leaf. Last close returns it to the normal
+        // evictable pool. Reissue requires a fresh ID and a later point.
+        image.image.allocation = image.image.grant = image.image.provider = 0;
+        Texture* spare{};
+        int leaf;
+        if (new_snapshot(&producer, image, sampled.format, spare, leaf, Demand::ahead))
+            return;
+        close(leaf);
+        retire(uint64_t(spare->node.key));
     }
 
     bool acquire(Texture& texture) {
@@ -339,8 +429,12 @@ public:
 
     int bind(uint32_t context, uint64_t sequence, uint32_t& issued, int fd, bool create,
              uint32_t& name, int& watch, uint64_t& identity, bool immutable = false) {
+        tunix_render_single image{};
         tunix_render_import request{fd, 0, {}};
-        if (ioctl(0, TU_RENDER_IMPORT, &request))
+        if (immutable) {
+            if (int error = import_image(fd, request.allocation, &image))
+                return error;
+        } else if (ioctl(0, TU_RENDER_IMPORT, &request))
             return errno;
         const auto& info = request.allocation;
         if (issued == UINT32_MAX)
@@ -389,8 +483,10 @@ public:
         }
         // A sampler view can outlive the importing name. Once bound into
         // another context the producer must never recycle this backing.
-        disown(*texture);
-        driver_.render_resource(gpu_cmd::attach_resource, context, texture->handle);
+        auto* producer = texture->producer;
+        disown(*texture, context);
+        if (immutable && producer && texture->streaming_slot)
+            replenish(*producer, *texture, image);
         if (create) {
             if (!driver_.render_clear(context, texture->handle, info.layout))
                 _exit(1);
@@ -431,14 +527,14 @@ public:
     int initialize(const Private& r) {
         const auto& a = r.layout;
         const auto b = block(a.format);
+        // Some hosts (GFX11) can return stale Z16 texels after a depth
+        // clear followed by a transfer. Initializing only level zero by
+        // transfer leaves the same hazard at higher LODs. Keep the whole
+        // chain on one path. validate_image() excludes multisampled mips.
+        const bool upload_depth = a.last_level && a.format == VIRGL_FORMAT_Z16_UNORM;
         for (unsigned level = 0; level <= a.last_level; ++level) {
             const auto size = mip(a, level);
-            // On mipmapped Z16, a host depth clear followed by a texel
-            // upload can leave level zero stale at first sample (GFX11).
-            // Initialize that level on the same transfer path as its data.
-            // Mipmapped images are single-sampled by validate_image().
-            const bool upload_base = !level && a.last_level && a.format == VIRGL_FORMAT_Z16_UNORM;
-            if (a.target != buffer && !b.compressed() && !upload_base) {
+            if (a.target != buffer && !b.compressed() && !upload_depth) {
                 // CLEAR_TEXTURE uses GL coordinates. Unlike transfer boxes,
                 // a 1D array selects layers along Y, with depth exactly one.
                 const unsigned rows = a.target == line_array ? size.slices : size.height;
@@ -548,6 +644,7 @@ public:
         auto& slot = *static_cast<Slot*>(node->object);
         if (!slot.registration.readable(context, sequence) || !slot.backing)
             return ESTALE;
+        const bool skipped = slot.leaf_sequence != sequence;
         if (int error = materialize(slot, sequence))
             return error;
         // Hand the private watch to the general dispatcher. The backing
@@ -556,6 +653,7 @@ public:
         watch = slot.backing->watch;
         identity = uint64_t(slot.backing->node.key);
         output = slot.leaf;
+        slot.backing->streaming_slot = skipped ? allocation : 0;
         slot.backing = nullptr;
         slot.leaf = -1;
         return 0;
@@ -574,6 +672,15 @@ public:
             !presentable(source.layout.format))
             return EINVAL;
         const auto width = source.layout.width, height = source.layout.height;
+        SnapshotColor color = snapshot_colors[0]; // BGRA conversion for legacy and sRGB exports.
+        if (batch.flags & TU_VIRGL_NATIVE_COLOR) {
+            for (auto candidate : snapshot_colors)
+                if (candidate.virgl == source.layout.format)
+                    color = candidate;
+            if (color.virgl != source.layout.format ||
+                !(snapshot_layouts(driver_.caps()) & tunix_render_color_layout(color.image)))
+                return ENOTSUP;
+        }
         // VirGL owns the physical tiling. Describe the logical pixels only.
         // Each export gets a fresh identity. The provider checks the exact
         // completion before exposing any pixels from a queued snapshot.
@@ -588,7 +695,7 @@ public:
                                    0,
                                    width,
                                    height,
-                                   TU_RENDER_ARGB8888,
+                                   color.image,
                                    1,
                                    TU_RENDER_MOD_PRIVATE,
                                    bytes,
@@ -617,11 +724,15 @@ public:
 
         int leaf = -1;
         Texture* target = slot ? slot->backing : nullptr;
-        if (target) {
-            if (auto error = reuse(*target, sequence, wait))
-                return error;
-        } else {
-            if (auto error = snapshot(stream ? &source : nullptr, image, target, leaf, wait)) {
+        // An acquired leaf is removed from its slot before the consumer
+        // receives it. A remaining backing therefore has no external readers.
+        // writable() verified the previous release and the producer above
+        // is unchanged. Queue the next blit in that same VirGL context:
+        // its receipt covers both writes, without waiting for the CPU to
+        // observe the first fence. Reissued public leaves still use reuse().
+        if (!target) {
+            if (auto error =
+                    snapshot(stream ? &source : nullptr, image, color.virgl, target, leaf, wait)) {
                 if (first)
                     destroy(*slot);
                 return error;
@@ -643,7 +754,7 @@ public:
         header.context = context;
         auto resolve = [&](uint32_t name, RenderAccess, RenderView& view) {
             view = name == 1 ? RenderView{source.handle, width, height, source.layout.format}
-                             : RenderView{target->handle, width, height};
+                             : RenderView{target->handle, width, height, target->format};
             return true;
         };
         if (!encode_blit(region, header, resolve, draw))
@@ -700,8 +811,10 @@ public:
         // pointer into the retired producer or its completion page.
         while (resource->exports)
             disown(*resource->exports);
-        while (resource->spare)
-            destroy(*resource->spare);
+        while (resource->native.first)
+            destroy(*resource->native.first);
+        while (resource->converted.first)
+            destroy(*resource->converted.first);
         if (state)
             driver_.detach_transfer(state->transfer, resource->handle);
         if (resource->storage)
@@ -766,7 +879,7 @@ public:
      * Invalid tails publish no prefix and leave no speculative state behind. */
     int virgl(uint32_t context, VirglState& state, uint64_t sequence, const char* wire,
               tunix_virgl_submit batch, const BlitSubmission* blit = nullptr,
-              SnapshotResult* result = nullptr, bool synchronous = false) {
+              SnapshotReceipt* result = nullptr, bool synchronous = false) {
         const uint32_t bytes = batch.uploads * sizeof(PixelCopy) + batch.commands +
                                (blit ? TU_VIRGL_SNAPSHOT_BYTES : 0);
         bool published = false;
@@ -900,10 +1013,9 @@ public:
      * pins the leaf through the fenced replacement or output disable. There
      * is no residual sampler view, so last close can return it to the pool. */
     int present_source(int fd, tunix_render_point acquire, RenderView& view, bool& immutable) {
-        tunix_render_import request{fd, 0, {}};
-        if (ioctl(0, TU_RENDER_IMPORT, &request))
-            return errno;
-        const auto& info = request.allocation;
+        tunix_render_allocation info{};
+        if (const int error = import_image(fd, info))
+            return error;
         if (!(info.layout.rights & TU_RENDER_SAMPLE))
             return EPERM;
         auto* node = textures_.find(info.allocation);
@@ -915,7 +1027,7 @@ public:
             return ESTALE;
         if (!this->acquire(texture))
             return EIO;
-        view = {texture.handle, info.layout.width, info.layout.height};
+        view = {texture.handle, info.layout.width, info.layout.height, texture.format};
         immutable = texture.immutable;
         return 0;
     }
@@ -974,7 +1086,7 @@ public:
                      (args.acquire.context != b.texture->written.context ||
                       args.acquire.sequence != b.texture->written.sequence))
                 return false;
-            view = {b.texture->handle, b.layout.width, b.layout.height};
+            view = {b.texture->handle, b.layout.width, b.layout.height, b.texture->format};
             return bool(b.layout.rights &
                         (access == RenderAccess::sample ? TU_RENDER_SAMPLE : TU_RENDER_TARGET));
         };

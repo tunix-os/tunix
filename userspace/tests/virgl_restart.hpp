@@ -6,6 +6,7 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <tunix/render_memory.h>
+#include <tunix/render_queue.h>
 #include <tunix/virgl.h>
 
 namespace {
@@ -35,10 +36,15 @@ struct VirglRestartProbe {
         }
     } pixels, storage;
 
+    tunix_render_queue queue{};
+
     void prepare(int fd, const tunix_render_provider& info) {
         if (info.protocol != TU_VIRGL_PROTOCOL || info.revision != TU_VIRGL_REVISION)
             return;
         RenderProbe submit{fd, info.result.sequence};
+        if ((info.flags & TU_RENDER_QUEUES) &&
+            tunix_render_queue_open(&queue, fd, &submit.sequence, 0) != 1)
+            _exit(12);
         tunix_virgl_request request{};
         request.operation = TU_RENDER_VIRGL_FEATURES;
         const auto caps = submit.exchange(request);
@@ -71,6 +77,15 @@ struct VirglRestartProbe {
             storage.attach(lane, 0x87654321);
         }
         munmap(lane, page);
+        // Leave a response outstanding. Even a completed but unread CQ
+        // entry from the old incarnation cannot be reaped after restart.
+        if (queue.view) {
+            tunix_render_request last{};
+            last.sequence = ++submit.sequence;
+            last.operation = TU_RENDER_CLEAR; // Unknown name, no pixel access.
+            if (tunix_render_queue_submit(&queue, &last, 1))
+                _exit(13);
+        }
     }
 
     unsigned mapping_count() const {
@@ -80,6 +95,14 @@ struct VirglRestartProbe {
     void verify() {
         if (!pixels.withdrawn() || !storage.withdrawn())
             _exit(9);
+        if (queue.view) {
+            tunix_render_completion reply{};
+            if (__atomic_load_n(&queue.view->state, __ATOMIC_ACQUIRE) != TU_RENDER_QUEUE_CLOSED ||
+                tunix_render_queue_kick(queue.identity) >= 0 || errno != EPIPE ||
+                (queue.sent &&
+                 (tunix_render_queue_receive(&queue, &reply, 1) >= 0 || errno != EPIPE)))
+                _exit(14);
+        }
     }
 };
 }

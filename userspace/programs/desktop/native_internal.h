@@ -4,6 +4,7 @@
 #pragma once
 
 #include "native.h"
+#include "native_pacing.h"
 #include "frame_stats.h"
 #include "accel.h"
 
@@ -99,6 +100,7 @@ struct NativeDesktop {
     bool sleep_requested, asleep;
     uint32_t presented;
     struct timespec frame_started_at, presented_at;
+    struct NativePacing pacing;
     struct NativeFrameTiming timing;
     uint64_t input_received_at;
     void (*input_batch)(void*);

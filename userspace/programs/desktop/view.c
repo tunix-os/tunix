@@ -57,8 +57,10 @@ void focus_view(struct Desktop* desktop, struct View* view) {
     if (desktop->input.focus != view) {
         struct View* previous = desktop->input.focus;
         desktop->input.focus = view;
-        if (previous)
+        if (previous) {
+            previous->feedback_ns = 0;
             activate_view(previous, false);
+        }
         if (view)
             activate_view(view, true);
     }
@@ -252,6 +254,13 @@ static void view_commit(struct wl_listener* listener, void* data) {
     }
     if (view->desktop->overview)
         preview_commit(view);
+    if (view->feedback_ns && view->surface->mapped &&
+        pixman_region32_not_empty(&view->surface->buffer_damage)) {
+        struct Output* output = view_output(view);
+        if (output && output->native && view == view->desktop->input.focus)
+            native_feedback(output->native, view->feedback_ns);
+        view->feedback_ns = 0;
+    }
     struct FrameProbe* probe = &view->desktop->probe;
     if (probe->target == view && probe->pending.commit && !probe->pending.uploaded)
         probe->pending.uploaded = probe_clock();

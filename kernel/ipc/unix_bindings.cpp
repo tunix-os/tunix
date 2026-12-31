@@ -488,13 +488,7 @@ bool recover_window_pages(uint32_t uid, unsigned pages) {
 }
 
 uintptr_t Binding::map(Pages& data, bool writable) {
-    auto va = user::reserve_stream_pages(*space, data.frames, data.count, this);
-    if (va && !user::activate_service_mapping(
-                  *space, va, this, user::read | (writable ? unsigned(user::write) : 0u))) {
-        rollback(va);
-        return 0;
-    }
-    return va;
+    return data.map(*space, this, writable);
 }
 
 void Binding::rollback(uintptr_t va) {

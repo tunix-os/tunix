@@ -20,3 +20,6 @@
 0020-tunix-presentation.patch
 0021-avx2-four-channel-swizzle.patch
 0022-tunix-presentation-slots.patch
+0023-tunix-render-queues.patch
+0024-tunix-packed-color-snapshots.patch
+0025-tunix-pipeline-commands.patch

@@ -54,14 +54,9 @@ static inline bool hardware_wait(int mode, const void* word, uint32_t expected) 
 }
 
 bool wait_publication(const uint64_t* position, uint64_t expected) {
-    if (probe.cpus < 2)
-        return false;
-    int mode = __atomic_load_n(&selected, __ATOMIC_RELAXED);
-    if (mode == TUNIX_SYNC_AUTO)
-        mode = automatic_mode;
     // The monitor covers the cursor. Check the low word after arming to
     // detect a publication that arrived just before the instruction.
-    return hardware_wait(mode, position, uint32_t(expected));
+    return tunix_monitor32(reinterpret_cast<const uint32_t*>(position), uint32_t(expected));
 }
 
 void brief_wait(uint32_t* word, uint32_t expected, WaitKind kind) {
@@ -161,6 +156,15 @@ extern "C" void tunix_sync_get_stats(tunix_sync_stats* out, int reset) {
 // Read-only startup result; diagnostics need not enable test counters or policy overrides.
 extern "C" uint64_t tunix_sync_usable_waits() {
     return probe.usable;
+}
+
+extern "C" int tunix_monitor32(const volatile uint32_t* word, uint32_t expected) {
+    if (!word || (uintptr_t(word) & 3) || probe.cpus < 2)
+        return 0;
+    int mode = __atomic_load_n(&selected, __ATOMIC_RELAXED);
+    if (mode == TUNIX_SYNC_AUTO)
+        mode = automatic_mode;
+    return tunix::sync::hardware_wait(mode, const_cast<const uint32_t*>(word), expected);
 }
 
 extern "C" int tunix_wait32(uint32_t* word, uint32_t expected, const timespec* deadline,

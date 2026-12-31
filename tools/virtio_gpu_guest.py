@@ -14,7 +14,7 @@ import time
 from iommu_test import qmp_commands
 from pci_group_fixture import configure
 from qemu_affinity import Qmp, host_topology, plan, pin_vcpus, pin_helpers, verify_affinity
-from qemu_platform import (GUEST_MEMORY_MIB, gpu_aperture_options, iommu_flags, native_wait_args,
+from qemu_platform import (GUEST_MEMORY_MIB, gpu_aperture, gpu_device_suffix, iommu_flags, native_wait_args,
                            native_wait_profile)
 
 
@@ -34,7 +34,7 @@ def qualify(args, work, console_check=None, remote_socket=None, diagnostics=None
     display = getattr(args, 'display', None) or ('egl-headless' if gl else 'none')
     primary_slot, secondary_slot = (4, 2) if getattr(args, 'reverse_ports', False) else (2, 4)
     gpu = f'{model},bus=gpurp,iommu_platform=on,max_outputs=1'
-    gpu += gpu_aperture_options(model)
+    gpu += gpu_device_suffix(model)
     if getattr(args, 'boot_size', None):
         width, height = args.boot_size
         gpu += f',xres={width},yres={height}'
@@ -225,7 +225,7 @@ def qualify(args, work, console_check=None, remote_socket=None, diagnostics=None
             if b"independent unprivileged GPU contexts fenced" not in log:
                 raise RuntimeError("render context qualification missing")
             # One DMA pixel lane and, if negotiated, one host-visible buffer.
-            mappings = 2 if gpu_aperture_options(model) else 1
+            mappings = 2 if gpu_aperture(model) else 1
             retirement = f'GPU restart retired render mappings={mappings}'
             if retirement.encode() not in log:
                 raise RuntimeError('missing client mapping retirement on driver restart')

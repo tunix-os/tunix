@@ -58,6 +58,35 @@ itself fails, close the connection. The operation may already have taken effect.
 | Content point | A context and sequence identify one version of a resource within its provider. A point never grants access to the resource. |
 | Disconnect | Stop issuing work. Never infer device completion from a timeout, a dead process or a writable shared word. Reconnect and recreate after provider loss. |
 
+### Submission and completion queues
+
+When `info.flags` includes `TU_RENDER_QUEUES`, a context can keep its
+existing socket for control and use shared rings for FD-free operations.
+Include `<tunix/render_queue.h>`. The backend specifies eligible operations.
+Serialize both paths with the same context lock and sequence counter.
+
+| Client action | Ordering and errors |
+| --- | --- |
+| Open | With no outstanding requests, call `tunix_render_queue_open` with the connected FD and last issued sequence. A positive result enables the queue. Zero permits packet control with the updated sequence. A negative result requires closing the connection. |
+| Submit | Assign consecutive sequences and call `tunix_render_queue_submit` with one or more request records. The call reserves one completion per request. `EAGAIN` publishes nothing. Reap earlier results or split a batch larger than the capacity. |
+| Reap | `tunix_render_queue_receive` returns the oldest admission result. Check its `error`. A nonblocking call returns `EAGAIN` if the response is pending. A blocking call can briefly use a hardware wait before parking on the socket. |
+| Reuse | An admission response releases the copied command bytes. Referenced resources and pixel ranges still follow the backend's GPU retirement rules. |
+| Control or resize | Consume all responses before another packet, including any FD exchange. To change capacity, close the drained queue and reopen on the same context with a new minimum. Zero requests the smallest page-backed pair. |
+| Loss | Either direction of socket shutdown stops both queues. Closing the enrolled FD withdraws the associated mappings, even if a duplicate survives. Discard the context on transport failure. Never replay an operation whose result is unknown. |
+
+The kernel binds each end to its process image, descriptor and provider
+connection. The caller funds the rings against IPC memory budgets. Only the
+owner can write each direction. A fork inherits inert mappings. Shared
+address spaces and shared descriptor tables use packet control.
+
+Ordinary publication and acknowledgement use shared memory. When a reader
+arms its cursor it rechecks the tail before sleeping. The first publication
+on an empty queue kicks the matching poll source if the reader is armed.
+Further appends share that notification while the queue remains readable.
+The driver checks credit and sequence against private counters, copies each
+descriptor and validates its referenced bytes before use. The kernel handles
+enrollment, revocation and poll readiness without interpreting GPU commands.
+
 ## Images, layouts and rights
 
 An allocation FD names a *leaf* carrying a subset of the allocation's rights.
@@ -98,6 +127,7 @@ access or change the ready point.
 | `TU_RENDER_BGRA8_V1` | Completed, provider-private, one tightly packed ARGB8888 plane with zero offset. The original allocation ABI can describe this shape. |
 | `TU_RENDER_LINEAR_V2` | Completed, one linear 32-bit color plane, including pitched rows and channel order from the fourcc. |
 | `TU_RENDER_BGRA8_ACQUIRE` | Same packed private layout, with a queued write. The provider must establish successful completion before any read, import for sampling or scanout. |
+| `TU_RENDER_BGRX8_ACQUIRE`, `TU_RENDER_RGBA8_ACQUIRE`, `TU_RENDER_RGBX8_ACQUIRE` | Individually negotiated private XRGB8888, ABGR8888 and XBGR8888 images with the same acquire rule. Use the image description and import APIs for these formats. |
 
 All participants must opt in to deferred acquire, including any bridge.
 A recipient may describe, forward or discard a queued image immediately.
@@ -119,8 +149,10 @@ geometry. It carries **no pixels**. An application that needs an independent
 image should export an immutable snapshot.
 
 The provider must advertise `TU_RENDER_PRESENT_SLOTS`. The Wayland v3
-buffer manager can then advertise `TU_RENDER_BGRA8_SLOT` alongside
-`TU_RENDER_BGRA8_ACQUIRE`. Older peers keep using ordinary snapshots.
+buffer manager can then advertise `TU_RENDER_COLOR_SLOT` together with
+the deferred acquire bits for the layouts it accepts. Check both the slot
+bit and the specific layout. The original spelling `TU_RENDER_BGRA8_SLOT`
+names the same wire bit. Older peers keep using ordinary snapshots.
 
 | Step | Owner and action |
 | --- | --- |
@@ -161,11 +193,19 @@ descriptors if it cannot register a subscription, including after submission.
 
 | Source | Readiness rule |
 | --- | --- |
-| Client | Handle one packet per turn. While a reply is blocked, wait for room to send it before reading another request. |
+| Control packet | Handle one packet per turn. While a reply is blocked, wait for room to send it before reading another request. |
+| Submission queue | Give each ready context a bounded turn. A client that stops reading exhausts its own credits. More ready contexts stay in FIFO order. Recheck only active queues while making progress, returning for control, completion and admission work between turns. |
 | Allocation | A one-shot hangup returns the watch to the backend. Reissue rearms it with the new allocation's slot. Closing the watch unregisters it. |
 | New connection or lane | Charge before admission. A backend with reusable storage can implement `reclaim(error)` to free idle reservations before one allocation retry. |
 | Listener under pressure | If accept runs out of descriptors or memory, temporarily stop watching the listener. Continue processing clients and releases until the admission retry deadline. |
 | Timed progress | An optional backend `service_deadline()` services due work between batches and returns the next absolute monotonic deadline in nanoseconds. Return `UINT64_MAX` when idle. |
+| Hardware notification | An optional `dispatch_batch(count)` receives the number of active contexts in a ready batch. Coalesce notifications only when the device supports it. Flush before waiting for a result or for more work. |
+
+To opt in, advertise `TU_RENDER_QUEUES` and implement `queueable(request)`.
+Only accept operations that need no FD or allocation watch. The SDK sets
+`reply.queued` before calling `submit`. If rejection makes later requests
+unsafe, set `reply.lost` to retire just this context. Queue depth, the
+dispatch quantum and hardware descriptor capacity are independent.
 
 ## Adding a backend
 

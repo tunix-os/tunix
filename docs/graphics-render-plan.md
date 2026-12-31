@@ -65,6 +65,7 @@ renderers use whole texels, so Mesa requests stricter alignment there. Set
 | `QEMU_VIRGL=1` | The accelerated guest uses `virtio-vga-gl`. The default `QEMU_GPU_HOSTMEM=1G` reserves a PCI address window. Host-visible buffer memory is allocated on demand. |
 | `QEMU_GPU_HOSTMEM=256M` | Select a smaller power-of-two window, specified in MiB (`M`) or GiB (`G`). Apply the same choice to comparison guests. |
 | `QEMU_GPU_HOSTMEM=0` | Exercise hardware rendering without persistent coherent storage. A capable host can still offer GL 4.3 and GLES 3.2. |
+| `QEMU_GPU_IOEVENTFD=0` | Compare ordinary emulated queue notifications with the default KVM eventfd path. Match this choice in both guests. |
 | `QEMU_VIRGL=0` | Use the software desktop. Mesa softpipe supports surfaceless, Wayland and X11 clients. |
 
 With a suitable host and a usable blob window, Mesa can expose **OpenGL 4.6
@@ -84,7 +85,7 @@ Run guests sequentially. Select the virtual IOMMU with
 | `make -j32 test-render-provider` | Independent CPU render service, pitched ABGR images, producer exit, real Mesa clients and Wayland swaps without a VirGL device. |
 | `make -j32 test-mesa-egl` | VirGL renderer, visible EGL scanout, export across client death, transfer layout, multithreaded contexts and features appropriate to each reported version. GL 4.6 exercises SPIR-V specialization, direct state access and both desktop GL libraries. |
 | `make -j32 test-mesa-egl MESA_TEST_VIRGL=0` | Surfaceless software contexts and verified pixel readback. |
-| `make -j32 test-virtio-gpu-guest QEMU_VIRGL=1` | Kill the driver with scanout and a client's pixel lane and coherent buffer still mapped. Check old addresses and identities after the replacement takes over. Repeat with `QEMU_GPU_HOSTMEM=0` for the transfer-only path. |
+| `make -j32 test-virtio-gpu-guest QEMU_VIRGL=1` | Kill the driver with scanout, an open submission queue, a pixel lane and a coherent buffer. Check stale kicks, unread replies and mapped addresses after replacement. Repeat with `QEMU_GPU_HOSTMEM=0` for the transfer-only path. |
 | `make -j32 test-virgl-pressure` | Fill the aperture, verify staged vertex uploads and check client death and reuse. Exercise connection loss, reset notification and a fresh EGL context. Restrict new guest mappings and read back maximum-width integer texture rows. |
 | `make -j32 test-virgl-cts` | Builds pinned Khronos GL CTS sources with the Tunix cross toolchain. Runs selected GL and GLES groups in a disposable guest. Requires CMake and Ninja. |
 | `make -j32 test-wayland-egl` | The window-system path, including resizing, compositor sampling, fullscreen and native display. |
@@ -119,7 +120,7 @@ system driver and normal desktop unchanged.
 
 | GL 4.6 case | What to check |
 | --- | --- |
-| `texture.shadow`, `texture_repeat_mode` | On affected GFX11 hosts, sampling after a depth clear and upload can return stale Z16 values. The VirGL driver initializes the base level of mipmapped Z16 textures with a zero upload. Other levels retain the GPU clear. |
+| `texture.shadow`, `texture_repeat_mode` | On affected GFX11 hosts, a depth clear followed by an upload can leave stale Z16 texels at any mip level. The VirGL driver initializes the entire mipmapped Z16 chain with zero uploads. |
 | `texture_cube_map_array.sampling` | A shader can see stale stencil values after a framebuffer write to a mipmapped array. Check the host driver’s depth/stencil cache transitions. |
 | `gpu_shader_fp64.fp64.varyings` | When Mesa merges identical outputs, a transform-feedback-only store that gains a shader consumer must export its value again. |
 
@@ -319,8 +320,13 @@ A software compositor can still accept ordinary Wayland SHM. See
 | Client swap | Mesa resolves the drawable and publishes a frame. Compatible providers can queue the render and snapshot together. Without slots, each frame transfers an immutable leaf. |
 | Registration | Each slot needs one FD transfer and one `wl_buffer`. Mesa reuses released matching buffers, retires old sizes and trims excess idle registrations. Several buffers can await release. |
 | Compositor import | TVVT validates geometry and provider at creation. A slot attachment acquires an immutable leaf only on first use. Superseded commits can skip this step. |
-| Composition | GLES blends premultiplied XRGB8888 and ARGB8888 windows. Damage limits repaint. Software buffers upload changed rectangles. VirGL texture imports avoid a CPU pixel copy. |
+| Composition | GLES blends premultiplied color and treats X channels as opaque. Both sides negotiate the [image layout](render-contract.md#immutable-color-exchange). Damage limits repaint. Software buffers upload changed rectangles. Compatible GPU imports avoid a CPU pixel copy. |
 | Output | A composed frame gets a separate output snapshot. An eligible fullscreen buffer can go directly to the output lease. The provider acquires the image before scanout. Device completion supplies no vblank timestamp. |
+
+TVVT marks a validated XRGB or XBGR buffer opaque when it registers the
+buffer with wlroots. The scene graph can then skip covered windows without
+importing their pixels. This hint persists for the buffer's entire lifetime.
+An alpha-bearing format alone never proves opacity.
 
 Frame callbacks pace swap interval 1. Interval 0 allows a short overlap
 with the server. If submissions outpace releases, Mesa synchronizes its
@@ -414,7 +420,8 @@ affinity reports under `TVVT_NATIVE_RESULTS`.
 
 | Setting | Measurement |
 | --- | --- |
-| `TVVT_W9_LOADS="idle cpu io gpu"` | Idle control, one arithmetic worker per vCPU, ext2 overwrites with `fdatasync`, and offscreen GLES rendering with a fence every four draws. |
+| `TVVT_W9_LOADS="idle cpu io gpu"` | Idle control, one arithmetic worker per vCPU, file overwrites with `fdatasync`, and offscreen GLES rendering with a fence every four draws. |
+| `TVVT_W9_LOADS=render` | Exercise input and visible feedback while one unpaced EGL window per vCPU competes for rendering and presentation. Check the worker counts and frame totals as well as input latency. |
 | `TVVT_W9_TRACE=1` | Join GUI commits and terminal PTY reads with desktop dispatch, upload, composition, snapshot export and driver reply. Keep traced results separate from external latency comparisons. |
 | `TVVT_W9_ANIMATION=240` | Record visible GLFW EGL swap intervals and application CPU time at windowed and fullscreen sizes. |
 | `TVVT_W9_TUNING="kern.sched.request_ns=1000000"` | Apply runtime tuning to the disposable guest before timing. Use distinct result directories for each trial. |

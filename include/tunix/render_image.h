@@ -162,6 +162,22 @@ static inline int tunix_render_image_valid(const struct tunix_render_image* imag
     return 1;
 }
 
+/** Required import/export bit for a packed private image with deferred acquire. */
+static inline uint64_t tunix_render_color_layout(uint32_t format) {
+    switch (format) {
+    case TU_RENDER_ARGB8888:
+        return TU_RENDER_BGRA8_ACQUIRE;
+    case TU_RENDER_XRGB8888:
+        return TU_RENDER_BGRX8_ACQUIRE;
+    case TU_RENDER_ABGR8888:
+        return TU_RENDER_RGBA8_ACQUIRE;
+    case TU_RENDER_XBGR8888:
+        return TU_RENDER_RGBX8_ACQUIRE;
+    default:
+        return 0;
+    }
+}
+
 /** Select the exchange contract for an immutable color snapshot.
  * A mask bit describes one set of interchangeable layouts. Other plane
  * counts, modifiers or formats require their own negotiated support. */
@@ -172,10 +188,11 @@ static inline uint64_t tunix_render_snapshot_layout(const struct tunix_render_si
         !tunix_render_image_valid(image, &view->plane))
         return 0;
     if (image->modifier == TU_RENDER_MOD_PRIVATE) {
-        if (image->format != TU_RENDER_ARGB8888 || view->plane.offset ||
-            view->plane.stride != (uint64_t)image->width * 4)
+        if (view->plane.offset || view->plane.stride != (uint64_t)image->width * 4)
             return 0;
-        return image->flags == TU_RENDER_SNAPSHOT ? TU_RENDER_BGRA8_V1 : TU_RENDER_BGRA8_ACQUIRE;
+        if (image->flags == TU_RENDER_QUEUED_SNAPSHOT)
+            return tunix_render_color_layout(image->format);
+        return image->format == TU_RENDER_ARGB8888 ? TU_RENDER_BGRA8_V1 : 0;
     }
     // A new storage modifier needs its own opt-in exchange contract.
     if (image->modifier != TU_RENDER_MOD_LINEAR)

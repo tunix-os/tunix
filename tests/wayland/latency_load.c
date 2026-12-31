@@ -199,9 +199,10 @@ int latency_worker_start(struct LatencyWorker* worker, enum LoadKind kind) {
         struct LatencyWork work = {0};
         const uint64_t start = latency_clock(CLOCK_MONOTONIC);
         const uint64_t cpu = latency_clock(CLOCK_PROCESS_CPUTIME_ID);
-        bool ok = kind == LOAD_CPU  ? cpu_load(pipefd[1], &work)
-                  : kind == LOAD_IO ? io_load(pipefd[1], &work)
-                                    : gpu_load(pipefd[1], &work);
+        bool ok = kind == LOAD_CPU   ? cpu_load(pipefd[1], &work)
+                  : kind == LOAD_IO  ? io_load(pipefd[1], &work)
+                  : kind == LOAD_GPU ? gpu_load(pipefd[1], &work)
+                                     : !swap_workload(pipefd[1], &stop, &work, false, 0);
         work.elapsed_ns = latency_clock(CLOCK_MONOTONIC) - start;
         work.cpu_ns = latency_clock(CLOCK_PROCESS_CPUTIME_ID) - cpu;
         _exit(!(ok && work.batches && write(pipefd[1], &work, sizeof(work)) == sizeof(work)));

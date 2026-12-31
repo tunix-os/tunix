@@ -13,6 +13,7 @@ from desktop_apps_fixture import capture, marker
 # Match tests/xwayland-render/bench.sh in both guests.
 BENCH_CLIENTS = ('glmark2', 'glmark2-egl', 'glmark2-es2', 'glmark2-es2-wayland')
 BENCH_SCENES = ('build', 'texture', 'desktop', 'buffer', 'terrain')
+SWAP_CLIENTS = (1, 2, 4, 8)
 SCENE_SECONDS = 2
 
 
@@ -53,9 +54,10 @@ def exercise(desktop):
         desktop.keyboard.type_text(
             "glxinfo -B > ~/.apps 2>&1 && x11-benchmark >> ~/.apps 2>&1 && " + marker(160) + " || tail ~/.apps\n")
         # Repeated full-screen RFB captures compete with the last scene.
-        # Allow two seconds each for solo and concurrent swaps, and a second
+        # Allow two seconds each for opaque and blended groups, and a second
         # per glmark2 client for setup. Only the guest's marker ends the run.
-        time.sleep(4 + len(BENCH_CLIENTS) * (len(BENCH_SCENES) * SCENE_SECONDS + 1))
+        time.sleep(4 * len(SWAP_CLIENTS)
+                   + len(BENCH_CLIENTS) * (len(BENCH_SCENES) * SCENE_SECONDS + 1))
         desktop.expect((18, 201, 160), minimum=300, timeout=90)
 
         markers = {'x11': 163, 'wayland': 164}
@@ -146,11 +148,11 @@ def x11_recovery(desktop):
     desktop.expect((18, 201, 162), timeout=10, minimum=300)
 
 
-def swap_rates(report, renderer):
-    """Compute aggregate throughput over the union of both clients' intervals."""
+def swap_rates(report, renderer, prefix):
+    """Report throughput, client CPU cost and Jain fairness over each simultaneous group."""
     runs = []
     for size, frames, start, elapsed, cpu, driver in re.findall(
-            r'^Wayland swaps (\S+) frames=(\d+) start=(\d+) elapsed=(\d+) cpu=(\d+) ns '
+            rf'^Wayland {prefix}swaps (\S+) frames=(\d+) start=(\d+) elapsed=(\d+) cpu=(\d+) ns '
             r'renderer=(.+)$', report, re.M):
         if size != '640x480' or driver != renderer:
             raise RuntimeError('mismatched Wayland swap workload')
@@ -159,17 +161,27 @@ def swap_rates(report, renderer):
             raise RuntimeError('invalid Wayland swap sample')
         runs.append(dict(frames=frames, start_ns=start, elapsed_ns=elapsed, cpu_ns=cpu,
                          submissions_per_second=frames * 1e9 / elapsed))
-    if len(runs) != 3:
+    if len(runs) != sum(SWAP_CLIENTS):
         raise RuntimeError('expected solo and concurrent Wayland swaps')
-    solo, *pair = runs
-    starts = [r['start_ns'] for r in pair]
-    ends = [r['start_ns'] + r['elapsed_ns'] for r in pair]
-    overlap = min(ends) - max(starts)
-    span = max(ends) - min(starts)
-    if solo['start_ns'] + solo['elapsed_ns'] > min(starts) or overlap < span / 2:
-        raise RuntimeError('insufficient Wayland swap concurrency')
-    return solo, dict(clients=pair, overlap_ns=overlap, elapsed_ns=span,
-                      submissions_per_second=sum(r['frames'] for r in pair) * 1e9 / span)
+    scaling = {}
+    previous = 0
+    for count in SWAP_CLIENTS:
+        group, runs = runs[:count], runs[count:]
+        starts = [r['start_ns'] for r in group]
+        ends = [r['start_ns'] + r['elapsed_ns'] for r in group]
+        overlap = min(ends) - max(starts)
+        span = max(ends) - min(starts)
+        if previous > min(starts) or overlap < span / 2:
+            raise RuntimeError('insufficient Wayland swap concurrency')
+        previous = max(ends)
+        rates = [r['submissions_per_second'] for r in group]
+        frames = sum(r['frames'] for r in group)
+        scaling[str(count)] = dict(
+            clients=group, overlap_ns=overlap, elapsed_ns=span,
+            submissions_per_second=frames * 1e9 / span,
+            client_cpu_ns_per_swap=sum(r['cpu_ns'] for r in group) / frames,
+            fairness=sum(rates)**2 / (count * sum(rate**2 for rate in rates)))
+    return scaling
 
 
 def collect_x11_benchmark(report, directory, *, compositor_log=''):
@@ -202,9 +214,14 @@ def collect_x11_benchmark(report, directory, *, compositor_log=''):
         out['wayland'][op] = dict(count=count, mean_ns=mean, p50_ns=p50, p95_ns=p95,
                                   p99_ns=p99, cpu_ns=cpu)
         print(f'Wayland {op}', out['wayland'][op])
-    solo, concurrent = swap_rates(report, driver[1])
-    out['wayland'].update(swaps=solo, concurrent_swaps=concurrent)
-    print('Wayland swaps', solo, concurrent)
+    scaling = swap_rates(report, driver[1], '')
+    blended = swap_rates(report, driver[1], 'translucent ')
+    out['wayland'].update(swaps=scaling['1']['clients'][0], concurrent_swaps=scaling['2'],
+                          swap_scaling=scaling, translucent_scaling=blended)
+    for mode, group in (('default', scaling), ('translucent', blended)):
+        for count, result in group.items():
+            print('Wayland swaps', mode, count, round(result['submissions_per_second']),
+                  'per second, fairness', round(result['fairness'], 4))
     # Session-wide TVVT counters. A reference compositor or an older
     # provider need not implement the optional registration protocol.
     slots = re.findall(r'^Desktop slots: registrations=(\d+) attachments=(\d+) acquisitions=(\d+)',

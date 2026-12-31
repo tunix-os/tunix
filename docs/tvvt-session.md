@@ -116,6 +116,22 @@ queues. A busy presenter holds its own source until acknowledgement. Another
 output can continue submitting. Scene coordinates remain logical while the
 buffers, strides and capture extents use physical pixels.
 
+### Input and frame timing
+
+Without a hardware vblank timestamp, each output uses its refresh rate to
+pace continuous updates. An idle output can draw immediately. A busy one
+can advance its next repaint when the focused window responds to a key
+or pointer button press.
+
+The compositor times the forwarded press locally. The first damaged commit
+from the same view must arrive within one refresh interval. Only the
+start of a burst can advance the timer. Motion, background submissions
+and repeated commits cannot keep advancing it. If a presentation is
+already in progress, the next frame still waits for its retirement.
+Nested outputs follow the parent compositor's clock.
+
+### Output ownership
+
 | Path | Data movement and lifetime |
 | --- | --- |
 | Pixman | Render into a leased target and submit changed rectangles. Do not write a held target until the provider authorizes reuse. |

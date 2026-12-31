@@ -3304,7 +3304,8 @@ $(BUILD_DIR)/tests/render_portability_test: tests/render_portability_test.cpp $(
     kernel/include/kernel/render_resources.hpp kernel/include/kernel/retained_display.hpp \
     kernel/include/kernel/service_policy.hpp kernel/include/kernel/pci_msix.hpp \
     include/tunix/display_surface.h $(wildcard include/tunix/render*.h) \
-    data/driver-sdk/include/tunix/driver/render_contract.hpp
+    include/tunix/internal/render_queue.hpp include/tunix/service_io.h \
+    data/driver-sdk/include/tunix/driver/render_contract.hpp data/driver-sdk/include/tunix/driver/render_queue.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -Wall -Wextra -Werror -Iinclude -Ikernel/include -Idata/driver-sdk/include "$<" $(filter %.o,$^) -o "$@"
 
@@ -3317,7 +3318,10 @@ $(BUILD_DIR)/tests/pitched-display-drv: tests/driver-sdk/pitched-display.cpp dat
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -Wall -Wextra -Werror -Iinclude -Idata/driver-sdk/include "$<" -o "$@"
 
-$(BUILD_DIR)/tests/display_portability_test: tests/display_portability_test.cpp userspace/programs/desktop/native_topology.h include/tunix/display_metadata.h userspace/libc/display_selection.hpp include/tunix/display_selection.h include/tunix/display_layout.h include/tunix/display_inventory.h
+$(BUILD_DIR)/tests/display_portability_test: tests/display_portability_test.cpp \
+		userspace/programs/desktop/native_topology.h userspace/programs/desktop/native_pacing.h \
+		include/tunix/display_metadata.h userspace/libc/display_selection.hpp \
+		include/tunix/display_selection.h include/tunix/display_layout.h include/tunix/display_inventory.h
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -Wall -Wextra -Werror -Iuserspace/libc -Iinclude -Iuserspace/programs/desktop "$<" -o "$@"
 

@@ -5,6 +5,7 @@
 #include "../../virtio/split_queue.hpp"
 #include "control.hpp"
 #include <string.h>
+#include <tunix/internal/object_index.hpp>
 #include <tunix/virtio_gpu_layout.hpp>
 
 namespace tunix::display::virtio {
@@ -22,15 +23,17 @@ class ControlQueue {
     struct Pending {
         unsigned next;
         uint32_t reply_type, context;
-        size_t staging_begin, staging_end;
+        internal::ObjectNode staging;
+        size_t staging_end;
         uint8_t* snapshot;
         const uint8_t* reply;
-        bool unmapping{};
+        bool unfenced{};
     };
 
     Queue queue_;
     Slot* slots_{};
     Pending* pending_{};
+    internal::ObjectIndex staged_;
     unsigned free_{}, count_{};
     uint64_t slots_iova_{}, last_fence_{};
     uint8_t* extra_{};
@@ -84,8 +87,9 @@ public:
         return true;
     }
 
-    /** Call with the owner's strictly increasing fence. A full queue consumes
-     * neither the fence nor the request. Kick once after a batch. */
+    /** The monotonically increasing cookie also identifies fenced commands
+     * on the wire. Host-only resource bookkeeping needs an acknowledgement
+     * but publishes no GPU completion. A full queue consumes neither. */
     template <class Command>
     bool submit(const Command& cmd, uint64_t fence, uint32_t reply_type, unsigned reply_bytes) {
         static_assert(sizeof(Command) >= sizeof(Header) &&
@@ -95,14 +99,26 @@ public:
             return false;
         Header header;
         memcpy(&header, &cmd, sizeof(header));
-        const bool unmapping = header.type == gpu_cmd::unmap_blob && !header.flags &&
-                               !header.fence && sizeof(Command) == sizeof(Resource) &&
-                               reply_type == gpu_reply::ok && reply_bytes == sizeof(Header);
-        if (header.context || (!unmapping && (header.flags != 1 || header.fence != fence)))
+        const bool unfenced = !header.flags;
+        if (unfenced) {
+            // Never accept a backing, scanout or draw operation here. The
+            // device can return an unfenced request before GPU retirement.
+            const bool binding =
+                header.type == gpu_cmd::attach_resource || header.type == gpu_cmd::detach_resource;
+            if ((!binding && header.type != gpu_cmd::unmap_blob && header.type != gpu_cmd::unref) ||
+                binding != bool(header.context) || header.fence ||
+                sizeof(Command) != sizeof(Resource) || reply_type != gpu_reply::ok ||
+                reply_bytes != sizeof(Header))
+                return false;
+        } else if (header.context || header.flags != 1 || header.fence != fence)
             return false;
         const auto index = free_;
         const auto addr = slots_iova_ + index * sizeof(Slot);
         memcpy(slots_[index].command, &cmd, sizeof(cmd));
+        // Without an echoed fence number, an untouched reply must not
+        // look like a successful control acknowledgement from a prior use.
+        if (unfenced)
+            memset(slots_[index].reply, 0, sizeof(Header));
         if (!queue_.submit_command(index * 2, index * 2 + 1, addr, sizeof(cmd),
                                    addr + offsetof(Slot, reply), reply_bytes, fence))
             return false;
@@ -110,7 +126,7 @@ public:
         pending_[index].reply_type = reply_type;
         pending_[index].reply = slots_[index].reply;
         pending_[index].context = 0;
-        pending_[index].unmapping = unmapping;
+        pending_[index].unfenced = unfenced;
         last_fence_ = fence;
         return true;
     }
@@ -141,9 +157,11 @@ public:
         if (header.flags != 1 || header.fence <= last_fence_)
             return false;
         const size_t end = offset + bytes + reply_bytes;
-        for (unsigned i = 0; i < count_; ++i)
-            if (offset < pending_[i].staging_end && pending_[i].staging_begin < end)
-                return false;
+        // Live intervals never overlap. The last start before end is the
+        // only predecessor we need to check, regardless of queue capacity.
+        const auto* prior = staged_.floor(end - 1);
+        if (prior && static_cast<Pending*>(prior->object)->staging_end > offset)
+            return false;
         // collect() has inline storage for ordinary fence replies. Only a
         // larger capability payload needs a separately reserved snapshot.
         auto* snapshot =
@@ -151,16 +169,25 @@ public:
         if (reply_bytes > sizeof(Edid) && !snapshot)
             return false;
         const auto index = free_;
+        auto& record = pending_[index];
+        if (!staged_.insert(record.staging, offset, &record)) {
+            free(snapshot);
+            return false;
+        }
         if (command != memory + offset)
             memcpy(memory + offset, command, bytes);
         if (!queue_.submit_command(index * 2, index * 2 + 1, iova + offset, bytes,
                                    iova + offset + bytes, reply_bytes, header.fence)) {
+            staged_.remove(record.staging);
             free(snapshot);
             return false;
         }
-        free_ = pending_[index].next;
-        pending_[index] = {0,   reply_type, header.context,         offset,
-                           end, snapshot,   memory + offset + bytes};
+        free_ = record.next;
+        record.reply_type = reply_type;
+        record.context = header.context;
+        record.staging_end = end;
+        record.snapshot = snapshot;
+        record.reply = memory + offset + bytes;
         last_fence_ = header.fence;
         return true;
     }
@@ -184,12 +211,16 @@ public:
         memcpy(snapshot, record.reply, c.length);
         Header h;
         memcpy(&h, snapshot, sizeof(h));
-        if (h.context != record.context ||
-            (record.unmapping ? h.flags != 0 : h.flags != 1 || h.fence != c.cookie))
+        // A response without FENCE need not echo a context or fence ID.
+        // The used descriptor identifies the exact private request slot.
+        if (record.unfenced ? h.flags != 0
+                            : h.context != record.context || h.flags != 1 || h.fence != c.cookie)
             return abandon();
         const bool rejected = h.type >= gpu_reply::error && h.type <= gpu_reply::invalid_parameter;
         if ((rejected && c.length != sizeof(Header)) ||
-            (!rejected && (h.type != pending_[index].reply_type || c.length != c.submitted)))
+            (!rejected && (h.type != record.reply_type || c.length != c.submitted)))
+            return abandon();
+        if (record.staging_end && !staged_.remove(record.staging))
             return abandon();
         auto* allocation = record.snapshot;
         record = {};
@@ -219,6 +250,10 @@ public:
 
     void suppress_interrupts() {
         queue_.suppress_interrupts();
+    }
+
+    template <class Monitor> bool monitor_used(Monitor monitor) const {
+        return !failed_ && queue_.monitor_used(monitor);
     }
 
     bool arm_interrupts() {

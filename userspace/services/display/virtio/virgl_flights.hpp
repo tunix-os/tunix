@@ -10,10 +10,36 @@
 namespace tunix::display::virtio {
 using tunix::render::RenderTimeline;
 
-/** Private to the queue and the texture it writes. A snapshot can outlive the
- * producing stream and its writable status page. Retire in submission order
- * so a failed earlier command also poisons a dependent blit. */
 enum class SnapshotResult : uint8_t { ready, pending, failed };
+
+/** Only a private, unpinned backing can accept a later write on the same
+ * command stream. Retire in stream order, including failures, but let
+ * only the latest write expose a result. A ready snapshot can outlive
+ * its producer, so no stream pointer survives retirement. */
+struct SnapshotReceipt {
+    RenderTimeline* writer{};
+    uint64_t point{};
+    SnapshotResult state{};
+};
+
+/** A publication which passed the device's notification test needs one
+ * doorbell before blocking. Several can share the write. Publishers hold
+ * the queue mutex, but the dispatcher's end-of-batch flush need not take
+ * it. Claim before writing so a concurrent publication cannot be lost. */
+class QueueNotification {
+    bool pending_{};
+
+public:
+    void request() {
+        __atomic_store_n(&pending_, true, __ATOMIC_RELEASE);
+    }
+
+    template <class Notify> void flush(Notify notify) {
+        if (__atomic_load_n(&pending_, __ATOMIC_RELAXED) &&
+            __atomic_exchange_n(&pending_, false, __ATOMIC_ACQUIRE))
+            notify();
+    }
+};
 
 /** Render dispatcher only. Isolated presentations interrupt normally. During
  * a burst, each submit harvests the previous completions and the dispatcher
@@ -54,7 +80,7 @@ public:
 class VirglFlights {
     struct Record {
         RenderTimeline* client;
-        SnapshotResult* snapshot;
+        SnapshotReceipt* snapshot;
         uint64_t sequence;
         size_t end;
         bool done, failed;
@@ -106,14 +132,16 @@ public:
     }
 
     bool publish(uint64_t fence, RenderTimeline& timeline, uint64_t sequence, size_t end,
-                 SnapshotResult* snapshot = nullptr) {
+                 SnapshotReceipt* snapshot = nullptr) {
         if (full() || (count_ && fence != first_ + count_) || !end ||
-            (snapshot && *snapshot != SnapshotResult::ready) || !timeline.submit(sequence))
+            (snapshot && (snapshot->state == SnapshotResult::failed ||
+                          (snapshot->writer && snapshot->writer != &timeline))) ||
+            !timeline.submit(sequence))
             return false;
         if (!count_)
             first_ = fence;
         if (snapshot)
-            *snapshot = SnapshotResult::pending;
+            *snapshot = {&timeline, sequence, SnapshotResult::pending};
         slots_[fence % depth_] = {&timeline, snapshot, sequence, end, false, false};
         tail_ = end;
         ++count_;
@@ -143,8 +171,11 @@ public:
                 if (target && (head.client->lost || target <= head.sequence))
                     notify(&status->completed);
             }
-            if (head.snapshot)
-                *head.snapshot = head.client->lost ? SnapshotResult::failed : SnapshotResult::ready;
+            if (head.snapshot && head.snapshot->point == head.sequence) {
+                head.snapshot->writer = nullptr;
+                head.snapshot->state =
+                    head.client->lost ? SnapshotResult::failed : SnapshotResult::ready;
+            }
             head_ = head.end;
             ++first_;
             --count_;

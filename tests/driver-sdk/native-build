@@ -5,6 +5,10 @@
 set -eu
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin
 export MAKEFLAGS="-j$(nproc)"
+# Borrow the compiler, but build against this guest's headers and static
+# runtime. The installed driver package still supplies the protocol headers.
+export CPATH=/usr/libexec/driver-test/include
+export LDFLAGS=-B/usr/libexec/driver-test/lib/
 tpkg add /tmp/driver-dev.tpkg
 cd /tmp
 printf '%s\n' '#include <tunix/driver/nic_transport.hpp>' \

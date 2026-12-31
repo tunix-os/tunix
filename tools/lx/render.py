@@ -93,6 +93,8 @@ def prepare(build, jobs, flags):
         cross = base / 'linux-abi.ini'
         options = [
             *flags,
+            # The Linux ABI bridge only implements packet/control exchanges.
+            '-DTUNIX_RENDER_CONTROL_ONLY',
             '-D__tunix__',
             '-I' + str(ROOT / 'include'),
             '-I' + str(output / 'include'),

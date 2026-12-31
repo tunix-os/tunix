@@ -6,6 +6,7 @@
 #include "../../../../third_party/virgl/virgl_protocol.h"
 #include <errno.h>
 #include <stddef.h>
+#include <tunix/render_image.h>
 #include <tunix/virgl.h>
 
 namespace tunix::display::virtio {
@@ -87,6 +88,26 @@ constexpr Level mip(const tunix_virgl_image& image, unsigned level) {
 
 constexpr bool supported(const virgl_supported_format_mask& mask, unsigned format) {
     return format < sizeof(mask.bitmask) * 8 && (mask.bitmask[format / 32] & (1u << (format % 32)));
+}
+
+// An exact-format copy avoids a shader conversion on opaque windows. Each
+// layout is optional and must work as both a render target and a sampler.
+struct SnapshotColor {
+    uint32_t virgl, image;
+};
+
+inline constexpr SnapshotColor snapshot_colors[] = {
+    {VIRGL_FORMAT_B8G8R8A8_UNORM, TU_RENDER_ARGB8888},
+    {VIRGL_FORMAT_B8G8R8X8_UNORM, TU_RENDER_XRGB8888},
+    {VIRGL_FORMAT_R8G8B8A8_UNORM, TU_RENDER_ABGR8888},
+    {VIRGL_FORMAT_R8G8B8X8_UNORM, TU_RENDER_XBGR8888}};
+
+inline uint64_t snapshot_layouts(const virgl_caps_v2& caps) {
+    uint64_t layouts = TU_RENDER_BGRA8_V1;
+    for (auto color : snapshot_colors)
+        if (supported(caps.v1.render, color.virgl) && supported(caps.v1.sampler, color.virgl))
+            layouts |= tunix_render_color_layout(color.image);
+    return layouts;
 }
 
 /** Validate before assigning a host ID. Charge the complete mip tree including

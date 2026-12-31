@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Tunix contributors
 
 #include "display_selection.hpp"
+#include "native_pacing.h"
 #include "native_topology.h"
 #include <stdlib.h>
 #include <string.h>
@@ -54,10 +55,41 @@ static void topology_changes() {
     free(t);
 }
 
+static void output_pacing() {
+    NativePacing a{}, b{};
+    constexpr uint64_t ms = 1000000, start = 50 * ms;
+    const auto slow = frame_period_ns(50000), fast = frame_period_ns(144000);
+    assert(slow == 20 * ms && fast == 6944444);
+    assert(next_frame_delay_ms(&a, slow, ms) == 19);
+    assert(next_frame_delay_ms(&b, fast, ms) == 6);
+    assert(next_frame_delay_ms(&b, fast, fast) == 1);
+
+    // Both heads see a press. The fast head may already have retired,
+    // but advancing it must leave the slow head's buffer lease alone.
+    assert(!advance_feedback(&a, slow, start, start, start + ms, true));
+    assert(advance_feedback(&b, fast, start, start, start + ms, false));
+    assert(!advance_feedback(&a, slow, start, start + ms, start + 2 * ms, true));
+    assert(next_frame_delay_ms(&a, slow, 3 * ms) == 1);
+    assert(next_frame_delay_ms(&a, slow, 3 * ms) == 17);
+
+    // A stream of fresh presses cannot unpace key repeat. Once it ends,
+    // a new burst can advance the next frame. Ignore stale or future input.
+    for (unsigned n = 1; n <= 8; ++n) {
+        const auto now = start + n * 10 * ms;
+        assert(!advance_feedback(&a, slow, now, now, now, false));
+    }
+    const auto next = start + 100 * ms;
+    assert(!advance_feedback(&a, slow, next, next - slow, next, false));
+    assert(!advance_feedback(&a, slow, next, next + ms, next, false));
+    assert(advance_feedback(&a, slow, next, next, next, false));
+    assert(!advance_feedback(&b, fast, next, next, next + fast - ms, false));
+}
+
 // The display fixture is a separate executable built from published headers.
 int main(int argc, char** argv) {
     assert(argc == 2);
     topology_changes();
+    output_pacing();
     tunix_display_connector ordered[]{{1, 1440, 900, 0}, {1 | TU_DISPLAY_SEAT_OUTPUT, 800, 600, 0}};
     unsigned seat = TU_DISPLAY_CONNECTED_OUTPUT;
     assert(tunix::display::choose_connector(ordered, 2, seat) && seat == 1);

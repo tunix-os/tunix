@@ -85,6 +85,7 @@ struct Cell {
 struct View {
     struct wl_list recent;
     uint64_t id;
+    uint64_t feedback_ns; ///< Last forwarded press awaiting visible damage, monotonic ns.
     struct Workspace* space;
     struct Output* monitor;
     struct wl_list link;

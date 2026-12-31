@@ -2,10 +2,12 @@
 // Copyright (c) 2026 Tunix contributors
 
 #include "funded.hpp"
+#include "render_queues.hpp"
 #include "unix_lanes.hpp"
 #include <kernel/user_iovecs.hpp>
 #include <kernel/vfs_nodes.hpp>
 #include <kernel/ipc.hpp>
+#include <kernel/device_runtime.hpp>
 #include <kernel/interactive_profile.hpp>
 #include <kernel/cap_profile.hpp>
 #include <kernel/heap.hpp>
@@ -589,6 +591,21 @@ struct Duplex : Transport {
     PollSource peer_events;
 };
 
+// Only packet transports can be render endpoints. Allocate ring backing
+// only after enrollment. The authenticated service role is independent of
+// the response size used to determine writability.
+struct PacketPair : Duplex {
+    render_queues::Port submissions;
+};
+
+render_queues::Port* render_port(Transport& transport) {
+    if (transport.kind != TransportKind::packet ||
+        transport.endpoints[0].binding != ClientBinding::live ||
+        transport.endpoints[1].service_peer.flags != TUNIX_SERVICE_PEER_RENDER)
+        return nullptr;
+    return &static_cast<PacketPair&>(transport).submissions;
+}
+
 // The pair exists independently of enrollment. A persistent event watcher
 // can therefore subscribe before either process makes its first libc call.
 // No shared pages or lane metadata are required for an idle socketpair.
@@ -680,6 +697,8 @@ void discard_closed(Queue& queue) {
 
 void close_endpoint(Endpoint& endpoint) {
     auto& transport = *endpoint.transport;
+    if (auto* port = render_port(transport))
+        port->revoke();
     // Publish peer EOF before its write error. A poller can observe each queue
     // independently, including while discarded descriptor references retire.
     if (endpoint.output) {
@@ -1219,6 +1238,9 @@ unsigned ready(vfs::File& file) {
         } else if (endpoint.output->room() >= needed)
             result |= TU_POLLOUT;
     }
+    auto& transport = *endpoint.transport;
+    if (auto* port = render_port(transport))
+        result |= port->ready(&endpoint != transport.endpoints);
     return result;
 }
 
@@ -1326,6 +1348,27 @@ bool transport_file(const vfs::File& file) {
     return file.operations == &operations || file.operations == &service_operations ||
            file.operations == &leaf_operations;
 }
+}
+
+render_queues::Port* render_queues::resolve(user::Process& process, vfs::File& file, unsigned& side,
+                                            PollSource*& peer) {
+    if (file.operations != &service_operations)
+        return nullptr;
+    auto& endpoint = *static_cast<Endpoint*>(file.context);
+    auto& transport = *endpoint.transport;
+    const auto& server = transport.endpoints[1];
+    auto* port = render_port(transport);
+    if (!port)
+        return nullptr;
+
+    side = &endpoint == &server;
+    if (side ? server.service_peer.provider != process.incarnation ||
+                   !device::may_publish_render(process)
+             : !image_owner(endpoint))
+        return nullptr;
+    auto& duplex = static_cast<Duplex&>(transport);
+    peer = side ? &transport.events : &duplex.peer_events;
+    return port;
 }
 
 bool worker_transport(const vfs::File& file) {
@@ -1658,7 +1701,12 @@ long create_transport(unsigned flags, TransportKind kind, vfs::File* (&files)[2]
     if (!pipe && !accounting)
         accounting = &copied_transport_accounting;
     const bool standalone = anonymous_pair && kind == TransportKind::stream;
-    const auto bytes = pipe ? sizeof(Pipe) : standalone ? sizeof(StreamPair) : sizeof(Duplex);
+    const bool packet = kind == TransportKind::packet;
+    const auto bytes = pipe         ? sizeof(Pipe)
+                       : standalone ? sizeof(StreamPair)
+                       : packet     ? sizeof(PacketPair)
+                                    : sizeof(Duplex);
+    static_assert(alignof(PacketPair) <= alignof(StreamPair));
     const auto allocation = bytes + 2 * sizeof(vfs::File);
     if (accounting && !accounting->charge(allocation))
         return -TU_ENFILE;
@@ -1684,10 +1732,15 @@ long create_transport(unsigned flags, TransportKind kind, vfs::File* (&files)[2]
         forward = &single->queue;
         forward->pipe = &single->backing;
     } else {
-        auto* duplex =
-            standalone ? static_cast<Duplex*>(new (storage) StreamPair{}) : new (storage) Duplex{};
-        if (standalone)
-            static_cast<StreamPair*>(duplex)->creator_uid = authority.user.real;
+        Duplex* duplex;
+        if (standalone) {
+            auto* pair = new (storage) StreamPair{};
+            pair->creator_uid = authority.user.real;
+            duplex = pair;
+        } else if (packet)
+            duplex = new (storage) PacketPair{};
+        else
+            duplex = new (storage) Duplex{};
         common = duplex;
         for (auto& queue : duplex->queues) {
             queue.accounting = accounting;
@@ -1888,6 +1941,11 @@ long socket_pair(int domain, int type, int protocol, uintptr_t address) {
 
 void shutdown_socket(vfs::File& file, int how, bool drain) {
     auto& endpoint = *static_cast<Endpoint*>(file.context);
+    // A render submission requires a response on this same connection.
+    // Losing either direction stops both rings before the socket wakes its
+    // waiters. Pending work may already have been accepted by the driver.
+    if (auto* port = render_port(*endpoint.transport))
+        port->revoke();
     if (how != 0) {
         LockedIrq guard(endpoint.output->lock);
         endpoint.output->stop_direct();

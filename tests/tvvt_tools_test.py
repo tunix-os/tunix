@@ -13,6 +13,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
+import qemu_platform
 import run_qemu
 import tvvt_wc_report as wc
 import wayland_w9
@@ -34,6 +35,18 @@ class DisplayTests(unittest.TestCase):
         for size in ('-1M', '0G', '1G,other=on', '257M', '1', '17179869184G'):
             with patch.dict(os.environ, QEMU_GPU_HOSTMEM=size), self.assertRaises(ValueError):
                 run_qemu.display_device('virtio-vga-gl', '1600x900')
+
+    def test_render_notifications(self):
+        for enabled in ('1', '0'):
+            with patch.dict(os.environ, QEMU_GPU_IOEVENTFD=enabled, QEMU_GPU_HOSTMEM='0'):
+                self.assertEqual(qemu_platform.gpu_device_suffix('virtio-vga'), '')
+                self.assertEqual(qemu_platform.gpu_device_suffix('virtio-vga-gl'),
+                                 ',ioeventfd=' + ('on' if enabled == '1' else 'off'))
+                model = json.loads(run_qemu.display_device('virtio-vga-gl', '1600x900'))
+                self.assertEqual(model['ioeventfd'], enabled == '1')
+                self.assertNotIn('hostmem', model)
+        with patch.dict(os.environ, QEMU_GPU_IOEVENTFD='1,other=on'), self.assertRaises(ValueError):
+            qemu_platform.gpu_device_options('virtio-vga-gl')
 
     def test_modes(self):
         for model in ('virtio-vga', 'virtio-vga-gl'):
@@ -140,8 +153,14 @@ class ReportTests(unittest.TestCase):
                   'XCB create+destroy n=10 mean=12 ns\n'
                   '32 reps @ 0.1 msec ( 10000.0/sec): PutImage 100x100 square\n'
                   '32 reps @ 0.2 msec ( 5000.0/sec): ShmPutImage 100x100 square\n')
-        for start, frames in ((0, 400), (3200000000, 390), (3000000000, 380)):
+        samples = [(0, 400), (3200000000, 390), (3000000000, 380)]
+        samples.extend((6000000000, 200) for _ in range(4))
+        samples.extend((9000000000, 10 if i else 170) for i in range(8))
+        for start, frames in samples:
             report += (f'Wayland swaps 640x480 frames={frames} start={start} '
+                       'elapsed=2000000000 cpu=500 ns renderer=GPU\n')
+        for start, frames in samples:
+            report += (f'Wayland translucent swaps 640x480 frames={frames} start={12000000000 + start} '
                        'elapsed=2000000000 cpu=500 ns renderer=GPU\n')
         for op in ('sync', 'commit', 'descriptor'):
             report += f'Wayland {op} n=100 mean=12 p50=10 p95=20 p99=31 cpu=4 ns\n'
@@ -163,6 +182,11 @@ class ReportTests(unittest.TestCase):
             pair = results['wayland']['concurrent_swaps']
             self.assertEqual(pair['overlap_ns'], 1800000000)
             self.assertEqual(pair['submissions_per_second'], 350)
+            scaling = results['wayland']['swap_scaling']
+            self.assertEqual(results['wayland']['translucent_scaling']['4']['fairness'], 1)
+            self.assertEqual(scaling['4']['fairness'], 1)
+            self.assertEqual(scaling['4']['client_cpu_ns_per_swap'], 2.5)
+            self.assertLess(scaling['8']['fairness'], 0.25)
             self.assertNotIn('slots', results['wayland'])
             counters = 'Desktop slots: registrations=5 attachments=800 acquisitions=60\n'
             xwayland_fixture.collect_x11_benchmark(report, root, compositor_log=counters)
@@ -178,9 +202,11 @@ class ReportTests(unittest.TestCase):
             for old, new in [('Accelerated: yes', 'Accelerated: no'), ('p95=6', 'p95=10'),
                              ('32 reps', '16 reps'), ('ShmPutImage', 'PutImage'),
                              ('descriptor n=100', 'descriptor n=10'), ('p99=31', 'p99=9'),
+                             ('translucent swaps', 'swaps'),
                              ('Wayland sync', 'Wayland commit'),
                              ('start=3200000000', 'start=5100000000'),
                              ('start=3000000000', 'start=1900000000'),
+                             ('start=9000000000', 'start=5000000000'),
                              ('elapsed=2000000000', 'elapsed=1000'), ('renderer=GPU', 'renderer=CPU'),
                              ('frames=400', 'frames=0'),
                              ('GL_RENDERER: GPU', 'GL_RENDERER: CPU'), ('640x480', '800x600'),

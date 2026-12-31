@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (c) 2026 Tunix contributors
 
+#include "render_queues.hpp"
 #include "unix_lanes.hpp"
 #include <kernel/local_socket.hpp>
 #include <kernel/display_surface.hpp>
@@ -21,6 +22,8 @@ constinit Pool* const pools[]{&terminal::direct::bindings, &stream_service::bind
 }
 
 long notify(unsigned operation, uint64_t protocol, uint64_t identity) {
+    if (protocol == TU_INTERFACE_RENDER_QUEUE && operation == TU_BINDING_KICK)
+        return ipc::render_queues::kick(*user::current_task()->process, identity);
     if (protocol != TU_INTERFACE_UNIX ||
         (operation != TU_BINDING_WAIT && operation != TU_BINDING_KICK &&
          operation != TU_BINDING_POLL_READ))
@@ -59,6 +62,8 @@ long control(unsigned operation, uintptr_t address) {
                 }
         vfs::put(file);
     }
+    if (request.interface == TU_INTERFACE_RENDER_QUEUE)
+        return ipc::render_queues::control(process, operation, request, address);
     if (request.interface == TU_INTERFACE_UNIX)
         return ipc::direct::control(process, operation, request, address);
     Pool* selected = nullptr;
@@ -101,6 +106,7 @@ long control(unsigned operation, uintptr_t address) {
 void retire_process(user::Process& process) {
     device::display_surface::retire_process(process);
     ipc::nic_queues_retire(process);
+    ipc::render_queues::retire(process);
     ipc::direct::retire(process);
     for (auto* pool : pools)
         pool->retire_process(process);
@@ -114,12 +120,14 @@ FilesChange::FilesChange(vfs::Files& files) : files_(files) {
 void FilesChange::retire(unsigned descriptor) {
     if (descriptor >= vfs::max_descriptors)
         return;
+    ipc::render_queues::retire(files_, int(descriptor));
     ipc::direct::retire(files_, int(descriptor));
     for (auto* pool : pools)
         pool->retire_files(files_, int(descriptor));
 }
 
 void FilesChange::retire_all() {
+    ipc::render_queues::retire(files_, -1);
     ipc::direct::retire(files_, -1);
     for (auto* pool : pools)
         pool->retire_files(files_, -1);

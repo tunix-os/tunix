@@ -47,6 +47,9 @@ bool native_read_pixels(struct NativeDesktop*, struct wlr_buffer*, uint32_t* pix
 /// Start the refresh budget before composing a frame.
 void native_begin_frame(struct NativeDesktop*, bool profile, bool delay_present);
 bool native_frame_pending(const struct NativeDesktop*);
+/// Wayland loop only. A focused view damaged its surface after a local press
+/// at the given monotonic time in ns. Never interrupts a presentation.
+void native_feedback(struct NativeDesktop*, uint64_t pressed_ns);
 /// Invoke the callback on the Wayland loop after an asynchronous frame retires.
 void native_on_retired(struct NativeDesktop*, void (*callback)(void*), void* context);
 struct NativeFrameTiming native_frame_timing(const struct NativeDesktop*);

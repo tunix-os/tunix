@@ -169,6 +169,15 @@ load, joined guest timings and EGL frame pacing. The
 [keyboard delivery benchmark](graphics-render-plan.md#wayland-key-latency)
 keeps the window static and times guest IRQ entry to the client callback.
 
+For rendering contention, use `TVVT_NATIVE_RENDERER=egl` and
+`TVVT_W9_LOADS="idle render"` with `benchmark-tvvt-interactive`. The
+`render` load runs one independent EGL client per guest CPU with swap
+interval zero. Check their frame counts alongside the GUI and terminal
+percentiles. A faster input response at the expense of starving the
+renderers is a different result from reducing the cost of each swap.
+Use the [throughput tests](xwayland.md) for per-client fairness and
+blended windows.
+
 Both profiles use QEMU's EGL headless display listener with RFB capture to
 keep the host refresh cadence fixed. The listener also works with the guest's
 software renderer and avoids RFB's adaptive idle polling. The RFB frontend

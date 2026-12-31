@@ -224,6 +224,18 @@ public:
             ring_.available[0] = 1;
     }
 
+    /** Offer one bounded wait on the coherent used-ring header. On x86
+     * the little-endian flags and index share an aligned 32-bit word.
+     * Match the last collected index so a racing completion prevents sleep.
+     * A wake (including a flag change) proves nothing about DMA retirement.
+     * The queue owner must collect again and arm interrupts before blocking. */
+    template <class Monitor> bool monitor_used(Monitor monitor) const {
+        if (!live_ || corrupt_)
+            return false;
+        const auto expected = uint32_t(collected_) << 16 | ring_.used[0];
+        return monitor(reinterpret_cast<const volatile uint32_t*>(ring_.used), expected);
+    }
+
     /** Arm before checking used again. A completion racing enrollment either
      * causes an interrupt or makes this return false, requiring another scan. */
     bool arm_interrupts() {

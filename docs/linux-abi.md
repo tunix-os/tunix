@@ -107,6 +107,13 @@ For a build with `LX_RENDER=1` and an active render provider, try
 The sample resizes its surface and exits. Ordinary Wayland clients can
 use software buffers without a render grant.
 
+The GNU ABI build of Mesa uses the same [render provider](render-contract.md)
+and mapped command payloads as native clients. It sends requests over the
+control socket and can wait for a device timeline point there. The optional
+native submission queues and combined event wait require Tunix libc.
+Building this variant needs host development headers and libraries for
+Mesa's enabled platforms, including Xlib/XCB and the XCB extensions.
+
 ## CPython and pip
 
 Load a Linux extension in **Linux CPython**. Native applications can exchange

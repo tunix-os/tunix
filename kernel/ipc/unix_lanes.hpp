@@ -36,6 +36,8 @@ struct Pages {
     bool prepare(uint32_t uid, unsigned pages);
     void release();
     void* at(size_t offset = 0) const;
+    /// Activate a protected direct mapping. Owner retires it before releasing the pages.
+    uintptr_t map(user::Space&, void* owner, bool writable) const;
 };
 
 /// Kernel readers own an immutable extent layout until commit or abort.

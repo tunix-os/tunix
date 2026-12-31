@@ -3,7 +3,7 @@
 # Copyright (c) 2026 Tunix contributors
 
 """Exercise isolated AHCI disks; never opens a host block device."""
-from qemu_platform import (GUEST_MEMORY_MIB, gpu_aperture, gpu_aperture_options, native_wait_args,
+from qemu_platform import (GUEST_MEMORY_MIB, gpu_aperture, gpu_device_options, gpu_device_suffix, native_wait_args,
                            native_wait_profile)
 import argparse
 import contextlib
@@ -671,10 +671,10 @@ def run(args):
                    *uefi.flags(args, work)]
         def graphics_device(driver, resolution):
             if not args.tvvt_extended:
-                return f'{driver},bus=gpurp,iommu_platform=on,{resolution}{gpu_aperture_options(driver)}'
+                return f'{driver},bus=gpurp,iommu_platform=on,{resolution}{gpu_device_suffix(driver)}'
             # Distinct modes catch coordinate, buffer-size and ownership mixups.
             return json.dumps({'driver': driver, 'bus': 'gpurp', 'id': 'testdisplay',
-                               'iommu_platform': True, **gpu_aperture(driver),
+                               'iommu_platform': True, **gpu_device_options(driver),
                                'max_outputs': 3 if args.tvvt_hotplug else 2,
                                'outputs': [{'name': 'Primary', 'xres': 1920, 'yres': 1080},
                                            {'name': 'Side', 'xres': 1280, 'yres': 800}]})
@@ -1213,6 +1213,8 @@ def run(args):
                                         timings[:0] = [line for line in observed.splitlines()
                                                        if line.startswith(('VA GL version=',
                                                                            'VA GLES version='))]
+                                        timings.extend(line for line in observed.splitlines()
+                                                       if line.startswith('render NOP batch='))
                                     if suite == 'vm':
                                         wake = [line for line in observed.splitlines()
                                                 if line.startswith('vm wake ')]
@@ -1769,7 +1771,7 @@ if __name__ == '__main__':
     parser.add_argument('--tvvt-native-latency', action='store_true')
     parser.add_argument('--tvvt-interactive-samples', type=int, default=0,
                         help='run desktop GUI and terminal latency cases with and without CPU load')
-    parser.add_argument('--tvvt-w9-load', choices=('idle', 'cpu', 'io', 'gpu', 'glmark'),
+    parser.add_argument('--tvvt-w9-load', choices=('idle', 'cpu', 'io', 'gpu', 'render', 'glmark'),
                         action='append', default=[])
     parser.add_argument('--tvvt-w9-trace', action='store_true')
     parser.add_argument('--tvvt-w9-animation', type=int, default=0)
@@ -1927,7 +1929,7 @@ if __name__ == '__main__':
         parser.error('--tvvt-interactive-samples requires a positive count, native latency and a production panel')
     if args.tvvt_w9_load and (not args.tvvt_interactive_samples or
             len(args.tvvt_w9_load) != len(set(args.tvvt_w9_load)) or
-            (set(args.tvvt_w9_load) & {'gpu', 'glmark'} and args.tvvt_native != 'egl')):
+            (set(args.tvvt_w9_load) & {'gpu', 'render', 'glmark'} and args.tvvt_native != 'egl')):
         parser.error('select distinct W9 load cases with native latency and VirGL for GPU load')
     if 'glmark' in args.tvvt_w9_load and not args.tvvt_key_latency:
         parser.error('the glmark load requires the key latency profile')
@@ -1968,7 +1970,8 @@ if __name__ == '__main__':
         parser.error('--app-bench requires a root image and its shell')
     if args.app_bench and args.app_bench_samples < 1:
         parser.error('--app-bench-samples must be positive')
-    topology_benchmark = (args.sdk_benchmark and args.native_product in ('userfs', 'platform', 'rust')
+    topology_benchmark = (args.tvvt_native_latency
+                          or args.sdk_benchmark and args.native_product in ('userfs', 'platform', 'rust')
                           or args.tvvt_suite in ('platform-benchmark', 'xwayland-benchmark'))
     if topology_benchmark:
         args.build_cpus = len(args.vcpu_pins)

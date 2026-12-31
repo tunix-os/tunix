@@ -1,0 +1,202 @@
+--- a/src/gallium/winsys/virgl/vtest/virgl_tunix_wire.c
++++ b/src/gallium/winsys/virgl/vtest/virgl_tunix_wire.c
+@@ -35,15 +35,61 @@
+ {
+    struct virgl_vtest_winsys *ws = virgl_vtest_winsys(vws);
+    return __atomic_load_n(&ws->lost, __ATOMIC_ACQUIRE) ||
++#ifndef TUNIX_RENDER_CONTROL_ONLY
++          (ws->queue.view && __atomic_load_n(&ws->queue.view->state, __ATOMIC_ACQUIRE) !=
++                             TU_RENDER_QUEUE_ACTIVE) ||
++#endif
+           (ws->timeline && __atomic_load_n(&ws->timeline->completed,
+                                            __ATOMIC_ACQUIRE) == UINT64_MAX);
+ }
+ 
+ static int
++lose_stream(struct virgl_vtest_winsys *ws)
++{
++   /* A timeout leaves the outcome unknown. Never pair a late reply with
++    * another operation or overwrite a payload still owned by the driver. */
++   __atomic_store_n(&ws->lost, true, __ATOMIC_RELEASE);
++   if (ws->sock_fd >= 0)
++      close(ws->sock_fd);
++   ws->sock_fd = -1;
++   return -EIO;
++}
++
++#ifndef TUNIX_RENDER_CONTROL_ONLY
++static int
++reap_command(struct virgl_vtest_winsys *ws)
++{
++   struct tunix_render_completion reply;
++   if (tunix_render_queue_receive(&ws->queue, &reply, 0) || reply.error)
++      return lose_stream(ws);
++   return 0;
++}
++#endif
++
++/* Plain command buffers have no reply payload. Append disjoint byte
++ * ranges under wire_mutex and consume their ordered acknowledgements
++ * before reusing the lane, crossing to control traffic or synchronizing
++ * with a fence. Never wait for the device merely to reclaim command bytes. */
++static int
++drain_commands(struct virgl_vtest_winsys *ws)
++{
++#ifndef TUNIX_RENDER_CONTROL_ONLY
++   if (ws->command_tail) {
++      while (ws->queue.received != ws->queue.sent) {
++         if (reap_command(ws))
++            return -EIO;
++      }
++      ws->command_tail = 0;
++   }
++#endif
++   return 0;
++}
++
++static int
+ exchange_now(struct virgl_vtest_winsys *ws, struct tunix_virgl_request *req,
+              unsigned *result, int *fd, int input)
+ {
+-   if (ws->sock_fd < 0 || connection_lost(&ws->base))
++   if (ws->sock_fd < 0 || connection_lost(&ws->base) || drain_commands(ws))
+       return -EIO;
+    req->sequence = ++ws->sequence;
+    struct tunix_render_completion reply;
+@@ -94,12 +140,7 @@
+    return 0;
+ 
+ lost:
+-   /* An interrupted receive can be resumed, but a timeout leaves the
+-    * outcome unknown. Never pair a late reply with the next operation. */
+-   close(ws->sock_fd);
+-   ws->sock_fd = -1;
+-   __atomic_store_n(&ws->lost, true, __ATOMIC_RELEASE);
+-   return -EIO;
++   return lose_stream(ws);
+ }
+ 
+ /* Under wire_mutex, consecutive uploads reserve the next sequence. Flush
+@@ -301,6 +342,8 @@
+    req.arguments.batch.count = count * sizeof(*words);
+    mtx_lock(&ws->wire_mutex);
+    int result = flush_uploads(ws);
++   if (!result)
++      result = drain_commands(ws);
+    if (!result) {
+       memcpy(ws->lane, words, req.arguments.batch.count);
+       result = exchange_now(ws, &req, NULL, NULL, -1);
+@@ -316,6 +359,7 @@
+ virgl_tunix_release_pixels(struct virgl_vtest_winsys *ws)
+ {
+    flush_uploads(ws);
++   drain_commands(ws);
+    free(ws->flights);
+    ws->flights = NULL;
+    ws->first_flight = ws->num_flights = ws->flight_capacity = 0;
+@@ -344,6 +388,9 @@
+    uint64_t done = __atomic_load_n(&ws->timeline->completed, __ATOMIC_ACQUIRE);
+    if (done >= sequence)
+       return done == UINT64_MAX ? -EIO : 0;
++   if (drain_commands(ws))
++      return -EIO;
++#ifndef TUNIX_RENDER_CONTROL_ONLY
+    if (ws->features & TU_VIRGL_TIMELINE_EVENT) {
+       int error = flush_uploads(ws);
+       if (error)
+@@ -372,6 +419,8 @@
+       if (done >= sequence)
+          return done == UINT64_MAX ? -EIO : 0;
+    }
++#endif
++   /* The GNU ABI bridge has packet control but no native event waiter. */
+    struct tunix_virgl_request req = {.operation = TU_RENDER_VIRGL_WAIT};
+    req.arguments.wait.sequence = sequence;
+    req.arguments.wait.block = true;
+@@ -671,6 +720,12 @@
+       return -EINVAL;
+ 
+    mtx_lock(&ws->wire_mutex);
++   /* Both the staging descriptors and the ordinary copy path start at
++    * the beginning of the lane. Keep them exclusive of queued commands. */
++   if (drain_commands(ws)) {
++      mtx_unlock(&ws->wire_mutex);
++      return -EIO;
++   }
+    /* Repeated small writes can saturate the synchronous lane
+     * just as a single large upload can. Promote after one lane of traffic
+     * and keep the existing allocation-pressure backoff. No DMA storage is
+@@ -865,6 +920,42 @@
+    return exchange_now(ws, req, NULL, fd, -1);
+ }
+ 
++static int
++submit_draw(struct virgl_vtest_winsys *ws, struct tunix_virgl_request *req,
++            struct virgl_vtest_cmd_buf *cbuf, struct tunix_virgl_submit batch)
++{
++#ifndef TUNIX_RENDER_CONTROL_ONLY
++   if (ws->queue.view && req->operation == TU_RENDER_VIRGL_COMMAND) {
++      if (connection_lost(&ws->base))
++         return -EIO;
++      /* Descriptor credits and command bytes have separate lifetimes.
++       * Keep the pipeline full when only the queue is full. At the end of
++       * the byte lane, drain before overwriting any earlier payload. */
++      if (ws->command_tail > ws->lane_bytes - batch.commands) {
++         if (drain_commands(ws))
++            return -EIO;
++      } else if (ws->queue.sent - ws->queue.received == ws->queue.capacity) {
++         if (reap_command(ws))
++            return -EIO;
++      }
++      req->sequence = ++ws->sequence;
++      req->arguments.batch.offset = ws->command_tail;
++      memcpy((char *)ws->lane + ws->command_tail, cbuf->base.buf, batch.commands);
++      if (tunix_render_queue_submit(&ws->queue, req, 1))
++         return lose_stream(ws);
++      ws->command_tail += batch.commands;
++      return 0;
++   }
++#endif
++   /* Snapshots must have been admitted before a window can publish its
++    * allocation and point. A transfer prefix already owns lane offset 0. */
++   if (drain_commands(ws))
++      return -EIO;
++   char *dest = (char *)ws->lane + batch.uploads * sizeof(struct tunix_virgl_box);
++   memcpy(dest, cbuf->base.buf, batch.commands);
++   return exchange_snapshot(ws, req, batch.snapshot ? &cbuf->base : NULL);
++}
++
+ int
+ virgl_tunix_submit(struct virgl_vtest_winsys *ws, struct virgl_vtest_cmd_buf *cbuf,
+                    uint64_t *sequence)
+@@ -907,10 +998,8 @@
+        * driver can publish a virtqueue descriptor for this batch. */
+       if (ws->features & TU_VIRGL_COHERENT_STORAGE)
+          __asm__ volatile("sfence" ::: "memory");
+-      char *dest = (char *)ws->lane + batch.uploads * sizeof(struct tunix_virgl_box);
+-      memcpy(dest, cbuf->base.buf, batch.commands);
+       ws->upload_count = 0;
+-      error = exchange_snapshot(ws, &req, batch.snapshot ? &cbuf->base : NULL);
++      error = submit_draw(ws, &req, cbuf, batch);
+       if (!error && split) {
+          req = (struct tunix_virgl_request){.operation = TU_RENDER_VIRGL_SUBMIT};
+          req.arguments.submit.snapshot = snapshot->res_handle;
+@@ -938,7 +1027,7 @@
+ bool
+ virgl_tunix_idle(struct virgl_vtest_winsys *ws, uint64_t sequence, bool block)
+ {
+-   if (__atomic_load_n(&ws->lost, __ATOMIC_ACQUIRE))
++   if (connection_lost(&ws->base))
+       return false;
+    if (!sequence || !ws->timeline)
+       return true;
+--- a/src/gallium/winsys/virgl/vtest/virgl_vtest_winsys.h
++++ b/src/gallium/winsys/virgl/vtest/virgl_vtest_winsys.h
+@@ -52,6 +52,7 @@
+ #ifdef __tunix__
+ #ifndef TUNIX_RENDER_CONTROL_ONLY
+    struct tunix_render_queue queue;
++   unsigned command_tail; /* Unacknowledged plain commands own [0, tail). */
+ #endif
+    mtx_t wire_mutex;
+    bool lost;

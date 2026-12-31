@@ -24,7 +24,7 @@ def work_rows(text, case, expected):
 def collect(text, output, loads, count, cpus, trace, animation=0):
     work = {}
     for case in (f'{app}-{load}' for app in ('gui', 'terminal') for load in loads):
-        expected = cpus if case.endswith('-cpu') else 0 if case.endswith('-idle') else 1
+        expected = cpus if case.endswith(('-cpu', '-render')) else 0 if case.endswith('-idle') else 1
         work[case] = work_rows(text, case, expected)
         if trace:
             collect_timing(text, output, case, 'org.tunix.W9.' + case, count)

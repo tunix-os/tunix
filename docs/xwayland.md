@@ -123,6 +123,11 @@ contexts. It does not execute indirect GLX command streams.
 | Present | A full flip can skip that resolve. Each Wayland attachment retires independently. A Present completion paces the client. Deleting an XID or closing the producer cannot recycle storage still in use. |
 | Synchronize | X Sync shared fences use a size-sealed memory file and a process-shared futex. The render provider independently enforces image completion and access rights. |
 
+The bridge intersects both endpoints' layout masks with formats it can
+validate. Mesa requires `TU_RENDER_BRIDGE_COLOR` for additional packed private
+colors. An older bridge that forwarded unfamiliar mask bits retains its
+original BGRA behavior.
+
 The client keeps its own draw target. Export can involve a GPU copy even
 when Xwayland forwards the frame without sampling it. Each window consumes
 its own Present events. Interval 1 requests paced presentation. Interval
@@ -208,7 +213,15 @@ the wall-clock distribution with calling-thread CPU time per transaction.
 | `descriptor` | Create and destroy a one-page SHM pool with descriptor transfer before the sync. |
 | `swaps` | A moving GLES rectangle on a 640×480 surface, swap interval zero, without the application's per-frame round trip in glmark2. Reports submitted frames and total elapsed and thread CPU nanoseconds. |
 | `concurrent_swaps` | Two independent clients repeat the swap test at once. The combined rate uses the first start through the last finish. Inspect the overlap and both individual rates to spot serialization or starvation. |
+| `swap_scaling` | The same workload at 1, 2, 4 and 8 clients. Check the common overlap, per-client rates and Jain's fairness index (1 means equal rates). A high combined rate alone can hide starvation. |
+| `translucent_scaling` | Repeat with half-alpha backgrounds. Overlapping windows require blending where opaque windows can hide the content beneath them. |
 | `slots` | Optional TVVT session totals for [persistent presentation](render-contract.md#persistent-presentation-slots). Compare registrations (descriptor transfers), attachments (uses) and acquisitions (immutable images actually needed). Other clients in the session also contribute. |
+
+For a longer contention check, launch several copies of
+`wayland-swaps --seconds 15` in the same session. Add `--translucent`
+to exercise blending. The default is two seconds after warm-up. The
+client reports the timed interval before testing two resizes. Use only
+complete runs and check that the clients overlapped.
 
 For diagnostic builds, `SCHED_WAKE_PROFILE=1` adds client-thread IPC counters
 to the raw report, including the sampling calls. `PERF_TESTS=1` also reports

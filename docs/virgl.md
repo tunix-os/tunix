@@ -44,10 +44,11 @@ Transferable allocations still carry individual lifetime references.
 | Complete and release | A successful reply names the exact retired request sequence. A completion covers rendering or transfer, independent of display timing. Dropping a local name releases its device attachment. A leaf in another process or an in-flight descriptor message keeps the allocation alive. |
 | Fork, exec and loss | An inherited socket cannot issue render requests. Image retirement closes its provider connection even when another process retains the FD. Shared bytes alone cannot submit work. A replacement driver rejects old leaves with `ESTALE`. Connection loss before a reply leaves that request's outcome unknown. |
 
-The server admits one request per ready connection per poll round and
-reserves space for a reply. A slow reader cannot block another connection.
-The command page bounds each submit. A lane can hold many batches and grow
-within the memory budget.
+The server handles one control packet or a bounded number of queued
+requests per ready connection per turn. It reserves room for each result
+before accepting work. A slow reader cannot block another connection.
+The command page bounds each submit. A lane can hold many batches within
+the memory budget.
 
 ## Mesa transport
 
@@ -79,10 +80,48 @@ queued. Read the completed sequence with acquire ordering, or submit
 `WAIT` for an earlier command on the same connection. `UINT64_MAX` indicates
 loss. Only the driver's private ledger authorizes retirement and storage reuse.
 
-The queue depth determines the number of in-flight submissions. Completions
+With [submission queues](render-contract.md#submission-and-completion-queues),
+the driver accepts 2D clears, blits and blit batches, plus these Mesa operations.
+
+| Queued request | Constraint |
+| --- | --- |
+| `COMMAND`, `QUEUE_UPLOAD` | Keep the referenced bytes stable as specified above. |
+| `SUBMIT` | No snapshot. An exported snapshot requires an FD in the response. |
+| `PRESENT` | Reuse an existing slot. Register the first allocation on the socket. |
+
+Mesa can issue consecutive `COMMAND` requests into disjoint ranges of
+the lane. Each request is published immediately. When the queue fills
+but the lane still has space, Mesa reaps one admission result and keeps
+submitting. It drains outstanding results before reusing the lane,
+switching to control or waiting for pending work. A rejected queued
+command stops the stream because later commands may depend on its result.
+
+First registrations and FD transfers stay on the socket. A swap waits for
+admission before publishing its point on Wayland. It need not wait for GPU
+retirement. Set `TUNIX_RENDER_QUEUE=0` before opening the context to compare
+packet submission with the same graphics workload.
+
+Device descriptor capacity limits in-flight hardware work. Completions
 can arrive out of order. Each completed descriptor becomes reusable immediately,
 while the command bytes and timelines advance in submission order. Synchronous
 resource transitions drain earlier submissions before taking over staging.
+
+The driver tracks live staging ranges by byte offset. A request owns its
+command and response range through completion. An overlapping request fails
+before publication. The lookup cost follows the number of live ranges.
+
+Changing a texture's context membership requires a control-queue
+acknowledgement. The driver drains earlier GPU uses before detaching it.
+It can notify the device once for a detach and attach in distinct contexts,
+then check both replies before publishing the new name. Releasing a host-only
+texture with no guest backing also needs only an acknowledgement after that
+drain. None of these replies advances a client timeline.
+
+For texture creation and short resource acknowledgements, the driver can
+[monitor](pthread-runtime.md) the used index in coherent queue memory
+before parking. The bounded wait budget covers the entire batch. On a
+miss the driver arms interrupts and checks the index again. Only a valid
+reply retires a descriptor.
 
 With `TU_VIRGL_TIMELINE_EVENT`, a client can block on its own stream
 without making the provider wait inside dispatch. One waiter publishes
@@ -97,6 +136,12 @@ outstanding also schedules a final check at the end of that interval. This
 check rearms interrupts and rechecks the used ring before sleeping. An idle
 queue needs no timer. Only device replies advance the timeline.
 
+For concurrent submissions the driver can combine doorbells within a
+dispatch pass. It flushes before a blocking device operation and before
+the next event wait. It never delays an isolated job to form a batch.
+The QEMU VirGL profile enables `ioeventfd` for queue notifications.
+Set `QEMU_GPU_IOEVENTFD=0` to compare the emulated MMIO path.
+
 ### Window snapshots
 
 An asynchronous export requires [deferred acquire](render-contract.md#immutable-color-exchange)
@@ -110,12 +155,19 @@ the swap. Exporting that texture directly would let subsequent writes change
 a frame being sampled or scanned out. A slot reuses the registration and
 eligible storage without exposing a writable texture to the consumer.
 
+An exact match between the source texture and the negotiated private image
+avoids a channel conversion during the blit. Mesa requests this only for a
+format supported by the producer, bridge and consumer. Legacy and sRGB
+paths retain the BGRA conversion. A format change requires a matching slot.
+
 | Situation | Driver action |
 | --- | --- |
-| Reusing a released slot | A skipped frame's backing is still private. After the previous write retires the driver can use it again. On first acquire, issue the immutable leaf for the current point and detach it from the slot. |
+| Replacing an unacquired frame | The same stream can order another write to the still-private backing. Its receipt covers all earlier writes and completes only at the newest point. An earlier failure remains visible. |
+| First acquire | Detach the backing from the slot and issue the immutable leaf for the current point. Further writes cannot modify that leaf. |
 | Released without sampling | Keep the charged texture on its producing resource. Only a retired write and the last leaf's disappearance permit reissue. |
 | Prior write still pending | With `TU_VIRGL_YIELD_REUSE`, the driver can refuse before publication. On `EAGAIN` with a nonzero `name`, wait for `request.sequence - name` and submit with a fresh sequence. |
 | Binding for sampling | Remove the texture from reuse. GPU sampler views can outlive an imported name. |
+| Binding after skipped frames | If the slot is still empty, the driver can prepare one replacement in the producer's empty format pool while earlier draws are already drained. This uses a separate, charged allocation. Failure leaves the ordinary on-demand path available. |
 | Direct scanout | Hold a leaf through the fenced replacement or output disable. The texture can return to the producer after the last leaf closes. |
 | Release, pressure or producer teardown | Reclaim cold storage in return order. Drop spare textures on pressure or teardown. Active leaves keep their backing. |
 

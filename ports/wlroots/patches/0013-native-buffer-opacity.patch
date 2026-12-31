@@ -1,0 +1,53 @@
+--- a/include/wlr/interfaces/wlr_buffer.h
++++ b/include/wlr/interfaces/wlr_buffer.h
+@@ -41,6 +41,16 @@
+  */
+ void wlr_buffer_finish(struct wlr_buffer *buffer);
+ 
++#ifdef __tunix__
++/**
++ * Mark a native buffer that has no DMA-BUF or SHM description as opaque.
++ * Its producer must guarantee this for the entire life of the buffer.
++ * Call once after wlr_buffer_init. Embed tag in the buffer. The tag is
++ * detached automatically at wlr_buffer_finish.
++ */
++void wlr_tunix_buffer_mark_opaque(struct wlr_buffer *buffer, struct wlr_addon *tag);
++#endif
++
+ /**
+  * Allows the registration of a struct wl_resource implementation.
+  *
+--- a/types/buffer/buffer.c
++++ b/types/buffer/buffer.c
+@@ -107,6 +107,19 @@
+ 	return buffer->impl->get_shm(buffer, attribs);
+ }
+ 
++#ifdef __tunix__
++// A device-private image can guarantee opacity without exporting storage.
++// Use an addon so existing wlr_buffer and wlr_buffer_impl layouts stay valid.
++static const struct wlr_addon_interface opaque_tag = {
++	.name = "opaque",
++	.destroy = wlr_addon_finish,
++};
++
++void wlr_tunix_buffer_mark_opaque(struct wlr_buffer *buffer, struct wlr_addon *tag) {
++	wlr_addon_init(tag, &buffer->addons, buffer, &opaque_tag);
++}
++#endif
++
+ bool wlr_buffer_is_opaque(struct wlr_buffer *buffer) {
+ 	void *data;
+ 	uint32_t format = buffer_get_drm_format(buffer);
+@@ -127,7 +140,11 @@
+ 			return true;
+ 		}
+ 	} else {
++#ifdef __tunix__
++		return wlr_addon_find(&buffer->addons, buffer, &opaque_tag) != NULL;
++#else
+ 		return false;
++#endif
+ 	}
+ 
+ 	return !pixel_format_has_alpha(format);

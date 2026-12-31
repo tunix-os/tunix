@@ -9,6 +9,7 @@
 #include <tunix/display_surface.h>
 #include <tunix/event.h>
 #include <tunix/render_selection.h>
+#include "render_queue.h"
 #include <tunix/virgl.h>
 
 /* Exercise the public transport independently of Mesa. In particular, a
@@ -278,14 +279,16 @@ static int probe_completion(struct tunix_render_status* shared, uint64_t point, 
     return 0;
 }
 
+#include "render_benchmark.h"
+
 struct SlotConsumer {
     struct RenderProbe reader;
-    int token, first;
+    int token, first, middle;
     uint64_t allocation, last;
 };
 
-// Pin the first frame, skip subsequent ones and leave the last frame queued.
-// The consumer must still be able to acquire it after the producer exits.
+// Retain the first frame, sample another after several skips and leave
+// the last queued. All three must survive later writes and producer exit.
 static int probe_slots(struct RenderProbe* p, uint64_t provider, uint32_t* lane,
                        struct SlotConsumer* consumer, struct tunix_render_status* shared,
                        int events) {
@@ -350,6 +353,17 @@ static int probe_slots(struct RenderProbe* p, uint64_t provider, uint32_t* lane,
                   tunix_render_snapshot_layout(&view) == TU_RENDER_BGRA8_ACQUIRE &&
                   view.image.ready.sequence == point);
             consumer->first = fd;
+        } else if (frame == probe_frames / 2) {
+            // Bind before release. The provider can prepare the next
+            // texture now, but must never repurpose this sampled backing.
+            acquire.sequence = ++reader.sequence;
+            CHECK(!tunix_render_exchange(reader.fd, &acquire, sizeof(acquire), -1, &done, &fd) &&
+                  !done.error);
+            struct tunix_render_request bind = {.operation = TU_RENDER_VIRGL_IMPORT,
+                                                .sequence = ++reader.sequence};
+            CHECK(!tunix_render_exchange(reader.fd, &bind, sizeof(bind), fd, &done, NULL) &&
+                  !done.error);
+            consumer->middle = fd;
         }
         __atomic_store_n(&status->released, point, __ATOMIC_RELEASE);
         acquire.sequence = ++reader.sequence;
@@ -447,7 +461,7 @@ static int probe_batches(struct RenderProbe* p, void* lane, int held[2]) {
 
 /* Bind on an independent connection after producer disconnect. The first
  * frame must still contain its original pixels, even after backing reuse. */
-static int probe_retained(uint64_t provider, int held[2]) {
+static int probe_retained(uint64_t provider, int held[2], int middle) {
     struct tunix_render_provider info;
     struct RenderProbe p = {.fd = tunix_render_connect(provider, 0, &info)};
     CHECK(p.fd >= 0);
@@ -459,12 +473,14 @@ static int probe_retained(uint64_t provider, int held[2]) {
     uint32_t* pixels = mmap(NULL, getpagesize(), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
     CHECK(pixels != MAP_FAILED);
     close(fd);
-    for (unsigned i = 0; i < 2; ++i) {
+    const unsigned frame[] = {0, probe_frames - 1, probe_frames / 2};
+    for (unsigned i = 0; i < (middle < 0 ? 2u : 3u); ++i) {
+        const int leaf = i < 2 ? held[i] : middle;
         struct tunix_render_request r = {.sequence = ++p.sequence,
                                          .operation = TU_RENDER_BIND_TEXTURE};
         struct tunix_render_completion reply;
-        CHECK(!tunix_render_exchange(p.fd, &r, sizeof(r), held[i], &reply, NULL) && !reply.error);
-        close(held[i]);
+        CHECK(!tunix_render_exchange(p.fd, &r, sizeof(r), leaf, &reply, NULL) && !reply.error);
+        close(leaf);
         r.arguments.transfer.rect = (struct tunix_render_rect){reply.name, 0, 0, 1, 2};
         r.operation = TU_RENDER_UPLOAD;
         r.sequence = ++p.sequence;
@@ -474,7 +490,7 @@ static int probe_retained(uint64_t provider, int held[2]) {
         r.sequence = ++p.sequence;
         CHECK(!tunix_render_exchange(p.fd, &r, sizeof(r), -1, &reply, NULL) && !reply.error);
         for (unsigned y = 0; y < 2; ++y)
-            CHECK(pixels[y] == probe_color(i ? probe_frames - 1 : 0, y));
+            CHECK(pixels[y] == probe_color(frame[i], y));
     }
     CHECK(!munmap(pixels, getpagesize()));
     close(p.fd);
@@ -505,10 +521,48 @@ static int probe_delayed_slot(uint64_t provider, struct SlotConsumer* consumer) 
           tunix_render_snapshot_layout(&view) == TU_RENDER_BGRA8_ACQUIRE &&
           view.image.ready.sequence == consumer->last);
     int retained[2] = {consumer->first, fd};
-    return probe_retained(provider, retained);
+    return probe_retained(provider, retained, consumer->middle);
 }
 
-static int probe_ownership(uint64_t provider, size_t aperture, int abandon) {
+// A draw can depend on state in the preceding draw. Place a malformed
+// command between two NOPs in a separate context. The second NOP must
+// never retire past the error, even though it is already in the queue.
+static int probe_command_halt(uint64_t provider) {
+    struct tunix_render_provider info;
+    const int fd = tunix_render_connect(provider, 0, &info);
+    CHECK(fd >= 0);
+    struct RenderProbe p = {.fd = fd, .sequence = info.result.sequence};
+    struct tunix_virgl_request r = {.operation = TU_RENDER_LANE};
+    const size_t page = getpagesize();
+    r.arguments.lane.bytes = page;
+    int lane_fd;
+    CHECK(!render_request(&p, r, 0, NULL, &lane_fd));
+    char* lane = mmap(NULL, page, PROT_READ | PROT_WRITE, MAP_SHARED, lane_fd, 0);
+    CHECK(lane != MAP_FAILED);
+    close(lane_fd);
+    r = (struct tunix_virgl_request){.operation = TU_RENDER_VIRGL_STREAM};
+    CHECK(!render_request(&p, r, 0, NULL, NULL));
+    struct tunix_render_status* status = (void*)(lane + page - sizeof(*status));
+    struct tunix_render_queue q;
+    CHECK(tunix_render_queue_open(&q, fd, &p.sequence, 3) == 1);
+    struct tunix_virgl_request cmds[3] = {0};
+    for (unsigned i = 0; i < 3; ++i) {
+        cmds[i].sequence = ++p.sequence;
+        cmds[i].operation = TU_RENDER_VIRGL_COMMAND;
+        cmds[i].arguments.batch.offset = i * sizeof(uint32_t);
+        cmds[i].arguments.batch.count = i == 1 ? 2 : sizeof(uint32_t);
+    }
+    memset(lane, 0, 3 * sizeof(uint32_t));
+    CHECK(!tunix_render_queue_submit(&q, cmds, 3));
+    struct pollfd peer = {fd, POLLIN, 0};
+    CHECK(poll(&peer, 1, 5000) == 1 && (peer.revents & POLLHUP));
+    CHECK(__atomic_load_n(&status->completed, __ATOMIC_ACQUIRE) == cmds[0].sequence);
+    CHECK(!munmap(lane, page));
+    close(fd);
+    return 0;
+}
+
+static int probe_ownership(uint64_t provider, size_t aperture, int abandon, int benchmark) {
     struct tunix_render_provider info;
     const int fd = tunix_render_connect(provider, 0, &info);
     CHECK(fd >= 0 && info.protocol == TU_VIRGL_PROTOCOL && info.revision == TU_VIRGL_REVISION);
@@ -552,6 +606,15 @@ static int probe_ownership(uint64_t provider, size_t aperture, int abandon) {
         CHECK(!probe_completion(shared, p.sequence, events));
     }
 
+    if (benchmark)
+        CHECK(!benchmark_queue(&p, r, shared, (features & TU_VIRGL_TIMELINE_EVENT) != 0));
+    CHECK(!check_render_queue(fd, &info, &p.sequence, &r));
+    CHECK(!probe_command_halt(provider));
+    if (features & TU_VIRGL_TIMELINE_EVENT)
+        __atomic_store_n(&shared->wake_at, p.sequence + 1, __ATOMIC_SEQ_CST);
+    CHECK(!render_request(&p, r, 0, NULL, NULL));
+    CHECK(!probe_completion(shared, p.sequence, (features & TU_VIRGL_TIMELINE_EVENT) != 0));
+
     if (aperture) {
         CHECK(features & TU_VIRGL_COHERENT_STORAGE);
         CHECK(!probe_pressure(&p, lane, aperture, abandon));
@@ -573,7 +636,7 @@ static int probe_ownership(uint64_t provider, size_t aperture, int abandon) {
     CHECK(!munmap(lane, getpagesize()));
     close(fd);
     if (features & TU_VIRGL_BATCH_UPLOAD)
-        CHECK(!probe_retained(info.provider, held));
+        CHECK(!probe_retained(info.provider, held, -1));
     if (info.flags & TU_RENDER_PRESENT_SLOTS) {
         CHECK(!probe_delayed_slot(info.provider, &consumer));
         puts("Presentation slots and retained points passed");

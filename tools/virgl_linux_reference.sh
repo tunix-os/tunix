@@ -9,9 +9,8 @@ kernel_image=${1:?usage: virgl_linux_reference.sh KERNEL_IMAGE MODULE_VERSION [a
 module_version=${2:?missing module version}
 vendor=${3:-amd}
 device=virtio-vga-gl,bus=gpurp,iommu_platform=on,xres=1920,yres=1080
-hostmem=$(PYTHONPATH=tools QEMU_GPU_HOSTMEM="${VIRGL_HOSTMEM:-${QEMU_GPU_HOSTMEM:-1G}}" \
-    python3 -B -c 'from qemu_platform import gpu_aperture; print(gpu_aperture("virtio-vga-gl").get("hostmem", 0))')
-if [[ $hostmem != 0 ]]; then device+=",hostmem=$hostmem,blob=on"; fi
+device+=$(PYTHONPATH=tools QEMU_GPU_HOSTMEM="${VIRGL_HOSTMEM:-${QEMU_GPU_HOSTMEM:-1G}}" \
+    python3 -B -c 'from qemu_platform import gpu_device_suffix; print(gpu_device_suffix("virtio-vga-gl"))')
 case $vendor in
   amd) iommu=amd-iommu,intremap=on,dma-remap=on ;;
   intel) iommu=intel-iommu,intremap=on ;;

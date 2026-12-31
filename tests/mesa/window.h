@@ -196,7 +196,7 @@ static int send_frames(int fd, uint64_t provider, uint64_t layout) {
                             EGL_SURFACE_TYPE,
                             EGL_WINDOW_BIT,
                             EGL_ALPHA_SIZE,
-                            8,
+                            (layout & (TU_RENDER_BGRX8_ACQUIRE | TU_RENDER_RGBX8_ACQUIRE)) ? 0 : 8,
                             EGL_NONE};
     EGLConfig config;
     EGLint count;
@@ -211,7 +211,10 @@ static int send_frames(int fd, uint64_t provider, uint64_t layout) {
     EGLSurface output = eglCreateWindowSurface(egl, config, (EGLNativeWindowType)window, NULL);
     CHECK(output && eglMakeCurrent(egl, output, output, context) && eglSwapInterval(egl, 0));
     for (int pass = 0; pass < 4; ++pass) {
-        glClearColor(1 - pass % 2, 0, pass % 2, 1);
+        // An opaque visual must sample alpha one regardless of the stored
+        // value. The receiver checks all four channels after producer exit.
+        const int opaque = layout & (TU_RENDER_BGRX8_ACQUIRE | TU_RENDER_RGBX8_ACQUIRE);
+        glClearColor(1 - pass % 2, 0, pass % 2, opaque ? 0 : 1);
         glClear(GL_COLOR_BUFFER_BIT);
         // GL window coordinates start at the bottom. Put a marker near the
         // top left so an inverted or mirrored export cannot pass this test.

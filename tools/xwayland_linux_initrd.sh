@@ -26,7 +26,7 @@ ninja -j"${JOBS:-32}" -C "$tmp/build"
 DESTDIR="$root" meson install -C "$tmp/build" --no-rebuild
 gcc -O2 tests/xwayland-render/latency.c -o "$root/usr/bin/x11-roundtrip" -lxcb
 gcc -O2 tests/xwayland-render/roundtrip.c -o "$root/usr/bin/wayland-roundtrip" -lwayland-client
-cp tests/wayland/{Makefile,swaps.c,latency.c,latency_load.c,latency_load.h,renderer.h,seat_events.h,window.h} "$tmp"
+cp tests/wayland/{Makefile,swaps_main.c,swaps.c,latency.c,latency_load.c,latency_load.h,renderer.h,seat_events.h,window.h} "$tmp"
 make -j"${JOBS:-32}" -C "$tmp" wayland-latency wayland-swaps PKG_CONFIG=pkg-config CFLAGS=-O2
 install "$tmp/wayland-latency" "$tmp/wayland-swaps" "$root/usr/bin/"
 
