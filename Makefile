@@ -69,6 +69,11 @@ help:
 	  'make benchmark-lx[-uefi]  Compare Linux ABI, native Tunix and Linux KVM costs' \
 	  'make ports-list       List native package recipes' \
 	  'make ports-plan       Explain demo package reuse and rebuilds without compiling' \
+	  'make ports-optimization   Show LTO and PGO selection for the current SDK' \
+	  'make port-train PORT=sqlite   Train a private profile in Tunix' \
+	  'make port-sample PORT=sqlite  Build a trial package with the trained profile' \
+	  'make port-promote PORT=sqlite Select a qualified trial in the local cache' \
+	  'make port-unpin PORT=sqlite   Return to ordinary LTO for this producer' \
 	  'make port-build PORT=bash  Build/stage a package and its dependencies' \
 	  'make port-test PORT=bash   Execute its declared Tunix guest qualification' \
 	  'make demo PORTS="bash"    Add selected packages to the fresh root' \

@@ -19,6 +19,7 @@ The package contains no host executables. [IANA Time Zone Database](https://www.
 make -j32 sdk
 make ports-list
 make ports-plan BUILD_DIR=build PORT=bash
+make -j32 ports-optimization BUILD_DIR=build PORT=bash
 make port-fetch PORT=bash
 make -j32 port-build PORT=bash
 make -j32 port-test PORT=bash
@@ -200,6 +201,7 @@ Other recipe fields:
 | `test_dependencies` | Extra target packages staged for a test only |
 | `guest_test` | Host orchestration command; `{build}` and `{sdk}` expand to workspace paths |
 | `package_name`, `subpackages` | Primary binary name and named additional outputs from the same build |
+| `optimization` | Target level, LTO policy and optional training workload. See [package policy](build-lto.md#package-policy). |
 | `source_date_epoch` | Reproducible-build timestamp, default zero |
 
 ### Cross-compilation environment

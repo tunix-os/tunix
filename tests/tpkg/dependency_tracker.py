@@ -319,6 +319,32 @@ install:
     refused(lambda: migrated.execute('stage', ['dynamic'], binary_only=True), 'api')
 
 
+def missing_feedback_binary(root):
+    # A local profile can outlive the corresponding archives. The ordinary
+    # producer stays usable in binary-only images, even for a split output.
+    fixture = Fixture(root)
+    fixture.profile['flags'] = ['-O2', '-flto']
+    (fixture.sdk / 'sdk.json').write_text(json.dumps(fixture.profile))
+    fixture.recipe('training', 'all:\n\ttrue\ninstall:\n'
+                   '\tinstall -Dm644 COPYING $(DESTDIR)/usr/share/example/license\n'
+                   '\tinstall -Dm644 Makefile $(DESTDIR)/usr/share/example/example.mk\n',
+                   optimization={'pgo': {'training': 'sqlite', 'revision': 1}},
+                   subpackages={'training-dev': {'paths': ['usr/share/example/example.mk']}})
+    fixture.workspace().execute('stage', ['training', 'training-dev'])
+    reader = fixture.workspace('reader')
+    with patch.object(reader.profiles, 'pin', return_value={'digest': '1' * 64}):
+        reader.execute('stage', ['training-dev', 'training'], binary_only=True)
+        assert not reader.resolver.built
+        assert not reader.resolver.choices['training'].manifest['optimization'].get('pgo')
+        reader.execute('stage', ['training-dev'], binary_only=True, exact=True)
+        assert not reader.resolver.built
+        reader.profiles.trials.add('training')
+        refused(lambda: reader.execute('stage', ['training-dev'], binary_only=True),
+                'no compatible binary package')
+        refused(lambda: reader.execute('sample', ['training'], binary_only=True),
+                'no compatible binary package')
+
+
 def native_product(root):
     """Reproduce an SDK archive change with an already-linked guest product."""
     fixture = Fixture(root)
@@ -445,4 +471,5 @@ if __name__ == '__main__':
     with tempfile.TemporaryDirectory(dir=ROOT / 'build', prefix='tpkg-contracts-') as temporary:
         exercise(Path(temporary))
         native_product(Path(temporary) / 'native')
+        missing_feedback_binary(Path(temporary) / 'feedback')
     print('PASS: ABI requirements, source dependencies, lazy staging and legacy migration')

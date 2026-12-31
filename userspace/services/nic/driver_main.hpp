@@ -242,8 +242,8 @@ struct Driver {
             auto* storage = malloc(sizeof(Worker));
             check(storage != nullptr, "queue worker storage");
             workers[i] = new (storage) Worker(*this, i, instance);
-            check(workers[i]->hardware.initialize(policy, registers, arena, arena_bytes, i,
-                                                  rx_depth, tx_depth),
+            check(workers[i]->hardware.initialize<policy>(registers, arena, arena_bytes, i,
+                                                          rx_depth, tx_depth),
                   "NIC queue backend");
         }
         r = request(TUNIX_DEVICE_START_IO);

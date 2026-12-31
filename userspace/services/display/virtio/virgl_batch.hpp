@@ -33,12 +33,14 @@ inline unsigned shader_header(const uint32_t* words) {
 /** Validate a snapshot and rewrite every device resource operand exactly once.
  * Do not forward unrecognized packets. In particular, creating blobs, attaching
  * guest RAM, video and debug controls belong to separate transport operations.
- * The caller discards the entire snapshot on any error. */
+ * The caller discards the entire snapshot on any error. On failure, invalid
+ * points to the offending command header in that private snapshot. */
 template <class Resolve>
-bool translate_virgl(uint32_t* words, size_t count, Resolve resolve, uint32_t* invalid = nullptr) {
+bool translate_virgl(uint32_t* words, size_t count, Resolve resolve,
+                     const uint32_t** invalid = nullptr) {
     while (count) {
         if (invalid)
-            *invalid = words[0];
+            *invalid = words;
         const unsigned opcode = words[0] & 255;
         const unsigned object = (words[0] >> 8) & 255;
         const unsigned length = words[0] >> 16;

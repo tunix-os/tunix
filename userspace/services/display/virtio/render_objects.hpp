@@ -923,7 +923,7 @@ public:
     }
 
     bool translate(uint32_t context, uint32_t* words, size_t count) {
-        uint32_t invalid;
+        const uint32_t* invalid = nullptr;
         const bool valid = translate_virgl(
             words, count,
             [&](uint32_t& id, VirglUse use, uint32_t format) {
@@ -970,9 +970,19 @@ public:
                 return true;
             },
             &invalid);
-        if (!valid)
-            dprintf(2, "virtio-gpu: refused VirGL op=%u object=%u len=%u\n", invalid & 255,
-                    (invalid >> 8) & 255, invalid >> 16);
+        if (!valid) {
+            // Walk only the already validated prefix and only on failure.
+            // Report command boundaries, never the client's payload.
+            uint32_t previous = 0;
+            for (auto* at = words; at < invalid; at += 1 + (previous >> 16))
+                previous = *at;
+            dprintf(2,
+                    "virtio-gpu: refused VirGL op=%u object=%u len=%u context=%u "
+                    "word=%zu/%zu previous=%u/%u/%u\n",
+                    *invalid & 255, (*invalid >> 8) & 255, *invalid >> 16, context,
+                    size_t(invalid - words), count, previous & 255, (previous >> 8) & 255,
+                    previous >> 16);
+        }
         return valid;
     }
 

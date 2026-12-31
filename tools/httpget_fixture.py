@@ -138,7 +138,9 @@ def guest_command(qmp, serial, line, expected=None, profile_large=False, *, time
         time.sleep(.025)
     raise RuntimeError('HTTP guest command timeout: ' + line)
 
-def exercise(qmp, serial, port, profile=False, storage=False, storage_large=0, sysctls=(), profile_large=False, streams=0, owner_profile=False, dhcp=False, lease_peer=None):
+def exercise(qmp, serial, port, profile=False, storage=False, storage_large=0, sysctls=(),
+             profile_large=False, streams=0, owner_profile=False, dhcp=False,
+             lease_peer=None, *, passes=2):
     command = lambda line, expected=None: guest_command(qmp, serial, line, expected, profile_large)
     for setting in sysctls:
         name, value = setting.split('=', 1)
@@ -234,7 +236,7 @@ def exercise(qmp, serial, port, profile=False, storage=False, storage_large=0, s
                 f'http://127.0.0.1:{port}/image.iso'], text=True))
         (serial.parent / 'httpget-linux-baseline.json').write_text(
             json.dumps({'bytes': len(PAYLOAD), 'curl_samples': samples}, indent=2) + '\n')
-        for _ in range(2):
+        for _ in range(passes):
             command(f'httpget --stats --discard http://10.0.2.2:{port}/image.iso', f'discarded {len(PAYLOAD)} bytes')
             for size in (0, 65536):
                 command(f'httpget --stats --write-buffer {size} -o /home/fetched.iso http://10.0.2.2:{port}/image.iso', f'saved {len(PAYLOAD)} bytes')

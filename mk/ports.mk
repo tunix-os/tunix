@@ -13,6 +13,14 @@ PORTS_FEATURE_FLAGS = $(foreach feature,$(PORTS_FEATURES),--feature "$(feature)"
 TPKG_REPLAY_SDK ?= $(SDK_DIR)
 TPKG_LOCK ?=
 export TPKG_CACHE_DIR
+# Keep maintenance builds out of the development SDK. A command-line
+# BUILD_DIR selects its own workspace just as it does for ports-stage.
+TPKG_TRAIN_DIR ?= $(abspath $(if $(filter command line,$(origin BUILD_DIR)),$(BUILD_DIR),$(BUILD_DIR)/optimization))
+TPKG_TRAIN_SDK ?= $(if $(filter command line,$(origin SDK_DIR)),$(SDK_DIR),$(TPKG_TRAIN_DIR)/sdk)
+# Cache readers never initiate a training run or need the training toolchain.
+export TPKG_PGO ?= auto
+export TPKG_PROFILE_DIR ?= $(TPKG_TRAIN_DIR)/feedback
+export TPKG_TRAIN_VM ?= $(TPKG_TRAIN_DIR)/training-vm
 # Demo's ordinary disk userland prefers GNU tools; boot/recovery stays BusyBox.
 # An explicit PORTS= (including empty) retains the caller's selection.
 include mk/demo-ports.mk
@@ -26,6 +34,10 @@ ports-list:
 # recipe here. In particular a dry run should never invoke a compiler.
 PORTS_PLAN_DIR ?= $(if $(filter command line,$(origin BUILD_DIR)),$(BUILD_DIR),$(DEMO_BUILD_DIR))
 PORTS_PLAN_SDK ?= $(if $(filter command line,$(origin SDK_DIR)),$(SDK_DIR),$(abspath $(PORTS_PLAN_DIR))/sdk)
+.PHONY: ports-optimization
+ports-optimization:
+	@$(PYTHON) tools/ports.py optimization $(PORTS_FEATURE_FLAGS) --build-dir "$(PORTS_PLAN_DIR)" --sdk "$(PORTS_PLAN_SDK)" \
+	  $(foreach port,$(or $(PORT),$(PORTS)),--port "$(port)")
 ports-plan:
 ifneq ($(strip $(TPKG_LOCK)),)
 	$(if $(strip $(PORTS_FEATURES)),$(error A tpkg lock already fixes the port features))
@@ -59,10 +71,59 @@ ports-stage: sdk
 	+$(PYTHON) tools/ports.py stage $(TPKG_SELECTION_FLAGS) $(PORTS_FEATURE_FLAGS) \
 	  $(foreach port,$(PORTS),--port "$(port)") --build-dir "$(BUILD_DIR)" --sdk "$(SDK_DIR)"
 endif
+# Train against the release SDK even when invoked from a development build.
+.PHONY: port-train port-sample port-promote port-unpin port-training-vm
+port-training-vm:
+	+$(MAKE) disk root-programs check-gpr sdk BUILD_DIR="$(TPKG_TRAIN_VM)" \
+	  ROOT_DISK=1 ROOT_TRANSPORT=ahci ROOT_BOOT_TEST=1 BUSYBOX=1 BASH=0 \
+	  SELF_TESTS=0 SCHED_DEBUG=0 USER_LTO=1 KERNEL_LTO=1
+port-train: port-training-vm
+port-train port-sample port-promote port-unpin:
+	+$(MAKE) sdk BUILD_DIR="$(TPKG_TRAIN_DIR)" SDK_DIR="$(TPKG_TRAIN_SDK)" \
+	  LTO_DEFAULT=1 USER_LTO=1 SELF_TESTS=0 SCHED_DEBUG=0
+	+IOMMU_TEST_VENDOR="$(IOMMU_TEST_VENDOR)" GNU_PRODUCTS="$(or $(GNU_PRODUCTS),$(GNU_CROSS_DIR)/products)" \
+	  $(PYTHON) -B tools/ports.py \
+	  $(patsubst port-%,%,$@) $(if $(filter port-sample,$@),$(TPKG_SELECTION_FLAGS)) \
+	  $(PORTS_FEATURE_FLAGS) --port "$(PORT)" \
+	  --build-dir "$(TPKG_TRAIN_DIR)" --sdk "$(TPKG_TRAIN_SDK)"
 test-ports:
 	$(PYTHON) tests/ports_test.py $(DEMO_PORTS)
 	$(PYTHON) tests/tpkg/dependency_tracker.py
+	$(PYTHON) -B tests/tpkg/optimization.py "$(BUILD_DIR)"
 test: test-ports
+.PHONY: benchmark-pgo-sqlite benchmark-pgo-libc benchmark-pgo-network test-optimization-toolchain
+# Exercise the shipped compilers as a regular user, without a compiler bootstrap.
+OPT_TOOLCHAIN_DIR = $(TPKG_TRAIN_DIR)/optimization-toolchain
+test-optimization-toolchain: port-training-vm
+	+GNU_PRODUCTS="$(or $(GNU_PRODUCTS),$(GNU_CROSS_DIR)/products)" $(PYTHON) -B tools/ports.py stage \
+	  --binary-only --port gcc --port rustc --port libstd-rust-dev \
+	  --build-dir "$(OPT_TOOLCHAIN_DIR)" --sdk "$(TPKG_TRAIN_VM)/sdk"
+	$(PYTHON) -B tools/pgo_guest.py "$(TPKG_TRAIN_VM)" "$(OPT_TOOLCHAIN_DIR)/ports-root" \
+	  tests/optimization/toolchain.sh "$(OPT_TOOLCHAIN_DIR)/guest" \
+	  --cpus "$(or $(RUST_GUEST_JOBS),4)" --vendor "$(IOMMU_TEST_VENDOR)"
+
+# Compare archived binaries without replacing the private trial's staging
+# tree. Once promoted, the test can run without any of the training files.
+benchmark-pgo-sqlite: port-training-vm
+	+TPKG_PGO=$(if $(wildcard $(TPKG_PROFILE_DIR)/sqlite3/profile.json),sqlite3,auto) \
+	  $(PYTHON) tools/ports.py stage --binary-only --port sqlite3 --port libsqlite3-dev \
+	  --build-dir "$(TPKG_TRAIN_DIR)/sqlite-trial" --sdk "$(TPKG_TRAIN_VM)/sdk"
+	+TPKG_PGO=0 $(PYTHON) tools/ports.py stage --binary-only --port sqlite3 --port libsqlite3-dev \
+	  --build-dir "$(TPKG_TRAIN_DIR)/sqlite-control" --sdk "$(TPKG_TRAIN_VM)/sdk"
+	+$(PYTHON) -B tests/optimization/holdout.py sqlite --vm "$(TPKG_TRAIN_VM)" \
+	  --baseline "$(TPKG_TRAIN_DIR)/sqlite-control" --candidate "$(TPKG_TRAIN_DIR)/sqlite-trial" \
+	  --output "$(TPKG_TRAIN_DIR)/sqlite-times" --vendor "$(IOMMU_TEST_VENDOR)"
+
+benchmark-pgo-libc: port-training-vm
+	+$(PYTHON) -B tests/optimization/holdout.py libc --vm "$(TPKG_TRAIN_VM)" \
+	  --cc "$(or $(TUNIX_CROSS_CC),$(GNU_PREFIX)/bin/x86_64-unknown-tunix-gcc)" \
+	  --output "$(TPKG_TRAIN_DIR)/libc-times" --vendor "$(IOMMU_TEST_VENDOR)"
+
+benchmark-pgo-network: check-qemu
+	+$(PYTHON) -B tests/optimization/network.py "$(BUILD_DIR)/pgo-network" \
+	  --make "$(MAKE)" --cc "$(or $(TUNIX_CROSS_CC),$(GNU_PREFIX)/bin/x86_64-unknown-tunix-gcc)" \
+	  --vendor "$(IOMMU_TEST_VENDOR)" --cpus "$(SERVICE_BENCH_VCPU_CPUS)" \
+	  --helpers "$(SERVICE_BENCH_HELPER_CPUS)"
 ifneq ($(strip $(PORTS) $(TPKG_LOCK)),)
 root-image root-reset: ports-stage
 endif

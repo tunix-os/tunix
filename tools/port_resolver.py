@@ -187,6 +187,8 @@ class Resolver:
             return 'target or ABI epoch changed'
         if record.get('profile') != selection['profile']:
             return 'compiler or CPU profile changed'
+        if 'optimization' in selection and record.get('optimization') != selection['optimization']:
+            return 'target optimization policy changed'
         if record.get('features', {}) != selection.get('features', {}):
             return 'selected features changed'
         if record.get('source_key') not in source_pins(request):
@@ -350,7 +352,7 @@ class Resolver:
         try:
             while True:
                 try:
-                    self.select(request, name, probe)
+                    self.select(self.requests[owner], name, probe)
                     break
                 except NeedInput as missing:
                     if probe:
@@ -407,6 +409,21 @@ class Resolver:
             raise deferred
         if probe:
             raise NeedInput(wanted)
+
+        # An approved profile is a preference for a *binary*. For example,
+        # after an SDK header change the corresponding archives might no
+        # longer qualify. A normal demo must still be able to reuse a plain
+        # LTO package or build it without accessing a training workspace.
+        # Never mix siblings or silently downgrade an explicit trial.
+        if (request.selection.get('optimization', {}).get('pgo')
+                and owner not in self.ports.profiles.trials
+                and not any(name in self.done for name, _ in self.ports.output_specs(request.recipe))):
+            fallback = self.ports.request(owner, self.sdk, allow_feedback=False)
+            self.requests[owner] = fallback
+            self.trees.clear()
+            self.reasons.pop(owner, None)
+            print(f'No compatible approved PGO binary for {owner}, selecting ordinary LTO')
+            return self.select(fallback, wanted, probe)
 
         reason = incompatibility or self.reasons.get(owner, 'no cached build for this source')
         if request.recipe.get('build_system') == 'rust-product':

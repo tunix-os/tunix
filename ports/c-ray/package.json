@@ -8,6 +8,7 @@
     "sha256": "8f356443548a41e46cb73586858c29d35d5fd77f7e126b65414caa9f2b800024"
   },
   "build_system": "make",
+  "optimization": {"level": 3},
   "test_dependencies": [
     "openssl"
   ],
@@ -21,7 +22,7 @@
     "-C",
     "c-ray-mt",
     "CC=x86_64-unknown-tunix-gcc",
-    "CFLAGS=-O3 -ffast-math -ffp-contract=off"
+    "CFLAGS=-ffast-math -ffp-contract=off"
   ],
   "install_files": [
     {

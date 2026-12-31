@@ -15,6 +15,7 @@
     ]
   },
   "build_system": "make",
+  "optimization": {"level": 3},
   "cxx": true,
   "runtime_dependencies": [
     "libstdcxx"

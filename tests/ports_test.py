@@ -208,7 +208,7 @@ with tempfile.TemporaryDirectory(prefix='ports-test-', dir=ROOT / 'build') as te
     def planned(port):
         generator_ports = Ports(base / 'offline', sdk, generators)
         return generator_ports.request(port, dict(target='x86_64-unknown-tunix',
-                                                  profile='release')).selection
+                                                  profile=dict(flags=['-flto']))).selection
 
     icons = planned('papirus-icon-theme')
     translation = planned('translated')

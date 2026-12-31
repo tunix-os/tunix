@@ -49,6 +49,27 @@ cbindgen on the host. Known working tool versions include NASM 3.01,
 bindgen 0.72.1 and cbindgen 0.29.4. Set `RUST_CROSS_DIR` for a nonstandard
 compiler workspace.
 
+### Trial builds with compiler feedback
+
+Production builds use Mozilla's full LTO mode for target C/C++. The optional
+GCC training workload runs two local page layouts and SpiderMonkey exercises
+inside Tunix. Browser workers keep their normal filesystem and exit policies.
+Neither the workload nor the compiler counters are installed in the browser.
+
+```sh
+make -j32 port-train PORT=firefox-esr
+make -j32 port-sample PORT=firefox-esr
+make -j32 test-firefox TPKG_PGO=firefox-esr TPKG_BINARY_ONLY=1
+make -j32 benchmark-firefox TPKG_PGO=firefox-esr TPKG_BINARY_ONLY=1
+make -j32 benchmark-firefox TPKG_PGO=0 TPKG_BINARY_ONLY=1
+```
+
+Stage both variants before timing. A binary-only run also requires the
+development packages for the browser fixtures. See [training and
+promotion](build-lto.md#training-a-package) for how to select a trial across
+workspaces. The Firefox user profile containing preferences and bookmarks
+is independent of this compiler data.
+
 ### Host tools for source builds
 
 `make firefox` and `make demo FIREFOX=1` use the same host tools. Only the
@@ -205,6 +226,12 @@ dominate the result. Five warm benchmark runs reuse a profile and filesystem
 cache in the same guest.
 Set `FIREFOX_CPUS` to change the headless guest's vCPU count. Results
 under `build/firefox/vm/` include the serial log and `firefox.json`.
+Use `package.optimization` to identify each build and compare
+`package.runtime_key` across runs. This key includes supporting package
+builds and the SDK runtime files, including libc and the dynamic loader.
+Keep the key, boot image and CPU placement fixed when comparing Firefox
+optimizations.
+
 The sampled RSS is the maximum observed sum across the fixture process
 group. It can count shared pages more than once and miss short peaks.
 Endpoint byte counts describe one side of a channel and must not be added

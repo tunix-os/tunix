@@ -53,7 +53,10 @@ void check(bool okay, const char* why) {
         _exit(1);
     }
 }
+} // namespace
 
+// These test helpers include public libc headers. Giving epoll_event or
+// rlimit internal linkage here would change the types of the C APIs at LTO.
 #if TUNIX_NIC_MULTI_TEST
 #include "discovery_pressure.hpp"
 #include "network_udp_live.hpp"
@@ -64,6 +67,7 @@ void check(bool okay, const char* why) {
 #include "network_resolver_live.hpp"
 #endif
 
+namespace {
 struct Client {
     int fd;
     uint64_t instance, sequence = 0;

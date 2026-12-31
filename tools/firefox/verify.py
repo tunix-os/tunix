@@ -52,6 +52,18 @@ def check_elf(path):
             f'unexpected runtime search path in {path}')
 
 
+def runtime_key(root, assembly, packages):
+    """Identify the environment shared by the browser and JS comparison arms."""
+    dependencies = {name: pkg['build_key'] for name, pkg in packages.items()
+                    if name not in ('firefox-esr', 'firefox-esr-tests')}
+    # The loader and libc come directly from the SDK. Identical tpkg inputs
+    # can otherwise hide two different runtime builds in a comparison.
+    runtime = {path: sha256((root / path).read_bytes()).hexdigest()
+               for path, owners in assembly['owners'].items()
+               if '@sdk' in owners and (root / path).is_file()}
+    return sha256(json.dumps([dependencies, runtime], sort_keys=True).encode()).hexdigest()
+
+
 def check(root, *, tests=False):
     runtime = root / RUNTIME
     recipe = json.loads((RECIPE / 'package.json').read_bytes())
@@ -83,6 +95,10 @@ def check(root, *, tests=False):
                 count += 1
     if tests:
         require((root / 'usr/lib/firefox-esr-tests/js').is_file(), 'missing JS shell')
+        shell = packages['firefox-esr-tests']
+        require(main['outputs']['firefox-esr-tests'] == shell['build_key'] and
+                main.get('optimization') == shell.get('optimization'),
+                'JS shell and browser are from different builds')
     for path in ('firefox', 'certutil', 'libxul.so', 'libnss3.so', 'libnspr4.so'):
         require((runtime / path).is_file(), 'missing ' + path)
     for name in ('updater', 'pingsender'):
@@ -120,7 +136,11 @@ def check(root, *, tests=False):
         require(path.read_bytes() == (RECIPE / path.name).read_bytes(), 'stale ' + path.name)
     print(f"Firefox {main['package_version']}: {count} native ELFs, private runtime, "
           "worker catalog, privacy preferences and pinned uBlock Origin verified.")
-    return {key: main[key] for key in ('package_version', 'package_revision', 'build_key', 'target')}
+    result = {key: main[key] for key in ('package_version', 'package_revision', 'build_key', 'target')}
+    if tests:
+        result.update(optimization=main.get('optimization'),
+                      runtime_key=runtime_key(root, manifest, packages))
+    return result
 
 
 if __name__ == '__main__':

@@ -53,7 +53,8 @@ def build(source, recipe, sdk, cc, slot, cargo, notices):
     )
     linker.chmod(0o755)
     rustc = slot / 'bootstrap' / HOST / 'stage1/bin/rustc'
-    ar = cc.with_name(TARGET + '-ar')
+    lto = '-flto' in metadata['flags']
+    ar = cc.with_name(TARGET + ('-gcc-ar' if lto else '-ar'))
     # Cargo compiles build scripts and procedural macros for the host. Do
     # not leak a target CC or AR into them or inherit a user Cargo config.
     env = os.environ.copy()
@@ -64,6 +65,10 @@ def build(source, recipe, sdk, cc, slot, cargo, notices):
         if flag.startswith(('-m', '-fcf-protection=', '-fstack-clash-protection'))
     ]
     flags.extend(shlex.split(env.get('CFLAGS', '')))
+    if lto:
+        # cc-rs bundles native archives into Rust rlibs. Keep a native copy
+        # as well as IR so rustc's intermediate tools can read the members.
+        flags.extend(['-flto', '-ffat-lto-objects'])
     for key in list(env):
         if key.startswith(('CARGO_', 'RUST')) or key in (
             'CC',
@@ -83,6 +88,8 @@ def build(source, recipe, sdk, cc, slot, cargo, notices):
         ):
             env.pop(key, None)
     env.update(
+        CARGO_PROFILE_RELEASE_LTO='fat' if lto else 'off',
+        CARGO_PROFILE_RELEASE_OPT_LEVEL=str(metadata.get('optimization', {}).get('level', 2)),
         CARGO_HOME=str(app / 'cargo-home'),
         CARGO_NET_OFFLINE='true',
         GIT_CEILING_DIRECTORIES=str(app),

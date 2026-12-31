@@ -1,6 +1,7 @@
 {
   "version": 1,
   "name": "firefox-esr",
+  "optimization": {"pgo": {"training": "firefox", "revision": 1}},
   "package_version": "153.9.0esr",
   "package_revision": 4,
   "source": {

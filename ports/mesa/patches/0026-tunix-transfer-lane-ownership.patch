@@ -1,0 +1,26 @@
+--- a/src/gallium/winsys/virgl/vtest/virgl_tunix_wire.c
++++ b/src/gallium/winsys/virgl/vtest/virgl_tunix_wire.c
+@@ -721,10 +721,4 @@
+ 
+    mtx_lock(&ws->wire_mutex);
+-   /* Both the staging descriptors and the ordinary copy path start at
+-    * the beginning of the lane. Keep them exclusive of queued commands. */
+-   if (drain_commands(ws)) {
+-      mtx_unlock(&ws->wire_mutex);
+-      return -EIO;
+-   }
+    /* Repeated small writes can saturate the synchronous lane
+     * just as a single large upload can. Promote after one lane of traffic
+@@ -768,4 +762,12 @@
+       while (remaining) {
+          mtx_lock(&ws->wire_mutex);
++         /* A second context can queue draws after prepare_pixels or
++          * between chunks. Both box descriptors and legacy pixel copies
++          * reuse lane offset zero. Obtain the driver's acknowledgement
++          * under the same lock that protects this chunk's lane write. */
++         if (drain_commands(ws)) {
++            mtx_unlock(&ws->wire_mutex);
++            return -EIO;
++         }
+          /* Never displace a borrowed range. A concurrent context can
+           * still submit commands or transfer through the ordinary lane. */

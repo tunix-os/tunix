@@ -206,6 +206,9 @@ static void verify_virgl_batch() {
     assert(!check(truncated));
     uint32_t global_create[]{VIRGL_CMD0(VIRGL_CCMD_PIPE_RESOURCE_CREATE, 0, 0)};
     assert(!check(global_create));
+    const uint32_t* rejected = nullptr;
+    uint32_t bad_tail[]{VIRGL_CMD0(VIRGL_CCMD_NOP, 0, 0), global_create[0]};
+    assert(!translate_virgl(bad_tail, 2, resolve, &rejected) && rejected == bad_tail + 1);
     // Rewriting every handle is important. Indirect draws can smuggle
     // a second buffer reference in the optional draw-count field.
     auto writable = [](uint32_t& id, VirglUse use, uint32_t) {

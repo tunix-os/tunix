@@ -1,6 +1,7 @@
 {
   "version": 1,
   "name": "qt6-declarative",
+  "optimization": {"pgo": {"training": "qt-egl", "revision": 1}},
   "package_version": "6.11.3",
   "source": {
     "kind": "archive",

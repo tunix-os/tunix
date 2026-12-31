@@ -31,7 +31,10 @@ import root_image
 import uefi
 
 
-QT_PRODUCTS = ('qt6', 'qt6-egl', 'quickshell', 'quickshell-egl')
+# These runners parse the complete serial transcript in their own harness.
+EXTERNAL_TIMINGS = ('firefox', 'pgo')
+SDK_TOPOLOGY = ('userfs', 'platform', 'rust', *EXTERNAL_TIMINGS)
+QT_PRODUCTS = ('qt6', 'qt6-egl', 'quickshell', 'quickshell-egl', 'pgo-egl')
 
 FAILURE_MODES = {'io-error': 1, 'timeout': 2, 'iommu-fault': 3,
                  'requester-fault': 4, 'flush-error': 5}
@@ -254,6 +257,8 @@ def exercise_sdk_shell(qmp, serial, *, benchmark=False, pressure=False, mesa_bac
         product = native_product.removesuffix('-egl')
         option = ' egl' if native_product.endswith('-egl') else ''
         commands = [(f'test-{product}{option}', f'{product} Tunix qualification passed')]
+    elif native_product == 'pgo':
+        commands = [('native-build', 'Tunix optimization workload passed')]
     elif native_product == 'firefox':
         commands = [('native-build', 'Firefox native qualification passed')]
     elif native_product == 'rust':
@@ -298,7 +303,7 @@ def exercise_sdk_shell(qmp, serial, *, benchmark=False, pressure=False, mesa_bac
             qmp_commands(qmp, [('human-monitor-command', {'command-line': 'sendkey ' + key + ' 10'})])
             time.sleep(.025)
         long_native = native_product and native_product not in ('lx-packages', 'gvfs', 'vm', 'vm-fragment', 'platform', 'userfs', 'inotify', 'mesa', 'wayland-wire', 'wayland-scene', 'wlroots', 'xwayland', 'tvvt-desktop', 'tvvt-upgrade', *QT_PRODUCTS)
-        deadline = time.monotonic() + (14400 if native_product == "cmake" else 150 if native_product == "firefox" else 3600 if long_native else 600 if maintainer or compiler_install else 120 if utilities or utilities_benchmark else 60)
+        deadline = time.monotonic() + (14400 if native_product == "cmake" else 150 if native_product in ("firefox", "pgo", "pgo-egl") else 3600 if long_native else 600 if maintainer or compiler_install else 120 if utilities or utilities_benchmark else 60)
         cursor = start
         transcript = bytearray()
         qt_key = False
@@ -534,7 +539,7 @@ def run(args):
     if measure_wayland:
         from wayland_latency import renderer_helpers
         args.helper_cpus = renderer_helpers(args.vcpu_pins, args.helper_cpus)
-    clean_shutdown = args.native_product in ('cmake', 'cmake-matrix', 'vm', 'vm-fragment', 'platform', 'cache-scale', 'lx-packages', 'gvfs', 'userfs', 'inotify', 'driver-sdk', 'rust', 'firefox', 'mesa', 'virgl-cts',
+    clean_shutdown = args.native_product in ('cmake', 'cmake-matrix', 'vm', 'vm-fragment', 'platform', 'cache-scale', 'lx-packages', 'gvfs', 'userfs', 'inotify', 'driver-sdk', 'rust', 'firefox', 'pgo', 'mesa', 'virgl-cts',
                                                'wayland-wire', 'wayland-scene', 'wlroots', 'xwayland', 'tvvt-desktop', 'tvvt-upgrade', *QT_PRODUCTS)
     args.output.mkdir(parents=True, exist_ok=True)
     label = ('uefi' if args.uefi else 'bios') + '-' + args.vendor + '-' + args.profile + ('-nvme' if args.transport == 'nvme' else '') + ('-nic' if args.nic else '') + ('-production' if args.production else '') + ('-shell' if args.shell else '') + ('-one-disk' if args.one_disk else '')
@@ -709,7 +714,7 @@ def run(args):
                         '-device', 'usb-mouse,bus=usb.0,port=1']
         if args.tvvt_suite == 'sound':
             command += ['-device', 'usb-kbd,bus=usb.0,port=2']
-        if args.linux_render or args.native_product in ('qt6-egl', 'quickshell-egl') or args.mesa_virgl or args.wayland_egl or args.wayland_latency or args.tvvt_native == 'egl':
+        if args.linux_render or args.native_product in ('qt6-egl', 'quickshell-egl', 'pgo-egl') or args.mesa_virgl or args.wayland_egl or args.wayland_latency or args.tvvt_native == 'egl':
             command[command.index('-display') + 1] = 'egl-headless'
             command += ['-vga', 'none', '-device', 'pcie-root-port,id=gpurp,bus=pcie.0,addr=2,chassis=1',
                         '-device', graphics_device('virtio-vga-gl', 'xres=1920,yres=1080'),
@@ -744,7 +749,7 @@ def run(args):
             command[command.index('-machine') + 1] += ',smp-cache.0.cache=l3,smp-cache.0.topology=die'
         if (args.linux_benchmark or args.scheduler_probe or args.tvvt_native_latency
                 or args.tvvt_suite in ('platform-benchmark', 'xwayland-benchmark')
-                or (args.sdk_benchmark and args.native_product in ('userfs', 'platform', 'rust'))):
+                or (args.sdk_benchmark and args.native_product in SDK_TOPOLOGY)):
             import interactive_fixture
             interactive_fixture.configure_topology(command, args.vcpu_pins)
         if args.nic:
@@ -759,7 +764,7 @@ def run(args):
             if args.openssh_raw_port:
                 backend += f',hostfwd=tcp:127.0.0.1:{args.openssh_raw_port}-:2222'
             command += ['-netdev', backend]
-            if args.httpget_profile or args.httpget_capture:
+            if args.httpget_capture:
                 command += ['-object', f'filter-dump,id=httpcap,netdev=httpwire,file={args.output.resolve() / (label + ".pcap")}']
         if args.profile not in ('normal', 'group-denied', 'root', 'root-recovery'):
             command += ['-fw_cfg', f'name=opt/tunix/ahci-test,string={"ext2" if args.profile in ("exec", "ext2-write") else "fat32" if args.profile == "fat32-write" else args.profile}']
@@ -1154,7 +1159,9 @@ def run(args):
                                         name, value = setting.split('=', 1)
                                         guest_command(qmp, serial, 'sysctl ' + setting,
                                                       name + ' = ' + str(int(value)))
-                                if (args.utilities_benchmark or args.https_benchmark or args.pipe_benchmark or args.htop or args.openssh_raw_port) and 'clock: common source=validated-TSC' not in text:
+                                if (args.utilities_benchmark or args.https_benchmark or args.pipe_benchmark
+                                        or args.sdk_benchmark and args.native_product in EXTERNAL_TIMINGS
+                                        or args.htop or args.openssh_raw_port) and 'clock: common source=validated-TSC' not in text:
                                     raise RuntimeError('userland timing requires a qualified common TSC')
                                 if affinity:
                                     from qemu_affinity import pin_helpers, verify_affinity
@@ -1226,7 +1233,7 @@ def run(args):
                                                                            'VM zero-fill ')))
                                     (args.output / f'{label}.{suite}.txt').write_text(
                                         '\n'.join(timings) + '\n')
-                                elif args.sdk_benchmark:
+                                elif args.sdk_benchmark and args.native_product not in EXTERNAL_TIMINGS:
                                     match = re.search(r'SDK image startup: iterations=(\d+) mean_ns=(\d+)', observed)
                                     if not match:
                                         raise RuntimeError('SDK startup timing missing')
@@ -1306,7 +1313,12 @@ def run(args):
                                     elif args.httpget_ipv6:
                                         httpget_fixture.exercise6(qmp, serial, args.http_port, args.httpget_profile)
                                     else:
-                                        httpget_fixture.exercise(qmp, serial, getattr(args, "http_port", 0), args.httpget_profile, args.fsbench, args.fsbench_large, () if args.sdk_smoke else args.sysctl, args.fsbench_profile, args.fsbench_streams, args.httpget_owner_profile, args.dhcp, peer)
+                                        httpget_fixture.exercise(
+                                            qmp, serial, getattr(args, "http_port", 0),
+                                            args.httpget_profile, args.fsbench, args.fsbench_large,
+                                            () if args.sdk_smoke else args.sysctl, args.fsbench_profile,
+                                            args.fsbench_streams, args.httpget_owner_profile, args.dhcp,
+                                            peer, passes=args.httpget_passes)
                                     if cache_before is not None:
                                         cache_after = storage_metrics.snapshot(qmp, qtest, counter_address)
                                         deep = storage_metrics.profile_snapshot(qmp, qtest, args.disk.parent.parent / 'kernel' / 'tunix.elf')
@@ -1546,6 +1558,13 @@ def run(args):
                                 assert checked.returncode == 0, 'repaired filesystem inconsistent'
                             else:
                                 assert result.returncode == 0, 'writable filesystem consistency failure'
+                            if args.collect_profiles:
+                                # The volume is clean, checked and no longer in use by the guest.
+                                from pgo_guest import extract
+                                if any(marker in serial.read_bytes() for marker in
+                                       (b'profiling:/tmp/tunix-pgo/', b'libgcov profiling error:')):
+                                    raise ValueError('GCC reported incomplete profile output, see ' + str(serial))
+                                extract(raw, args.collect_profiles)
                             if args.tpkg_tools:
                                 import tpkg_fixture
                                 tpkg_fixture.verify(raw)
@@ -1745,6 +1764,7 @@ if __name__ == '__main__':
     parser.add_argument('--linux-benchmark', action='store_true', help='pin and verify Linux ABI timing runs')
     parser.add_argument('--linux-qualifier', type=Path, help='preflight and require Linux worker tests')
     parser.add_argument('--root-source', type=Path)
+    parser.add_argument('--collect-profiles', type=Path, help='extract GCC training data after clean shutdown')
     parser.add_argument('--mount-fs', action='store_true')
     parser.add_argument('--boot-fsck', action='store_true', help='Dirty the mount fixture and exercise embedded checkers')
     parser.add_argument('--user-service', action='store_true')
@@ -1825,7 +1845,7 @@ if __name__ == '__main__':
     parser.add_argument('--fsbench-crash', action='store_true', help='Abrupt stop after unsynced writes; verify synchronized baseline and fsck repair')
     parser.add_argument('--fsbench-large', type=int, default=0, metavar='MiB')
     parser.add_argument('--dg-run', action='store_true')
-    parser.add_argument('--native-product', choices=('perl', 'libtool', 'cmake', 'cmake-matrix', 'vm', 'vm-fragment', 'platform', 'cache-scale', 'lx-packages', 'gvfs', 'userfs', 'inotify', 'driver-sdk', 'rust', 'firefox', 'mesa', 'virgl-cts', 'wayland-wire', 'wayland-scene', 'wlroots', 'xwayland', 'tvvt-desktop', 'tvvt-upgrade', *QT_PRODUCTS))
+    parser.add_argument('--native-product', choices=('perl', 'libtool', 'cmake', 'cmake-matrix', 'vm', 'vm-fragment', 'platform', 'cache-scale', 'lx-packages', 'gvfs', 'userfs', 'inotify', 'driver-sdk', 'rust', 'firefox', 'pgo', 'mesa', 'virgl-cts', 'wayland-wire', 'wayland-scene', 'wlroots', 'xwayland', 'tvvt-desktop', 'tvvt-upgrade', *QT_PRODUCTS))
     parser.add_argument('--wayland-output', action='store_true')
     parser.add_argument('--wayland-seat', action='store_true')
     parser.add_argument('--wayland-latency-trace', action='store_true')
@@ -1877,7 +1897,10 @@ if __name__ == '__main__':
     parser.add_argument('--httpget-nic', choices=('e1000e', 'virtio'), default='e1000e')
     parser.add_argument('--httpget-size-mib', type=int, default=8, choices=range(1, 257))
     parser.add_argument('--httpget-owner-profile', action='store_true', help='Collect opt-in network owner counters')
-    parser.add_argument('--httpget-capture', action='store_true', help='Capture NIC packets without performance profiling')
+    parser.add_argument('--httpget-capture', action=argparse.BooleanOptionalAction,
+                        help='Capture NIC packets (default on for --httpget-profile)')
+    parser.add_argument('--httpget-passes', type=int, default=2,
+                        help='Timed discard, file and buffered-file repetitions')
     parser.add_argument('--httpget-profile', '--io-profile', action='store_true', help='9950X pinned diagnostic comparison')
     parser.add_argument('--shell-kind', choices=('bash', 'busybox'), default='bash')
     parser.add_argument('--build-cpus', type=int, default=2, choices=range(2, 33))
@@ -1971,15 +1994,21 @@ if __name__ == '__main__':
     if args.app_bench and args.app_bench_samples < 1:
         parser.error('--app-bench-samples must be positive')
     topology_benchmark = (args.tvvt_native_latency
-                          or args.sdk_benchmark and args.native_product in ('userfs', 'platform', 'rust')
+                          or args.sdk_benchmark and args.native_product in SDK_TOPOLOGY
                           or args.tvvt_suite in ('platform-benchmark', 'xwayland-benchmark'))
     if topology_benchmark:
         args.build_cpus = len(args.vcpu_pins)
-    if args.build_cpus != 2 and not (topology_benchmark or args.native_build or args.native_product in ('rust', 'firefox', 'driver-sdk') or args.app_bench or args.scheduler_probe or args.sdk_pressure or args.fsbench):
+    if args.collect_profiles and not (args.profile == 'root' and args.native_product and args.one_disk):
+        parser.error('profile collection requires a single disposable native root')
+    if args.build_cpus != 2 and not (topology_benchmark or args.native_build or args.native_product in ('rust', 'firefox', 'driver-sdk', 'pgo') or args.app_bench or args.scheduler_probe or args.sdk_pressure or args.fsbench):
         parser.error('custom CPU counts require a native build, benchmark, scheduler probe or pressure fixture')
     if sum((args.sdk_pressure, args.sdk_benchmark, args.coreutils, args.utilities, args.utilities_benchmark, args.terminal_tools, args.bash_tools, args.vim)) > 1:
         parser.error('pressure, startup benchmarking, coreutils and utilities use separate fixtures')
     args.sdk_smoke = args.sdk_smoke or args.sdk_benchmark or args.sdk_pressure or args.coreutils or args.utilities or args.utilities_benchmark or args.terminal_tools or args.bash_tools or args.vim or args.htop or args.wave7_tools or args.storage_tools or args.tpkg_tools
+    if args.httpget_capture is None:
+        args.httpget_capture = args.httpget_profile
+    if args.httpget_passes < 1:
+        parser.error('--httpget-passes must be positive')
     if args.httpget_owner_profile and not (args.httpget and args.httpget_profile):
         parser.error('--httpget-owner-profile requires --httpget and --httpget-profile')
     if args.app_bench and (len(args.vcpu_pins) != args.build_cpus

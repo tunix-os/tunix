@@ -56,6 +56,31 @@ static int concurrent_pixels(int es) {
             glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, output);
             CHECK(glGetError() == GL_NO_ERROR && !memcmp(input, output, bytes));
         }
+        if (pass == 0) {
+            // Share the transport between a context issuing unpaced command
+            // buffers and one queuing transfer descriptors. Finishing each
+            // row would hide early reuse of a still-pending command range.
+            glEnable(GL_SCISSOR_TEST);
+            for (unsigned row = 0; row < h; ++row) {
+                uint32_t* pixels = input + row * w;
+                if (es) {
+                    glScissor(0, row, w, 1);
+                    glClearColor(1, row & 1, 0, 1);
+                    glClear(GL_COLOR_BUFFER_BIT);
+                    glFlush();
+                    for (unsigned x = 0; x < w; ++x)
+                        pixels[x] = (row & 1) ? 0xff00ffffu : 0xff0000ffu;
+                } else {
+                    for (unsigned x = 0; x < w; ++x)
+                        pixels[x] ^= 0x538ae123u;
+                    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, row, w, 1, GL_RGBA, GL_UNSIGNED_BYTE,
+                                    pixels);
+                }
+            }
+            glDisable(GL_SCISSOR_TEST);
+            glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, output);
+            CHECK(glGetError() == GL_NO_ERROR && !memcmp(input, output, bytes));
+        }
         free(output);
         free(input);
     }

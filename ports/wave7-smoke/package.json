@@ -5,6 +5,7 @@
   "source": {"kind": "local", "path": "tests/ports/wave7-smoke"},
   "build_system": "make",
   "host_tools": ["make", "install"],
-  "dependencies": ["less", "ed", "util-linux"],
+  "build_dependencies": ["uuid-dev"],
+  "runtime_dependencies": ["less", "ed", "util-linux"],
   "guest_test": ["python3", "tools/sdk_guest_test.py", "--build-dir", "{build}", "--wave7-tools"]
 }

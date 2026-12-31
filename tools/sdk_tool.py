@@ -184,7 +184,20 @@ def main():
         command += [str(library / 'crt1.o')]
     if linking:
         command += ['-nostdlib']
+    # Private profile builds use the target's runtime even though this
+    # wrapper drives a hosted gcc with -nostdlib. Keep it out of probes
+    # that only preprocess or compile, and out of the exported SDK.
+    feedback = metadata.get('feedback')
+    if feedback:
+        for n in range(1, len(args)):
+            if args[n - 1] == '-o' and os.path.isabs(args[n]):
+                args[n] = os.path.relpath(args[n])
+        command.extend(feedback['flags'])
     command += args
+    if metadata.get('optimization', {}).get('lto') == 'off':
+        command.append('-fno-lto')
+    if feedback and linking and not partial:
+        command.extend(['-x', 'none', *feedback['link']])
     if linking:
         command += ['-L' + str(library), '-L' + str(sysroot / 'lib')]
     if linking and partial:

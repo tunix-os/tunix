@@ -27,9 +27,13 @@ public:
     using Result = E1000Queue::Result;
     using Receive = E1000Queue::Receive;
 
-    bool initialize(uint64_t policy, void* registers, void* arena, size_t bytes, unsigned pair = 0,
+    // Each image implements one policy. Driver::initialize verifies the
+    // live grant before calling us. Select the backend at instantiation so
+    // other drivers never need to link Realtek firmware, even under PGO.
+    template <uint64_t policy>
+    bool initialize(void* registers, void* arena, size_t bytes, unsigned pair = 0,
                     unsigned rx_depth = 0, unsigned tx_depth = 0) {
-        if (policy == 4) {
+        if constexpr (policy == 4) {
             if (pair || bytes != tunix::rtl8169::arena_bytes)
                 return false;
             rtl8169::Device device(registers);

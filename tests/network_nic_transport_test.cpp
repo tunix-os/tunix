@@ -71,7 +71,7 @@ int main(int argc, char**) {
     raw_nic::HardwareQueue engine;
     alignas(64) static uint8_t arena[tunix::e1000::arena_bytes]{};
     uint32_t registers[2048]{};
-    assert(engine.initialize(2, registers, arena, sizeof(arena)));
+    assert(engine.initialize<2>(registers, arena, sizeof(arena)));
     uint64_t sequence = 0;
     const auto command = [&](ControlOperation operation, const void* payload, unsigned bytes,
                              unsigned handles = 0) {

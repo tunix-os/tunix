@@ -13,6 +13,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tools'))
 import root_image  # noqa: E402
+from qemu_affinity import sdk_benchmark_args  # noqa: E402
 
 
 def run():
@@ -47,7 +48,8 @@ def run():
                           workload_mb=args.workload_mib)
         subprocess.run([
             sys.executable, ROOT / 'tools/ahci_test.py', '--profile', 'root',
-            '--shell', '--shell-kind', 'busybox', '--one-disk', '--sdk-smoke',
+            '--shell', '--shell-kind', 'busybox', '--one-disk',
+            *(sdk_benchmark_args(args.cpus) if args.script.stem == 'benchmark' else ['--sdk-smoke']),
             '--native-product', 'firefox', '--build-cpus', str(args.cpus),
             *(['--nic', '--httpget-nic', 'virtio'] if network else []),
             '--memory-mib', '8192', '--vendor', args.vendor, '--root-source', disk,

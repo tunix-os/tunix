@@ -32,7 +32,7 @@ def query(*args):
     return subprocess.check_output(args, text=True).strip()
 
 
-def compiler(directory, cross, sysroot):
+def compiler(directory, cross, sysroot, feedback):
     """Translate Unix driver switches without leaking them into host builds.
 
     GNU GCC supplies the target's baseline, CET, PIE and native interpreter.
@@ -42,19 +42,22 @@ def compiler(directory, cross, sysroot):
         raise ValueError('Firefox requires the Tunix GNU cross toolchain')
     wrapper = directory / cross.name
     wrapper.write_text(
-        '#!/bin/bash\nset -eu\nargs=()\nlink=yes\n'
+        '#!/bin/bash\nset -eu\nargs=()\nlink=yes\nprevious=\n'
+        'profile=(' + shlex.join(feedback.get('flags', [])) + ')\n'
+        'runtime=(' + shlex.join(feedback.get('link', [])) + ')\n'
         'for flag in "$@"; do\n'
         '  case "$flag" in\n'
         '    -pthread) flag=-D_REENTRANT ;;\n'
         '    -rdynamic) flag=-Wl,--export-dynamic ;;\n'
         '    -lpthread|-ldl|-lrt) flag=-lc ;;\n'
-        '    -E|-c|-S|-M|-MM|-fsyntax-only) link=no ;;\n'
+        '    -E|-c|-S|-M|-MM|-r|-Wl,-r|-fsyntax-only) link=no ;;\n'
+        '    /*) if [[ ${#profile[@]} != 0 && $previous == -o ]]; then flag=$(realpath -m --relative-to=. "$flag"); fi ;;\n'
         '  esac\n'
-        '  args+=("$flag")\n'
+        '  args+=("$flag"); previous=$flag\n'
         'done\n'
-        'if [[ $link == yes ]]; then args+=(' + shlex.quote('-Wl,--enable-new-dtags,-rpath,$ORIGIN') + '); fi\n'
+        'if [[ $link == yes ]]; then args+=("${runtime[@]}" ' + shlex.quote('-Wl,--enable-new-dtags,-rpath,$ORIGIN') + '); fi\n'
         'exec ' + shlex.join([str(cross), '-D_GNU_SOURCE', '--sysroot=' + str(sysroot)]) +
-        ' "${args[@]}"\n'
+        ' "${args[@]}" "${profile[@]}"\n'
     )
     wrapper.chmod(0o755)
     return wrapper
@@ -65,8 +68,9 @@ def environment(work, sdk, cc, rust, cargo):
     tools = work / 'tools'
     tools.mkdir(exist_ok=True)
     cxx = cc.with_name(TARGET + '-g++')
+    metadata = json.loads((sdk / 'sdk.json').read_bytes())
     for binary in (cc, cxx):
-        compiler(tools, binary, sysroot)
+        compiler(tools, binary, sysroot, metadata.get('feedback', {}))
     headers = cc.parent.parent / TARGET / 'include/c++' / query(cc, '-dumpfullversion')
     if not (headers / TARGET / 'bits/c++config.h').is_file():
         raise ValueError('missing cross libstdc++ headers')
@@ -92,6 +96,11 @@ def environment(work, sdk, cc, rust, cargo):
                 'CXXFLAGS', 'RUSTFLAGS', 'CONFIG_SITE', 'MAKELEVEL', 'MAKEFLAGS',
                 'MFLAGS', 'MAKEOVERRIDES', 'DESTDIR'):
         os.environ.pop(key, None)
+    # Scope GCC's plugin to target archives. Mozilla's Rust compiler and
+    # WASI SDK are independent build domains, with their own object formats.
+    if '-flto' in metadata['flags']:
+        for tool in ('ar', 'nm', 'ranlib'):
+            os.environ[tool.upper()] = str(cc.with_name(TARGET + '-gcc-' + tool))
     epoch = int(os.environ['SOURCE_DATE_EPOCH'])
     build_id = datetime.fromtimestamp(epoch, timezone.utc).strftime('%Y%m%d%H%M%S')
     paths = [tools, cc.parent, llvm.parent / 'bin', os.environ['PATH']]
@@ -129,11 +138,11 @@ def prepare_rlbox(source, work):
                       WASI_SYSROOT=str(sdk / 'share/wasi-sysroot'))
 
 
-def build(source, obj, jobs):
+def build(source, obj, jobs, options):
     obj.mkdir(exist_ok=True)
     os.environ['MOZ_OBJDIR'] = str(obj)
     flags = ['--target=' + TARGET, '--disable-bootstrap', '--disable-debug',
-             '--disable-debug-symbols', '--enable-optimize=-O2', '--disable-tests',
+             '--disable-debug-symbols', '--enable-optimize=-O' + str(options['level']), '--disable-tests',
              '--enable-jit', '--disable-wasm-jspi', '--enable-portable-baseline-interp',
              '--disable-warnings-as-errors', '--disable-jemalloc',
              '--enable-default-toolkit=cairo-gtk3-wayland-only',
@@ -141,6 +150,10 @@ def build(source, obj, jobs):
              '--enable-js-shell', '--enable-update-channel=esr', '--disable-updater',
              '--disable-crashreporter', '--disable-webrtc',
              '--enable-audio-backends=tunix']
+    # Use Mozilla's per-target exclusions (including assembly) and let
+    # configure derive the final GCC link job count from the selected jobs.
+    if options['lto'] == 'full':
+        flags.append('--enable-lto=full')
     subprocess.run([source / 'configure', *flags], cwd=obj, check=True)
     config = json.loads((obj / 'config.status.json').read_bytes())['defines']
     # Compile both JS backends. Process policy selects one at startup.
@@ -248,7 +261,8 @@ def install(source, obj, recipe, sdk, dest):
 def main(source, recipe, sdk, cc, rust, cargo, dest):
     work = Path.cwd()
     jobs = re.search(r'(?:^| )-j(\d+)', os.environ.get('MAKEFLAGS', ''))
-    if json.loads((sdk / 'sdk.json').read_bytes())['target'] != TARGET:
+    metadata = json.loads((sdk / 'sdk.json').read_bytes())
+    if metadata['target'] != TARGET:
         raise ValueError('incompatible target SDK')
     environment(work, sdk, cc, rust, cargo)
     tree = work / 'src'
@@ -256,7 +270,9 @@ def main(source, recipe, sdk, cc, rust, cargo, dest):
     shutil.copytree(recipe / 'overlay', tree, dirs_exist_ok=True)
     crates.prepare(tree, sdk / 'sysroot')
     prepare_rlbox(tree, work)
-    build(tree, work / 'obj', '-j' + (jobs[1] if jobs else '1'))
+    options = metadata.get('optimization', dict(level=2,
+                            lto='full' if '-flto' in metadata['flags'] else 'off'))
+    build(tree, work / 'obj', '-j' + (jobs[1] if jobs else '1'), options)
     install(tree, work / 'obj', recipe, sdk, dest)
 
 

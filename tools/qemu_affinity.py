@@ -99,6 +99,14 @@ def plan(rows, count, domains, smt=False):
                 note=f'{threads} vCPU(s) per physical core; host tasks are not isolated.')
 
 
+def sdk_benchmark_args(cpus):
+    """Match one LLC and one physical core per guest CPU in timed SDK runs."""
+    placement = plan(host_topology(), cpus, 1)
+    return ['--sdk-benchmark',
+            '--vcpu-pins', ','.join(map(str, placement['vcpu_cpus'])),
+            '--helper-cpus', ','.join(map(str, placement['helper_cpus']))]
+
+
 class Qmp:
     def __init__(self, path, process, timeout=10):
         self.connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)

@@ -1,6 +1,7 @@
 {
   "version": 1,
   "name": "sqlite",
+  "optimization": {"pgo": {"training": "sqlite", "revision": 2}},
   "package_version": "3.54.1",
   "source": {
     "kind": "archive",

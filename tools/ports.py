@@ -29,7 +29,9 @@ import zipfile
 from port_sources import fetch_file
 import port_contracts
 import port_inputs
+import feedback
 import port_notices
+import port_optimization as optimization
 import rust_products
 import tpkg
 import tpkg_abi as abi
@@ -309,49 +311,6 @@ def split_output(payload, destination, spec):
         subprocess.run(['objcopy', '--strip-debug', '--add-gnu-debuglink=' + str(target), source], check=True)
 
 
-def write_cross_frontend(frontend, compiler):
-    # The Tunix driver has pthread in libc. Preserve the preprocessing
-    # convention used by upstream flags without requiring a new compiler.
-    frontend.write_text(
-        f'#!{sys.executable}\n'
-        f'compiler = {compiler!r}\n'
-        '''import os
-from pathlib import Path
-import shlex
-import subprocess
-import sys
-from contextlib import ExitStack
-from tempfile import NamedTemporaryFile
-
-def translate(arg):
-    if arg == "-pthread":
-        return "-D_REENTRANT"
-    if arg in ("-lpthread", "-ldl"):
-        return "-lc"
-    return arg
-
-args = []
-rewrote = False
-with ExitStack() as files:
-    for arg in sys.argv[1:]:
-        if arg.startswith("@") and Path(arg[1:]).is_file():
-            original = shlex.split(Path(arg[1:]).read_text())
-            translated = list(map(translate, original))
-            if translated != original:
-                response = files.enter_context(NamedTemporaryFile(mode="w"))
-                response.write(shlex.join(translated))
-                response.flush()
-                arg = "@" + response.name
-                rewrote = True
-        args.append(translate(arg))
-    if not rewrote:
-        os.execv(compiler, [compiler, *args])
-    sys.exit(subprocess.call([compiler, *args]))
-''')
-    frontend.chmod(0o755)
-    return str(frontend)
-
-
 @dataclass
 class Source:
     """One prepared-tree key, with read-only lookup pins for older packages."""
@@ -398,6 +357,8 @@ class Ports:
         self.recipes = Path(recipes).resolve() if recipes else ROOT / 'ports'
         self.cache = tpkg.Cache(cache) if cache is not None else None
         self.work = self.build / 'ports'
+        self.profiles = feedback.Store(self.cache, self.build, os.environ.get('TPKG_PGO', 'auto'),
+                                       os.environ.get('TPKG_PROFILE_DIR'))
         self.work.mkdir(parents=True, exist_ok=True)
         self._names = None
         self._providers = None
@@ -429,6 +390,7 @@ class Ports:
                 raise ValueError('invalid native product packaging: ' + str(packaging))
             value.update(outputs)
         tpkg.identity(value)
+        optimization.policy(value, {'flags': []})
         return value
 
     def output_specs(self, recipe):
@@ -482,6 +444,38 @@ class Ports:
     def binary_name(self, name):
         recipe, _ = self.recipe(name)
         return recipe.get('package_name', recipe['name'])
+
+    def training_source(self, name):
+        """A profile always belongs to the producer of the complete split group."""
+        recipe, _ = self.recipe(name)
+        if 'output' in recipe:
+            recipe, _ = self.recipe(recipe['output'])
+        if 'pgo' not in recipe.get('optimization', {}):
+            raise ValueError('no training workload declared for ' + name)
+        return recipe.get('package_name', recipe['name'])
+
+    def report_optimization(self, sdk, names):
+        """Describe the effective policy without building or opening any raw profiles."""
+        seen = set()
+        for name in names or sorted(self._names):
+            recipe, _ = self.recipe(name)
+            if 'output' in recipe:
+                recipe, _ = self.recipe(recipe['output'])
+            source = recipe['name']
+            if source in seen:
+                continue
+            seen.add(source)
+            info = optimization.policy(recipe, sdk['profile'])
+            if training := recipe.get('optimization', {}).get('pgo'):
+                request = self.request(source, sdk)
+                pin = request.selection.get('optimization', {}).get('pgo')
+                disabled = not self.profiles.enabled or '-flto' not in sdk['profile']['flags']
+                state = 'disabled' if disabled else 'untrained'
+                if pin:
+                    state = 'candidate' if request.name in self.profiles.trials else 'active'
+                    info['profile_digest'] = pin['digest']
+                info['pgo'] = dict(**training, state=state)
+            print(json.dumps(dict(port=source, **info), sort_keys=True))
 
     def names(self):
         yield from sorted(self.recipe_index())
@@ -728,7 +722,7 @@ class Ports:
         host_path = host_tool_path(recipe)
         environment['PATH'] = str(sdk / 'bin') + os.pathsep + host_path
         for key in ('MAKEOVERRIDES', 'CPATH', 'C_INCLUDE_PATH', 'CPLUS_INCLUDE_PATH', 'LIBRARY_PATH',
-                    'CFLAGS', 'CPPFLAGS', 'LDFLAGS', 'LIBS', 'CONFIG_SITE', 'PKG_CONFIG_PATH'):
+                    'CFLAGS', 'CXXFLAGS', 'CPPFLAGS', 'LDFLAGS', 'LIBS', 'CONFIG_SITE', 'PKG_CONFIG_PATH'):
             environment.pop(key, None)
         # Inherit jobserver descriptors but do not leak Tunix's command-line
         # Make variables into unrelated upstream projects.
@@ -893,7 +887,7 @@ class Ports:
                 return source, provenance
         raise ValueError('no matching native product; build the saved product with make gnu-' + name)
 
-    def request(self, name, sdk):
+    def request(self, name, sdk, *, allow_feedback=True):
         recipe, directory = self.recipe(name)
         source_name = recipe['name']
         name = recipe.get('package_name', source_name)
@@ -923,10 +917,20 @@ class Ports:
         # Exclude test orchestration from artifact identity. The runner still
         # picks up these changes on the next port-test invocation.
         build_recipe = {k: v for k, v in recipe.items() if k not in ('guest_test', 'test_dependencies')}
+        # Training is independent of an ordinary build. Only a selected,
+        # content-addressed profile changes the producer request.
+        if 'optimization' in build_recipe:
+            settings = dict(build_recipe.pop('optimization'))
+            settings.pop('pgo', None)
+            if settings:
+                build_recipe['optimization'] = settings
         supplements = port_inputs.checkout_pins(directory, recipe=True)
         selection = dict(format=tpkg.FORMAT, source=inputs.key,
                          recipe=build_recipe, supplemental=supplements[0],
                          target=sdk['target'], profile=sdk['profile'])
+        options = optimization.selection(recipe, sdk['profile'])
+        if options:
+            selection['optimization'] = options
         if recipe.get('build_system') == 'rust-product':
             selection['profile'] = rust_products.profile()
         if recipe.get('build_system') == 'cargo':
@@ -978,6 +982,10 @@ class Ports:
             selection['standalone_static'] = True
         # These host helpers are pinned separately from the recipe directory.
         # Keep the exact request intact, even when a prior binary is reusable.
+        if allow_feedback and '-flto' in sdk['profile']['flags']:
+            pin = self.profiles.pin(name, recipe, selection)
+            if pin:
+                selection['optimization'] = dict(optimization.policy(recipe, sdk['profile']), pgo=pin)
         previous = dict(selection)
 
         def old_pin(path):
@@ -1015,7 +1023,8 @@ class Ports:
         if 'TUNIX_CC' in os.environ:
             sdk_tools['cc'] = os.environ['TUNIX_CC']
         tool_inputs = {'HOST_CC': host_cc, **sdk_tools}
-        if recipe.get('cxx') or recipe.get('build_system') in ('meson', 'cargo'):
+        if (recipe.get('cxx') or recipe.get('build_system') in ('meson', 'cargo')
+                or 'pgo' in recipe.get('optimization', {})):
             # Use a matched pair: mixing the C SDK wrapper and target G++
             # makes CMake propagate host GCC's implicit search paths to C++.
             target = sdk['profile']['target']
@@ -1026,6 +1035,9 @@ class Ports:
                 name_on_path = target + '-' + suffix
                 tool_inputs[role] = (os.environ.get('TUNIX_' + role) or shutil.which(name_on_path)
                                      or str(ROOT / 'build/gnu-cross/prefix/bin' / name_on_path))
+            if request.selection.get('optimization', {}).get('lto') == 'full':
+                for key, path in optimization.cross_tools(tool_inputs['CROSS_CC'], target).items():
+                    tool_inputs['CROSS_' + key] = path
         for role, command in tool_inputs.items():
             words = shlex.split(command)
             path = shutil.which(words[0]) if words else None
@@ -1041,10 +1053,11 @@ class Ports:
                              tools=tool_inputs,
                              framework=[tpkg.file_hash(Path(__file__).with_name(module))
                                         for module in ('ports.py', 'port_sources.py', 'port_inputs.py',
-                                                       'port_contracts.py', 'tpkg_abi.py', 'port_notices.py')]))
+                                                       'port_contracts.py', 'tpkg_abi.py', 'port_notices.py',
+                                                       'port_optimization.py', 'feedback.py')]))
         return Build(key, selection_key, dependencies, host_tools, tool_inputs)
 
-    def build_port(self, request, build, sdk, dependency_records, interfaces):
+    def build_port(self, request, build, sdk, dependency_records, interfaces, *, instrument=None):
         name, directory, recipe = request.name, request.directory, request.recipe
         inputs, selection = request.source, request.selection
         source_name = recipe['name']
@@ -1056,7 +1069,17 @@ class Ports:
         # Each port gets an isolated dependency view. Adding a later port must
         # not change an earlier port's cache key or retain obsolete libraries.
         view = self.work / 'sdk' / name
-        output = self.work / 'build' / (name + '-' + build.key[:20])
+        profile = selection.get('optimization', {}).get('pgo')
+        counters = None
+        generation = build.key
+        if profile:
+            if instrument:
+                raise ValueError('cannot train a feedback build')
+            folder, generation = self.profiles.verified(name, profile, sdk, build)
+            counters = folder / 'counters'
+        # Recreate, never reuse, the instrumented path. In particular no
+        # generated object or training support code can enter the release.
+        output = self.work / 'build' / (name + '-' + generation[:20])
         if view.exists():
             shutil.rmtree(view)
         view.parent.mkdir(exist_ok=True)
@@ -1068,8 +1091,28 @@ class Ports:
         package.parent.mkdir(exist_ok=True)
         with tempfile.TemporaryDirectory(prefix=name + '-', dir=package.parent) as temporary:
             stage = Path(temporary)
-            with port_inputs.observe(view / 'sysroot', dependency_records, sdk['headers']) as opened:
-                manifest = self.compile_port(request, build, sdk, view, source, provenance, stage, output)
+            with ExitStack() as scope:
+                args = None
+                if profile or instrument:
+                    if counters:
+                        scope.enter_context(feedback.consumption(counters))
+                    args = feedback.options(output, view, build.tool_inputs,
+                                            optimization.backend(recipe), counters)
+                opened = scope.enter_context(port_inputs.observe(view / 'sysroot', dependency_records,
+                                                                sdk['headers']))
+                manifest = self.compile_port(request, build, sdk, view, source, provenance, stage,
+                                             output, args)
+            if instrument:
+                # No publication, cache lookup or replacement of a live package.
+                from port_training import link_client
+                link_client(self.sdk, view, output, stage / 'root', recipe)
+                (stage / 'root').rename(instrument)
+                if os.environ.get('TPKG_KEEP_WORK') != '1':
+                    shutil.rmtree(output)
+                    shutil.rmtree(view)
+                return
+            if profile:
+                feedback.check_release(stage / 'root')
             if not manifest.get('standalone_static') and not port_contracts.packaged_product(manifest):
                 headers = port_inputs.selection(sdk['headers'], opened)
                 if headers['paths']:
@@ -1087,13 +1130,20 @@ class Ports:
                 if scratch.is_dir():
                     shutil.rmtree(scratch)
 
-    def compile_port(self, request, build, sdk, view, source, provenance, stage, output):
+    def compile_port(self, request, build, sdk, view, source, provenance, stage, output, args):
         name, directory, recipe = request.name, request.directory, request.recipe
         inputs = request.source
         tool_inputs = build.tool_inputs
         enabled = request.selection.get('features', {})
         standalone = request.selection.get('standalone_static', False)
         environment = self.environment(recipe, directory, view)
+        options = request.selection.get('optimization') or optimization.policy(recipe, sdk['profile'])
+        optimization.configure(view, recipe, options, tool_inputs, environment, args)
+
+        def frontend(role):
+            return optimization.compiler(output, role, tool_inputs, sdk['profile']['target'],
+                                         environment['MAKEFLAGS'], options, args)
+
         if output.exists():
             shutil.rmtree(output)
         output.parent.mkdir(exist_ok=True)
@@ -1115,12 +1165,9 @@ class Ports:
             subprocess.run(command, cwd=output, env=environment, check=True, close_fds=False, umask=0o022)
         if system in ('configure', 'configure-in-tree'):
             if recipe.get('cxx'):
-                compiler = tool_inputs['CROSS_CXX']['path']
-                if not compiler or subprocess.check_output([compiler, '-dumpmachine'], text=True).strip() != sdk['profile']['target']:
-                    raise ValueError('a Tunix-targeting compiler is required; set TUNIX_CROSS_CXX')
                 # Autoconf can otherwise silently fall back to the host C++ compiler.
-                frontend = write_cross_frontend(output / 'cc-cpp', compiler)
-                environment['CXX'] = shlex.join([frontend, f"--sysroot={view / 'sysroot'}", '-shared-libgcc'])
+                environment['CXX'] = shlex.join([frontend('CROSS_CXX'),
+                                                 f"--sysroot={view / 'sysroot'}", '-shared-libgcc'])
                 environment['CXXFLAGS'] = environment['CFLAGS']
             host = subprocess.check_output(shlex.split(environment['CC_FOR_BUILD']) + ['-dumpmachine'], text=True).strip()
             run([str((output if system == 'configure-in-tree' else source) / 'configure'), '--build=' + host, '--host=x86_64-unknown-tunix',
@@ -1139,10 +1186,9 @@ class Ports:
             cxx_args = []
             if recipe.get('cxx'):
                 for role, language in [('CROSS_CC', 'C'), ('CROSS_CXX', 'CXX')]:
-                    compiler = tool_inputs[role]['path']
-                    if not compiler or subprocess.check_output([compiler, '-dumpmachine'], text=True).strip() != sdk['profile']['target']:
-                        raise ValueError('a Tunix-targeting compiler is required; set TUNIX_' + role)
-                    cxx_args.append('-DCMAKE_' + language + '_COMPILER=' + compiler)
+                    cxx_args.append('-DCMAKE_' + language + '_COMPILER=' + frontend(role))
+                if options['lto'] == 'full':
+                    cxx_args.append('-DCMAKE_NM=' + environment['NM'])
             if recipe.get('qt_host_tools'):
                 import qt_host
                 # Generators run on this host and are independent of the target
@@ -1183,16 +1229,9 @@ class Ports:
             if (source / 'subprojects').is_dir():
                 meson_source = output / 'source'
                 shutil.copytree(source, meson_source, symlinks=True)
-            target = sdk['profile']['target']
-            compilers = {}
-            languages = [('CROSS_CC', 'c')]
+            compilers = {'c': frontend('CROSS_CC')}
             if recipe.get('cxx'):
-                languages.append(('CROSS_CXX', 'cpp'))
-            for role, language in languages:
-                compiler = tool_inputs[role]['path']
-                if not compiler or subprocess.check_output([compiler, '-dumpmachine'], text=True).strip() != target:
-                    raise ValueError('a Tunix-targeting compiler is required; set TUNIX_' + role)
-                compilers[language] = write_cross_frontend(output / ('cc-' + language), compiler)
+                compilers['cpp'] = frontend('CROSS_CXX')
             flags = [f"--sysroot={view / 'sysroot'}", *shlex.split(environment['CFLAGS'])]
             ldflags = [flags[0], *shlex.split(environment['LDFLAGS'])]
             # The Tunix G++ driver can otherwise choose hidden static libgcc
@@ -1238,10 +1277,8 @@ class Ports:
         make_tools = []
         if system == 'make' and recipe.get('cxx'):
             for role, variable in [('CROSS_CC', 'CC'), ('CROSS_CXX', 'CXX')]:
-                compiler = tool_inputs[role]['path']
-                if not compiler or subprocess.check_output([compiler, '-dumpmachine'], text=True).strip() != sdk['profile']['target']:
-                    raise ValueError('a Tunix-targeting compiler is required; set TUNIX_' + role)
-                make_tools.append(f"{variable}={shlex.quote(compiler)} --sysroot={shlex.quote(str(view / 'sysroot'))}")
+                make_tools.append(f"{variable}={shlex.quote(frontend(role))} --sysroot={shlex.quote(str(view / 'sysroot'))}")
+            make_tools.extend(key + '=' + environment[key] for key in ('AR', 'RANLIB', 'NM'))
         if system not in ('meson', 'cmake-ninja', 'data', 'cargo', 'firefox', 'gcc-product', 'native-product'):
             run(['make', *make_tools, *recipe.get('make_args', [])])
         payload = stage / 'root'
@@ -1314,7 +1351,7 @@ class Ports:
                         profile=sdk['profile'], tool_inputs=tool_inputs, runtime_dependencies=self.runtime_relations(recipe),
                         build_dependencies=tpkg.relations(recipe, 'build_dependencies'),
                         dependency_payloads=build.payloads, sdk=sdk['exact'], host_tools=build.host_tools,
-                        features=enabled, files=files)
+                        features=enabled, files=files, optimization=options)
         if standalone:
             manifest['standalone_static'] = True
         if 'capability_profiles' in recipe:
@@ -1437,9 +1474,21 @@ class Ports:
         if order and self.cache and not shutil.which('zstd'):
             raise ValueError('missing build-host tool: zstd (required for .tpkg artifacts)')
         sdk = self.sdk_inputs()
+        if self.profiles.trials:
+            self.profiles.trials = {self.training_source(port) for port in self.profiles.trials}
+            if '-flto' not in sdk['profile']['flags']:
+                raise ValueError('a PGO candidate requires a production SDK')
+        if action == 'optimization':
+            return self.report_optimization(sdk, names)
         self.order, self.runtime = order, runtime
+        # Promotion verifies an existing build and its suppliers. Building a
+        # replacement during that check would invalidate the qualification.
         self.resolver = Resolver(self, sdk, inventory, exact=exact or action in ('test', 'build'),
-                                 binary_only=binary_only, planning=action == 'plan')
+                                 binary_only=binary_only or action == 'promote',
+                                 planning=action == 'plan')
+        if action in ('train', 'sample', 'promote', 'unpin'):
+            from port_training import workflow
+            return workflow(self, sdk, action, names)
         if action == 'plan':
             self.resolver.report(order)
             return
@@ -1461,7 +1510,9 @@ class Ports:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=('list', 'fetch', 'build', 'resolve', 'test', 'stage', 'plan'))
+    parser.add_argument('action', choices=('list', 'optimization', 'train', 'sample', 'promote',
+                                           'unpin', 'fetch', 'build', 'resolve', 'test', 'stage',
+                                           'plan'))
     parser.add_argument('--port', action='append', default=[])
     parser.add_argument('--build-dir', type=Path, default=Path('build'))
     parser.add_argument('--sdk', type=Path)
@@ -1471,14 +1522,14 @@ def main():
     parser.add_argument('--binary-only', action='store_true', help='stage using compatible cached packages')
     parser.add_argument('--exact', action='store_true', help='stage only exact SDK and toolchain builds')
     args = parser.parse_args()
-    if (args.binary_only or args.exact) and args.action not in ('stage', 'plan', 'resolve'):
-        parser.error('--binary-only and --exact require stage, plan or resolve')
+    if (args.binary_only or args.exact) and args.action not in ('stage', 'plan', 'resolve', 'sample'):
+        parser.error('--binary-only and --exact require stage, plan, resolve or sample')
     ports = Ports(args.build_dir, args.sdk, cache=args.cache_dir, features=args.feature)
     if args.action == 'list':
         for name in ports.names():
             print(name)
         return
-    if not args.port and args.action not in ('stage', 'plan'):
+    if not args.port and args.action not in ('stage', 'plan', 'optimization'):
         parser.error('select a port with --port (Make: PORT=name)')
     with (ports.work / 'workflow.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
