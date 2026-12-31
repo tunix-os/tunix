@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "name": "supertuxkart-data",
+  "package_version": "1.5",
+  "package_revision": 2,
+  "source": {
+    "kind": "archive",
+    "url": "https://github.com/supertuxkart/stk-assets-mobile/releases/download/1.5/stk-assets-full.zip",
+    "sha256": "1799c72e40e777a4090b5392ad76678cf9bf1fb2666a752a55e8c312e434ab2b"
+  },
+  "build_system": "data",
+  "host_tools": ["cp", "python3"],
+  "install_files": [
+    {"source": true, "from": "licenses.txt", "to": "usr/share/licenses/supertuxkart-data/licenses.txt"},
+    {"source": true, "from": "licenses.txt", "to": "usr/share/supertuxkart/data/licenses.txt"}
+  ],
+  "install_commands": [
+    ["cp", "-R", "{source}/karts", "{source}/library", "{source}/models", "{source}/music",
+     "{source}/sfx", "{source}/textures", "{source}/tracks", "{destdir}/usr/share/supertuxkart/data/"],
+    ["python3", "{recipe}/notices.py", "{destdir}/usr/share/supertuxkart/data",
+     "{destdir}/usr/share/licenses/supertuxkart-data/asset-credits.txt"]
+  ]
+}

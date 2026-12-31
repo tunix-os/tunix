@@ -39,7 +39,7 @@ USER_FLAGS += $(if $(filter 1,$(USER_LTO_ENABLED)),$(LTO_FLAGS),-fno-lto)
 USER_FLAGS += $(if $(filter 1,$(USER_LIBC_PIC)),-fPIC -ftls-model=initial-exec)
 # Bootstrap and runtime ISA dispatch retain machine-code boundaries.
 $(addprefix $(BUILD_DIR)/userspace/,libc/early.o libc/memory.o libc/memory_bootstrap.o ldso/main.o): private USER_FLAGS += -fno-lto
-USER_COMMON := $(addprefix $(BUILD_DIR)/userspace/libc/,config.o inet.o netdb.o netdb_legacy.o random.o spawn.o glob.o path_extra.o memory.o string_extra.o early.o) \
+USER_COMMON := $(addprefix $(BUILD_DIR)/userspace/libc/,config.o inet.o ifaddrs.o netdb.o netdb_legacy.o random.o spawn.o glob.o path_extra.o memory.o string_extra.o early.o) \
   $(BUILD_DIR)/userspace/libc/service_adapters.o $(BUILD_DIR)/userspace/libc/service_dispatch.o $(BUILD_DIR)/userspace/libc/stream_direct.o $(BUILD_DIR)/userspace/libc/socket_direct.o $(BUILD_DIR)/userspace/libc/unix_direct.o $(BUILD_DIR)/userspace/libc/loader.o $(BUILD_DIR)/userspace/libc/usage.o $(BUILD_DIR)/userspace/libc/terminal_direct.o $(BUILD_DIR)/userspace/libc/checked_copy.o $(BUILD_DIR)/userspace/libc/fast_clock.o $(BUILD_DIR)/userspace/libc/entry.o $(BUILD_DIR)/userspace/libc/syscalls.o \
   $(BUILD_DIR)/userspace/libc/directory.o $(BUILD_DIR)/userspace/libc/thread.o \
   $(BUILD_DIR)/userspace/libc/sync.o $(BUILD_DIR)/userspace/libc/wait.o \
@@ -49,33 +49,39 @@ USER_FLAGS += -mno-avx -mno-avx2
 endif
 # Reuse ISA/state/PIE policy while keeping C compilation free of host libc headers.
 USER_CFLAGS = $(filter-out -std=c++20 -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit,$(USER_FLAGS)) -std=c11
-USER_STRING_SOURCES := $(wildcard userspace/libc/upstream/musl/string/*.c)
-USER_STRING_SOURCES := $(filter-out $(addprefix userspace/libc/upstream/musl/string/,memcmp.c memchr.c strlen.c strnlen.c strcmp.c strncmp.c strchr.c strrchr.c),$(USER_STRING_SOURCES))
-USER_STRING_OBJECTS := $(patsubst userspace/%.c,$(BUILD_DIR)/userspace/%.o,$(USER_STRING_SOURCES))
-USER_ALLOC_SOURCES := $(wildcard userspace/libc/upstream/musl/mallocng/*.c)
-USER_ALLOC_OBJECTS := $(patsubst userspace/%.c,$(BUILD_DIR)/userspace/%.o,$(USER_ALLOC_SOURCES))
-USER_FORMAT_SOURCES := $(wildcard userspace/libc/upstream/musl/format/*.c)
-USER_FORMAT_OBJECTS := $(patsubst userspace/%.c,$(BUILD_DIR)/userspace/%.o,$(USER_FORMAT_SOURCES))
-USER_SCAN_SOURCES := $(wildcard userspace/libc/upstream/musl/scan/*.c)
-USER_SCAN_OBJECTS := $(patsubst userspace/%.c,$(BUILD_DIR)/userspace/%.o,$(USER_SCAN_SOURCES))
-USER_SORT_SOURCES := $(wildcard userspace/libc/upstream/musl/sort/*.c)
-USER_SORT_OBJECTS := $(patsubst userspace/%.c,$(BUILD_DIR)/userspace/%.o,$(USER_SORT_SOURCES))
-USER_TIME_SOURCES := $(wildcard userspace/libc/upstream/musl/time/*.c)
-USER_COMMON += $(addprefix $(BUILD_DIR)/userspace/libc/,timezone.o timezone_data.o)
-USER_COMMON += $(BUILD_DIR)/userspace/libc/sigevent.o $(BUILD_DIR)/userspace/libc/aio.o
-USER_TIME_OBJECTS := $(patsubst userspace/%.c,$(BUILD_DIR)/userspace/%.o,$(USER_TIME_SOURCES))
-USER_COMMON += $(patsubst userspace/%.c,$(BUILD_DIR)/userspace/%.o,$(wildcard userspace/libc/upstream/musl/pattern/*.c)) $(BUILD_DIR)/userspace/libc/port.o $(BUILD_DIR)/userspace/libc/auxiliary.o $(BUILD_DIR)/userspace/libc/acl.o $(BUILD_DIR)/userspace/libc/xattr.o $(USER_TIME_OBJECTS) $(BUILD_DIR)/userspace/libc/time.o $(BUILD_DIR)/userspace/libc/account.o $(BUILD_DIR)/userspace/libc/posix.o $(BUILD_DIR)/userspace/libc/pty.o $(BUILD_DIR)/userspace/libc/prng.o $(USER_SORT_OBJECTS) $(BUILD_DIR)/userspace/libc/jump.o $(USER_SCAN_OBJECTS) $(USER_FORMAT_OBJECTS) $(BUILD_DIR)/userspace/libc/environment.o $(BUILD_DIR)/userspace/libc/locale.o $(BUILD_DIR)/userspace/libc/convert.o $(BUILD_DIR)/userspace/libc/errors.o $(BUILD_DIR)/userspace/libc/format.o $(USER_STRING_OBJECTS) $(USER_ALLOC_OBJECTS) $(BUILD_DIR)/userspace/libc/allocate.o $(BUILD_DIR)/userspace/libc/stdio.o
-USER_COMMON += $(BUILD_DIR)/userspace/libc/syscall_entry.o
-USER_COMMON += $(BUILD_DIR)/userspace/libc/epoll.o
-USER_COMMON += $(BUILD_DIR)/userspace/libc/display_client.o $(BUILD_DIR)/userspace/libc/render_client.o \
-  $(BUILD_DIR)/userspace/libc/render_queue.o
+
+# GNU Make's wildcard follows the host's collation rules. Sort each directory
+# by byte value before archiving so LTO and tunix-devel see identical inputs
+# across locales. Keep the explicit link order between groups.
+musl_objects = $(patsubst userspace/%.c,$(BUILD_DIR)/userspace/%.o,\
+  $(sort $(wildcard userspace/libc/upstream/musl/$(1)/*.c)))
+USER_STRING_OBJECTS := $(filter-out $(addprefix $(BUILD_DIR)/userspace/libc/upstream/musl/string/,\
+  memcmp.o memchr.o strlen.o strnlen.o strcmp.o strncmp.o strchr.o strrchr.o),\
+  $(call musl_objects,string))
+USER_ALLOC_OBJECTS := $(call musl_objects,mallocng)
+USER_FORMAT_OBJECTS := $(call musl_objects,format)
+USER_SCAN_OBJECTS := $(call musl_objects,scan)
+USER_SORT_OBJECTS := $(call musl_objects,sort)
+USER_TIME_OBJECTS := $(call musl_objects,time)
+USER_MATH_OBJECTS := $(call musl_objects,math)
+
+USER_COMMON += $(addprefix $(BUILD_DIR)/userspace/libc/,timezone.o timezone_data.o sigevent.o aio.o)
+USER_COMMON += $(call musl_objects,pattern) \
+  $(addprefix $(BUILD_DIR)/userspace/libc/,port.o auxiliary.o acl.o xattr.o) $(USER_TIME_OBJECTS) \
+  $(addprefix $(BUILD_DIR)/userspace/libc/,time.o account.o posix.o pty.o prng.o) \
+  $(USER_SORT_OBJECTS) $(BUILD_DIR)/userspace/libc/jump.o $(USER_SCAN_OBJECTS) $(USER_FORMAT_OBJECTS) \
+  $(addprefix $(BUILD_DIR)/userspace/libc/,environment.o locale.o convert.o errors.o format.o) \
+  $(USER_STRING_OBJECTS) $(USER_ALLOC_OBJECTS)
+USER_COMMON += $(addprefix $(BUILD_DIR)/userspace/libc/,allocate.o stdio.o syscall_entry.o epoll.o \
+  display_client.o render_client.o render_queue.o)
+USER_COMMON += $(USER_MATH_OBJECTS)
+USER_COMMON += $(addprefix $(BUILD_DIR)/userspace/libc/,storage_client.o wide.o port_extra.o)
+
 # Compile the same provider discovery code for libc and the GNU-ABI bridge.
 $(BUILD_DIR)/userspace/libc/render_client.o: userspace/libc/render_client.c $(BUILD_DIR)/userspace/flags mk/userspace.mk
 	@mkdir -p "$(@D)"
 	$(CC) $(USER_CFLAGS) -Iuserspace/include -Iinclude -MMD -MP -c "$<" -o "$@"
-USER_MATH_OBJECTS := $(patsubst userspace/%.c,$(BUILD_DIR)/userspace/%.o,$(wildcard userspace/libc/upstream/musl/math/*.c))
-USER_COMMON += $(USER_MATH_OBJECTS)
-USER_COMMON += $(BUILD_DIR)/userspace/libc/storage_client.o $(BUILD_DIR)/userspace/libc/wide.o $(BUILD_DIR)/userspace/libc/port_extra.o
+
 $(BUILD_DIR)/userspace/libc/upstream/musl/%.o: userspace/libc/upstream/musl/%.c $(BUILD_DIR)/userspace/flags mk/userspace.mk userspace/include/stdint.h
 	@mkdir -p "$(@D)"
 	$(CC) $(USER_CFLAGS) -Wno-parentheses -Wno-sign-compare -nostdinc -isystem "$(shell $(CC) -print-file-name=include)" \

@@ -80,6 +80,36 @@ section 1 for user commands, 5 for file formats and 8 for administration.
 Update the task index in `tunix.7` if the command introduces a workflow.
 Run `make -j32 test-ports` and check the installed page with `man` in a guest.
 
+## SuperTuxKart 1.5
+
+Build the [VirGL-capable QEMU fork](graphics-render-plan.md#virgl-qualification)
+once with `make -j32 qemu-build QEMU_VIRGL=1`. Then run
+`make -j32 demo SUPERTUXKART=1`. This selects accelerated graphics by default
+and adds two native packages to the usual demo.
+
+| Package | Contents |
+| --- | --- |
+| `supertuxkart` | [Game executable and built-in data](https://github.com/supertuxkart/stk-code/releases/tag/1.5), desktop entry, icons and `man 6 supertuxkart` |
+| `supertuxkart-data` | [Full 1.5 asset archive](https://github.com/supertuxkart/stk-assets-mobile/releases/tag/1.5), including tracks, karts, audio and asset credits. Allow about 656 MiB for this download. |
+
+The first build fetches and verifies the archive automatically if the data
+package is missing. `TPKG_BINARY_ONLY=1` requires both packages in the cache
+and stops before downloading sources. Check with
+`make -j32 ports-plan SUPERTUXKART=1`. The data package keeps credits beside
+the assets and collects them in `/usr/share/doc/supertuxkart-data/copyright`.
+
+Launch **SuperTuxKart** with **Super+Space** and create an offline player.
+For a quick race from the terminal, run
+`supertuxkart --windowed --race-now --track=lighthouse --numkarts=3`.
+Use the arrow keys to drive and **Esc** to pause. A fresh demo image resets
+saved games and preferences along with the rest of the home directory.
+
+The game uses SDL2 on Wayland, desktop OpenGL through Mesa, and MojoAL
+through SDL2 and `audio-srv`. Keyboard and mouse work with the current SDL
+port. Gamepads, haptics and Vulkan are unavailable. Server discovery uses
+libc address lookups, the configured STUN list and direct port queries.
+The network service does not expose raw DNS SRV/TXT lookups.
+
 ## SDK contract
 
 `make sdk` exports `BUILD_DIR/sdk/bin/x86_64-unknown-tunix-*`, a sysroot and

@@ -69,6 +69,54 @@ def check_rust_ports(base):
         assert set(rust_products.SPLITS) <= set(sys.argv[1:])
 
 
+def check_supertuxkart(base):
+    """A binary install needs game content and decoders, even without a build tree."""
+    catalog = Ports(base / 'kart-catalog')
+    runtime = set(catalog.plan(['supertuxkart'], runtime_only=True))
+    assert {'supertuxkart-data', 'libsdl2-2.0-0', 'libgl1', 'libvorbisfile3',
+            'libvorbis0a', 'libogg0', 'libsamplerate0'} <= runtime
+    assert not any(name.endswith('-dev') for name in runtime)
+    assert 'libvorbisenc2' not in runtime
+
+    # The main notice is installed separately. Identical credits in two
+    # directories still apply to different assets and need both paths.
+    assets = base / 'kart-assets'
+    notices = ('music/licenses.txt', 'tracks/a/License.txt',
+               'tracks/b/licence2.txt', 'tracks/c/Music_license.rtf')
+    for relative in notices:
+        path = assets / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('Shared credits', encoding='utf-8-sig')
+    (assets / 'licenses.txt').write_text('Top level')
+    (assets / 'tracks/a/license_plate.png').write_bytes(b'\0')
+    credits = base / 'kart-credits'
+    subprocess.run([sys.executable, ROOT / 'ports/supertuxkart-data/notices.py',
+                    assets, credits], check=True)
+    assert credits.read_text() == ''.join(
+        f'--- {name} ---\nShared credits\n\n' for name in notices)
+
+
+def check_libc_member_order(base):
+    """Demo and prebuilt SDKs must link libc in the same order across locales."""
+    probe = base / 'libc-order.mk'
+    probe.write_text("""include Makefile
+libc-order:
+	@printf '%s\\n' $(USER_COMMON)
+""")
+    clean = {k: v for k, v in os.environ.items()
+             if k not in ('MAKEFLAGS', 'MAKEOVERRIDES', 'MFLAGS')}
+
+    def objects(locale):
+        return subprocess.check_output(
+            ['make', '-j32', '--no-print-directory', '-f', probe, 'libc-order',
+             f'BUILD_DIR={base}/libc-order'], cwd=ROOT, env=dict(clean, LC_ALL=locale),
+            text=True).splitlines()
+
+    expected = objects('C')
+    assert any('/musl/math/' in path for path in expected)
+    assert objects('en_US.UTF-8') == expected, 'host collation changed the static SDK runtime'
+
+
 def check_firefox_tools(ports, base):
     """A demo cache miss must find the same private tools as make firefox."""
     # Exercise the real Make defaults with the workspace change made by demo.
@@ -112,6 +160,8 @@ with tempfile.TemporaryDirectory(prefix='ports-test-', dir=ROOT / 'build') as te
     os.umask(0o022)
     base = Path(temporary)
     check_rust_ports(base)
+    check_supertuxkart(base)
+    check_libc_member_order(base)
     # Only the exact comment prefix can be ignored for compatible reuse.
     # A change to the interpreter, header body or build flags still matters.
     prologue = b'# SPDX-License-Identifier: GPL-2.0-or-later\n# Copyright (c) 2026 Tunix contributors\n\n'

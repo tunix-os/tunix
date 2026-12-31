@@ -6,6 +6,11 @@
 #define IF_NAMESIZE 16
 #define IFNAMSIZ IF_NAMESIZE
 
+/* Interface attributes reported by getifaddrs(). */
+#define IFF_UP 0x1
+#define IFF_BROADCAST 0x2
+#define IFF_LOOPBACK 0x8
+
 #ifdef __cplusplus
 extern "C" {
 #endif

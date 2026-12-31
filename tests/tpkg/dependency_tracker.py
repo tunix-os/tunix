@@ -256,6 +256,10 @@ install:
     pair = dict(before=before, after=tpkg.file_hash(header), legacy=before)
     with patch.dict(port_inputs.SDK_ADDITIONS, {'usr/include/active.h': pair}):
         assert not stage('dynamic', 'static', binary_only=True)
+        # Interface flags are a later, independent additive SDK revision.
+        header.write_text('#define ACTIVE 1\n#define ANOTHER_OPTION 2\n#define IFF_UP 1\n')
+        pair['interface_flags'] = tpkg.file_hash(header)
+        assert not stage('dynamic', 'static', binary_only=True)
         # A further unreviewed edit cannot reuse the same compatibility edge.
         header.write_text('#define ACTIVE 3\n#define ANOTHER_OPTION 2\n')
         assert 'SDK headers' in plan('dynamic')

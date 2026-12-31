@@ -264,7 +264,49 @@ def platform(desktop):
     raise RuntimeError('missing platform completion marker')
 
 
+def supertuxkart(desktop):
+    """Drive gameplay through the seat, then let the engine finish a profiling run."""
+    # STK's profiler suppresses audio. Exercise the live mixer and pause menu
+    # separately, then require a rendered frame count and clean GL teardown.
+    base = ('SDL_VIDEODRIVER=wayland supertuxkart --windowed --screensize=960x540 '
+            '--track=lighthouse --numkarts=3 ')
+    log = ('grep -E "OpenGL renderer:|OpenGL version:|OpenAL error|fatal|Number of frames" '
+           '~/.kart | tail -12 >> ~/.apps; ')
+    desktop.keyboard.type_text(
+        'audioctl stats > ~/.apps; ' + base + '--race-now > ~/.kart 2>&1; '
+        'echo race:$? >> ~/.apps; ' + log + 'audioctl stats >> ~/.apps; ' + marker(213) + '\n')
+
+    def wait_for_scene(description, predicate):
+        # The 3D scene has a far richer palette than the static splash screen
+        # or the dimmed pause overlay. Sample across the output so variations
+        # in window placement, fonts and shader precision do not matter.
+        deadline = time.monotonic() + 45
+        while time.monotonic() < deadline:
+            _, _, rgb = desktop.frame()
+            colors = len({rgb[i:i + 3] for i in range(0, len(rgb), 3 * 19)})
+            if predicate(colors):
+                return colors
+            time.sleep(.1)
+        capture(desktop, 'race-failure')
+        raise RuntimeError(f'SuperTuxKart failed to {description} (sampled {colors} colors)')
+
+    scene = wait_for_scene('draw the race', lambda colors: colors > 9000)
+    desktop.keyboard.key('up')
+    desktop.keyboard.key('esc')
+    wait_for_scene('pause', lambda colors: colors < scene // 2)
+    desktop.keyboard.key('esc')
+    wait_for_scene('resume', lambda colors: colors > scene * 2 // 3)
+    desktop.keyboard.key('alt-f4')
+    desktop.expect((18, 201, 213), minimum=128, timeout=20)
+    desktop.keyboard.type_text(
+        base + '--log=1 --profile-time=2 > ~/.kart 2>&1; echo profile:$? >> ~/.apps; ' +
+        log + marker(214) + '\n')
+    desktop.expect((18, 201, 214), minimum=128, timeout=90)
+
+
 def exercise(desktop):
+    if desktop.suite == 'supertuxkart':
+        return supertuxkart(desktop)
     if desktop.suite in ('xwayland', 'xwayland-benchmark'):
         import xwayland_fixture
         return xwayland_fixture.exercise(desktop)
@@ -301,6 +343,16 @@ def collect(desktop):
     report = guest_command(desktop.qmp, desktop.serial, command, timeout=60 if cts else 12)
     report = report.replace('\r', '')
     (desktop.results / f'{desktop.suite}.log').write_text(report)
+    if desktop.suite == 'supertuxkart':
+        audio = [int(n) for n in re.findall(r'^audio: .*?\bframes=(\d+)', report, re.M)]
+        frames = re.search(r'Number of frames: ([1-9]\d*) .*Average FPS: ([\d.]+)', report)
+        if (not {'race:0', 'profile:0'} <= set(report.splitlines()) or not frames
+                or 'OpenGL renderer:' not in report or 'OpenAL error' in report
+                or len(audio) != 2 or audio[1] <= audio[0]):
+            raise RuntimeError('SuperTuxKart failed native gameplay checks: ' + report)
+        print(f'PASS: SuperTuxKart Wayland race, pause/resume, {audio[1] - audio[0]} audio frames, '
+              f'{frames[1]} profile frames at {frames[2]} FPS and clean exit')
+        return
     if desktop.suite in ('xwayland', 'xwayland-benchmark'):
         import xwayland_fixture
         return xwayland_fixture.collect(desktop, report)

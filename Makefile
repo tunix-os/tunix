@@ -42,6 +42,8 @@ help:
 	  'make test-rust-selfhost  Rebuild and exercise rustc inside Tunix' \
 	  'make benchmark-rust   Measure matched Rust workloads on Linux and Tunix' \
 	  'make firefox          Build native Firefox ESR for demo FIREFOX=1' \
+	  'make demo SUPERTUXKART=1  Include SuperTuxKart 1.5 and enable VirGL' \
+	  'make test-supertuxkart  Drive a native Wayland race with GL and audio' \
 	  'make test-firefox     Check ESR, SpiderMonkey, NSS and confined workers in KVM' \
 	  'make test-firefox-uefi  Repeat the headless suite with UEFI' \
 	  'make test-firefox-desktop  Exercise TVVT, GTK Wayland and uBlock Origin' \

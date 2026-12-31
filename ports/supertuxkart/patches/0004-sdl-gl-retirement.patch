@@ -1,0 +1,41 @@
+Drop cached GL resources before releasing the SDL window and GL library.
+
+Irrlicht normally drops the scene from its base class destructor, after
+the SDL device has already closed the GL context. STK's SP meshes bypass
+Irrlicht's extension table and keep their own GL function pointers, which
+may refer to unmapped code by then. Retire the scene in the derived class
+and leave no second reference for the base class destructor.
+
+--- a/lib/irrlicht/source/Irrlicht/CIrrDeviceSDL.cpp
++++ b/lib/irrlicht/source/Irrlicht/CIrrDeviceSDL.cpp
+@@ -8,6 +8,8 @@
+ 
+ #include "CIrrDeviceSDL.h"
+ #include "IEventReceiver.h"
++#include "ISceneManager.h"
++#include "IGUIEnvironment.h"
+ #include "irrList.h"
+ #include "os.h"
+ #include "CTimer.h"
+@@ -210,6 +212,21 @@
+ //! destructor
+ CIrrDeviceSDL::~CIrrDeviceSDL()
+ {
++	// The scene cache owns meshes whose destructors call GL directly.
++	// Release both scene references and the GUI while the context and
++	// SDL's dynamically loaded GL entry points are still alive.
++	setInputReceivingSceneManager(NULL);
++	if (SceneManager)
++	{
++		SceneManager->drop();
++		SceneManager = NULL;
++	}
++	if (GUIEnvironment)
++	{
++		GUIEnvironment->drop();
++		GUIEnvironment = NULL;
++	}
++
+ 	if (VideoDriver)
+ 	{
+ 		// Irrlicht calls gl function when quiting, but SDL has dropped its context, manually clear the loaded GL functions

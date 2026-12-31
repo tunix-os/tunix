@@ -1,0 +1,28 @@
+Request controller and haptic support only in SDL builds that include it.
+Keyboard and pointer input are independent of these optional subsystems.
+
+--- a/src/input/input_manager.cpp
++++ b/src/input/input_manager.cpp
+@@ -118,17 +118,21 @@
+         "53776974636820436F6E74726F6C6C65,Switch Controller,a:b0,b:b1,back:b11,dpdown:b15,dpleft:b12,dpright:b14,dpup:b13,leftshoulder:b6,leftstick:b4,lefttrigger:b8,leftx:a0,lefty:a1,rightshoulder:b7,rightstick:b5,righttrigger:b9,rightx:a2,righty:a3,start:b10,x:b2,y:b3,\n"
+     );
+ #endif // __SWITCH__
++#ifndef SDL_JOYSTICK_DISABLED
+     if (SDL_InitSubSystem(SDL_INIT_GAMECONTROLLER) != 0)
+     {
+         Log::error("InputManager", "Failed to init SDL game controller: %s",
+             SDL_GetError());
+     }
+-
++#endif
++
++#ifndef SDL_HAPTIC_DISABLED
+     if (SDL_InitSubSystem(SDL_INIT_HAPTIC) != 0)
+     {
+         Log::error("InputManager", "Failed to init SDL haptics: %s",
+             SDL_GetError());
+     }
++#endif
+ #endif // SERVER_ONLY
+ }
+ 

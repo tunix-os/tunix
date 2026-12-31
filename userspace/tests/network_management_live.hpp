@@ -1,7 +1,60 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (c) 2026 Tunix contributors
 
+#include <ifaddrs.h>
 #include <tunix/nic_queue.h>
+
+// Exercise the portable view with a real non-loopback address, its aliases
+// and both loopback families. The list owns the strings and addresses.
+static void interface_addresses_live(uint32_t first, unsigned expected_aliases) {
+    ifaddrs* list = nullptr;
+    check(!getifaddrs(&list), "enumerate interface addresses");
+    unsigned aliases = 0;
+    bool lo4 = false, lo6 = false;
+    for (auto* row = list; row; row = row->ifa_next) {
+        check(row->ifa_name && row->ifa_addr && row->ifa_netmask &&
+                  row->ifa_addr->sa_family == row->ifa_netmask->sa_family,
+              "owned interface snapshot");
+        const bool loop = row->ifa_flags & IFF_LOOPBACK;
+        if (loop)
+            check(!strcmp(row->ifa_name, "lo") && (row->ifa_flags & IFF_UP) &&
+                      !row->ifa_broadaddr,
+                  "loopback attributes");
+        if (row->ifa_addr->sa_family == AF_INET6) {
+            const auto* address = reinterpret_cast<sockaddr_in6*>(row->ifa_addr);
+            const auto* mask = reinterpret_cast<sockaddr_in6*>(row->ifa_netmask);
+            if (loop) {
+                check(IN6_IS_ADDR_LOOPBACK(&address->sin6_addr), "IPv6 loopback address");
+                for (auto byte : mask->sin6_addr.s6_addr)
+                    check(byte == 0xff, "IPv6 loopback mask");
+                lo6 = true;
+            } else if (IN6_IS_ADDR_LINKLOCAL(&address->sin6_addr)) {
+                check(address->sin6_scope_id &&
+                          address->sin6_scope_id == if_nametoindex(row->ifa_name),
+                      "IPv6 link-local scope");
+            }
+            continue;
+        }
+        check(row->ifa_addr->sa_family == AF_INET, "IPv4 interface family");
+        const auto ip = [](const sockaddr* a) {
+            return ntohl(reinterpret_cast<const sockaddr_in*>(a)->sin_addr.s_addr);
+        };
+        if (loop) {
+            check(ip(row->ifa_addr) == INADDR_LOOPBACK && ip(row->ifa_netmask) == 0xff000000,
+                  "IPv4 loopback address and mask");
+            lo4 = true;
+        } else if (ip(row->ifa_addr) >= first && ip(row->ifa_addr) <= 0x0a000bfe) {
+            check((row->ifa_flags & IFF_BROADCAST) && row->ifa_broadaddr &&
+                      ip(row->ifa_broadaddr) == 0x0a000bff &&
+                      ip(row->ifa_netmask) == 0xffffff00,
+                  "IPv4 alias broadcast and mask");
+            ++aliases;
+        }
+    }
+    freeifaddrs(list);
+    freeifaddrs(nullptr);
+    check(lo4 && lo6 && aliases == expected_aliases, "complete dual-stack interface list");
+}
 
 static void network_management_live(int scope) {
     check(!tunix_network_context(scope), "management context");
@@ -239,6 +292,7 @@ static void network_management_live(int scope) {
     check(!tunix_network_management(writer, &snapshot) &&
               snapshot.generation == original.generation + 1,
           "generation-checked commit of sixteen IPv4 aliases");
+    interface_addresses_live(0x0a000b09, 16);
     auto continuation = snapshot;
     continuation.operation = TU_NET_SNAPSHOT;
     continuation.cursor = original.count;
@@ -323,6 +377,9 @@ static void network_management_live(int scope) {
         check(!tunix_cap_enter(), "management child confinement");
         check(tunix_network_management_open(TUNIX_NET_INSPECT) == -1 && errno == EPERM,
               "confined ambient management denied");
+        ifaddrs* denied = nullptr;
+        check(getifaddrs(&denied) == -1 && errno == EPERM && !denied,
+              "interface inspection respects confinement");
         snapshot.operation = TU_NET_SNAPSHOT;
         check(!tunix_network_management(reader, &snapshot),
               "delegated inspection works in confinement");
@@ -335,6 +392,7 @@ static void network_management_live(int scope) {
     check(unprivileged >= 0, "management nonroot fork");
     if (!unprivileged) {
         check(!setuid(1000), "management nonroot identity");
+        interface_addresses_live(0x0a000b09, 0);
         check(tunix_network_management_open(TUNIX_NET_INSPECT | TUNIX_NET_CONFIGURE) == -1 &&
                   errno == EPERM,
               "nonroot ambient configuration denied");
@@ -423,6 +481,7 @@ static void network_management_live(int scope) {
     check(network_admin::inventory(reader, dump, observed) && observed.count == expanded.count &&
               observed[observed.count - 1].address == extra.address,
           "IPv4 paged static dump includes all records");
+    interface_addresses_live(0x0a000b40, aliases);
     vector.generation = dump.generation;
     check(network_admin::replace(writer, vector, saved), "restore original IPv4 policy");
     puts("network IPv4 capacity: 128 atomic aliases, paged policy and restore passed");

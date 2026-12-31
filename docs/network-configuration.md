@@ -13,6 +13,18 @@ supports static and DHCPv4 address policy, plus independent
 See [plain HTTP downloads](httpget.md) for the native `httpget` utility and opt-in
 QEMU NAT configuration.
 
+## Enumerating interface addresses
+
+Include `<ifaddrs.h>` and call `getifaddrs(&list)` to inspect the calling
+process's network context. Each IPv4 or IPv6 address has a name, flags and
+netmask. IPv4 broadcast addresses are present on broadcast links. IPv6
+link-local addresses carry their scope ID. The list contains no link-layer
+records. Release it with `freeifaddrs(list)`.
+
+The call uses `TUNIX_NET_INSPECT` and needs no configuration privilege.
+Confinement can deny ambient inspection. A failed call returns `-1` with
+`errno` set and publishes no partial list.
+
 ## DHCPv4
 
 `network/autoconf/dhcp4_wire.hpp` encodes Ethernet DHCPDISCOVER, DHCPREQUEST

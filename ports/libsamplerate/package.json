@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "name": "libsamplerate",
+  "package_name": "libsamplerate0",
+  "package_version": "0.2.2",
+  "source": {
+    "kind": "archive",
+    "url": "https://github.com/libsndfile/libsamplerate/releases/download/0.2.2/libsamplerate-0.2.2.tar.xz",
+    "sha256": "3258da280511d24b49d6b08615bbe824d0cacc9842b0e4caf11c52cf2b043893"
+  },
+  "build_system": "cmake",
+  "host_tools": ["cmake", "make", "gcc", "install"],
+  "configure_args": [
+    "-DCMAKE_POLICY_VERSION_MINIMUM=3.5", "-DCMAKE_BUILD_TYPE=Release", "-DBUILD_SHARED_LIBS=ON",
+    "-DBUILD_TESTING=OFF", "-DLIBSAMPLERATE_EXAMPLES=OFF"
+  ],
+  "build_dependencies": ["libm-dev"],
+  "runtime_dependencies": ["libm"],
+  "install_commands": [
+    ["install", "-Dm644", "{source}/COPYING", "{destdir}/usr/share/licenses/libsamplerate0/COPYING"]
+  ],
+  "subpackages": {
+    "libsamplerate0-dev": {
+      "paths": ["usr/include", "usr/lib/libsamplerate.so", "usr/lib/pkgconfig", "usr/lib/cmake"],
+      "runtime_dependencies": ["libsamplerate0"]
+    }
+  }
+}

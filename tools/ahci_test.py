@@ -693,7 +693,7 @@ def run(args):
                         '-device', graphics_device('virtio-vga', resolution)]
         # Capture uses QEMU's silence source exclusively. Never open a host
         # microphone to validate guest permissions or application playback.
-        audio = args.tvvt_suite in ('sound', 'firefox-audio')
+        audio = args.tvvt_suite in ('sound', 'firefox-audio', 'supertuxkart')
         if audio:
             backend = 'none,id=snd'
             if args.tvvt_suite == 'firefox-audio':
@@ -721,10 +721,10 @@ def run(args):
             command[command.index('-display') + 1] = 'egl-headless'
             command += ['-vga', 'none', '-device', 'pcie-root-port,id=gpurp,bus=pcie.0,addr=2,chassis=1',
                         '-device', graphics_device('virtio-vga-gl', 'xres=1920,yres=1080'),
-                        # WebGL runs can submit millions of draws. The browser
-                        # verifies its renderer, presents and pixels separately.
+                        # Games and WebGL runs can submit millions of draws.
+                        # Verify their renderer and output in the app fixture.
                         *([] if args.wayland_latency or args.tvvt_native_latency or webgl or
-                            args.tvvt_suite == 'xwayland-benchmark' or
+                            args.tvvt_suite in ('xwayland-benchmark', 'supertuxkart') or
                             (args.sdk_benchmark and args.mesa_virgl) else [
                             '-trace', 'enable=virtio_gpu_cmd_ctx_submit',
                             '-trace', 'enable=virtio_gpu_cmd_res_xfer_toh_2d',
@@ -1789,7 +1789,8 @@ if __name__ == '__main__':
     parser.add_argument('--wayland-disk-driver', action='store_true')
     parser.add_argument('--tvvt-native', choices=('pixman', 'egl'))
     parser.add_argument('--tvvt-native-panel', choices=('none', 'gtk', 'waybar', 'quickshell'), default='none')
-    parser.add_argument('--tvvt-suite', choices=('accounts', 'settings', 'settings-demo', 'firefox', 'firefox-audio', 'sound',
+    parser.add_argument('--tvvt-suite', choices=('accounts', 'settings', 'settings-demo', 'firefox',
+                                                  'firefox-audio', 'sound', 'supertuxkart',
                                                   'xwayland', 'xwayland-benchmark', 'files', 'files-benchmark', 'launcher',
                                                   'launcher-benchmark', 'platform-benchmark'))
     parser.add_argument('--tvvt-guard', action='store_true')

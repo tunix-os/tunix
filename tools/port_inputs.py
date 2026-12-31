@@ -272,7 +272,10 @@ def previous_headers(sysroot, files):
     """
     # Replay whole revisions in reverse order. Unrecognized digests never
     # acquire an alias. Keep exact SDK and redistributed headers untouched.
-    for successor, predecessor in (('current', 'after'), ('after', 'before')):
+    # A port can include both net/if.h and the previously extended socket
+    # headers. Match the SDK immediately before the interface flags first.
+    for successor, predecessor in (('interface_flags', 'after'), ('current', 'after'),
+                                   ('after', 'before')):
         changed = {name: dict(files[name], sha256=pair[predecessor])
                    for name, pair in SDK_ADDITIONS.items()
                    if predecessor in pair and successor in pair

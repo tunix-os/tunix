@@ -1,0 +1,42 @@
+Use upstream's untranslated default for the C locale with a codeset.
+Update the old manual header and document the native controls.
+
+--- a/src/utils/translation.cpp
++++ b/src/utils/translation.cpp
+@@ -493,6 +493,12 @@
+ 
+     }
+ 
++    // The C locale selects the untranslated strings. Its optional
++    // codeset (e.g. C.UTF-8) is not a language code for tinygettext.
++    if (language == "C" || language == "POSIX" ||
++        (language.compare(0, 2, "C.") == 0 && language.find(':') == std::string::npos))
++        language.clear();
++
+     if (language != "")
+     {
+         auto ignore_country = [](const std::string& test_full_form)
+--- a/doc/supertuxkart.6
++++ b/doc/supertuxkart.6
+@@ -1,9 +1,20 @@
+-.TH "SUPERTUXKART" "6" "10/20/2019" "SuperTuxKart 1.1" "SuperTuxKart Manual"
++.TH "SUPERTUXKART" "6" "2025-10-20" "SuperTuxKart 1.5" "SuperTuxKart Manual"
+ .SH NAME
+ supertuxkart \(em a fun racing game with go-karts
+ .SH SYNOPSIS
+ .PP
+ supertuxkart [options] [<args>]
++.SH TUNIX
++Start SuperTuxKart in a Wayland session with OpenGL support.
++For a short offline race, run
++.PP
++.nf
++supertuxkart \-\-windowed \-\-race\-now \-\-track=lighthouse \-\-numkarts=3
++.fi
++.PP
++Use the arrow keys to drive and Escape to pause.
++The Tunix SDL backend supports keyboard and mouse input.
++Audio is routed through audio-srv.
+ .SH OPTIONS
+ .PP
+ This program accepts some optional parameters.

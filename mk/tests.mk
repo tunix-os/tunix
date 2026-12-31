@@ -3745,6 +3745,13 @@ test-qt6 test-quickshell:
 	  --executables "$(QT6_DIR)/userspace" --memory-mib 8192 \
 	  --output "$(QT6_DIR)/$@-$(QT6_RENDERER)-$(IOMMU_TEST_VENDOR)"
 
+.PHONY: test-supertuxkart
+test-supertuxkart:
+	+$(MAKE) test-tvvt-native LTO_DEFAULT=1 TVVT_SUITE=supertuxkart \
+	  TVVT_NATIVE_DIR="$(BUILD_DIR)/supertuxkart-vm" TVVT_NATIVE_ROOT_SIZE_MB=3072 \
+	  TVVT_NATIVE_RENDERER=egl TVVT_NATIVE_PANEL=quickshell \
+	  TVVT_NATIVE_EXTRA_PORTS="supertuxkart $(TVVT_NATIVE_EXTRA_PORTS)"
+
 .PHONY: test-tvvt-capture
 test-tvvt-capture:
 	+$(MAKE) test-tvvt-native TVVT_CAPTURE_TEST=1 TVVT_EXTENDED=1 TVVT_HOTPLUG=1 LTO_DEFAULT=1

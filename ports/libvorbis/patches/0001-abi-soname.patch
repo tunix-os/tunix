@@ -1,0 +1,31 @@
+Use the ABI major for the SONAME as in the upstream libtool build.
+
+--- a/lib/CMakeLists.txt
++++ b/lib/CMakeLists.txt
+@@ -79,11 +79,14 @@
+     add_library(vorbisfile ${VORBISFILE_SOURCES})
+ 
+     get_version_info(VORBIS_VERSION_INFO "V_LIB_CURRENT" "V_LIB_AGE" "V_LIB_REVISION")
+-    set_target_properties(vorbis PROPERTIES SOVERSION ${VORBIS_VERSION_INFO})
++    string(REGEX MATCH "^[0-9]+" abi "${VORBIS_VERSION_INFO}")
++    set_target_properties(vorbis PROPERTIES VERSION ${VORBIS_VERSION_INFO} SOVERSION ${abi})
+     get_version_info(VORBISENC_VERSION_INFO "VE_LIB_CURRENT" "VE_LIB_AGE" "VE_LIB_REVISION")
+-    set_target_properties(vorbisenc PROPERTIES SOVERSION ${VORBISENC_VERSION_INFO})
++    string(REGEX MATCH "^[0-9]+" abi "${VORBISENC_VERSION_INFO}")
++    set_target_properties(vorbisenc PROPERTIES VERSION ${VORBISENC_VERSION_INFO} SOVERSION ${abi})
+     get_version_info(VORBISFILE_VERSION_INFO "VF_LIB_CURRENT" "VF_LIB_AGE" "VF_LIB_REVISION")
+-    set_target_properties(vorbisfile PROPERTIES SOVERSION ${VORBISFILE_VERSION_INFO})
++    string(REGEX MATCH "^[0-9]+" abi "${VORBISFILE_VERSION_INFO}")
++    set_target_properties(vorbisfile PROPERTIES VERSION ${VORBISFILE_VERSION_INFO} SOVERSION ${abi})
+ 
+     target_include_directories(vorbis
+         PUBLIC
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -1,5 +1,5 @@
+ cmake_minimum_required(VERSION 2.8.12)
+-project(vorbis)
++project(vorbis LANGUAGES C)
+ 
+ list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
+ 

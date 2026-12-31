@@ -1,0 +1,78 @@
+Port ENet and server discovery to the Tunix resolver.
+
+Expose fd_set explicitly. network-srv provides address lookups, but no raw
+SRV or TXT queries. Keep the configured STUN list, direct server discovery
+and address lookup through libc. Do not introduce a second DNS client.
+
+--- a/lib/enet/include/enet/unix.h
++++ b/lib/enet/include/enet/unix.h
+@@ -9,6 +9,7 @@
+ #include <sys/time.h>
+ #include <sys/types.h>
+ #include <sys/socket.h>
++#include <sys/select.h>
+ #include <arpa/inet.h>
+ #include <netinet/in.h>
+ #include <unistd.h>
+--- a/src/network/network_config.cpp
++++ b/src/network/network_config.cpp
+@@ -52,13 +52,13 @@
+ #  pragma comment(lib, "dnsapi.lib")
+ #endif
+ #else
+-#ifndef __SWITCH__
++#if !defined(__SWITCH__) && !defined(__tunix__)
+ #  include <arpa/nameser.h>
+ #  include <arpa/nameser_compat.h>
+ #endif
+ #  include <netdb.h>
+ #  include <netinet/in.h>
+-#ifndef __SWITCH__
++#if !defined(__SWITCH__) && !defined(__tunix__)
+ #  include <resolv.h>
+ #endif
+ #endif
+@@ -570,6 +570,9 @@
+     env->DeleteLocalRef(class_native_activity);
+     env->DeleteLocalRef(native_activity);
+     g_list = NULL;
++#elif defined(__tunix__)
++    // No raw SRV queries in network-srv. Keep the configured STUN servers.
++    return;
+ #elif defined(DNS_C)
+     int err = 0;
+     struct dns_socket* so = NULL;
+--- a/src/network/protocols/connect_to_server.cpp
++++ b/src/network/protocols/connect_to_server.cpp
+@@ -58,13 +58,13 @@
+ #  pragma comment(lib, "dnsapi.lib")
+ #endif
+ #else
+-#ifndef __SWITCH__
++#if !defined(__SWITCH__) && !defined(__tunix__)
+ #  include <arpa/nameser.h>
+ #  include <arpa/nameser_compat.h>
+ #endif
+ #  include <netdb.h>
+ #  include <netinet/in.h>
+-#ifndef __SWITCH__
++#if !defined(__SWITCH__) && !defined(__tunix__)
+ #  include <resolv.h>
+ #endif
+ #endif
+@@ -639,6 +639,7 @@
+     // too to get an updated sever address, in case it's differ then the
+     // A / AAAA record (possible in LAN environment with multiple IPs assigned)
+     int port_from_dns = 0;
++#ifndef __tunix__
+     auto get_port = [](const std::string& txt_record)->int
+     {
+         const char* match = "stk-server-port=";
+@@ -826,6 +827,7 @@
+         }
+     }
+ #endif
++#endif // Tunix uses the direct server-port query below.
+ 
+     ENetAddress ea = {};
+     std::unique_ptr<Network> nw(new Network(/*peer_count*/1,

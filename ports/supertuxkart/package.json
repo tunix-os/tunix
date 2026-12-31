@@ -1,0 +1,36 @@
+{
+  "version": 1,
+  "name": "supertuxkart",
+  "package_version": "1.5",
+  "package_revision": 1,
+  "source": {
+    "kind": "archive",
+    "url": "https://codeload.github.com/supertuxkart/stk-code/tar.gz/refs/tags/1.5",
+    "sha256": "f650c9ebc7b0fd30c6425babfa0565f3ac263d4ec5388b726b7ef41a9af61754"
+  },
+  "host_tools": ["cmake", "ninja", "gcc", "pkg-config", "patch", "install", "python3"],
+  "build_system": "cmake-ninja",
+  "cxx": true,
+  "build_dependencies": [
+    "libstdc++-15-dev", "libm-dev", "libsdl2-dev", "mesa-dev", "libpng-dev",
+    "libjpeg62-turbo-dev", "libfreetype-dev", "libharfbuzz-dev", "zlib1g-dev",
+    "libvorbis-dev", "libsamplerate0-dev", "libcurl4-openssl-dev", "libssl-dev", "libsqlite3-dev"
+  ],
+  "runtime_dependencies": [
+    "supertuxkart-data>=1.5,<1.6",
+    "libstdc++6", "libgcc", "libm", "libsdl2-2.0-0", "libegl-mesa0", "libgl1",
+    "libpng16-16t64", "libjpeg62-turbo", "libfreetype6", "libharfbuzz0b", "zlib1g",
+    "libvorbisfile3", "libsamplerate0", "libcurl4t64", "libssl3t64", "ca-certificates"
+  ],
+  "configure_args": [
+    "-DCMAKE_BUILD_TYPE=Release", "-DSTK_INSTALL_BINARY_DIR=bin", "-DCHECK_ASSETS=OFF",
+    "-DNO_SHADERC=ON", "-DBUILD_RECORDER=OFF", "-DUSE_WIIUSE=OFF", "-DUSE_GLES2=OFF",
+    "-DUSE_SYSTEM_ENET=OFF", "-DUSE_SYSTEM_SQUISH=OFF", "-DUSE_SYSTEM_MCPP=OFF",
+    "-DUSE_MOJOAL=ON", "-DUSE_CRYPTO_OPENSSL=ON", "-DUSE_IPV6=ON", "-DUSE_SQLITE3=ON",
+    "-DPTHREAD_LIBRARY:STRING=", "-DLIBRESOLV_LIBRARY:STRING="
+  ],
+  "install_commands": [
+    ["python3", "{recipe}/notices.py", "{source}", "{destdir}/usr/share/licenses/supertuxkart"],
+    ["install", "-Dm644", "{source}/doc/supertuxkart.6", "{destdir}/usr/share/man/man6/supertuxkart.6"]
+  ]
+}

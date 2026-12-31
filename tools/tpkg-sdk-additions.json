@@ -70,5 +70,10 @@
     "after": "714c4c4f58eee25359d30b7b6e862e2a386e1c278e696abd99aa62219e58b6ef",
     "legacy": "c8d45fa9847a87053ad6562cdfcfd90c4fc40336fde200adab78e00a5922ad55",
     "current": "ea9544de7cb785ff8373a8bc35ef914149631f16af86172e4b6c1e6685f53ead"
+  },
+  "usr/include/net/if.h": {
+    "after": "b56153f0087e8c7732381b1dfbf440e0d6a3f4924e2abc028ae67f5fc0f6206d",
+    "legacy": "472714d697976995f5953c5636c048fbd2dc31ba4cec5c58615baba7a0b4239d",
+    "interface_flags": "cf099916f4247b4647605dfa6f3d73b5dde2fb19ebe4dcc758ab6427717d8611"
   }
 }

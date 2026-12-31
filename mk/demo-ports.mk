@@ -36,6 +36,10 @@ DEMO_PORTS += libllvm21 llvm-21-dev libstd-rust-1.94 libstd-rust-dev rustc cargo
 ifeq ($(FIREFOX),1)
 DEMO_PORTS += firefox-esr
 endif
+# Keep the racing game and its separate asset archive opt-in.
+ifeq ($(SUPERTUXKART),1)
+DEMO_PORTS += supertuxkart
+endif
 # Repackage saved guest-built tools when the demo uses a different LTO profile.
 export GNU_NATIVE_BUILD ?= $(abspath build)
 DEMO_PREBUILTS ?= $(or $(XDG_DATA_HOME),$(HOME)/.local/share)/tunix/prebuilts/demo

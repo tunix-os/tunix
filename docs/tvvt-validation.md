@@ -15,6 +15,7 @@ On the 9950X use `make -j32` with one target below. Set
 | Target | What it verifies |
 | --- | --- |
 | `test-qt6` | Threading and deadlines, process and local IPC, network and TLS, QV4 with CET, QWidget input, QML AOT, glyph coverage and frame changes. |
+| `test-supertuxkart` | [SuperTuxKart 1.5](ports.md#supertuxkart-15) on native SDL Wayland and EGL. Checks race rendering, keyboard pause/resume, audio frame progress, a timed three-kart run and clean exit. Requires VirGL. |
 | `test-quickshell` | Private panel and public clients, keyboard-authorized UTF-8 clipboard transfer, workspace retirement and activation, native models, IPC, startup recovery and logout. |
 | `test-xwayland` | Rootful and rootless [X11](xwayland.md), authorization, XKB, input, clipboard and PRIMARY, drag and drop, window geometry, RandR, shared images, client tools and server recovery. |
 | `test-xwayland-desktop` | D-Bus activation, Xterm input, lock and task controls, GLX and EGL-X11. The EGL run also checks Glamor, DRI3, Present, X Sync and server restart under load. |

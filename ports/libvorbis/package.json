@@ -1,0 +1,36 @@
+{
+  "version": 1,
+  "name": "libvorbis",
+  "package_name": "libvorbis0a",
+  "package_version": "1.3.7",
+  "source": {
+    "kind": "archive",
+    "url": "https://downloads.xiph.org/releases/vorbis/libvorbis-1.3.7.tar.xz",
+    "sha256": "b33cc4934322bcbf6efcbacf49e3ca01aadbea4114ec9589d1b1e9d20f72954b"
+  },
+  "build_system": "cmake",
+  "host_tools": ["cmake", "make", "gcc", "pkg-config", "patch", "install"],
+  "configure_args": [
+    "-DCMAKE_POLICY_VERSION_MINIMUM=3.5", "-DCMAKE_BUILD_TYPE=Release", "-DBUILD_SHARED_LIBS=ON"
+  ],
+  "build_dependencies": ["libm-dev", "libogg-dev"],
+  "runtime_dependencies": ["libm", "libogg0"],
+  "install_commands": [
+    ["install", "-Dm644", "{source}/COPYING", "{destdir}/usr/share/licenses/libvorbis0a/COPYING"]
+  ],
+  "subpackages": {
+    "libvorbisfile3": {
+      "globs": ["usr/lib/libvorbisfile.so.*"],
+      "runtime_dependencies": ["libvorbis0a", "libogg0", "libm"]
+    },
+    "libvorbisenc2": {
+      "globs": ["usr/lib/libvorbisenc.so.*"],
+      "runtime_dependencies": ["libvorbis0a", "libogg0", "libm"]
+    },
+    "libvorbis-dev": {
+      "paths": ["usr/include", "usr/lib/libvorbis.so", "usr/lib/libvorbisfile.so", "usr/lib/libvorbisenc.so",
+                "usr/lib/pkgconfig", "usr/lib/cmake"],
+      "runtime_dependencies": ["libvorbis0a", "libvorbisfile3", "libvorbisenc2", "libogg-dev"]
+    }
+  }
+}

@@ -72,7 +72,8 @@ QEMU_MACHINE_FLAGS := $(QEMU_MACHINE)
 endif
 
 QEMU_GPU ?= $(if $(and $(filter demo,$(MAKECMDGOALS)),$(filter-out none,$(QEMU_IOMMU_PROFILE))),1,0)
-QEMU_VIRGL ?= 0
+# The desktop can run on a 2D GPU alone, but SuperTuxKart requires OpenGL.
+QEMU_VIRGL ?= $(if $(and $(filter demo,$(MAKECMDGOALS)),$(filter 1,$(SUPERTUXKART))),1,0)
 # A PCI address range, populated only for live persistent buffers. Use 0
 # to qualify the plain VirGL transport without host-visible storage.
 QEMU_GPU_HOSTMEM ?= 1G

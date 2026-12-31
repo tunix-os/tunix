@@ -58,6 +58,7 @@ Run `man tunix` for a task index or try `man ip`, `man devctl` and
 | Manage accounts and time | Open **User Management** or **Date & Time** and unlock that page. See [administrator setup](docs/multi-user.md#add-a-desktop-administrator). |
 | Connect over SSH | Create a regular user with `useradd -m alice` and `passwd alice`. On the host use `ssh -p 2222 alice@127.0.0.1`. See [SSH](docs/openssh.md). |
 | Play Freedoom | `chocolate-doom -iwad /usr/share/games/doom/freedoom1.wad` |
+| Play [SuperTuxKart 1.5](docs/ports.md#supertuxkart-15) | Start `make demo SUPERTUXKART=1`, then choose **SuperTuxKart** in the launcher or run `supertuxkart`. Requires a VirGL-enabled QEMU build. |
 | Browse the web | Build the optional [Firefox ESR port](docs/firefox.md), start `make demo FIREFOX=1 DEMO_LOGIN_POLICY=graphical` and launch `firefox` as a regular desktop user. |
 | Power off | Run `shutdown` inside the guest. |
 
