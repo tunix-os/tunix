@@ -24,7 +24,10 @@ Rectangle {
     Accessible.role: Accessible.Button
     Accessible.name: description
     Accessible.onPressAction: clicked(Qt.LeftButton)
-    implicitWidth: Math.max(height, caption.implicitWidth + glyphBox.width + row.spacing + 2 * padding)
+    // Text.elide rounds to a pixel. Keep fractional glyph advances from
+    // dropping the last few digits in an otherwise unconstrained clock.
+    implicitWidth: Math.max(height, Math.ceil(caption.implicitWidth) + (label ? 1 : 0)
+                            + glyphBox.width + row.spacing + 2 * padding)
     implicitHeight: Style.buttonHeight
     radius: Style.radius
     color: solid ? (hovered ? Qt.lighter(Style.accent, 1.1) : Style.accent)
@@ -51,7 +54,7 @@ Rectangle {
         Label {
             id: caption
             visible: !!button.label
-            width: Math.min(implicitWidth, Math.max(0, button.width - 2 * button.padding
+            width: Math.min(Math.ceil(implicitWidth) + 1, Math.max(0, button.width - 2 * button.padding
                                                    - glyphBox.width - row.spacing))
             height: button.height
             text: button.label

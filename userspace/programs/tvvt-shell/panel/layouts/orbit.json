@@ -1,0 +1,31 @@
+{
+  "version": 1,
+  "panels": [{
+    "id": "main",
+    "output": "all",
+    "edge": "top",
+    "height": 40,
+    "zones": {
+      "start": [
+        {"id": "launcher", "type": "launcher"},
+        {"id": "overview", "type": "overview", "settings": {"minWidth": 580}},
+        {"id": "workspaces", "type": "workspaces"},
+        {"id": "tasks", "type": "tasks"}
+      ],
+      "center": [
+        {"id": "clock", "type": "clock", "settings": {"minWidth": 310}}
+      ],
+      "end": [
+        {"id": "tray", "type": "tray", "settings": {"minWidth": 920}},
+        {"id": "notifications", "type": "notifications", "settings": {"minWidth": 580}},
+        {"id": "cpu", "type": "cpu", "settings": {"minWidth": 920}},
+        {"id": "memory", "type": "memory", "settings": {"minWidth": 920}},
+        {"id": "volume", "type": "volume", "settings": {"minWidth": 580}},
+        {"id": "network", "type": "network", "settings": {"minWidth": 580}},
+        {"id": "lock", "type": "lock", "settings": {"minWidth": 580}},
+        {"id": "session", "type": "session"}
+      ]
+    }
+  }],
+  "desktop": []
+}

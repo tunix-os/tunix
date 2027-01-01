@@ -126,6 +126,8 @@ Column {
 
     Tray {
         panel: applets.panel
-        room: applets.width
+        vertical: false
+        height: Style.buttonHeight
+        width: Math.min(applets.width, count * height)
     }
 }

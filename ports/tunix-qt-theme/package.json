@@ -2,7 +2,7 @@
   "version": 1,
   "name": "tunix-qt-theme",
   "package_version": "1.0",
-  "package_revision": 4,
+  "package_revision": 5,
   "source": {
     "kind": "local",
     "path": "userspace/programs/tunix-qt-theme",
@@ -33,6 +33,7 @@
     "tunix-appearance-protocol"
   ],
   "runtime_dependencies": [
+    "libqt6widgets6=6.11.3",
     "libqt6core6t64>=0:6.11.3-3",
     "libqt6gui6=6.11.3",
     "libqt6svg6=6.11.3",

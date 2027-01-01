@@ -122,6 +122,8 @@ struct Panel {
     struct Output* output;
     int width, height; // last configured size, cleared on unmap
     bool mapped, launcher;
+    struct wlr_box observed; ///< Last geometry sent to the private layout observer.
+    bool covered;
     bool launcher_fresh;     ///< Has attached a new buffer since the current request.
     uint32_t launcher_layer; ///< First admitted serial, zero for other or untrusted layers.
     struct wlr_layer_surface_v1* surface;
@@ -249,6 +251,8 @@ struct Desktop {
     struct wlr_allocator* allocator;
     struct wl_list outputs, views, pointers, shells;
     struct wl_global* shell_api;
+    unsigned layout_observers, overlap_observers;
+    struct wl_event_source* layout_idle;
     struct wlr_xwayland* xwayland;
     struct wl_listener xwindow, xready;
     struct wlr_box xwork;
@@ -408,6 +412,11 @@ bool start_prompt(struct Desktop* desktop, const char* label, void (*done)(void*
 bool prompt_available(struct Desktop* desktop);
 void cancel_prompt(struct Desktop* desktop);
 void prompt_key(struct Desktop* desktop, struct wlr_keyboard* device, uint32_t code);
+
+/// Report final positions once after a batch of layer or window changes.
+void queue_layout_report(struct Desktop* desktop);
+/// Tell the private shell to toggle Edit Mode, or cancel it for seat retirement.
+bool edit_layout(struct Desktop* desktop, const char* output);
 
 // launcher.c. The Wayland thread owns the offer and each temporary opening.
 /// Offer or withdraw a launcher on the supervised shell connection.

@@ -95,6 +95,8 @@ help:
 	  'make benchmark-userland        Time codecs/timers with verified VM placement' \
 	  'make benchmark-tvvt-interactive  Measure desktop keyboard-to-pixel latency under CPU load' \
 	  'make test-qt6             Exercise Qt, TLS, native JIT and Qt Quick (QT6_RENDERER=egl or pixman)' \
+	  'make test-tvvt-layout    Test layout geometry, transactions and widget discovery on the host' \
+	  'make test-tvvt-editor    Edit a live TVVT desktop, load widgets and check recovery in QEMU' \
 	  'make test-quickshell      Check the panel, client isolation and native QML models' \
 	  'make benchmark-tvvt-shell  Measure Quickshell startup, idle and interaction' \
 	  'make test-file-manager   Exercise Files, live changes, drag-and-drop and removable media' \

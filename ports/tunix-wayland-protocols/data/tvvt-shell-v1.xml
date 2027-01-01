@@ -2,7 +2,7 @@
 <!-- SPDX-License-Identifier: GPL-2.0-or-later -->
 <!-- Copyright (c) 2026 Tunix contributors -->
 <protocol name="tvvt_shell_v1">
-  <interface name="tvvt_shell_v1" version="4">
+  <interface name="tvvt_shell_v1" version="5">
     <description summary="TVVT private desktop shell">
       Only the compositor-launched shell can bind this interface. Ordinary
       clients use xdg-shell, activation and data-device protocols. A shell
@@ -133,6 +133,33 @@
       <arg name="serial" type="uint" summary="current show_launcher serial"/>
       <arg name="layer" type="uint" summary="serial in the existing layer namespace"/>
     </request>
+    <request name="observe_layout" since="5">
+      <description summary="subscribe to placement of this shell's own layers">
+        Zero stops observation, one reports geometry, two includes window
+        overlap. A new subscription publishes the current placement followed
+        by changes. Only the shell can see this global. Names describe
+        surfaces, never authorize an operation.
+      </description>
+      <arg name="detail" type="uint"/>
+    </request>
+    <event name="layer_placement" since="5">
+      <description summary="placement in output-local logical coordinates">
+        Use a fresh namespace per surface incarnation. Discard the observation
+        on surface loss. Covered means an ordinary visible application overlaps
+        the layer, excluding the background terminal. No client identity is sent.
+      </description>
+      <arg name="output" type="string"/>
+      <arg name="tag" type="string" summary="layer namespace"/>
+      <arg name="x" type="int"/><arg name="y" type="int"/>
+      <arg name="width" type="int"/><arg name="height" type="int"/>
+      <arg name="covered" type="uint"/>
+    </event>
+    <event name="edit_layout" since="5">
+      <description summary="toggle the editor at the focused monitor">
+        An empty output cancels the draft when the desktop is locked.
+      </description>
+      <arg name="output" type="string"/>
+    </event>
   </interface>
   <interface name="tvvt_action_manager_v1" version="1">
     <description summary="application activation by a configured action name">

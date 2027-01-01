@@ -66,6 +66,9 @@ class Settings : public QWidget {
         bold{"Draw &bold glyphs"}, bright{"Show bold text &in bright colors"},
         blink{"Blink cursor"};
     Color accent, fg, bg;
+    QComboBox indicator;
+    QMap<QString, Color*> swatches;
+    QVariantMap overrides;
     FontChoices typefaces;
     QLineEdit fontPath, hex;
     QSpinBox pixels, history;
@@ -119,9 +122,14 @@ class Settings : public QWidget {
 
     void updateTheme() {
         const auto name = layoutChoice.currentData().toString();
-        const auto colors = shellColors(name);
+        const auto colors = resolvedColors(name, overrides);
+        for (auto i = swatches.cbegin(); i != swatches.cend(); ++i) {
+            const QSignalBlocker block(i.value());
+            i.value()->set(colors.value(i.key()).value<QColor>());
+        }
         auto color = [&](const char* key) { return colors.value(key).value<QColor>(); };
-        const auto palette = desktopPalette(name, accent.value);
+        const auto palette = desktopPalette(colors, accent.value);
+        qApp->setProperty("tvvtSwitchIndicators", indicator.currentIndex() == 1);
         QApplication::setPalette(palette);
         const auto contrast = palette.highlightedText().color().name();
         setStyleSheet(
@@ -208,6 +216,8 @@ class Settings : public QWidget {
             box.setCurrentIndex(qMax(0, box.findData(id)));
         };
         select(layoutChoice, defaults ? "vector" : shell.value("layout", "vector").toString());
+        overrides = defaults ? QVariantMap{} : colorOverrides(shell);
+        indicator.setCurrentIndex(!defaults && shell.value("switchIndicators").toBool() ? 1 : 0);
         typefaces.load(shell, defaults);
         select(lock, defaults ? "night" : shell.value("greeter", "night").toString());
         select(icons, defaults ? "" : shell.value("iconTheme").toString());
@@ -319,7 +329,11 @@ class Settings : public QWidget {
         shell.setValue("cursorTheme", pointer.currentData());
         typefaces.save(shell);
         // Export plain RGB roles for GTK without loading Qt in GTK processes.
-        const auto colors = shellColors(layoutChoice.currentData().toString());
+        shell.setValue("switchIndicators", indicator.currentIndex() == 1);
+        shell.remove("CustomPalette");
+        for (auto i = overrides.cbegin(); i != overrides.cend(); ++i)
+            shell.setValue("CustomPalette/" + i.key(), i.value().value<QColor>().name());
+        const auto colors = resolvedColors(layoutChoice.currentData().toString(), overrides);
         for (auto it = colors.cbegin(); it != colors.cend(); ++it)
             shell.setValue("Palette/" + it.key(), it.value().value<QColor>().name().mid(1));
         shell.sync();
@@ -384,6 +398,28 @@ public:
         };
         section(desktop, "Colors and themes");
         choice(desktop, "Shell t&heme", layoutChoice, {"vector", "orbit", "bloom"});
+        auto* edit = new QPushButton("Edit panels and widgets…");
+        edit->setToolTip("Customize the running Quickshell desktop");
+        connect(edit, &QPushButton::clicked, this, [this, edit] {
+            auto* command = new QProcess(this);
+            edit->setEnabled(false);
+            auto finish = [this, edit, command](bool ok) {
+                if (!ok)
+                    status.setText("Open a TVVT Quickshell session to edit panels.");
+                edit->setEnabled(true);
+                command->deleteLater();
+            };
+            connect(command, &QProcess::finished, this,
+                    [finish](int code, QProcess::ExitStatus state) {
+                        finish(!code && state == QProcess::NormalExit);
+                    });
+            connect(command, &QProcess::errorOccurred, this, [finish](auto error) {
+                if (error == QProcess::FailedToStart)
+                    finish(false);
+            });
+            command->start("/usr/bin/tvvt-shell", {"--edit"});
+        });
+        desktop->addRow("Desktop layout", edit);
         choice(desktop, "Loc&k screen", lock, {"night", "light", "console"});
         auto* colors = new QHBoxLayout;
         colors->addWidget(&hex);
@@ -430,6 +466,35 @@ public:
         choice(desktop, "Window &palette", decoration, themes);
         desktop->addRow(&shadows);
         desktop->addRow(&motion);
+        section(desktop, "Application colors and controls");
+        choice(desktop, "Binar&y controls", indicator, {"check", "switch"},
+               {"Checkboxes", "Switches"});
+        const QPair<QString, QString> roles[] = {{"canvas", "Window background"},
+                                                 {"raised", "Fields and buttons"},
+                                                 {"ink", "Text"},
+                                                 {"muted", "Secondary text"},
+                                                 {"line", "Borders"},
+                                                 {"alert", "Alerts"}};
+        for (const auto& [role, title] : roles) {
+            auto* picker = new Color;
+            swatches.insert(role, picker);
+            picker->changed = [this, key = role, picker] {
+                if (picker->signalsBlocked())
+                    return;
+                overrides.insert(key, picker->value);
+                updateTheme();
+            };
+            auto* row = new QHBoxLayout;
+            row->addWidget(picker);
+            auto* clear = new QPushButton("Follow theme");
+            connect(clear, &QPushButton::clicked, this, [this, key = role] {
+                overrides.remove(key);
+                updateTheme();
+            });
+            row->addWidget(clear);
+            desktop->addRow(title, row);
+        }
+        connect(&indicator, &QComboBox::currentIndexChanged, this, &Settings::updateTheme);
         section(desktop, "Panel");
         choice(desktop, "&Waybar colors", waybar, themes);
         QStringList panels = {"default"};
@@ -539,7 +604,7 @@ public:
 
 int main(int argc, char** argv) {
     QApplication app(argc, argv);
-    QApplication::setStyle("Fusion");
+    QApplication::setStyle("TVVT");
     QApplication::setDesktopFileName("tunix-appearance");
     Settings window;
     const auto args = app.arguments();

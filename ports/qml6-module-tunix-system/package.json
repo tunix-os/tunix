@@ -2,7 +2,7 @@
   "version": 1,
   "name": "qml6-module-tunix-system",
   "package_version": "1.0",
-  "package_revision": 10,
+  "package_revision": 11,
   "source": {"kind": "local", "path": "userspace/programs/tvvt-shell/system",
     "files": [
       {"repo_path": "userspace/programs/sound/sound_model.cpp", "path": "sound_model.cpp"},
@@ -16,7 +16,7 @@
   "host_tools": ["cmake", "ninja", "pkg-config", "wayland-scanner"],
   "build_dependencies": [
     "qt6-declarative-dev=6.11.3", "libwayland-dev", "wayland-protocols",
-    "tunix-wayland-protocols>=0:1.0-5", "tunix-appearance-protocol>=2"
+    "tunix-wayland-protocols>=0:1.0-10", "tunix-appearance-protocol>=2"
   ],
   "runtime_dependencies": [
     "tunix-xdg-utils>=0:1.0-2", "libqt6dbus6=6.11.3", "libqt6quick6=6.11.3", "libqt6qml6=6.11.3", "libqt6gui6=6.11.3", "libqt6concurrent6=6.11.3", "libwayland-client0"

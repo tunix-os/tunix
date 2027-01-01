@@ -6,14 +6,14 @@ import Tunix.System
 
 ListView {
     id: spaces
-    required property string output
-    required property real room
-    orientation: ListView.Horizontal
+    property string output: tvvt.cell.panel.output?.name ?? ""
+    property bool vertical: tvvt.vertical
+    readonly property int extent: vertical ? contentHeight : contentWidth
+    implicitWidth: extent
+    orientation: vertical ? ListView.Vertical : ListView.Horizontal
     boundsBehavior: Flickable.StopAtBounds
     clip: true
     spacing: Style.compact ? 2 : 4
-    height: Style.buttonHeight
-    width: Math.max(0, Math.min(room, contentWidth))
     highlightMoveDuration: 0
     highlightResizeDuration: 0
     currentIndex: available.selection
@@ -32,7 +32,7 @@ ListView {
         label: workspaceName
         description: "Workspace " + workspaceName
         padding: 7
-        width: Math.min(120, implicitWidth)
+        width: spaces.vertical ? spaces.width : Math.min(120, implicitWidth)
         solid: selected
         active: urgent
         subtle: !urgent

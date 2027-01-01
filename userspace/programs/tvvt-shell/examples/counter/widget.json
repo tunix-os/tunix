@@ -1,0 +1,13 @@
+{
+  "api": 1,
+  "id": "counter",
+  "name": "Click counter",
+  "kind": "qml",
+  "width": 130,
+  "options": [
+    {"key":"step", "type":"integer", "label":"Increment", "min":1, "max":10, "default":1},
+    {"key":"caption", "type":"text", "label":"Caption", "default":"Clicks"},
+    {"key":"show", "type":"toggle", "label":"Show caption", "default":true},
+    {"key":"action", "type":"choice", "label":"Action", "choices":["Add","Subtract"], "default":"Add"}
+  ]
+}

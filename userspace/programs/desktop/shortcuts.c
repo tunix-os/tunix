@@ -78,6 +78,7 @@ static bool valid(const char* name, const char* arg) {
         "toggle-terminal",
         "terminal",
         "files",
+        "edit-panels",
         "launcher",
         "logout",
         "cycle",

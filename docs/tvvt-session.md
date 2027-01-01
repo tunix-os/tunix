@@ -74,6 +74,8 @@ extension for session controls that have no standard equivalent.
 | `subscribe_launcher` / `show_launcher` (v3) | One private shell connection offers the [launcher](launcher.md). The compositor names the target output and issues a single-use serial. |
 | `finish_launcher` / `launcher_closed` (v3) | The shell requests dismissal or activation. Dispatch only after a positive acknowledgment for this serial. |
 | `resume_launcher` (v4) | Reuse the admitted overlay on its original output. The client must submit a fresh frame after the new request. The old layer ID can never authorize a selection. |
+| `observe_layout` / `layer_placement` (v5) | Subscribe to output-local positions of the shell's own layers. Use 0 to stop, 1 for geometry or 2 to include overlap with visible application windows. Use a fresh layer tag for each incarnation and discard it on removal. |
+| `edit_layout` (v5) | Toggle the [editor](tvvt-shell.md#edit-the-desktop) on the named output. An empty name cancels editing on lock. |
 | `action` | Submit a [desktop action](tvvt-controls.md) by name and argument. Results for modifying requests arrive in order, with zero for success or an errno value. Command execution remains local to the shortcut file or launcher. |
 | Workspaces | Use the workspace handle and ID. Visible numbers change after collection. A monitor group can gain and lose workspaces during a move. |
 | Taskbar | Enumerate application windows, including minimized windows, through foreign toplevel management. Background terminals are absent. |

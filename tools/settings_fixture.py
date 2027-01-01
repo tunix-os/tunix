@@ -6,7 +6,7 @@ import json
 import re
 import time
 from desktop_apps_fixture import capture, marker
-from launcher_fixture import ACTIVE, CANVAS, start
+from launcher_fixture import CANVAS, start
 
 
 def exercise(desktop):
@@ -59,7 +59,8 @@ def exercise(desktop):
         text("makewhatis /usr/share/man >~/.index 2>&1; whatis usermod >>~/.index 2>&1; "
              "cat ~/.index; " + marker(167) + "\n")
         desktop.expect((18, 201, 167), minimum=200, timeout=18)
-    text("qt-gui --follow-fonts >~/.qt-font 2>&1 & "
+    text("mkdir -p ~/.config/tvvt-shell; printf '[CustomPalette]\\nraised=#522451\\n' >> ~/.config/tvvt-shell/settings.ini; "
+         "qt-gui --follow-fonts >~/.qt-font 2>&1 & "
          "tvvt-gtk-probe --follow-font >~/.gtk-font 2>&1 & "
          "tvvt-settings --page datetime 2>~/.apps\n")
     desktop.expect(CANVAS, minimum=20000, rows=(200, 840), timeout=15)
@@ -106,7 +107,11 @@ def exercise(desktop):
     key('alt-a')
     screen('expired')
     key("ctrl-pgdn")  # User Management
-    key('ctrl-pgdn')
+    key("ctrl-pgdn")  # Sound
+    key("ctrl-pgdn")  # Appearance
+    key('alt-y')
+    key('end')
+    screen('controls')
     key('alt-u')
     key('alt-down')
     screen('font-choices')
@@ -139,9 +144,10 @@ def exercise(desktop):
     desktop.expect((18, 201, 163), minimum=200, timeout=12)
     # A launch by the panel has no controlling terminal. It must be able
     # to authenticate on its active physical login just like a PTY child.
-    start(desktop, 'date time', name='launcher')
+    active = (87, 80, 118)  # Accent composited over our custom raised color.
+    start(desktop, 'date time', name='launcher', active=active)
     key('ret')
-    desktop.expect(ACTIVE, minimum=14000, visible=False)
+    desktop.expect(active, minimum=14000, visible=False)
     desktop.expect(CANVAS, minimum=20000, rows=(200, 840))
     time.sleep(.4)
     unlock(desktop.password)
@@ -191,9 +197,11 @@ def collect(desktop, report):
             raise RuntimeError(f'missing {value} in settings report\n{report}')
     if not re.search(r'^admin:x:[0-9]+:.*\btimothy\b', report, re.MULTILINE):
         raise RuntimeError('administrator membership missing')
+    if 'switchIndicators=true' not in report:
+        raise RuntimeError('switch preference was not saved')
     for mode in ['Live', 'New']:
         for value in ['Qt UI font DejaVu Sans 16px', 'Qt fixed font DejaVu Sans Mono 14px',
-                      'GTK font DejaVu Sans 16px']:
+                      'GTK font DejaVu Sans 16px', 'Qt base #522451 switch=1', 'GTK base #522451']:
             if f'{mode} {value}' not in report:
                 raise RuntimeError(f'missing {mode} {value} in settings report\n{report}')
     states = [json.loads(line) for line in report.splitlines() if line.startswith('{')]
@@ -205,4 +213,4 @@ def collect(desktop, report):
             not re.fullmatch(r'\d{2}:\d{2}', states[1]['clock']) or
             any(s['font'] != 'DejaVu Sans' or s['fontPixels'] != 16 for s in states)):
         raise RuntimeError(f'unexpected desktop settings\n{report}')
-    print('PASS: graphical administrative settings and live desktop fonts')
+    print('PASS: graphical administrative settings, live fonts, palettes and Qt switches')

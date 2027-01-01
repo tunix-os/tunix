@@ -4,6 +4,7 @@
 #pragma once
 
 #include <QtCore/QAbstractListModel>
+#include <QtCore/QDateTime>
 #include <QtCore/QSortFilterProxyModel>
 #include <QtGui/QColor>
 #include <QtQml/qqmlregistration.h>
@@ -74,6 +75,9 @@ public:
     /// Send a named compositor action. True means queued. Await actionFinished.
     Q_INVOKABLE bool action(const QString& name, const QString& argument = {});
 
+    /// Observe final layer placements (1), including overlap (2), or unsubscribe (0).
+    Q_INVOKABLE void observeLayout(int detail);
+
     /// Advertise the UI only when it can respond to a new opening.
     Q_INVOKABLE void offerLauncher(bool enabled);
     /// Queue a reveal after a new Qt Quick frame, or return false to remap instead.
@@ -94,8 +98,16 @@ public:
     /// Sample the local day, date and time once for all outputs on a minute
     /// tick or after Settings publishes a change. No authority is required.
     Q_INVOKABLE QVariantMap clockText() const;
+    /// Format one shared clock sample in a fixed UTC offset measured in minutes.
+    Q_INVOKABLE QString formatClock(int offset, const QString& format,
+                                    const QDateTime& sample) const;
 
 signals:
+    /// The compositor requests a toggle on this output or cancellation on lock.
+    void editLayout(const QString& output);
+    /// Logical coordinates relative to the live output. Tags are presentation IDs only.
+    void layerPlacement(const QString& output, const QString& tag, int x, int y, int width,
+                        int height, bool covered);
     void showLauncher(quint32 serial, const QString& output);
     void launcherClosed(quint32 serial, bool accepted);
     void appearanceReloaded();
@@ -134,6 +146,7 @@ private:
         bool operator==(const Row&) const = default;
     };
 
+    int layoutDetail_ = 0;
     bool offersLauncher_ = false;
     quint32 launcherSerial_ = 0;
     struct Connection;

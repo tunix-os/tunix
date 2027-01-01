@@ -5,7 +5,7 @@
 set -eu
 config=/usr/share/tvvt-shell/shell.qml
 usage() {
-    echo 'usage: tvvt-shell [--status | --style orbit|bloom|vector | --select quickshell|waybar|none|default]'
+    echo 'usage: tvvt-shell [--status | --edit | --style orbit|bloom|vector | --select quickshell|waybar|none|default]'
 }
 case "${1-}" in
     --help) usage; exit 0 ;;
@@ -34,7 +34,9 @@ case "${1-}" in
         [ "$#" -eq 2 ] || { usage >&2; exit 2; }
         case "$2" in orbit|bloom|vector) ;; *) usage >&2; exit 2 ;; esac
         exec /usr/bin/quickshell ipc -p "$config" call tvvt style "$2" ;;
-    --status) exec /usr/bin/quickshell ipc -p "$config" call tvvt status ;;
+    --edit|--status)
+        [ "$#" -eq 1 ] || { usage >&2; exit 2; }
+        exec /usr/bin/quickshell ipc -p "$config" call tvvt "${1#--}" ;;
     '') ;;
     *) usage >&2; exit 2 ;;
 esac

@@ -32,11 +32,11 @@ def terminal(d, command, timeout=15):
     d.expect((18, 201, d.launcher_mark), minimum=180, timeout=timeout)
 
 
-def start(d, text='', *, immediate=False, name=None):
+def start(d, text='', *, immediate=False, name=None, active=ACTIVE):
     k = d.keyboard
     k.key('meta_l-spc')
     if not immediate:
-        d.expect(ACTIVE, minimum=14000)
+        d.expect(active, minimum=14000)
     if text:
         k.type_text(text)
     if name:

@@ -4,6 +4,7 @@
 
 - @subpage tvvt_terminal "TVVT desktop"
 - @subpage tvvt_shell "Quickshell panel and layouts"
+- @subpage tvvt_widgets "Layout files and custom widgets"
 - @subpage tvvt_launcher "Search and launch"
 - @subpage tvvt_controls "Desktop controls and shortcuts"
 - @subpage tvvtt_guide "The Big Terminal and terminal windows"

@@ -6,12 +6,13 @@ import Quickshell.Wayland
 
 ListView {
     id: tasks
-    required property var output
-    orientation: ListView.Horizontal
+    property var output: tvvt.cell.panel.output
+    property bool vertical: tvvt.vertical
+    property bool iconsOnly: tvvt.settings.iconsOnly ?? false
+    orientation: vertical ? ListView.Vertical : ListView.Horizontal
     boundsBehavior: Flickable.StopAtBounds
     clip: true
     spacing: Style.gap
-    height: Style.buttonHeight
     highlightMoveDuration: 0
     highlightResizeDuration: 0
     model: ToplevelManager.toplevels.values.filter(task => task && task.screens.includes(output))
@@ -20,14 +21,16 @@ ListView {
         id: item
         required property var modelData
         readonly property var task: modelData
-        width: Math.max(84, Math.min(204, (tasks.width + tasks.spacing)
+        readonly property bool compact: tasks.vertical || tasks.iconsOnly
+        width: compact ? height : Math.max(84, Math.min(204, (tasks.width + tasks.spacing)
                                     / Math.max(1, tasks.count) - tasks.spacing))
         padding: 8
         active: !!task?.activated
         icon: "window"
         glyph: active ? Style.highlight : Style.muted
-        label: task?.title || task?.appId || "Window"
-        align: Qt.AlignLeft
+        description: task?.title || task?.appId || "Window"
+        label: compact ? "" : description
+        align: compact ? Qt.AlignHCenter : Qt.AlignLeft
         ink: task?.minimized ? Style.muted : Style.ink
         buttons: Qt.LeftButton | Qt.MiddleButton | Qt.RightButton
         onClicked: button => {

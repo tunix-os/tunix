@@ -14,7 +14,8 @@ alternative, select **Waybar** under **TVVT Settings → Appearance → Panel at
 | Logged-in physical VT | `TVVT_PANEL=waybar startwayland` | Use Waybar for this session. Append `--gpu` to request EGL. |
 | Guest terminal | `tvvt-shell --select waybar` | Choose the panel for the next graphical login. Also accepts `quickshell`, `none` and `default` (clear the account preference). |
 | Running session | `tvvt-shell --status` | Query the active layout, outputs, actual scene graph per panel, workspace count and panel connection. |
-| Running session | `tvvt-shell --style bloom` | Move the panel to the bottom and switch to a light palette immediately. |
+| Running session | `tvvt-shell --edit` | Open the live panel and widget editor. |
+| Running session | `tvvt-shell --style bloom` | Switch to the light palette. With theme layout enabled, move the panel to the bottom. |
 
 `startwayland` checks `TVVT_PANEL`, the account's `tvvt-wc/panel` under
 `$XDG_CONFIG_HOME` (normally `~/.config`), then `/etc/tvvt-wc/panel`.
@@ -22,6 +23,43 @@ The files contain one name. With no preference the launcher selects
 Quickshell. If the launcher or the Quickshell binary is missing, it tries
 Waybar and leaves the preference intact. For an explicitly bare session use
 `startwayland --desktop`. A new `make demo` recreates the disk and its account settings.
+
+## Edit the desktop
+
+Press **Super+Shift+E**, right-click a blank part of a panel or choose
+**Edit panels and widgets** in the sliders menu or **TVVT Settings → Appearance**.
+Try dragging the clock to the center and adding a second one for another time
+zone. The running desktop previews the changes. Drag the inspector by its
+heading to get it out of the way.
+
+| Tool | What to try |
+| --- | --- |
+| Edit this widget… | Right-click a widget in edit mode to open its [QML editor](tvvt-widgets.md#edit-one-widget). Apply previews it and Done saves the layout. |
+| Widgets | Search, select Start, Center, End or Desktop, then press Enter or drag the item onto a target. Select an instance to change its settings. |
+| Panels | Add a panel or drag its handle to another edge or monitor. Adjust thickness, length, alignment, spacing, visibility, colors and opacity. |
+| Display | The original panel is shared across displays. **Customize only this display** creates an independent copy and keeps the shared layout for other displays. |
+| Desktop | Drag a card by its face, resize from the lower right and enable grid snapping. Cards pass clicks through to the Big Terminal outside edit mode. The wallpaper sits behind the terminal. |
+| Layouts | Preview a preset, restore the previous save, save a named copy, or import and export [JSON layouts](tvvt-widgets.md). Copies and exports are separate from Done. |
+
+| Shortcut in the editor | Action |
+| --- | --- |
+| Ctrl+F | Open the widget picker. Enter inserts the first match. |
+| Tab / Shift+Tab | Select the next or previous widget. |
+| Arrow keys / Delete | Move or remove the selected widget. |
+| Ctrl+Z / Ctrl+Shift+Z | Undo or redo. One slider drag is one change. |
+| Ctrl+S / Done | Publish the draft for this account. |
+| Escape / Cancel | Leave a text field, stop a drag or cancel the draft. |
+
+A **Reserve** panel keeps ordinary windows clear. **Overlay** stays above
+them without reserving space. **Auto-hide** leaves a narrow reveal strip.
+**Dodge** hides only while a window overlaps. Hover over the strip to reveal
+either hidden panel. The editor shows every panel and temporarily exposes
+widgets hidden by a small display or an absent device.
+
+Locking or disconnecting the display being edited cancels the draft. If you
+remove every panel, **Super+Shift+E** and `tvvt-shell --edit` still work.
+A new `make demo` replaces the guest disk. Export your layout off the guest
+before recreating it.
 
 ## Pick a layout
 
@@ -36,6 +74,10 @@ Press **Escape** or click outside to close the popup and resume typing.
 | `orbit` | Top, 40 | Dark surface, centered clock on wide screens, rounded controls. |
 | `bloom` | Bottom, 46 | Pale background, pill controls and a right-aligned clock. |
 | `vector` | Top, 30 | Compact Fira Code labels, square corners and a thin accent line. |
+
+The first custom save separates layout from theme. Changing theme still
+updates the palette, fonts and control styling. Select **Layouts → Use theme
+layout** and **Done** to follow the theme's panel placement again.
 
 The panel grows for UI fonts larger than 14 logical pixels.
 [Font preferences](tvvt.md#fonts) use `fontFamily`, `fontPixels`,
@@ -75,9 +117,8 @@ decorations and terminal. Waybar's stylesheet setting affects Waybar only.
 | Lock screen | Lock immediately through the compositor. Choose the prompt style in TVVT Settings. The shell never reads a password or unlocks the seat. |
 | Log out | Click again to confirm. |
 
-Each connected output gets its own layer and task list. The compositor reserves
-the panel's space, lets fullscreen clients cover it and recovers the space if
-the panel exits. The Big Terminal stays attached to its monitor across workspace
+Each panel has its own layer. Tasks follow their monitor. Fullscreen covers
+ordinary panels. The compositor reclaims reservations when the shell exits. The Big Terminal stays attached to its monitor across workspace
 changes. **Super+Space** and **Super+L** remain compositor bindings.
 
 ### Desktop services
@@ -110,8 +151,8 @@ Only the panel connection inherits the [private registry](tvvt-session.md#launch
 - The bundled entry point is `/usr/share/tvvt-shell/shell.qml`. Its compiled
   components live in the `Tunix.Shell` import. The source is in
   `userspace/programs/tvvt-shell/panel/`.
-- The stock local IPC handler accepts only status and a layout name. Keep
-  privileged compositor operations off public command channels.
+- Local IPC exposes status, theme selection and opening the editor. The
+  [widget interface](tvvt-widgets.md) runs trusted QML directly in the shell by default.
 - If the panel fails before mapping a layer, the supervisor allows a software
   retry. The session stays available during panel replacement. If a custom
   configuration keeps failing, return to a VT and select Waybar or no panel.

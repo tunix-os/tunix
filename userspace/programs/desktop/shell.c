@@ -12,7 +12,96 @@ struct Shell {
     struct wl_resource* resource;
     struct wl_list link;
     bool dirty;
+    unsigned layout_detail;
 };
+
+bool edit_layout(struct Desktop* desktop, const char* output) {
+    struct Shell* shell;
+    bool sent = false;
+    wl_list_for_each(shell, &desktop->shells, link) {
+        if (wl_resource_get_version(shell->resource) >= TVVT_SHELL_V1_EDIT_LAYOUT_SINCE_VERSION) {
+            tvvt_shell_v1_send_edit_layout(shell->resource, output);
+            sent = true;
+        }
+    }
+    return sent;
+}
+
+static bool overlaps(const struct Output* output, const struct wlr_box* rect) {
+    struct View* view;
+    // The active workspace tracks mapped application windows only. Other
+    // outputs, parked workspaces and the Big Terminal cannot obscure a bar.
+    wl_list_for_each(view, &output->active->recent, recent) {
+        struct wlr_box intersection;
+        if (!view->minimized && (!output->active->full || output->active->full == view) &&
+            wlr_box_intersection(&intersection, &view->box, rect))
+            return true;
+    }
+    return false;
+}
+
+// Observe only the subscribing shell's own surfaces. Coalescing on the event
+// loop avoids intermediate tiling positions and never retains a View or Panel.
+static void layout_report(void* data) {
+    struct Desktop* desktop = data;
+    desktop->layout_idle = NULL;
+    struct Output* output;
+    wl_list_for_each(output, &desktop->outputs, link) {
+        if (!output->wlr || !output->active)
+            continue;
+        struct Panel* panel;
+        wl_list_for_each(panel, &output->panels, link) {
+            if (!panel->mapped)
+                continue;
+            struct wlr_scene_node* node = &panel->scene->tree->node;
+            struct wlr_box box = {node->x, node->y, panel->width, panel->height};
+            bool covered = desktop->overlap_observers && overlaps(output, &box);
+            if (panel->covered == covered && wlr_box_equal(&box, &panel->observed))
+                continue;
+            panel->covered = covered;
+            panel->observed = box;
+            struct Shell* shell;
+            wl_list_for_each(shell, &desktop->shells, link) {
+                if (shell->layout_detail)
+                    tvvt_shell_v1_send_layer_placement(
+                        shell->resource, output->wlr->name, panel->surface->namespace, box.x, box.y,
+                        box.width, box.height, shell->layout_detail == 2 && covered);
+            }
+        }
+    }
+}
+
+void queue_layout_report(struct Desktop* desktop) {
+    if (!desktop->layout_idle)
+        desktop->layout_idle = wl_event_loop_add_idle(wl_display_get_event_loop(desktop->display),
+                                                      layout_report, desktop);
+}
+
+static void observe_layout(struct wl_client* client, struct wl_resource* resource,
+                           uint32_t detail) {
+    (void)client;
+    struct Shell* shell = wl_resource_get_user_data(resource);
+    struct Desktop* desktop = shell->desktop;
+    if (shell->layout_detail)
+        --desktop->layout_observers;
+    if (shell->layout_detail == 2)
+        --desktop->overlap_observers;
+    shell->layout_detail = detail <= 2 ? detail : 0;
+    if (shell->layout_detail) {
+        ++desktop->layout_observers;
+        if (detail == 2)
+            ++desktop->overlap_observers;
+        struct Output* output;
+        wl_list_for_each(output, &desktop->outputs, link) {
+            struct Panel* panel;
+            wl_list_for_each(panel, &output->panels, link) panel->observed.width = 0;
+        }
+        queue_layout_report(desktop);
+    } else if (!desktop->layout_observers && desktop->layout_idle) {
+        wl_event_source_remove(desktop->layout_idle);
+        desktop->layout_idle = NULL;
+    }
+}
 
 void announce_outputs(struct Desktop* desktop) {
     struct Shell* shell;
@@ -114,6 +203,10 @@ int desktop_action(struct Desktop* desktop, const char* name, const char* argume
         return tiling_action(desktop, name, argument);
     if (!strcmp(name, "snap"))
         return snap(desktop->input.focus, argument);
+    if (!strcmp(name, "edit-panels") && !*argument) {
+        struct Output* output = desktop->current;
+        return output && output->wlr && edit_layout(desktop, output->wlr->name) ? 0 : ENODEV;
+    }
     if (!strcmp(name, "launcher"))
         return open_launcher(desktop, argument) ? 0 : EBUSY;
     if (*argument)
@@ -202,6 +295,7 @@ static void release_shell(struct wl_resource* resource) {
         shell->desktop->launcher_owner = NULL;
         close_launcher(shell->desktop);
     }
+    observe_layout(NULL, resource, 0);
     cancel_media(shell->desktop, resource, 0);
     wl_list_remove(&shell->link);
     free(shell);
@@ -220,6 +314,7 @@ void bind_shell(struct wl_client* client, void* data, uint32_t version, uint32_t
         .subscribe_launcher = subscribe_launcher,
         .finish_launcher = finish_launcher,
         .resume_launcher = resume_launcher,
+        .observe_layout = observe_layout,
     };
     struct Desktop* desktop = data;
     if (desktop->panel_child.connection != client) {

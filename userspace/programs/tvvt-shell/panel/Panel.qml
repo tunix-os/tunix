@@ -14,23 +14,73 @@ Scope {
     // or position survives a detach merely because the list index survived.
     readonly property var outputs: Quickshell.screens.filter(screen => screen && screen.name
         && Desktop.monitors.some(m => m.name === screen.name))
+    readonly property var hosts: layers.instances
     Session { id: bus }
     Launcher { outputs: root.outputs }
     Variants {
         id: layers
         model: root.outputs
-        delegate: Bar { services: bus }
+        delegate: ScreenHost { services: bus }
     }
 
-    // One sampler and clock per engine, regardless of monitor count. Retire
-    // periodic work when parked. Reconnection triggers one fresh observation.
+    // Depend on live delegates. An unplugged output, a concealed bar or a
+    // width-hidden widget must not keep sampling the machine in the background.
+    readonly property int detail: hosts.some(h => h.bars.some(b => b.policy === "dodge"))
+        ? 2 : LayoutStore.editing ? 1 : 0
+    readonly property int demand: {
+        let flags = 0;
+        for (const host of hosts) {
+            for (const spec of host.cards) flags |= Widgets.demand(spec);
+            for (const bar of host.bars) {
+                if (bar.concealed) continue;
+                if (bar.openPage) flags |= Widgets.minutes;
+                if (bar.openPage === "monitor" || bar.openPage === "network") flags |= Widgets.sample;
+                for (const cell of bar.ribbon.ordered)
+                    if (cell.present) flags |= Widgets.demand(cell.spec);
+            }
+        }
+        return flags;
+    }
+    readonly property bool sampling: !!(demand & Widgets.sample)
+    function updateSampling() {
+        if (sampling && !Telemetry.interval) Telemetry.refresh();
+        Telemetry.interval = sampling ? 2000 : 0;
+    }
+    function updateClock() {
+        Style.seconds = !!(demand & Widgets.seconds);
+        Style.clock.enabled = !!(demand & (Widgets.minutes | Widgets.seconds));
+    }
+    onDetailChanged: Desktop.observeLayout(detail)
+    onSamplingChanged: updateSampling()
+    onDemandChanged: updateClock()
+    Component.onCompleted: {
+        Studio.shell = root;
+        LayoutStore.followStyle(Style.name);
+        Desktop.observeLayout(detail);
+        updateSampling();
+        updateClock();
+        if (LayoutStore.error) Style.message(LayoutStore.error);
+    }
+    Connections {
+        target: Style
+        function onNameChanged() { LayoutStore.followStyle(Style.name); }
+    }
+    Connections {
+        target: LayoutStore
+        function onStateChanged() {
+            if (!LayoutStore.editing && LayoutStore.error) Style.message(LayoutStore.error);
+        }
+    }
+
     onOutputsChanged: {
-        Telemetry.interval = outputs.length ? 2000 : 0;
-        Style.clock.enabled = outputs.length > 0;
-        if (outputs.length) Telemetry.refresh();
+        if (LayoutStore.editing) {
+            Studio.drag = null; // discard old coordinates and pointer grabs
+            if (!outputs.some(s => s.name === Studio.output)) Studio.cancel();
+        }
     }
     Connections {
         target: Desktop
+        function onEditLayout(name) { Studio.toggle(name); }
         function onAppearanceReloaded() { Style.reload(); }
         function onMediaMessage(message) { Style.message(message); }
         function onActionFinished(name, error) {
@@ -43,12 +93,24 @@ Scope {
     IpcHandler {
         target: "tvvt"
         function style(name: string): string { return Style.choose(name); }
+        function edit(): string {
+            if (!root.outputs.length) return "No active output";
+            if (!LayoutStore.editing) Studio.open(root.outputs[0].name);
+            return "Editing";
+        }
         function status(): string {
             const renderers = {};
-            for (const bar of layers.instances)
-                if (bar.modelData) renderers[bar.modelData.name] = bar.backend;
+            const panels = [];
+            for (const host of layers.instances) {
+                for (const bar of host.bars) {
+                    renderers[host.name] = bar.backend;
+                    panels.push({output:host.name, id:bar.modelData, edge:bar.edge, width:bar.width,
+                                 height:bar.height, hidden:bar.concealed, widgets:bar.ribbon.ordered.length});
+                }
+            }
             return JSON.stringify({ style: Style.name, outputs: root.outputs.map(s => s.name),
-                                    clock: Style.time, font: Style.family, fontPixels: Style.pixels,
+                                    panels, editing: LayoutStore.editing, dirty: LayoutStore.dirty,
+                                    clock: Desktop.clockText().time, font: Style.family, fontPixels: Style.pixels,
                                     renderers: renderers, workspaces: Desktop.count, panel: Desktop.panel,
                                     notifications: bus.notifications.length, tray: bus.tray.length,
                                     players: bus.players.length });

@@ -100,7 +100,13 @@ static bool eligible(struct View* view, struct SizeHints hints) {
 }
 
 void reflow(struct Workspace* space) {
-    if (!space || !space->binary || !space->output->wlr)
+    if (!space || !space->output->wlr)
+        return;
+    // Map, unmap, minimize and transfer all reflow the affected workspaces.
+    // Visibility changes matter even in stacking mode with unchanged boxes.
+    if (space == space->output->active && space->output->desktop->overlap_observers)
+        queue_layout_report(space->output->desktop);
+    if (!space->binary)
         return;
     struct Cell* beside = NULL;
     struct View* view;

@@ -305,6 +305,10 @@ def supertuxkart(desktop):
 
 
 def exercise(desktop):
+    if desktop.suite == "layout":
+        from tvvt_editor_fixture import exercise_editor
+        return exercise_editor(desktop)
+
     if desktop.suite == 'supertuxkart':
         return supertuxkart(desktop)
     if desktop.suite in ('xwayland', 'xwayland-benchmark'):
@@ -334,6 +338,21 @@ def exercise(desktop):
 
 
 def collect(desktop):
+    if desktop.suite == 'layout':
+        report = guest_command(desktop.qmp, desktop.serial,
+                               "cat ~/.config/tvvt-shell/layout.json", timeout=12)
+        (desktop.results / 'layout.log').write_text(report)
+        config, _ = json.JSONDecoder().raw_decode(report[report.index('{'):])
+        zones = config['panels'][0]['zones']
+        options = next((w.get('settings', {}).get('custom') for w in zones['end']
+                        if w['type'] == 'ext.counter'), None)
+        if options != dict(step=10, caption='Tally', show=False, action='Subtract'):
+            raise RuntimeError(f'widget option round trip failed: {options!r}')
+        if (config['panels'][0]['edge'] != 'top'
+                or not any(item['type'] == 'clock' for item in zones['end'])
+                or not any(item['type'] == 'clock' for item in config['desktop'])):
+            raise RuntimeError('editor did not persist all edits: ' + report)
+        return
     # Negative WebGL tests deliberately trigger very large shader diagnostics.
     # Keep them in the guest log and send the verdicts over the serial link.
     cts = desktop.suite == 'firefox' and os.getenv('FIREFOX_WEBGL_SOURCE')

@@ -25,6 +25,10 @@
 
 namespace tunix::shell {
 
+QString Desktop::formatClock(int offset, const QString& format, const QDateTime& sample) const {
+    return sample.toOffsetFromUtc(offset * 60).toString(format);
+}
+
 QVariantMap Desktop::clockText() const {
     // Reload libc's civil-time selection immediately after a zone change.
     // A Qt engine can otherwise retain the system zone it saw at startup.
@@ -38,7 +42,11 @@ QVariantMap Desktop::clockText() const {
     tunix_time_settings settings{};
     const bool twelve = !time_config::read_preferences(settings) && settings.hours == 12;
     return {{"time", clock.toString(twelve ? "h:mm AP" : "HH:mm")},
-            {"year", day.year()}, {"month", day.month()}, {"today", day.day()},
+            {"twelve", twelve},
+            {"offset", int(local.tm_gmtoff / 60)},
+            {"year", day.year()},
+            {"month", day.month()},
+            {"today", day.day()},
             {"day", day.toString("ddd, MMM d")},
             {"date", day.toString("ddd, d MMM yyyy")}};
 }
@@ -117,12 +125,14 @@ struct Desktop::Connection {
             return;
         if (!shell && !strcmp(name, tvvt_shell_v1_interface.name)) {
             shell = static_cast<Shell*>(
-                wl_registry_bind(registry, id, &tvvt_shell_v1_interface, std::min(version, 4u)));
+                wl_registry_bind(registry, id, &tvvt_shell_v1_interface, std::min(version, 5u)));
             if (!shell)
                 return;
             shellGlobal = id;
             tvvt_shell_v1_add_listener(shell, &shellEvents, this);
             tvvt_shell_v1_enumerate(shell);
+            if (version >= 5 && model.layoutDetail_)
+                tvvt_shell_v1_observe_layout(shell, model.layoutDetail_);
             if (version >= 3 && model.offersLauncher_)
                 tvvt_shell_v1_subscribe_launcher(shell, 1);
             if (version >= 2)
@@ -272,6 +282,14 @@ struct Desktop::Connection {
                 emit model.launcherClosed(serial, accepted != 0);
             }
         },
+        [](void* data, Shell*, const char* output, const char* tag, int x, int y, int w, int h,
+           uint32_t covered) {
+            emit self(data).model.layerPlacement(QString::fromUtf8(output), QString::fromUtf8(tag),
+                                                 x, y, w, h, covered != 0);
+        },
+        [](void* data, Shell*, const char* output) {
+            emit self(data).model.editLayout(QString::fromUtf8(output));
+        },
     };
 
     static constexpr ext_workspace_group_handle_v1_listener groupEvents = {
@@ -400,6 +418,14 @@ bool Desktop::action(const QString& name, const QString& argument) {
     connection_->pending.append(name);
     tvvt_shell_v1_action(connection_->shell, name.toUtf8(), argument.toUtf8());
     return true;
+}
+
+void Desktop::observeLayout(int detail) {
+    if (detail < 0 || detail > 2 || detail == layoutDetail_)
+        return;
+    layoutDetail_ = detail;
+    if (panel() && tvvt_shell_v1_get_version(connection_->shell) >= 5)
+        tvvt_shell_v1_observe_layout(connection_->shell, detail);
 }
 
 void Desktop::offerLauncher(bool enabled) {

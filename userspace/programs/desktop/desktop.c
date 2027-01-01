@@ -208,7 +208,7 @@ int main(int argc, char** argv) {
         goto done;
     }
     desktop.shell_api =
-        wl_global_create(desktop.display, &tvvt_shell_v1_interface, 4, &desktop, bind_shell);
+        wl_global_create(desktop.display, &tvvt_shell_v1_interface, 5, &desktop, bind_shell);
     if (!desktop.shell_api || !register_settings(&desktop) ||
         !wl_global_create(desktop.display, &tunix_appearance_v1_interface, 2, &desktop,
                           bind_appearance))

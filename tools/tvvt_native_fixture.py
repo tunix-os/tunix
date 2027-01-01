@@ -668,7 +668,10 @@ class NativeDesktopFixture(GraphicalLoginFixture):
         width, height, _ = self.frame()
         self.move_to(width - 26, 20)
         self.button('left')
-        self.expect(self.panels['quickshell'][1], rows=(60, 700), minimum=16000)
+        # The capture fixture starts with the shipped Vector layout. The
+        # ordinary desktop checks explicitly select Orbit before this call.
+        canvas = (16, 25, 30) if self.capture else self.panels['quickshell'][1]
+        self.expect(canvas, rows=(60, 700), minimum=16000)
         return width, height
 
     def dashboard_prompt(self, control):
@@ -1093,7 +1096,7 @@ class NativeDesktopFixture(GraphicalLoginFixture):
             delay = 'TUNIX_TEST_SLOW_FOLLOWERS=1 ' if self.delay_followers else ''
             if self.bus:
                 delay += 'TUNIX_W9_TRACE=1 '
-            if self.panel not in ('quickshell', 'waybar') or self.suite in ('settings', 'sound', 'xwayland'):
+            if self.panel not in ('quickshell', 'waybar') or self.suite in ('settings', 'sound', 'xwayland', 'layout'):
                 delay += 'TVVT_LOCK_STYLE=console '
             if self.suite and self.suite.startswith('launcher'):
                 sync += 'TVVT_LOCK_STYLE=console TUNIX_LAUNCHER_TRACE=1 '
@@ -1430,7 +1433,14 @@ class NativeDesktopFixture(GraphicalLoginFixture):
             if self.hotplug:
                 # Establish the original UI info before exercising removal.
                 self.change_viewer(1, 1280, 800, None)
-            self.keyboard.type_text('tvvt-desktop-probe --capture' + ('-unplug' if self.hotplug else '') + '\n')
+            command = 'tvvt-desktop-probe --capture' + ('-unplug' if self.hotplug else '')
+            if self.panel == 'quickshell':
+                # Plain text searches for apps. Run the probe without a PTY
+                # so its progress markers stay on the fixture's serial log.
+                self.keyboard.type_text('>' + command)
+                self.keyboard.key('shift-ret')
+            else:
+                self.keyboard.type_text(command + '\n')
             self.stage = 7
         elif self.stage in (7, 8, 9, 11, 13):
             case, key = {7: ('deny', 'esc'), 8: ('still', 'alt-y'),
@@ -1506,6 +1516,10 @@ class NativeDesktopFixture(GraphicalLoginFixture):
             raise RuntimeError(f'unexpected full or selected screenshot: {self.dimensions}')
 
     def report(self):
+        if self.suite == 'layout':
+            return dict(renderer=self.renderer, panel=self.panel, editor=True, text_restored=True,
+                        hot_reload=True, cross_output=self.extended, hotplug=self.hotplug,
+                        cancel_on_lock=not self.hotplug)
         if self.suite == 'settings':
             return dict(renderer=self.renderer, panel=self.panel,
                         authenticated_user='root' if self.settings_demo else 'tester',

@@ -5,27 +5,74 @@ import QtQuick
 import Quickshell
 import Quickshell.Wayland
 import Tunix.System
+import "Geometry.js" as Geometry
 
 PanelWindow {
     id: bar
-    required property var modelData
+    required property string modelData
+    required property var output
     required property var services
-    screen: modelData
-    anchors { left: true; right: true; top: !Style.bottom; bottom: Style.bottom }
-    implicitHeight: Style.height
-    color: Style.canvas
-    WlrLayershell.namespace: "tvvt-shell"
-    // Popups inherit the layer's keyboard policy. Request input only
-    // while the dashboard is open so a taskbar click never steals focus.
+    readonly property var config: LayoutStore.document.panels.find(p => p.id === modelData) ?? ({})
+    readonly property string edge: config.edge ?? "top"
+    readonly property bool vertical: edge === "left" || edge === "right"
+    readonly property string policy: config.visibility ?? "always"
+    readonly property int span: vertical ? height : width
+    readonly property int lengthLimit: (vertical ? output?.height : output?.width) ?? 0
+    readonly property int depthLimit: (vertical ? output?.width : output?.height) ?? 0
+    readonly property var limits: Geometry.limits(config, lengthLimit, depthLimit)
+    readonly property int thickness: Math.max(1, Math.min(depthLimit - limits.margin,
+        Math.max(Style.buttonHeight, (config.height ?? 36) + 2 * Style.growth)))
+    readonly property bool wide: span >= 920
+    readonly property bool slim: span < 580
+    // Late compositor reports can never be applied to a replacement layer.
+    readonly property string tag: "tvvt-bar-" + LayoutStore.newId()
+    readonly property string openPage: dashboard.active ? page : ""
+    readonly property alias ribbon: strip
+    property int actualX: 0
+    property int actualY: 0
+    property bool covered: false
+    property bool revealed: false
+    readonly property bool concealed: !LayoutStore.editing && !dashboard.active && !revealed
+        && (policy === "auto" || (policy === "dodge" && covered))
+    property string page: "session"
+    property real origin: 0
+
+    screen: output
+    anchors {
+        top: vertical || bar.edge === "top"
+        bottom: vertical || bar.edge === "bottom"
+        left: !vertical || bar.edge === "left"
+        right: !vertical || bar.edge === "right"
+    }
+    margins {
+        top: vertical ? limits.leading : edge === "top" ? limits.margin : 0
+        bottom: vertical ? limits.trailing : edge === "bottom" ? limits.margin : 0
+        left: !vertical ? limits.leading : edge === "left" ? limits.margin : 0
+        right: !vertical ? limits.trailing : edge === "right" ? limits.margin : 0
+    }
+    implicitWidth: vertical ? thickness : 0
+    implicitHeight: vertical ? 0 : thickness
+    color: "transparent"
+    exclusionMode: policy === "always" ? ExclusionMode.Auto : ExclusionMode.Normal
+    WlrLayershell.layer: WlrLayer.Top
+    WlrLayershell.namespace: tag
     WlrLayershell.keyboardFocus: dashboard.active ? WlrKeyboardFocus.OnDemand
                                                 : WlrKeyboardFocus.None
-    readonly property bool wide: width >= 920
-    readonly property bool slim: width < 580
-    readonly property int inset: Style.compact ? 6 : 10
-    readonly property bool centered: wide && !Style.light && !Style.compact
-        && controls.x - inset >= (width + time.width) / 2
-    // Read the scene graph that actually attached to this window. A request
-    // for EGL is insufficient evidence after a provider or panel restart.
+    Connections {
+        target: Desktop
+        function onLayerPlacement(name, tag, x, y, w, h, covered) {
+            if (tag !== bar.tag || name !== bar.output?.name) return;
+            bar.actualX = x;
+            bar.actualY = y;
+            bar.covered = covered;
+        }
+    }
+    Connections {
+        target: LayoutStore
+        function onStateChanged() { if (LayoutStore.editing) dashboard.active = false; }
+    }
+
+    // Report the actual scene graph, even after software recovery.
     readonly property string backend: {
         switch (contentItem.GraphicsInfo.api) {
         case GraphicsInfo.OpenGL: return "opengl";
@@ -39,186 +86,71 @@ PanelWindow {
             console.log("TVVT scene graph=" + backend);
     }
 
-    property string page: "session"
-    property real origin: 0
     function toggle(kind = "session", source = null) {
         if (dashboard.active) dashboard.active = false;
         else {
             page = kind;
-            origin = source ? source.mapToItem(contentItem, source.width / 2, 0).x : width;
+            if (source) {
+                const p = source.mapToItem(contentItem, source.width / 2, source.height / 2);
+                origin = vertical ? p.y : p.x;
+            } else origin = span;
             if (kind === "network" || kind === "monitor") Telemetry.refresh();
             dashboard.active = true;
         }
     }
 
-    Rectangle {
-        anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
-        visible: Style.compact
-        height: 1
-        color: Style.highlight
-    }
-    Row {
-        id: left
-        anchors { left: parent.left; leftMargin: bar.inset; verticalCenter: parent.verticalCenter }
-        spacing: Style.gap
-        Button {
-            id: launcher
-            icon: "mark"
-            iconSize: 21
-            solid: !Style.compact
-            subtle: Style.compact
-            glyph: Style.compact ? Style.highlight : Style.contrast
-            label: Style.compact && bar.wide ? "TUNIX" : ""
-            description: "Search applications, windows and files"
-            buttons: Qt.LeftButton | Qt.RightButton
-            onClicked: button => {
-                if (button === Qt.RightButton) Style.action("terminal");
-                else Style.action("launcher", bar.screen.name);
+    // Keep the layer and its geometry stable. A hidden bar receives input
+    // only on the reveal strip and never forces an application resize.
+    mask: Region { item: hit }
+    Item {
+        id: hit
+        width: bar.concealed && bar.vertical ? 2 : parent.width
+        height: bar.concealed && !bar.vertical ? 2 : parent.height
+        x: bar.edge === "right" ? parent.width - width : 0
+        y: bar.edge === "bottom" ? parent.height - height : 0
+        HoverHandler {
+            onHoveredChanged: {
+                if (hovered) {
+                    hide.stop();
+                    bar.revealed = true;
+                } else hide.restart();
             }
         }
-        Button {
-            visible: !bar.slim
-            icon: "grid"
-            description: "Show overview"
-            subtle: true
-            onClicked: Style.action("overview")
-        }
-        Workspaces {
-            output: bar.modelData?.name ?? ""
-            room: Math.min(bar.width * 0.22, Math.max(0, bar.width - 220))
-            visible: room >= Style.buttonHeight
-        }
-        Button {
-            visible: Style.light && bar.wide
-            icon: "terminal"
-            description: "Open terminal"
-            onClicked: Style.action("terminal")
+        Timer { id: hide; interval: 350; onTriggered: bar.revealed = false }
+        Rectangle {
+            visible: bar.concealed
+            anchors.fill: parent
+            color: Style.highlight
         }
     }
-
-    Tasks {
-        id: tasks
-        output: bar.modelData
-        anchors {
-            left: left.right; leftMargin: bar.inset
-            right: time.visible ? time.left : controls.left
-            rightMargin: bar.inset
-            verticalCenter: parent.verticalCenter
+    Rectangle {
+        id: surface
+        anchors.fill: parent
+        visible: !bar.concealed
+        readonly property color fill: bar.config.color || Style.canvas
+        color: Style.alpha(fill, bar.config.opacity ?? 1)
+        border.color: bar.config.border || "transparent"
+        border.width: bar.config.border ? 1 : 0
+        radius: Math.min(bar.thickness / 2, bar.config.radius ?? (bar.config.floating ? Style.radius : 0))
+        Rectangle {
+            visible: Style.compact && !surface.radius && !surface.border.width
+            x: bar.edge === "left" ? parent.width - width : 0
+            y: bar.edge === "top" ? parent.height - height : 0
+            width: bar.vertical ? 1 : parent.width
+            height: bar.vertical ? parent.height : 1
+            color: Style.highlight
         }
-        visible: width >= 84 && !Style.notice && !bar.services.latest
-    }
-
-    Label {
-        visible: !!Style.notice
-        text: Style.notice
-        color: Style.alert
-        anchors { left: tasks.left; right: tasks.right; verticalCenter: parent.verticalCenter }
-    }
-
-    Button {
-        visible: width > 72 && !Style.notice && !!bar.services.latest
-        anchors { left: tasks.left; right: tasks.right; verticalCenter: parent.verticalCenter }
-        label: bar.services.latest ? bar.services.latest.appName + "    " + bar.services.latest.summary : ""
-        align: Qt.AlignLeft
-        glyph: Style.highlight
-        icon: "bell"
-        onClicked: bar.toggle()
-    }
-
-    Button {
-        id: time
-        visible: bar.width >= 310
-        anchors.verticalCenter: parent.verticalCenter
-        x: bar.centered ? Math.round((bar.width - width) / 2) : controls.x - bar.inset - width
-        label: bar.wide ? Style.day + "    " + Style.time : Style.time
-        icon: bar.slim || Style.compact ? "" : "time"
-        glyph: Style.highlight
-        subtle: !bar.centered
-        description: "Show calendar"
-        active: dashboard.active && bar.page === "calendar"
-        onClicked: bar.toggle("calendar", this)
-    }
-
-    Row {
-        id: controls
-        anchors { right: parent.right; rightMargin: bar.inset; verticalCenter: parent.verticalCenter }
-        spacing: Style.gap
-        Tray {
+        MouseArea {
+            anchors.fill: parent
+            acceptedButtons: Qt.RightButton
+            onClicked: Studio.open(bar.output.name, bar.modelData)
+        }
+        Ribbon {
+            id: strip
+            anchors.fill: parent
             panel: bar
-            room: bar.wide ? Math.floor(bar.width * 0.1) : 0
-        }
-        Button {
-            visible: !bar.slim && bar.services.notifications.length > 0
-            icon: "bell"
-            glyph: Style.highlight
-            label: bar.services.notifications.length.toString()
-            onClicked: bar.toggle()
-        }
-        Button {
-            visible: bar.wide
-            icon: "cpu"
-            glyph: Style.highlight
-            label: Telemetry.cpuPercent < 0 ? "–" : Telemetry.cpuPercent + "%"
-            description: "CPU usage"
-            width: 76 + 3 * Style.growth
-            subtle: !Style.light
-            active: dashboard.active && bar.page === "monitor"
-            onClicked: bar.toggle("monitor", this)
-        }
-        Button {
-            visible: bar.wide
-            icon: "memory"
-            glyph: Style.highlight
-            label: Telemetry.memoryBytes ? Style.bytes(Telemetry.memoryBytes - Telemetry.availableBytes) : "–"
-            description: "Memory in use"
-            width: 108 + 6 * Style.growth
-            subtle: !Style.light
-            active: dashboard.active && bar.page === "monitor"
-            onClicked: bar.toggle("monitor", this)
-        }
-        Button {
-            visible: Sound.microphone
-            icon: "microphone"
-            description: "Stop microphone access for this login"
-            glyph: Style.alert
-            onClicked: Sound.revoke()
-        }
-        Button {
-            visible: !bar.slim && Sound.available
-            icon: Sound.muted ? "muted" : "speaker"
-            description: Sound.device + "    " + Sound.volume + "%"
-            glyph: Sound.muted ? Style.muted : Style.highlight
-            subtle: !Style.light
-            active: dashboard.active && bar.page === "audio"
-            onClicked: bar.toggle("audio", this)
-            onWheelStep: step => Sound.step(-step * 5)
-        }
-        Button {
-            visible: !bar.slim
-            icon: Style.connected ? "network" : "offline"
-            description: "Network status"
-            glyph: Style.connected ? Style.highlight : Style.muted
-            subtle: !Style.light
-            active: dashboard.active && bar.page === "network"
-            onClicked: bar.toggle("network", this)
-        }
-        Button {
-            visible: !bar.slim
-            icon: "lock"
-            description: "Lock session"
-            subtle: true
-            onClicked: Style.action("lock")
-        }
-        Button {
-            icon: "sliders"
-            iconSize: 18
-            description: "Session controls"
-            active: dashboard.active && bar.page === "session"
-            solid: Style.light
-            onClicked: bar.toggle()
         }
     }
-
     LazyLoader {
         id: dashboard
         Dashboard {

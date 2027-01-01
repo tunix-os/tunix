@@ -4,16 +4,13 @@
 import QtQuick
 import Quickshell.Services.SystemTray
 
-// A horizontal viewport lets the bar reserve a stable space for the clock.
 // All entries also appear in the scrollable dashboard on small screens.
 ListView {
     id: tray
-    required property var panel
-    required property int room
+    property var panel: tvvt.cell.panel
+    property bool vertical: tvvt.vertical
     model: panel.services.tray
-    orientation: ListView.Horizontal
-    width: Math.min(room, count * height)
-    height: Style.buttonHeight
+    orientation: vertical ? ListView.Vertical : ListView.Horizontal
     visible: width > 0
     boundsBehavior: Flickable.StopAtBounds
     clip: true
@@ -41,7 +38,8 @@ ListView {
         onClicked: button => {
             if (button === Qt.MiddleButton) modelData.secondaryActivate();
             else if ((button === Qt.RightButton || modelData.onlyMenu) && modelData.hasMenu) {
-                const at = item.mapToItem(tray.panel.contentItem, 0, Style.bottom ? 0 : height);
+                const at = item.mapToItem(tray.panel.contentItem,
+                    tray.panel.edge === "left" ? width : 0, tray.panel.edge === "top" ? height : 0);
                 modelData.display(tray.panel, at.x, at.y);
             } else if (button === Qt.LeftButton) modelData.activate();
         }

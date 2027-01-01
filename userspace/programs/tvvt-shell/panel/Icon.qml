@@ -52,6 +52,23 @@ Shape {
                 case "search": return "M17 10A7 7 0 1 1 3 10A7 7 0 1 1 17 10M15 15L21 21";
                 case "sharing": return "M3 4H21V16H3ZM8 20H16M12 16V20M9 10L11 12L15 8";
                 case "palette": return "M21 11Q21 3 12 3A9 9 0 0 0 12 21Q15 21 14 18Q12 14 17 14Q21 14 21 11M7 10V10.5M11 7V7.5M16 8V8.5";
+                case "files": return "M3 5H10L13 8H21V19H3ZM3 10H21";
+                case "note": return "M4 3H20V14L14 21H4ZM14 21V14H20M8 8H16M8 12H11";
+                case "space": return "M3 5V19M21 5V19M6 12H18M9 9L6 12L9 15M15 9L18 12L15 15";
+                case "divider": return "M8 12H4M12 3V21M16 12H20";
+                case "missing": return "M12 3L22 20H2ZM12 10V14M12 17V17.1";
+                case "edit": return "M4 16L16 4L20 8L8 20H4ZM13 7L17 11M13 20H21";
+                case "add": return "M4 12H20M12 4V20";
+                case "undo": return "M8 5L3 10L8 15M4 10H14Q21 10 21 19";
+                case "redo": return "M16 5L21 10L16 15M20 10H10Q3 10 3 19";
+                case "resize": return "M7 20L20 7M14 20L20 14";
+                case "check": return "M3 13L9 19L21 5";
+                case "more": return "M8 5L15 12L8 19";
+                case "back": return "M16 5L9 12L16 19";
+                case "move": return "M3 12H21M12 3V21M6 9L3 12L6 15M18 9L21 12L18 15M9 6L12 3L15 6M9 18L12 21L15 18";
+                case "trash": return "M3 6H21M6 6L7 21H17L18 6M9 6V3H15V6M10 10V17M14 10V17";
+                case "copy": return "M8 8H20V21H8ZM4 16V3H16";
+                case "panel": return "M3 4H21V20H3ZM3 10H21M7 7H9M12 7H16";
                 case "close": return "M6 6L18 18M6 18L18 6";
                 default: return "";
                 }

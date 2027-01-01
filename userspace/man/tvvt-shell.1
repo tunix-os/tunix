@@ -1,12 +1,13 @@
 .\" SPDX-License-Identifier: GPL-2.0-or-later
 .\" Copyright (c) 2026 Tunix contributors
-.Dd December 22, 2026
+.Dd December 31, 2026
 .Dt TVVT-SHELL 1
 .Os Tunix
 .Sh NAME
 .Nm tvvt-shell
 .Nd control the Quickshell panel for TVVT
 .Sh SYNOPSIS
+.Nm Fl -edit
 .Nm Fl -status
 .Nm Fl -style Cm orbit | bloom | vector
 .Nm Fl -select Cm quickshell | waybar | none | default
@@ -16,10 +17,16 @@ Running it with no arguments requires that connection.
 Use the control commands from a terminal in the session.
 .Sh OPTIONS
 .Bl -tag -width Ds
+.It Fl -edit
+Open the panel and widget editor in the running session.
+Super+Shift+E toggles the editor even with no visible panels.
+Use Ctrl+F to add widgets, Ctrl+Z to undo, Ctrl+S to save or Escape to cancel.
 .It Fl -status
 Ask the running Quickshell panel for its status.
 .It Fl -style Ar style
 Send a style change to the running panel.
+A saved custom layout keeps its placement until you choose Use theme layout
+under Layouts and save.
 Use TVVT Settings for appearance preferences.
 .It Fl -select Ar panel
 Save the next login's panel choice.
@@ -30,6 +37,22 @@ The value default removes the account override.
 .Pa ~/.config/tvvt-wc/panel
 stores the selection under XDG_CONFIG_HOME when set.
 An explicit TVVT_PANEL environment value takes precedence at login.
+.Pp
+.Pa ~/.config/tvvt-shell/layout.json
+holds the active custom layout.
+The panel watches this file and keeps its last valid layout on a parse error.
+.Pa ~/.config/tvvt-shell/layout.previous.json
+holds the previous save.
+Both paths follow XDG_CONFIG_HOME.
+.Pp
+.Pa ~/.local/share/tvvt-shell/widgets
+holds local widgets under XDG_DATA_HOME.
+Installed widgets live in
+.Pa /usr/share/tvvt-shell/widgets .
+Widgets and layout overrides execute as desktop shell code by default.
+Only install or preview layouts and widgets you trust.
+Right-click a widget in edit mode to change its QML.
+Choose Run separately for an offscreen helper without the shell connection.
 .Sh EXAMPLES
 .Bd -literal -offset indent
 tvvt-shell --status

@@ -102,6 +102,26 @@ The UI and monospace sizes range from 8 to 32 logical pixels. The terminal manag
 cell size. Changing it resizes the grid and signals the foreground job
 through its PTY. Reducing the scrollback budget evicts the oldest rows.
 
+### Application colors and controls
+
+In **Appearance → Application colors and controls**, select the swatch beside
+a role to preview a color. **Follow theme** restores just that role. Explicit
+colors survive shell theme changes. **Apply** publishes the palette to the
+shell, Qt and GTK 3.
+
+| Role | Where it appears |
+| --- | --- |
+| Window background | Windows and panel surfaces |
+| Fields and buttons | Entry fields and buttons |
+| Text and secondary text | Foreground and secondary or disabled labels |
+| Borders | Dividers and outlines |
+| Alerts | Shell warnings and GTK error labels |
+
+**Binary controls** switches standard Qt Widgets and GTK 3 checkboxes
+between check marks and switch indicators. The keyboard and accessibility
+behavior stays the same. Radio buttons, mixed states and custom application
+controls can retain their own appearance.
+
 ### Frames and themes
 
 | Frame style | Appearance |
@@ -132,6 +152,7 @@ their own title bars control their appearance.
 **Panel at login** lists installed panels, no panel and the system
 default. This changes the same [account preference](tvvt-shell.md#try-it)
 as `tvvt-shell --select`. The running panel stays connected.
+Choose **Edit panels and widgets** to [customize the live desktop](tvvt-shell.md#edit-the-desktop).
 The Qt settings window previews the selected shell palette and accent.
 Apply also updates the running Quickshell panel. Select **Night**, **Light**
 or **Console** for the next unlock prompt. The compositor reads this preference

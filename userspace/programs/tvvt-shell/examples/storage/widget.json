@@ -1,0 +1,9 @@
+{
+  "api": 1,
+  "id": "storage",
+  "name": "Free disk space",
+  "kind": "value",
+  "icon": "disk",
+  "metric": "disk",
+  "prefix": "Root   "
+}

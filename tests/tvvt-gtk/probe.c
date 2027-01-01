@@ -56,6 +56,15 @@ int main(int argc, char** argv) {
             g_free(name);
             g_object_get(settings, "gtk-font-name", &name, NULL);
         }
+        GtkWidget* entry = gtk_entry_new();
+        g_object_ref_sink(entry);
+        GdkRGBA base;
+        if (gtk_style_context_lookup_color(gtk_widget_get_style_context(entry), "theme_base_color",
+                                           &base))
+            g_print("%s GTK base #%02x%02x%02x\n", follow ? "Live" : "New",
+                    (int)(255 * base.red + .5), (int)(255 * base.green + .5),
+                    (int)(255 * base.blue + .5));
+        g_object_unref(entry);
         g_print("%s GTK font %s\n", follow ? "Live" : "New", name);
         g_free(name);
         return 0;

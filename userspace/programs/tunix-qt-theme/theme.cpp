@@ -28,6 +28,7 @@ class TunixTheme final : public QObject, public QPlatformTheme {
     QFont ui_, fixed_;
     QString layout_, iconTheme_, cursorTheme_;
     QColor accent_;
+    bool switches_ = false;
     bool reduced_ = false;
     QFileSystemWatcher* watcher_ = nullptr;
     QTimer refresh_;
@@ -58,9 +59,11 @@ class TunixTheme final : public QObject, public QPlatformTheme {
                                     panel.value("fontPixels").toInt());
         const auto fixed = desktopFont(layout, true, panel.value("fixedFamily").toString(),
                                        panel.value("fixedPixels").toInt());
-        if (iconTheme_ == icons && cursorTheme_ == cursor && layout_ == layout &&
-            accent_ == accent && reduced_ == bool(settings.reduced_motion) && ui_ == ui &&
-            fixed_ == fixed)
+        const auto palette = desktopPalette(resolvedColors(layout, colorOverrides(panel)), accent);
+        const bool switches = panel.value("switchIndicators", false).toBool();
+        if (palette_ == palette && switches_ == switches && iconTheme_ == icons &&
+            cursorTheme_ == cursor && layout_ == layout && accent_ == accent &&
+            reduced_ == bool(settings.reduced_motion) && ui_ == ui && fixed_ == fixed)
             return;
 
         const bool changedIcons = icons != iconTheme_;
@@ -72,7 +75,10 @@ class TunixTheme final : public QObject, public QPlatformTheme {
         layout_ = layout;
         accent_ = accent;
         reduced_ = settings.reduced_motion;
-        palette_ = desktopPalette(layout, accent);
+        palette_ = palette;
+        switches_ = switches;
+        if (auto* app = QCoreApplication::instance())
+            app->setProperty("tvvtSwitchIndicators", switches);
         ui_ = ui;
         fixed_ = fixed;
         if (watcher_)
@@ -123,7 +129,8 @@ public:
     }
 
     Qt::ColorScheme colorScheme() const override {
-        return layout_ == "bloom" ? Qt::ColorScheme::Light : Qt::ColorScheme::Dark;
+        return palette_.window().color().lightness() > 127 ? Qt::ColorScheme::Light
+                                                           : Qt::ColorScheme::Dark;
     }
 
     const QPalette* palette(Palette type) const override {
@@ -150,7 +157,7 @@ public:
             return paths;
         }
         case StyleNames:
-            return QStringList{"Fusion"};
+            return QStringList{"TVVT", "Fusion"};
         case ShowDirectoriesFirst:
         case ShowIconsInMenus:
         case PreferFileIconFromTheme:

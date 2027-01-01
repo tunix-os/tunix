@@ -1789,7 +1789,7 @@ if __name__ == '__main__':
     parser.add_argument('--wayland-disk-driver', action='store_true')
     parser.add_argument('--tvvt-native', choices=('pixman', 'egl'))
     parser.add_argument('--tvvt-native-panel', choices=('none', 'gtk', 'waybar', 'quickshell'), default='none')
-    parser.add_argument('--tvvt-suite', choices=('accounts', 'settings', 'settings-demo', 'firefox',
+    parser.add_argument('--tvvt-suite', choices=('accounts', 'settings', 'settings-demo', 'layout', 'firefox',
                                                   'firefox-audio', 'sound', 'supertuxkart',
                                                   'xwayland', 'xwayland-benchmark', 'files', 'files-benchmark', 'launcher',
                                                   'launcher-benchmark', 'platform-benchmark'))

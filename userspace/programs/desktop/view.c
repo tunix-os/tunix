@@ -109,6 +109,7 @@ void layout_view(struct View* view, bool configure) {
     struct Desktop* desktop = view->desktop;
     struct Output* output = view_output(view);
     const struct SizeHints limits = size_hints(view);
+    const struct wlr_box previous = view->box;
     view->box = view->floating;
     if (is_fullscreen(view)) {
         view->box = view_output(view)->bounds;
@@ -147,6 +148,10 @@ void layout_view(struct View* view, bool configure) {
         }
     }
     paint_frame(view);
+    // A buffer commit with unchanged geometry needs no overlap work.
+    if (desktop->overlap_observers && view->space == output->active &&
+        !wlr_box_equal(&previous, &view->box))
+        queue_layout_report(desktop);
 }
 
 void set_fullscreen(struct View* view, bool active) {

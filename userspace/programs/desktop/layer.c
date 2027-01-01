@@ -323,6 +323,8 @@ void arrange_layers(struct Output* output) {
         }
     }
     output->usable = usable;
+    if (output->desktop->layout_observers)
+        queue_layout_report(output->desktop);
     if (output == output->desktop->current || panel_grab(output->desktop))
         keyboard_focus(output->desktop, output->desktop->input.layer_focus);
 }

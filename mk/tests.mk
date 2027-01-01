@@ -3598,6 +3598,16 @@ test: test-tvvt-tools
 test-tvvt-tools:
 	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tests/tvvt_tools_test.py
 
+# Layout transactions run against host Qt and an isolated XDG config directory.
+# Prefer an explicit prefix when more than one Qt generator cache exists.
+TVVT_HOST_QT ?= $(firstword $(wildcard $(or $(TPKG_CACHE_DIR),$(or $(XDG_CACHE_HOME),$(HOME)/.cache)/tunix/tpkg)/host-tools/qt-host/*/prefix))
+.PHONY: test-tvvt-layout
+test-tvvt-layout:
+	cmake -S tests/tvvt-layout -B "$(BUILD_DIR)/layout-test" -G "Unix Makefiles" \
+	  -DCMAKE_PREFIX_PATH="$(TVVT_HOST_QT)"
+	+$(MAKE) -C "$(BUILD_DIR)/layout-test"
+	cd "$(BUILD_DIR)/layout-test" && ./layout-test
+
 benchmark-tvvt-wc: test-tvvt-tools
 	+$(MAKE) benchmark-wayland-w9 TVVT_NATIVE_DIR="$(WC_BUILD_DIR)/egl" \
 	  TVVT_NATIVE_RESULTS="$(WC_RESULTS)-egl" TVVT_W9_LOADS="idle cpu" \
@@ -3819,6 +3829,11 @@ test-settings-tvvt:
 	+$(MAKE) test-tvvt-native TVVT_NATIVE_PANEL=quickshell LTO_DEFAULT=1 \
 	  TVVT_SUITE=settings$(if $(filter demo,$(TVVT_NATIVE_LOGIN)),-demo) TVVT_NATIVE_ROOT_SIZE_MB=1536 \
 	  TVVT_NATIVE_EXTRA_PORTS="runit mandoc tunix-manpages less texinfo qt6-probe tvvt-gtk-probe $(TVVT_NATIVE_EXTRA_PORTS)"
+
+.PHONY: test-tvvt-editor
+test-tvvt-editor:
+	+$(MAKE) test-tvvt-native TVVT_NATIVE_PANEL=quickshell TVVT_SUITE=layout LTO_DEFAULT=1 \
+	  TVVT_NATIVE_EXTRA_PORTS="tvvt-widget-examples $(TVVT_NATIVE_EXTRA_PORTS)"
 
 .PHONY: test-account-tvvt
 test-account-tvvt:

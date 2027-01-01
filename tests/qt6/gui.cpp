@@ -12,6 +12,7 @@
 #include <QtGui/QWindow>
 #include <QtWidgets/QApplication>
 #include <QtWidgets/QWidget>
+#include <QtWidgets/QStyle>
 #include <cstdio>
 
 #define CHECK(expr)                                                                                \
@@ -76,6 +77,11 @@ int main(int argc, char** argv) {
         const auto ui = existing.font();
         const auto fixed = QFontDatabase::systemFont(QFontDatabase::FixedFont);
         const char* mode = follow ? "Live" : "New";
+        const auto* style = existing.style();
+        printf("%s Qt base %s switch=%d\n", mode,
+               qPrintable(existing.palette().base().color().name()),
+               style->pixelMetric(QStyle::PM_IndicatorWidth) >
+                   style->pixelMetric(QStyle::PM_IndicatorHeight));
         printf("%s Qt UI font %s %dpx\n%s Qt fixed font %s %dpx\n", mode, qPrintable(ui.family()),
                ui.pixelSize(), mode, qPrintable(fixed.family()), fixed.pixelSize());
         return 0;

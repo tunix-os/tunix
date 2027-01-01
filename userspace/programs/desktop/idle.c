@@ -199,6 +199,7 @@ int protect_login(struct Desktop* desktop) {
     if (!native_lock(desktop->native, &style))
         return EAGAIN;
     idle->locking = true;
+    edit_layout(desktop, "");
     end_interactions(desktop);
     blank(desktop, true);
     arm(idle, 0);

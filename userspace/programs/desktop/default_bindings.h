@@ -8,7 +8,7 @@ static const char defaults[] =
     "Super+Escape = toggle-terminal\nSuper+Return = terminal\nSuper+space = launcher\n"
     "XF86AudioMute = audio-mute\nXF86AudioLowerVolume = audio-lower\n"
     "XF86AudioRaiseVolume = audio-raise\n"
-    "Super+e = files\n"
+    "Super+e = files\nSuper+Shift+e = edit-panels\n"
     "Alt+Tab = cycle\nAlt+Shift+Tab = cycle-reverse\nAlt+F4 = close\n"
     "Super+Page_Up = workspace previous\nSuper+Page_Down = workspace next\n"
     "Super+Shift+Page_Up = move-workspace previous\nSuper+Shift+Page_Down = move-workspace next\n" NUMBER(

@@ -21,21 +21,28 @@ QtObject {
     readonly property string name: names.includes(layout) ? layout : "vector"
     readonly property bool light: name === "bloom"
     readonly property bool compact: name === "vector"
-    readonly property bool bottom: light
     property string fontFamily: preferences.value("fontFamily", "")
     property string fixedFamily: preferences.value("fixedFamily", "")
     property int fontPixels: preferences.value("fontPixels", 14)
     property int fixedPixels: preferences.value("fixedPixels", 14)
     readonly property int pixels: fontPixels >= 8 && fontPixels <= 32 ? fontPixels : 14
     readonly property int growth: Math.max(0, pixels - 14)
-    readonly property int height: (compact ? 30 : light ? 46 : 40) + 2 * growth
     readonly property int buttonHeight: (compact ? 24 : light ? 34 : 28) + 2 * growth
     readonly property int radius: compact ? 3 : light ? 18 : 9
     readonly property int padding: compact ? 6 : 10
     readonly property int gap: compact ? 3 : 6
     readonly property string family: fontFamily || (compact ? "Fira Code" : "Inter Variable")
     readonly property string launcherFamily: fontFamily || "Inter Variable"
-    readonly property var colors: Desktop.themeColors(name)
+    function resolveColors(profile) {
+        const result = Object.assign({}, Desktop.themeColors(profile));
+        for (const role in result) {
+            const pick = preferences.value("CustomPalette/" + role, "");
+            if (/^#[a-f0-9]{6}$/i.test(pick)) result[role] = pick;
+        }
+        return result;
+    }
+    property int paletteRevision: 0
+    readonly property var colors: { paletteRevision; return resolveColors(name); }
     readonly property color canvas: colors.canvas
     readonly property color raised: colors.raised
     readonly property color muted: colors.muted
@@ -47,13 +54,19 @@ QtObject {
     readonly property color contrast: Desktop.accentInk
     // An arbitrary account accent can be pale on light backgrounds or dark
     // on dark ones. Preserve its exact value on filled buttons.
-    readonly property color highlight: (light ? accent.hslLightness > 0.47 : accent.hslLightness < 0.55)
+    readonly property color highlight: (canvas.hslLightness > 0.5 ? accent.hslLightness > 0.47 : accent.hslLightness < 0.55)
             ? Qt.tint(accent, alpha(ink, 0.56)) : accent
     readonly property color alert: colors.alert
     property var calendar: Desktop.clockText()
+    property bool seconds: false
     readonly property SystemClock clock: SystemClock {
-        precision: SystemClock.Minutes
-        onDateChanged: style.calendar = Desktop.clockText()
+        precision: style.seconds ? SystemClock.Seconds : SystemClock.Minutes
+        property double sampledMinute: -1
+        onDateChanged: {
+            const minute = Math.floor(date.getTime() / 60000);
+            if (sampledMinute !== minute) style.calendar = Desktop.clockText();
+            sampledMinute = minute;
+        }
     }
     readonly property string time: calendar.time
     readonly property string day: calendar.day
@@ -94,6 +107,7 @@ QtObject {
     function reload() {
         preferences.sync();
         layout = preferences.value("layout", "vector");
+        paletteRevision++;
         fontFamily = preferences.value("fontFamily", "");
         fixedFamily = preferences.value("fixedFamily", "");
         fontPixels = preferences.value("fontPixels", 14);

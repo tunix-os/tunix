@@ -14,7 +14,7 @@ index 22b1420..6e9dce7 100644
  #include <pango/pangofc-fontmap.h>
  #endif
  
-@@ -1911,6 +1916,172 @@ settings_init_style (GtkSettings *settings)
+@@ -1911,6 +1916,186 @@ settings_init_style (GtkSettings *settings)
    settings_update_key_theme (settings);
  }
  
@@ -52,8 +52,8 @@ index 22b1420..6e9dce7 100644
 +  const char *fallback = !layout || !strcmp (layout, "vector") ? "Fira Code" : "Inter Variable";
 +  char *font = g_strdup_printf ("%s %dpx", family && *family ? family : fallback,
 +                                pixels >= 8 && pixels <= 32 ? pixels : 14);
-+  const char *roles[] = { "canvas", "raised", "ink", "line" };
-+  guint colors[] = { 0x10191e, 0x1c292f, 0xddf4ef, 0x33444b };
++  const char *roles[] = { "canvas", "raised", "ink", "line", "muted", "alert" };
++  guint colors[] = { 0x10191e, 0x1c292f, 0xddf4ef, 0x33444b, 0x9cb6ba, 0xff92a7 };
 +  for (guint i = 0; i < G_N_ELEMENTS (roles); ++i)
 +    {
 +      char *hex = g_key_file_get_string (file, "Palette", roles[i], NULL);
@@ -61,6 +61,7 @@ index 22b1420..6e9dce7 100644
 +        colors[i] = (guint) strtoul (hex, NULL, 16);
 +      g_free (hex);
 +    }
++  gboolean switches = g_key_file_get_boolean (file, "General", "switchIndicators", NULL);
 +  g_key_file_unref (file);
 +  gboolean light = g_strcmp0 (layout, "bloom") == 0;
 +  /* Choose the same freedesktop theme as the Qt platform plugin. */
@@ -79,6 +80,9 @@ index 22b1420..6e9dce7 100644
 +    "%s"
 +    "@define-color theme_bg_color #%06x; @define-color theme_base_color #%06x;"
 +    "@define-color theme_fg_color #%06x; @define-color borders #%06x;"
++    "@define-color insensitive_fg_color #%06x; @define-color error_color #%06x;"
++    ".dim-label, label:disabled { color: @insensitive_fg_color; }"
++    "label.error, entry.error { color: @error_color; }"
 +    "@define-color theme_text_color @theme_fg_color;"
 +    "@define-color tunix_accent #%06x; @define-color tunix_accent_ink #%06x;"
 +    "@define-color theme_selected_bg_color @tunix_accent;"
@@ -94,10 +98,20 @@ index 22b1420..6e9dce7 100644
 +    " background-image: none; background-color: @tunix_accent; color: @tunix_accent_ink;"
 +    " border-color: shade(@tunix_accent, 0.75); }"
 +    "entry:focus {border-color: @tunix_accent;}"
-+    "%s",
++    "%s%s",
 +    frame != APPEARANCE_CLASSIC ? "@import url('file:///usr/share/tunix-appearance/tunix-compact.css');" : "",
-+    colors[0], colors[1], colors[2], colors[3],
++    colors[0], colors[1], colors[2], colors[3], colors[4], colors[5],
 +    accent, appearance_accent_ink (accent),
++    /* Keep the original accessible check button, including its mixed
++     * state. Position a round thumb with padding inside the track. */
++    switches ?
++    "checkbutton check:not(:indeterminate) { min-width:12px; min-height:12px;"
++    " border:2px solid @borders; border-radius:20px; padding:2px 16px 2px 2px;"
++    " background-image:none; background-color:@theme_fg_color; background-clip:content-box;"
++    " box-shadow:none; -gtk-icon-source:none; }"
++    "checkbutton check:checked:not(:indeterminate) { padding:2px 2px 2px 16px;"
++    " border-color:@tunix_accent; background-color:@tunix_accent; }"
++    "checkbutton check:disabled { opacity:0.5; }" : "",
 +    frame == APPEARANCE_VECTOR ? "window.csd decoration { border-width: 2px; }" : "");
 +
 +  GtkCssProvider *next = gtk_css_provider_new ();
@@ -187,7 +201,7 @@ index 22b1420..6e9dce7 100644
  static void
  settings_display_closed (GdkDisplay *display,
                           gboolean    is_error,
-@@ -1927,6 +2098,10 @@ settings_display_closed (GdkDisplay *display,
+@@ -1927,6 +2112,10 @@ settings_display_closed (GdkDisplay *display,
      {
        if (ds[i].display == display)
          {
@@ -198,7 +212,7 @@ index 22b1420..6e9dce7 100644
            g_clear_object (&ds[i].settings);
            display_settings = g_array_remove_index_fast (display_settings, i);
            break;
-@@ -2001,6 +2176,9 @@ gtk_settings_create_for_display (GdkDisplay *display)
+@@ -2001,6 +2190,9 @@ gtk_settings_create_for_display (GdkDisplay *display)
    settings_update_resolution (settings);
    settings_update_font_options (settings);
    settings_update_font_values (settings);

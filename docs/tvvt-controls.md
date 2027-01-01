@@ -12,6 +12,7 @@ changes. It never fills a workspace or appears in the taskbar.
 | Super+Space | Open the [launcher](launcher.md). Search by name or type `>` before a shell command. |
 | Super+Enter | Open a new terminal window. |
 | Super+E | Open the home directory in [Files](file-manager.md). |
+| Super+Shift+E | Toggle [panel editing](tvvt-shell.md#edit-the-desktop) on the focused display. The action name is `edit-panels`. |
 | Super+Escape | Raise or lower this monitor's Big Terminal. |
 | Alt+Tab / Alt+Shift+Tab | Cycle windows in either direction. |
 | Super+1 … 9 | Select a workspace by its current number. Hold Shift to send a window there. |

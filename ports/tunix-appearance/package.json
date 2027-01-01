@@ -2,7 +2,7 @@
   "version": 1,
   "name": "tunix-appearance",
   "package_version": "0.1",
-  "package_revision": 11,
+  "package_revision": 13,
   "source": {
     "kind": "local",
     "path": "userspace/programs/appearance",
@@ -68,7 +68,7 @@
     "libxkbcommon0",
     "vimix-cursors>=0:0+git9bc292f-2",
     "adwaita-icon-theme",
-    "tunix-qt-theme>=0:1.0-4"
+    "tunix-qt-theme>=0:1.0-5"
   ],
   "install_files": [
     {

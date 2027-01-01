@@ -9,17 +9,23 @@ PopupWindow {
     id: flyout
     required property var panel
     signal dismiss()
-    implicitWidth: Math.min(370, panel.width)
+    implicitWidth: Math.max(1, Math.min(370, (panel.screen?.width ?? 370)
+                                               - (panel.vertical ? panel.width : 0)))
     implicitHeight: Math.min(body.implicitHeight + 36,
-                             Math.max(1, (panel.screen?.height ?? 0) - panel.height - 12))
+                             Math.max(1, (panel.screen?.height ?? 0) - (panel.vertical ? 0 : panel.height) - 12))
     visible: true
     grabFocus: true
     color: "transparent"
     anchor.window: panel
-    anchor.rect.x: Math.max(implicitWidth, Math.min(panel.width - 8,
-                    Math.round(panel.origin + implicitWidth / 2)))
-    anchor.rect.y: Style.bottom ? -5 : panel.height + 5
-    anchor.gravity: Edges.Left | (Style.bottom ? Edges.Top : Edges.Bottom)
+    // Gravity points into the output. The compositor constrains the popup
+    // against the full monitor when its panel is shorter than the menu.
+    anchor.rect.x: panel.vertical ? (panel.edge === "left" ? panel.width + 5 : -5)
+        : Math.min(panel.width - 1, Math.max(implicitWidth,
+            Math.min(panel.width - 8, Math.round(panel.origin + implicitWidth / 2))))
+    anchor.rect.y: !panel.vertical ? (panel.edge === "bottom" ? -5 : panel.height + 5)
+        : Math.max(0, Math.min(panel.height - implicitHeight, Math.round(panel.origin - implicitHeight / 2)))
+    anchor.gravity: (panel.edge === "left" ? Edges.Right : Edges.Left)
+        | (panel.edge === "bottom" ? Edges.Top : Edges.Bottom)
     onVisibleChanged: if (!visible) dismiss()
     function act(verb, argument = "") {
         // Hiding synchronously queues the xdg_popup teardown on the same
@@ -223,6 +229,17 @@ PopupWindow {
                         description: modelData
                         onClicked: flyout.panel.page = modelData
                     }
+                }
+            }
+            Button {
+                width: parent.width
+                icon: "edit"
+                label: "Edit panels and widgets"
+                onClicked: {
+                    const output = flyout.panel.output.name;
+                    const id = flyout.panel.modelData;
+                    flyout.visible = false;
+                    Studio.open(output, id);
                 }
             }
             Section { text: "LOCK SCREEN" }
