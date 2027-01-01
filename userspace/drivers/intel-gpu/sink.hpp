@@ -3,7 +3,7 @@
 
 #pragma once
 
-#include "../../services/display/edid/timings.hpp"
+#include "../../services/display/edid/identity.hpp"
 #include <sys/ioctl.h>
 #include <stdlib.h>
 #include <time.h>
@@ -103,6 +103,10 @@ public:
             return errno == ENODEV ? Presence::unavailable : Presence::absent;
         return __builtin_memcmp(sample.data, base_.data, sizeof(sample.data)) ? Presence::different
                                                                               : Presence::same;
+    }
+
+    uint64_t identity() const {
+        return complete_ ? tunix::display::edid::identity(base_.data) : 0;
     }
 
     bool complete() const {

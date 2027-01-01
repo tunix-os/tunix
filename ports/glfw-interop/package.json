@@ -2,7 +2,7 @@
   "version": 1,
   "name": "glfw-interop",
   "package_version": "1.0",
-  "package_revision": 2,
+  "package_revision": 3,
   "source": {"kind": "local", "path": "tests/wayland"},
   "host_tools": ["make", "gcc", "pkg-config"],
   "build_system": "make",

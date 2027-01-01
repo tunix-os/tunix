@@ -1,0 +1,116 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<protocol name="tvvt_display_v1">
+  <copyright>
+    SPDX-License-Identifier: GPL-2.0-or-later
+    Copyright (c) 2026 Tunix contributors
+  </copyright>
+  <interface name="tvvt_display_manager_v1" version="1">
+    <description summary="configure the displays of the current TVVT desktop">
+      Request a snapshot, then stage exactly one choice for each head before
+      apply. Head and mode indices are local to the last successful snapshot
+      on this object. A changed event invalidates that snapshot. No index can
+      name a hardware object, request a lease or access another seat.
+      Only a focused client can ask the compositor to show a preview. The
+      compositor owns both decisions and the rollback timer. Disconnecting
+      without confirmation cancels the transaction.
+    </description>
+
+    <enum name="role">
+      <entry name="off" value="0"/>
+      <entry name="primary" value="1"/>
+      <entry name="extend" value="2"/>
+      <entry name="mirror" value="3" summary="fit the primary image with black margins"/>
+    </enum>
+    <enum name="features" bitfield="true">
+      <entry name="disable" value="1" summary="can blank on retirement"/>
+      <entry name="persistent" value="2" summary="has monitor or connector identity"/>
+    </enum>
+    <enum name="mode_flags" bitfield="true">
+      <entry name="preferred" value="1"/>
+      <entry name="custom" value="2" summary="dimensions may be overridden"/>
+    </enum>
+    <enum name="x11_policy">
+      <entry name="compositor" value="0"/>
+      <entry name="applications" value="1"/>
+    </enum>
+    <enum name="status">
+      <entry name="requested" value="0" summary="awaiting consent to preview"/>
+      <entry name="preview" value="1" summary="waiting for confirmation"/>
+      <entry name="saved" value="2"/>
+      <entry name="temporary" value="3" summary="active for this session only"/>
+      <entry name="reverted" value="4"/>
+      <entry name="failed" value="5"/>
+    </enum>
+
+    <request name="destroy" type="destructor"/>
+    <request name="snapshot"/>
+    <request name="identify">
+      <arg name="serial" type="uint"/>
+    </request>
+    <request name="stage">
+      <description summary="set one head's choice">
+        Only width and height of custom modes may be overridden. Positions
+        use logical pixels with a common origin, scale uses 120ths and
+        transform is a non-reflected wl_output transform. Mirrors inherit
+        the primary's image density. Roles off and mirror have no origin.
+      </description>
+      <arg name="head" type="uint"/>
+      <arg name="mode" type="uint"/>
+      <arg name="width" type="uint"/>
+      <arg name="height" type="uint"/>
+      <arg name="role" type="uint" enum="role"/>
+      <arg name="x" type="int"/>
+      <arg name="y" type="int"/>
+      <arg name="scale" type="uint"/>
+      <arg name="transform" type="uint" enum="wl_output.transform"/>
+    </request>
+    <request name="apply">
+      <arg name="serial" type="uint"/>
+      <arg name="x11" type="uint" enum="x11_policy"/>
+    </request>
+    <event name="reference">
+      <description summary="primary display and the current X11 grid">
+        Sent on bind and on changes, independent of snapshot requests.
+        The primary is a wl_output name, empty when there is no active
+        display. The running scale is fixed for the lifetime of the X
+        server. It may differ from the saved policy until the next start.
+      </description>
+      <arg name="primary" type="string"/>
+      <arg name="running_scale" type="uint" summary="X11 scale in 120ths, zero when stopped"/>
+    </event>
+    <event name="head">
+      <arg name="index" type="uint"/>
+      <arg name="name" type="string"/>
+      <arg name="role" type="uint" enum="role"/>
+      <arg name="x" type="int"/>
+      <arg name="y" type="int"/>
+      <arg name="scale" type="uint"/>
+      <arg name="transform" type="uint" enum="wl_output.transform"/>
+      <arg name="flags" type="uint" enum="features"/>
+      <arg name="width_mm" type="uint" summary="zero if unknown"/>
+      <arg name="height_mm" type="uint" summary="zero if unknown"/>
+    </event>
+    <event name="mode">
+      <description summary="mode of a head in physical pixels">
+        Index zero is always the current choice. Refresh is in millihertz
+        and zero when the provider has no programmable refresh.
+      </description>
+      <arg name="head" type="uint"/>
+      <arg name="index" type="uint"/>
+      <arg name="width" type="uint"/>
+      <arg name="height" type="uint"/>
+      <arg name="refresh" type="uint"/>
+      <arg name="flags" type="uint" enum="mode_flags"/>
+    </event>
+    <event name="done">
+      <arg name="serial" type="uint" summary="zero on snapshot failure"/>
+      <arg name="error" type="uint" summary="errno or zero"/>
+      <arg name="x11" type="uint" enum="x11_policy"/>
+    </event>
+    <event name="changed"/>
+    <event name="result">
+      <arg name="status" type="uint" enum="status"/>
+      <arg name="error" type="uint" summary="errno or zero"/>
+    </event>
+  </interface>
+</protocol>

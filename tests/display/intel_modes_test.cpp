@@ -6,6 +6,7 @@
 #include "../../kernel/drivers/display/intel_gmbus.hpp"
 #include "../../kernel/drivers/display/intel_watermark.hpp"
 #include "../../userspace/services/display/edid/timings.hpp"
+#include "../../userspace/services/display/edid/identity.hpp"
 #include "../../userspace/drivers/intel-gpu/connection.hpp"
 
 #include <assert.h>
@@ -119,6 +120,18 @@ int main(int argc, char** argv) {
     assert(data.size() == 256);
     Sink sink;
     assert(inspect(data.data(), sink) && sink.extensions == 1);
+    // A viewer resize may change physical dimensions and timings while
+    // retaining the same sink. A bad checksum never supplies an identity.
+    auto changed = data;
+    const auto key = identity(data.data());
+    assert(key);
+    changed[21] ^= 1;
+    assert(!identity(changed.data()));
+    sum_block(changed.data());
+    assert(identity(changed.data()) == key);
+    changed[12] ^= 1; // serial number
+    sum_block(changed.data());
+    assert(identity(changed.data()) && identity(changed.data()) != key);
     std::vector<Timing> modes;
     auto visit = [&](const Timing& mode, bool) {
         modes.push_back(mode);

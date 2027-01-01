@@ -68,7 +68,7 @@ void workspace_feedback(struct Output* output) {
     char* text = NULL;
     const char* name = output->active->name;
     if (!title || asprintf(&text, "Workspace %zu%s%s", ordinal, name ? "  " : "", name ?: "") < 0 ||
-        !label_buffer(desktop, title, text, 0xe9f5ff, width - 28, 36, CLIP_LABEL)) {
+        !label_buffer(output, title, text, 0xe9f5ff, width - 28, 36, CLIP_LABEL)) {
         free(text);
         goto fail;
     }

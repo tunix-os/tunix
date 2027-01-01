@@ -678,6 +678,9 @@ def run(args):
                                'amd-iommu,id=vi,dma-remap=on,intremap=on,xtsup=on,device-iotlb=off'),
                    *uefi.flags(args, work)]
         def graphics_device(driver, resolution):
+            if args.tvvt_w9_size:
+                w, h = args.tvvt_w9_size
+                resolution = f'xres={w},yres={h}'
             if not args.tvvt_extended:
                 return f'{driver},bus=gpurp,iommu_platform=on,{resolution}{gpu_device_suffix(driver)}'
             # Distinct modes catch coordinate, buffer-size and ownership mixups.
@@ -703,7 +706,7 @@ def run(args):
             command += ['-audiodev', backend + ',timer-period=2000',
                         '-device', 'pcie-root-port,id=soundport,bus=pcie.0,addr=7,chassis=7,hotplug=off',
                         '-device', 'virtio-sound-pci,bus=soundport,addr=0,audiodev=snd,iommu_platform=on']
-        if args.tvvt_hotplug and args.tvvt_native == 'pixman':
+        if (args.tvvt_hotplug or args.tvvt_suite == 'display') and args.tvvt_native == 'pixman':
             command += ['-vnc', f'unix:{work}/graphics.sock',
                         '-vnc', f'unix:{work}/side.sock,display=testdisplay,head=1']
         if args.wayland_second_gpu:
@@ -880,6 +883,7 @@ def run(args):
                                                      panel_profile=args.tvvt_panel_profile, suite=args.tvvt_suite,
                                                      expected_renderer='virgl' if args.tvvt_native == 'egl' else None,
                                                      interactive_samples=args.tvvt_interactive_samples,
+                                                     scale=args.tvvt_w9_scale, scanout=args.tvvt_w9_size,
                                                      workers=args.build_cpus, loads=args.tvvt_w9_load,
                                                      w9_trace=args.tvvt_w9_trace, tuning=args.sysctl,
                                                      results=args.output, animation=args.tvvt_w9_animation,
@@ -1789,7 +1793,7 @@ if __name__ == '__main__':
     parser.add_argument('--wayland-disk-driver', action='store_true')
     parser.add_argument('--tvvt-native', choices=('pixman', 'egl'))
     parser.add_argument('--tvvt-native-panel', choices=('none', 'gtk', 'waybar', 'quickshell'), default='none')
-    parser.add_argument('--tvvt-suite', choices=('accounts', 'settings', 'settings-demo', 'layout', 'firefox',
+    parser.add_argument('--tvvt-suite', choices=('accounts', 'settings', 'settings-demo', 'layout', 'display', 'firefox',
                                                   'firefox-audio', 'sound', 'supertuxkart',
                                                   'xwayland', 'xwayland-benchmark', 'files', 'files-benchmark', 'launcher',
                                                   'launcher-benchmark', 'platform-benchmark'))
@@ -1807,6 +1811,8 @@ if __name__ == '__main__':
                         action='append', default=[])
     parser.add_argument('--tvvt-w9-trace', action='store_true')
     parser.add_argument('--tvvt-w9-animation', type=int, default=0)
+    parser.add_argument('--tvvt-w9-scale', type=int, default=100, choices=(100, 125, 150, 175, 200, 250))
+    parser.add_argument('--tvvt-w9-size', metavar='WIDTHxHEIGHT')
     parser.add_argument('--tvvt-profile-trace', action='store_true')
     parser.add_argument('--tvvt-geany', choices=('idle', 'compile', 'compile-1', 'compile-8', 'compile-32', 'glmark'))
     parser.add_argument('--tvvt-doom', choices=('idle', 'cpu'))
@@ -1970,6 +1976,15 @@ if __name__ == '__main__':
         parser.error('select distinct W9 load cases with native latency and VirGL for GPU load')
     if 'glmark' in args.tvvt_w9_load and not args.tvvt_key_latency:
         parser.error('the glmark load requires the key latency profile')
+    if args.tvvt_w9_size is not None:
+        if not re.fullmatch(r'[1-9][0-9]*x[1-9][0-9]*', args.tvvt_w9_size):
+            parser.error('W9 output size must be WIDTHxHEIGHT')
+        args.tvvt_w9_size = tuple(map(int, args.tvvt_w9_size.split('x')))
+    if (args.tvvt_w9_scale != 100 or args.tvvt_w9_size) and (
+            not args.tvvt_interactive_samples or args.tvvt_native_panel != 'quickshell' or
+            args.tvvt_extended or args.tvvt_panel_profile or args.tvvt_game is not None or args.tvvt_geany or
+            args.tvvt_doom or args.tvvt_key_latency or 'render' in args.tvvt_w9_load):
+        parser.error('scaled replay requires the Quickshell GUI and terminal benchmark without fixed pointer targets')
     if args.tvvt_force_compose and not (args.tvvt_native == 'egl' and args.tvvt_w9_animation):
         parser.error('the composition comparison needs an EGL animation')
     if args.tvvt_sync_present and not args.tvvt_native:

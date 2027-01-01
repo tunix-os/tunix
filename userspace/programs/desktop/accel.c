@@ -568,7 +568,14 @@ static struct wlr_texture* create_texture(struct wlr_renderer* renderer,
         return NULL;
     texture->owner = gpu;
     wlr_texture_init(&texture->base, renderer, &texture_impl, buffer->width, buffer->height);
-    if (buffer->impl == &import_impl) {
+    // Mirroring samples the completed render target directly. The texture
+    // belongs to the buffer's addon and stays live through the render pass.
+    struct AccelTarget* target = find_target(gpu, buffer);
+    if (target) {
+        texture->import = wlr_buffer_lock(buffer);
+        texture->texture = target->texture;
+        texture->opaque = true;
+    } else if (buffer->impl == &import_impl) {
         struct Imported* import = wl_container_of(buffer, import, base);
         if (import->owner != gpu) {
             free(texture);

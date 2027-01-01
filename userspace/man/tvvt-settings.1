@@ -1,6 +1,6 @@
 .\" SPDX-License-Identifier: GPL-2.0-or-later
 .\" Copyright (c) 2026 Tunix contributors
-.Dd December 22, 2026
+.Dd December 31, 2026
 .Dt TVVT-SETTINGS 1
 .Os Tunix
 .Sh NAME
@@ -25,6 +25,16 @@ Configure launcher behavior.
 Edit compositor and terminal key bindings.
 .It Cm sharing
 Review screen sharing controls.
+.It Cm display
+Choose the primary display, arrange screens, mirror the primary or turn
+off a supported output. Set resolution, refresh, orientation and scale
+separately for each independent screen.
+Apply requests a preview. Press Alt+Y to preview, then Alt+Y again to keep
+or Escape to revert. Unconfirmed changes expire after 15 seconds.
+.Pp
+TVVT scales legacy X11 windows by default.
+For DPI-aware X applications, choose application scaling to use
+the primary display's density when Xwayland next starts.
 .It Cm datetime
 Configure date, time, time zone, clock display and network time.
 .It Cm users
@@ -40,10 +50,12 @@ Root can unlock directly.
 Unlocking one operation does not elevate the desktop.
 .Sh EXAMPLES
 .Bd -literal -offset indent
+tvvt-settings --page display
 tvvt-settings --page shortcuts
 tvvt-settings --page users
 .Ed
 .Sh SEE ALSO
+.Xr displayctl 1 ,
 .Xr tvvt-shell 1 ,
 .Xr tvvt-wc 1 ,
 .Xr tvvtt 1 ,

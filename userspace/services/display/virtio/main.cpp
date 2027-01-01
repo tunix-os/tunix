@@ -4,7 +4,8 @@
 #include "../../build_version.hpp"
 #include "queue.hpp"
 #include <tunix/device_regions.h>
-#include <tunix/display_metadata.h>
+#include <tunix/display_desktop.h>
+#include "geometry.hpp"
 #if TUNIX_SELF_TESTS
 #include "render_fixture.hpp"
 #include "../../../tests/render_images.hpp"
@@ -157,11 +158,16 @@ class Driver {
     unsigned seat_output_ = UINT32_MAX;
     tunix_service_peer primary_owner_{};
 
-    struct PhysicalSize {
-        uint32_t width, height;
+    // Borrowed only while occupied_ holds the reservation. Retirement clears
+    // occupied_ under queue_lock_ before releasing a worker's descriptor.
+    struct Owner {
+        uint64_t process;
+        int fd;
     };
 
-    PhysicalSize physical_size_[sizeof(DisplayInfo::outputs) / sizeof(Scanout)]{};
+    Owner owners_[sizeof(DisplayInfo::outputs) / sizeof(Scanout)]{};
+
+    Viewer viewers_[sizeof(DisplayInfo::outputs) / sizeof(Scanout)]{};
 
     static uint64_t command_fence(const Header& cmd) {
         return cmd.fence;
@@ -1052,19 +1058,17 @@ public:
     // describes drawable fronts. Do not undo a text VT modeset on a
     // redundant notification, or lose the console when the viewer leaves.
     bool describe(unsigned i, const Scanout& request, tunix_display_connector& connector,
-                  PhysicalSize& physical) {
+                  Viewer& viewer) {
+        Edid data{};
         size_t length = 0;
-        physical = {};
         if (read_edid_) {
-            Edid data;
             if (!query(get_edid(i, ++fence_), gpu_reply::edid, data))
                 return false;
             length = edid_bytes(data, sizeof(data), fence_);
-            // One zero component can encode aspect ratio alone. A physical
-            // size requires both EDID base-block lengths, in centimeters.
-            if (length && data.data[21] && data.data[22])
-                physical = {unsigned(data.data[21]) * 10, unsigned(data.data[22]) * 10};
         }
+        if (!viewer.prepare(request.width, request.height, data.data, length, usable_bytes_ / 4,
+                            texture_limit_))
+            return false;
         const unsigned software =
             TUNIX_TEST_RETAIN_FRONT
                 ? 0u
@@ -1082,8 +1086,7 @@ public:
             !valid_display_info(next, sizeof(next), count, fence_))
             return false;
         auto proposed = inventory_;
-        decltype(physical_size_) physical;
-        memcpy(physical, physical_size_, sizeof(physical));
+        decltype(viewers_) updated;
         bool changed = false;
         for (unsigned i = 0; i < count; ++i) {
             const auto& old = reported_.outputs[i];
@@ -1106,7 +1109,7 @@ public:
                             out.width, out.height);
                     continue;
                 }
-                if (!describe(i, out, connector, physical[i]))
+                if (!describe(i, out, connector, updated[i]))
                     return false;
                 if (i == seat_output_)
                     connector.enabled |= TU_DISPLAY_SEAT_OUTPUT;
@@ -1120,7 +1123,9 @@ public:
                 return false;
             // The header is immutable and read lock-free by render admission.
             memcpy(inventory_.connectors, proposed.connectors, sizeof(inventory_.connectors));
-            memcpy(physical_size_, physical, sizeof(physical));
+            for (unsigned i = 0; i < count; ++i)
+                if (updated[i].prepared())
+                    viewers_[i].adopt(updated[i]);
             ++inventory_revision_;
         }
         reported_ = next;
@@ -1273,7 +1278,7 @@ public:
         for (unsigned i = 0; i < outputs; ++i) {
             if (!info.outputs[i].enabled)
                 continue;
-            if (!describe(i, info.outputs[i], inventory_.connectors[i], physical_size_[i]))
+            if (!describe(i, info.outputs[i], inventory_.connectors[i], viewers_[i]))
                 return false;
             dprintf(2, "virtio-gpu: scanout=%u size=%ux%u EDID=%u bytes\n", i,
                     info.outputs[i].width, info.outputs[i].height,
@@ -1656,8 +1661,8 @@ public:
         return nullptr;
     }
 
-    // GET_DISPLAY_INFO gives one current mode per scanout. Only the
-    // qualification profile supplies two independently selectable timings.
+    // VirtIO accepts pixel dimensions but cannot program a refresh rate.
+    // Only the qualification fixture supplies distinct clocks for one size.
 #if TUNIX_TEST_DISPLAY_TIMINGS
     unsigned timing_ordinals_[sizeof(DisplayInfo::outputs) / sizeof(Scanout)]{};
     static constexpr uint64_t timing_ids[] = {117, 605};
@@ -1674,11 +1679,19 @@ public:
 #endif
     }
 
-    bool has_timing(uint64_t id) const {
-        for (auto timing : timing_ids)
-            if (id == timing)
-                return true;
-        return false;
+    // Hold queue_lock_ so a hotplug cannot replace the advertised sizes
+    // between validation and reservation. Only the default timing accepts
+    // arbitrary desktop geometry. A VT modeset has a separate custom path.
+    bool accepts_size(unsigned index, uint64_t timing, unsigned w, unsigned h, bool desktop) const {
+        const auto& c = inventory_.connectors[index];
+#if !TUNIX_TEST_DISPLAY_TIMINGS
+        if (timing != current_timing(index))
+            return (c.enabled & TU_DISPLAY_CUSTOM_SIZE) && viewers_[index].matches(timing, w, h);
+#else
+        if (timing != timing_ids[0] && timing != timing_ids[1])
+            return false;
+#endif
+        return (w == c.width && h == c.height) || (desktop && (c.enabled & TU_DISPLAY_CUSTOM_SIZE));
     }
 
     void committed_timing(unsigned connector, uint64_t id) {
@@ -1702,40 +1715,87 @@ public:
             m.error = EINVAL;
         else if (query.revision && query.revision != m.revision)
             m.error = ESTALE;
-        else if (query.mode >= sizeof(timing_ids) / sizeof(*timing_ids))
-            m.error = ENOENT;
         else {
             const auto& c = inventory_.connectors[query.connector];
             m.output = uint64_t(query.connector) + 1;
             if (c.enabled & 1) {
-                // GET_DISPLAY_INFO describes the current size. Virtio cannot
-                // program an EDID refresh rate or measure physical vblank.
-                m.timing = timing_ids[query.mode];
-                m.modes = sizeof(timing_ids) / sizeof(*timing_ids);
-#if TUNIX_TEST_DISPLAY_TIMINGS
-                m.refresh_mhz = simulated_refresh[query.mode];
-#endif
                 m.width = c.width;
                 m.height = c.height;
+#if TUNIX_TEST_DISPLAY_TIMINGS
+                m.modes = sizeof(timing_ids) / sizeof(*timing_ids);
+                if (query.mode < m.modes) {
+                    m.timing = timing_ids[query.mode];
+                    m.refresh_mhz = simulated_refresh[query.mode];
+                }
+#else
+                if (c.enabled & TU_DISPLAY_CUSTOM_SIZE)
+                    m.timing =
+                        viewers_[query.connector].select(query.mode, m.width, m.height, m.modes);
+                else {
+                    m.modes = 1;
+                    m.timing = query.mode ? 0 : current_timing(query.connector);
+                }
+#endif
+                if (!m.timing) {
+                    m.error = ENOENT;
+                    return m;
+                }
                 // All presentation paths fence SET_SCANOUT(resource=0) on
                 // retirement. This says nothing about physical panel power.
-                m.flags = TU_DISPLAY_CONNECTED | TU_DISPLAY_RETIRE_BLANKS;
+                m.flags =
+                    TU_DISPLAY_CONNECTED | TU_DISPLAY_RETIRE_BLANKS | TU_DISPLAY_DESKTOP_MODES;
+                if (m.width == reported_.outputs[query.connector].width &&
+                    m.height == reported_.outputs[query.connector].height &&
+                    (!TUNIX_TEST_DISPLAY_TIMINGS || m.timing == timing_ids[0]))
+                    m.flags |= TU_DISPLAY_PREFERRED_MODE;
                 if (query.connector == seat_output_ && extend_seat_)
                     m.flags |= TU_DISPLAY_REPORTS_CHANGES;
                 if (m.timing == current_timing(query.connector))
                     m.flags |= TU_DISPLAY_CURRENT_MODE;
-                if (c.enabled & TU_DISPLAY_CUSTOM_SIZE)
+                if ((c.enabled & TU_DISPLAY_CUSTOM_SIZE) && (m.flags & TU_DISPLAY_CURRENT_MODE))
                     m.flags |= TU_DISPLAY_CUSTOM_MODE;
                 if (render_scratch_) {
                     m.flags |= TU_DISPLAY_RENDER_IMPORT;
                     m.render_provider = inventory_.header.provider;
                     m.import_layouts = snapshot_layouts(caps());
                 }
-                m.physical_width_mm = physical_size_[query.connector].width;
-                m.physical_height_mm = physical_size_[query.connector].height;
+                m.physical_width_mm = viewers_[query.connector].width_mm;
+                m.physical_height_mm = viewers_[query.connector].height_mm;
             }
         }
         return m;
+    }
+
+    // GET_DISPLAY_INFO reports the viewer suggestion, not a list of monitor
+    // timings. Custom dimensions change only this front. Never persist them in
+    // the console inventory or interpret an EDID refresh as programmable.
+    int desktop_mode(const tunix_display_checked_open& checked,
+                     const tunix_service_peer& peer) const {
+        const auto& open = checked.session;
+        if (peer.role != TU_ROLE_NONE || peer.flags != TUNIX_SERVICE_PEER_DISPLAY ||
+            seat_output_ == UINT32_MAX)
+            return EACCES;
+        if (checked.revision != inventory_revision_ ||
+            open.provider != inventory_.header.provider ||
+            open.connector >= inventory_.header.count ||
+            checked.output != uint64_t(open.connector) + 1 ||
+            !accepts_size(open.connector, checked.timing, open.width, open.height, true))
+            return ESTALE;
+        const auto& c = inventory_.connectors[open.connector];
+        if (!(c.enabled & (TU_DISPLAY_SEAT_OUTPUT | TU_DISPLAY_SEAT_MEMBER)) || !(c.enabled & 1) ||
+            (c.enabled & TU_DISPLAY_DETACHED))
+            return ENODEV;
+        const bool gpu = open.version == TU_DISPLAY_GPU_SESSION;
+        if (!gpu && open.version != TU_DISPLAY_LINEAR_SESSION &&
+            open.version != TU_DISPLAY_POOL_SESSION)
+            return ENOTSUP;
+        if (gpu && !render_scratch_)
+            return ENOTSUP;
+        if (!open.width || !open.height || open.width > INT32_MAX / 4 || open.height > INT32_MAX ||
+            uint64_t(open.width) * open.height > usable_bytes_ / 4 ||
+            (gpu && (open.width > texture_limit_ || open.height > texture_limit_)))
+            return ERANGE;
+        return 0;
     }
 
     // Only admitted modesets get a worker. An inventory reader may hold its
@@ -1827,7 +1887,28 @@ public:
             return false;
         }
         tunix_display_checked_open checked{};
-        if (version == TU_DISPLAY_CHECKED_OPEN) {
+        if (version == TU_DISPLAY_DESKTOP_REVOKE) {
+            tunix_display_revoke_request request{};
+            tunix_service_peer peer{};
+            socklen_t length = sizeof(peer);
+            if (recv(fd, &request, sizeof(request), MSG_TRUNC) != sizeof(request) ||
+                getsockopt(fd, SOL_SOCKET, TUNIX_SO_SERVICE_PEER, &peer, &length) ||
+                length != sizeof(peer) || peer.role != TU_ROLE_DISPLAY_POLICY ||
+                peer.flags != TUNIX_SERVICE_PEER_DELEGATED || !request.process ||
+                request.reserved || request.provider != inventory_.header.provider)
+                return false;
+            {
+                QueueLock lock(queue_lock_);
+                for (unsigned i = 0; i < inventory_.header.count; ++i)
+                    if (occupied_[i] && owners_[i].process == request.process)
+                        shutdown(owners_[i].fd, SHUT_RDWR);
+            }
+            constexpr uint32_t ack = 0;
+            ::service::control::send(fd, &ack, sizeof(ack));
+            return false;
+        }
+        const bool desktop = version == TU_DISPLAY_DESKTOP_OPEN;
+        if (version == TU_DISPLAY_CHECKED_OPEN || desktop || version == TU_DISPLAY_DESKTOP_TEST) {
             if (recv(fd, &checked, sizeof(checked), MSG_TRUNC) != sizeof(checked) ||
                 checked.reserved || !checked.revision || !checked.output || !checked.timing)
                 return false;
@@ -1839,6 +1920,21 @@ public:
         if (getsockopt(fd, SOL_SOCKET, TUNIX_SO_SERVICE_PEER, &peer, &length) ||
             length != sizeof(peer))
             return false;
+        if (version == TU_DISPLAY_DESKTOP_TEST) {
+            tunix_display_sink sink{version, 0, 0, 0};
+            {
+                QueueLock lock(queue_lock_);
+                sink.error = desktop_mode(checked, peer);
+                if (!sink.error) {
+                    sink.identity = viewers_[open.connector].identity;
+                    // A scanout ID is a VirtIO connector, independent of the
+                    // set or enumeration order of currently live viewers.
+                    sink.connector = uint64_t(open.connector) + 1;
+                }
+            }
+            ::service::control::send(fd, &sink, sizeof(sink));
+            return false;
+        }
         // Policy can inspect inventory and nominate a seat. Its connection
         // never receives a drawable surface or a producer lane.
         if (peer.role == TU_ROLE_DISPLAY_POLICY)
@@ -1888,23 +1984,28 @@ public:
         {
             QueueLock lock(queue_lock_);
             const auto& c = inventory_.connectors[open.connector];
-            if (checked.version && (checked.revision != inventory_revision_ ||
-                                    checked.output != uint64_t(open.connector) + 1 ||
-                                    checked.timing != current_timing(open.connector)))
+            // A dry run doesn't reserve the mode. Check again under the
+            // same lock as ownership, then apply the common seat rules.
+            if (desktop)
+                refusal = desktop_mode(checked, peer);
+            else if (checked.version && (checked.revision != inventory_revision_ ||
+                                         checked.output != uint64_t(open.connector) + 1 ||
+                                         checked.timing != current_timing(open.connector)))
                 refusal = ESTALE;
-            else if ((may_modeset || compositor) && seat_output_ != UINT32_MAX &&
-                     open.connector != seat_output_ &&
-                     (!compositor || !checked.version || !(c.enabled & TU_DISPLAY_SEAT_MEMBER) ||
-                      (!occupied_[seat_output_] && !watch_.owns(peer)) ||
-                      primary_owner_.incarnation != peer.incarnation ||
-                      primary_owner_.image != peer.image))
+            if (!refusal && (may_modeset || compositor) && seat_output_ != UINT32_MAX &&
+                open.connector != seat_output_ &&
+                (!compositor || !checked.version || !(c.enabled & TU_DISPLAY_SEAT_MEMBER) ||
+                 (!occupied_[seat_output_] && !watch_.owns(peer)) ||
+                 primary_owner_.incarnation != peer.incarnation ||
+                 primary_owner_.image != peer.image))
                 refusal = EACCES;
-            else if (!fixture &&
+            else if (!refusal && !desktop && !fixture &&
                      (!(c.enabled & 1) || c.width != open.width || c.height != open.height))
                 refusal = EINVAL;
-            else if (occupied_[open.connector])
+            else if (!refusal && occupied_[open.connector])
                 refusal = EBUSY;
-            else {
+            if (!refusal) {
+                owners_[open.connector] = {compositor ? peer.incarnation : 0, fd};
                 occupied_[open.connector] = true;
                 if (open.connector == seat_output_)
                     primary_owner_ = peer;

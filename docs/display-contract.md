@@ -7,8 +7,8 @@ sources. The [portability qualification](display-portability-audit.md) covers
 both lifetimes, multi-device selection and driver replacement.
 
 The presentation wire format remains at v1. Drivers that implement this
-interface use revision 3 of the `display` [driver SDK](tpkg.md#userspace-driver-packages)
-for the seat group, output watch and shared interrupt rearm operations.
+interface use revision 4 of the `display` [driver SDK](tpkg.md#userspace-driver-packages).
+This revision adds desktop mode checks, lease-local opens and withdrawal.
 Rebuild and endorse external display drivers against the updated SDK. An
 older display driver cannot enroll on this core.
 
@@ -82,6 +82,27 @@ do slow allocations or waits outside shared locks.
 | Definitive non-activation and drain | Discard the candidate. |
 | Outcome uncertain | Keep the transaction submitted. Block another modeset until readback or proven quiescence. Ignore stale and duplicate completions. |
 | Driver process exits | Retain kernel DMA backing. Destroy ownership records only after device retirement. |
+
+### Desktop modes
+
+The ordinary inventory describes what the next console owner can open.
+A desktop change belongs to one presentation lease. It never rewrites
+the console default. Providers advertise `TU_DISPLAY_DESKTOP_MODES` in
+metadata to opt into the operations in `<tunix/display_desktop.h>`.
+
+| Caller and operation | Contract |
+| --- | --- |
+| Compositor, `tunix_display_test_mode` | Check the grant, revision, output, timing, dimensions and presentation path. Return opaque monitor and connector hints for matching preferences. A successful test reserves no resources. |
+| Compositor, `tunix_display_begin_mode` | After retiring the old lease, open the selected mode against the same revision. The provider checks the request again. Present a complete first frame using the negotiated GPU, pool or linear path. |
+| Signed display policy, `tunix_display_withdraw_desktop` | Withdraw the failed preview owner's display connections by process incarnation. Normal retirement still has to finish before reuse. |
+
+Honor `TU_DISPLAY_CUSTOM_MODE` only for dimensions on a timing that explicitly
+offers it. VirtIO lists the viewer size and distinct usable resolutions from
+its EDID. These are **size** choices. A virtual viewer controls presentation
+cadence, so the driver reports no fixed refresh rate. The guest can also
+request a custom size within the provider's buffer and scanout limits.
+Intel checks the selected timing against its current, qualified sink modes.
+Re-query after a topology change. An older timing ID cannot select a new sink.
 
 ## Presentation progress
 

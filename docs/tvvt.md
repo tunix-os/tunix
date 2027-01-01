@@ -50,6 +50,8 @@ The default pointer theme is [Vimix](https://github.com/vinceliuice/Vimix-cursor
 `XCURSOR_THEME` and `XCURSOR_SIZE` override the defaults. An explicit
 **Mouse pointer** choice in TVVT Settings takes precedence over the environment.
 
+To change resolution, scale, rotation or the monitor arrangement, open
+[TVVT Settings → Display](tvvt-controls.md#displays-and-scaling).
 For a second virtual monitor, run
 `make -j32 demo QEMU_GPU_OUTPUTS=1920x1080,1280x800`. The comma-separated
 list describes the screens on one virtual GPU. Each gets a workspace stack

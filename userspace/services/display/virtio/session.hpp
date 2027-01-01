@@ -199,9 +199,8 @@ void run_session(Driver& driver, int fd, const tunix_display_open& open, Surface
                             QueueLock lock(queue);
                             return wire.revision == inventory_revision &&
                                    wire.output == uint64_t(open.connector) + 1 &&
-                                   driver.has_timing(wire.timing) &&
-                                   request.width == connector.width &&
-                                   request.height == connector.height;
+                                   driver.accepts_size(open.connector, wire.timing, request.width,
+                                                       request.height, false);
                         }();
                         if (!current) {
                             refuse_open(fd, ESTALE);

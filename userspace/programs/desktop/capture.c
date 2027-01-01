@@ -484,7 +484,7 @@ bool commit_scene(struct Output* output) {
     if (!wlr_scene_output_needs_frame(output->scene))
         return true;
     if (!c || output->desktop->prompt || output->desktop->region)
-        return wlr_scene_output_commit(output->scene, NULL);
+        return present_scene(output);
     c->submitted = true;
     c->taking = c->shot.width > 0;
     bool wanted[] = {c->taking, false};
@@ -503,7 +503,7 @@ bool commit_scene(struct Output* output) {
         }
     }
     if (!wanted[0] && !wanted[1])
-        return wlr_scene_output_commit(output->scene, NULL);
+        return present_scene(output);
 
     struct wlr_output_state state;
     wlr_output_state_init(&state);
@@ -521,7 +521,7 @@ bool commit_scene(struct Output* output) {
         ok = paint_cursors(output, state.buffer);
     c->valid[1] = ok && wanted[1] && state.buffer && sample(output, state.buffer, true);
     if (ok)
-        ok = wlr_output_commit_state(output->wlr, &state);
+        ok = mirror_frame(output, state.buffer) && wlr_output_commit_state(output->wlr, &state);
     wlr_output_state_finish(&state);
     if (!ok) {
         wlr_damage_ring_add_whole(&output->scene->damage_ring);

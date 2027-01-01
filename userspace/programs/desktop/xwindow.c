@@ -26,9 +26,15 @@ void configure_xwindow(struct View* view, int width, int height, bool force) {
     const struct wlr_scene_node* content = &view->content->node;
     // Only the X11 wire representation has these limits. The native layout
     // and other clients keep their full logical coordinates.
-    int x = clamp_axis((int64_t)root->x + view->box.x + content->x, INT16_MIN, INT16_MAX);
-    int y = clamp_axis((int64_t)root->y + view->box.y + content->y, INT16_MIN, INT16_MAX);
+    uint32_t scale = view->desktop->x11_scale120;
+    int x = clamp_axis(x11_pixels((int64_t)root->x + view->box.x + content->x, scale), INT16_MIN,
+                       INT16_MAX);
+    int y = clamp_axis(x11_pixels((int64_t)root->y + view->box.y + content->y, scale), INT16_MIN,
+                       INT16_MAX);
     struct wlr_xwayland_surface* window = view->x11;
+    // ICCCM resize increments always refer to the application's pixel grid.
+    width = clamp_axis(x11_extent(width, window->width, scale), 1, UINT16_MAX);
+    height = clamp_axis(x11_extent(height, window->height, scale), 1, UINT16_MAX);
     const xcb_size_hints_t* hints = window->size_hints;
     if (!is_fullscreen(view) && hints && (hints->flags & XCB_ICCCM_SIZE_HINT_P_RESIZE_INC)) {
         const bool base = hints->flags & XCB_ICCCM_SIZE_HINT_BASE_SIZE;
@@ -37,8 +43,6 @@ void configure_xwindow(struct View* view, int width, int height, bool force) {
         width = increment(width, base ? hints->base_width : min_w, hints->width_inc, min_w);
         height = increment(height, base ? hints->base_height : min_h, hints->height_inc, min_h);
     }
-    width = clamp_axis(width, 1, UINT16_MAX);
-    height = clamp_axis(height, 1, UINT16_MAX);
     if (force || x != window->x || y != window->y || width != window->width ||
         height != window->height)
         wlr_xwayland_surface_configure(window, x, y, width, height);
@@ -60,14 +64,16 @@ static void request_configure(struct wl_listener* listener, void* data) {
         view != view->desktop->input.grab) {
         const struct wlr_scene_node* root = &view_output(view)->root->node;
         const struct SizeHints hints = size_hints(view);
+        uint32_t scale = view->desktop->x11_scale120;
         if (request->mask & XCB_CONFIG_WINDOW_X)
-            view->floating.x = request->x - root->x - hints.extra_w / 2;
+            view->floating.x = x11_logical(request->x, scale) - root->x - hints.extra_w / 2;
         if (request->mask & XCB_CONFIG_WINDOW_Y)
-            view->floating.y = request->y - root->y - hints.extra_h + hints.extra_w / 2;
+            view->floating.y =
+                x11_logical(request->y, scale) - root->y - hints.extra_h + hints.extra_w / 2;
         if (request->mask & XCB_CONFIG_WINDOW_WIDTH)
-            view->floating.width = request->width + hints.extra_w;
+            view->floating.width = x11_logical(request->width, scale) + hints.extra_w;
         if (request->mask & XCB_CONFIG_WINDOW_HEIGHT)
-            view->floating.height = request->height + hints.extra_h;
+            view->floating.height = x11_logical(request->height, scale) + hints.extra_h;
         layout_view(view, false);
     }
     const struct SizeHints limits = size_hints(view);
@@ -82,7 +88,9 @@ static void position_popup(struct wl_listener* listener, void* data) {
     if (window->popup) {
         int x, y;
         wlr_scene_node_coords(&window->popup->node.parent->node, &x, &y);
-        wlr_scene_node_set_position(&window->popup->node, window->x->x - x, window->x->y - y);
+        uint32_t scale = window->desktop->x11_scale120;
+        wlr_scene_node_set_position(&window->popup->node, x11_logical(window->x->x, scale) - x,
+                                    x11_logical(window->x->y, scale) - y);
     }
 }
 

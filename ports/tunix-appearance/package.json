@@ -2,7 +2,7 @@
   "version": 1,
   "name": "tunix-appearance",
   "package_version": "0.1",
-  "package_revision": 13,
+  "package_revision": 14,
   "source": {
     "kind": "local",
     "path": "userspace/programs/appearance",
@@ -48,6 +48,7 @@
     "libfreetype-dev",
     "libfontconfig-dev",
     "tunix-appearance-protocol",
+    "tunix-display-protocol",
     "tunix-wayland-protocols>=0:1.0-2",
     "libxkbcommon-dev"
   ],

@@ -50,6 +50,8 @@
 #include <drm_fourcc.h>
 #include <xkbcommon/xkbcommon.h>
 #include "native.h"
+#include "monitor_layout.h"
+#include "xunits.h"
 #include "appearance_config.h"
 #include "tunix-appearance-v1-server.h"
 
@@ -105,6 +107,7 @@ struct View {
     int content_width, content_height;
     int last_min_w, last_min_h, last_max_w, last_max_h;
     int title_width, title_start, title_span;
+    float title_scale;
     bool background, maximized, minimized;
     struct wlr_server_decoration* legacy_frame;
     struct wl_listener legacy_destroy;
@@ -177,7 +180,11 @@ struct Output {
     uint32_t cadence;
     bool retired;
     struct wl_event_source* pacer;
-    struct wlr_output* wlr;
+    // Only a logical desktop has a wl_output, scene, workspace group and
+    // panels. A hidden connector can still present a clone of the primary.
+    struct wlr_output *wlr, *standby;
+    int layout_x, layout_y;
+    bool mirror, mirror_waiting;
     struct NativeDesktop* native;
     struct wlr_scene_output* scene;
     struct Capture* capture;
@@ -254,7 +261,7 @@ struct Desktop {
     unsigned layout_observers, overlap_observers;
     struct wl_event_source* layout_idle;
     struct wlr_xwayland* xwayland;
-    struct wl_listener xwindow, xready;
+    struct wl_listener xwindow, xready, xstart, xstop;
     struct wlr_box xwork;
     char* xauthority;
     uint64_t last_output, last_space, last_view;
@@ -265,7 +272,12 @@ struct Desktop {
     struct wl_event_source* reconcile;
     struct wl_listener layout_changed;
     enum MonitorOrder order;
-    bool positioning;
+    bool positioning, placing, manual_layout, draining, has_mirrors;
+    struct Output* primary;
+    struct MonitorManager* monitors;
+    bool x11_native;
+    uint32_t x11_preference; ///< Confirmed policy only. A trial cannot retune a new X server.
+    uint32_t x11_scale120;   ///< Frozen once the X server starts.
     struct wlr_backend* backend;
     struct Output* current;
     struct Input input;
@@ -296,6 +308,7 @@ struct Desktop {
     struct wl_list appearance_bindings;
     FT_Library fonts;
     FT_Face title_font;
+    unsigned title_advance;
     struct wl_listener new_decoration, toplevel, popup, layer;
     struct wl_listener keyboard_grab_begin, keyboard_grab_end;
     bool terminal_disabled, running;
@@ -384,7 +397,7 @@ void remove_task(struct View* view);
 // question and its available responses visible on the same frame.
 enum LabelFit { CLIP_LABEL, REQUIRE_FULL_LABEL };
 
-bool label_buffer(struct Desktop* desktop, struct wlr_scene_buffer* node, const char* text,
+bool label_buffer(struct Output* output, struct wlr_scene_buffer* node, const char* text,
                   uint32_t color, int width, int height, enum LabelFit fit);
 
 // media.c. Intent and cancellation are shell-resource scoped. Only a
@@ -594,6 +607,10 @@ void arrange(struct Output* output);
 void layout_changed(struct wl_listener*, void*);
 enum MonitorOrder monitor_order(const char* name);
 void map_pointers(struct Desktop* desktop);
+
+// wlroots 0.20 tracks the visibility of a scene buffer in a uint64_t.
+// This bounds simultaneous scene outputs, not connectors or saved layouts.
+enum { scene_output_capacity = sizeof(uint64_t) * CHAR_BIT };
 bool add_output(struct Desktop* desktop, struct wlr_output* wlr, struct NativeDesktop* native,
                 int width, int height, uint32_t cadence, struct Output* reuse);
 int attach_virtual(struct Desktop* desktop, struct Output* reuse, int width, int height,
@@ -620,3 +637,35 @@ int restart_panel(void* data);
 void stop_panel(struct Desktop* desktop);
 int stop(int signal, void* data);
 int reap(int signal, void* data);
+
+// monitors.c and output.c. All configuration changes run on the Wayland
+// thread, independently of ordinary frame submission and presentation.
+bool start_monitors(struct Desktop*);
+void stop_monitors(struct Desktop*);
+void inventory_changed(void* desktop);
+void monitors_changed(struct Desktop*);
+/// Update Xwayland and Settings without invalidating an in-progress edit.
+void monitors_reference_changed(struct Desktop* desktop);
+void monitors_power(struct Desktop*, bool visible);
+/// Continue a display transaction on the Wayland loop after an outstanding present.
+void monitors_frame_retired(struct Desktop*);
+void cancel_monitor_preview(struct Desktop*);
+int install_layout(struct Desktop*, const struct MonitorLayout*);
+void retire_hidden_spaces(struct Desktop*);
+/// Promote a former mirror or reactivated connector if the last independent output left.
+bool promote_survivor(struct Desktop* desktop);
+struct Output* connected_output(struct Desktop*, uint64_t id);
+
+static inline struct wlr_output* connector(struct Output* output) {
+    return output->wlr ?: output->standby;
+}
+
+// mirror.c
+bool present_scene(struct Output*);
+bool mirror_frame(struct Output*, struct wlr_buffer*);
+void mirror_ready(struct Output*);
+
+// prompt.c
+bool monitor_prompt(struct Desktop*, unsigned seconds, void (*done)(void*, bool), void*);
+bool monitor_countdown(struct Desktop*, void* context, unsigned seconds);
+void prompt_button(struct Desktop*, bool press);

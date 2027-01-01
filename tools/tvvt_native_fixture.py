@@ -2,6 +2,7 @@
 # Copyright (c) 2026 Tunix contributors
 
 """Qualify the direct wlroots desktop from an authenticated foreground VT."""
+import json
 import re
 import subprocess
 import time
@@ -17,7 +18,7 @@ class NativeDesktopFixture(GraphicalLoginFixture):
               'quickshell': ('/usr/bin/tvvt-shell', (19, 22, 34))}
 
     def __init__(self, qmp, serial, uefi, work, renderer, panel, measure, *, apps=False, bus=False, panel_profile=None,
-                 interactive_samples=0, workers=0, loads=(), w9_trace=False,
+                 interactive_samples=0, workers=0, loads=(), w9_trace=False, scale=100, scanout=None,
                  tuning=(), results=None, animation=0, key_latency=False, key_flush=False,
                  game=None, game_delay=False, geany=None, doom=None, profile_trace=False,
                  sync_present=False, force_compose=False, extended=False, guard=False, capture=False, hotplug=False,
@@ -42,6 +43,8 @@ class NativeDesktopFixture(GraphicalLoginFixture):
             panel_profile and key_latency) else None
         self.measure = measure
         self.interactive_samples = interactive_samples
+        self.scale = scale
+        self.scanout = scanout
         self.workers = workers
         self.loads = loads
         self.w9_trace = w9_trace
@@ -116,7 +119,13 @@ class NativeDesktopFixture(GraphicalLoginFixture):
         if (self.force_compose or self.renderer == 'pixman') and direct:
             raise RuntimeError(f'unexpected direct scanout: {self.frame_stats}')
         if self.renderer == 'egl' and not self.force_compose:
-            if self.animation and direct < self.animation // 2:
+            # A fractional logical size can round back to one pixel
+            # less than the physical mode. Only a full scanout-sized
+            # buffer is eligible for direct presentation.
+            exact = not self.scanout or all(
+                (pixels * 100 // self.scale * self.scale + 50) // 100 == pixels
+                for pixels in self.scanout)
+            if self.animation and exact and direct < self.animation // 2:
                 raise RuntimeError(f'no sustained fullscreen scanout: {self.frame_stats}')
             if not self.interactive_samples and not self.suite and not direct:
                 raise RuntimeError(f'fullscreen snapshot never reached scanout: {self.frame_stats}')
@@ -910,11 +919,44 @@ class NativeDesktopFixture(GraphicalLoginFixture):
         self.capture_path.write_bytes(f'P6\n{width} {height}\n255\n'.encode() + pixels)
         raise RuntimeError('latency client never painted its sample patch')
 
+    def apply_scale(self, color):
+        """Exercise a normal output shortcut before warmup. Check the actual front."""
+        def height():
+            width, lines, frame = self.frame()
+            if not self.scanout:
+                self.scanout = (width, lines)
+            elif (width, lines) != self.scanout:
+                raise RuntimeError(f'expected {self.scanout}, observed {width}x{lines}')
+            row = width * 3
+            # Use the contiguous background near the top, ignoring the
+            # one-pixel border, clock, active tasks and other widgets.
+            for i in range(1, len(frame) // row):
+                if frame[i * row:(i + 1) * row].count(bytes(color)) < width // 8:
+                    return i
+            raise RuntimeError('could not find the bottom edge of the panel')
+
+        before = height()
+        if self.scale != 100:
+            self.keyboard.key('meta_l-f7')
+        target = round(before * self.scale / 100)
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            actual = height()
+            if abs(actual - target) <= 2 and (actual > before or self.scale == 100):
+                (self.results / 'output-scale.json').write_text(json.dumps(dict(
+                    percent=self.scale, scanout=self.scanout, panel_before=before,
+                    panel_after=actual)) + '\n')
+                return
+            time.sleep(.1)
+        raise RuntimeError(f'{self.scale}% expected a panel near {target}px, got {actual}px')
+
     def measure_desktop(self):
         # Interactive replays keep the installed Vector theme. The functional
         # profile below switches Quickshell to Orbit before testing controls.
         color = (16, 25, 30) if self.panel == 'quickshell' else self.panels[self.panel][1]
         self.expect(color, panel=True, timeout=15)
+        if self.scale != 100 or self.scanout:
+            self.apply_scale(color)
         if self.doom:
             from doom_replay import replay
             replay(self)
@@ -964,7 +1006,8 @@ class NativeDesktopFixture(GraphicalLoginFixture):
         if self.animation:
             for shape in ('fixed' if self.panel_profile else 'window', 'fullscreen'):
                 self.keyboard.type_text(
-                    f'/usr/bin/glfw-interop --animate {shape} {self.animation} >> "$LATENCY_REPORT"'
+                    f'/usr/bin/glfw-interop --animate {shape} {self.animation} {self.scale}'
+                    ' >> "$LATENCY_REPORT"'
                     ' && printf "\\033[48;2;22;77;144m            \\033[0m\\n"\n')
                 self.expect((22, 77, 144), minimum=128, timeout=30)
                 self.keyboard.type_text("printf '\\033[2J\\033[H'\n")
@@ -1096,7 +1139,7 @@ class NativeDesktopFixture(GraphicalLoginFixture):
             delay = 'TUNIX_TEST_SLOW_FOLLOWERS=1 ' if self.delay_followers else ''
             if self.bus:
                 delay += 'TUNIX_W9_TRACE=1 '
-            if self.panel not in ('quickshell', 'waybar') or self.suite in ('settings', 'sound', 'xwayland', 'layout'):
+            if self.panel not in ('quickshell', 'waybar') or self.suite in ('settings', 'display', 'sound', 'xwayland', 'layout'):
                 delay += 'TVVT_LOCK_STYLE=console '
             if self.suite and self.suite.startswith('launcher'):
                 sync += 'TVVT_LOCK_STYLE=console TUNIX_LAUNCHER_TRACE=1 '
@@ -1317,6 +1360,10 @@ class NativeDesktopFixture(GraphicalLoginFixture):
                 command = (f'{settings}LATENCY_REPORT={report} {trace}{sync}'
                            f'TUNIX_DESKTOP_PROFILE=1 startwayland{gpu}{redirect}; '
                            f's=$?; {finish}; echo benchmark-desktop:$s')
+            if self.scale != 100:
+                command = ('mkdir -p ~/.config/tvvt-wc && '
+                           f'echo Super+F7 = scale {self.scale} > ~/.config/tvvt-wc/shortcuts.conf && '
+                           + command)
             self.keyboard.type_text(command + '\n')
             self.stage += 1
         elif self.stage == 6 and ('Tunix native desktop ready' in observed or
@@ -1516,6 +1563,9 @@ class NativeDesktopFixture(GraphicalLoginFixture):
             raise RuntimeError(f'unexpected full or selected screenshot: {self.dimensions}')
 
     def report(self):
+        if self.suite == 'display':
+            return dict(renderer=self.renderer, panel=self.panel, text_restored=True,
+                        layouts=self.configurations)
         if self.suite == 'layout':
             return dict(renderer=self.renderer, panel=self.panel, editor=True, text_restored=True,
                         hot_reload=True, cross_output=self.extended, hotplug=self.hotplug,

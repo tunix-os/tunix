@@ -25,7 +25,7 @@ static bool attach_native(void* opaque, struct NativeDesktop* head) {
     struct Desktop* desktop = opaque;
     struct Output* output;
     wl_list_for_each(output, &desktop->outputs, link) {
-        if (!output->wlr && !output->retired && output->native == head)
+        if (!connector(output) && !output->retired && output->native == head)
             return add_output(desktop, native_output(head), head, 0, 0, 0, output);
     }
     return add_output(desktop, native_output(head), head, 0, 0, 0, NULL);
@@ -172,7 +172,8 @@ int main(int argc, char** argv) {
         !wlr_presentation_create(desktop.display, backend, 1) ||
         !wlr_xdg_output_manager_v1_create(desktop.display, desktop.layout) ||
         !start_input(&desktop, backend, desktop.layout) || !start_workspaces(&desktop) ||
-        !register_actions(&desktop) || !start_idle(&desktop) || !start_capture(&desktop))
+        !register_actions(&desktop) || !start_idle(&desktop) || !start_capture(&desktop) ||
+        !start_monitors(&desktop))
         goto done;
     subscribe(&desktop.layout->events.change, &desktop.layout_changed, layout_changed);
     wl_display_set_global_filter(desktop.display, visible_global, &desktop);
@@ -192,6 +193,7 @@ int main(int argc, char** argv) {
         goto done;
     if (direct) {
         native_on_output(desktop.native, attach_native, &desktop);
+        native_on_inventory(desktop.native, inventory_changed);
         for (struct NativeDesktop* head = desktop.native; head; head = native_next(head)) {
             if (!attach_native(&desktop, head))
                 goto done;
@@ -259,6 +261,7 @@ done:
         wl_event_source_remove(desktop.panel_retry);
     close_launcher(&desktop);
     stop_panel(&desktop);
+    stop_monitors(&desktop);
     if (desktop.appearance_reload)
         wl_event_source_remove(desktop.appearance_reload);
     wlr_log(WLR_DEBUG, "Desktop disconnecting clients");

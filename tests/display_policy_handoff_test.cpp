@@ -51,6 +51,14 @@ int main() {
     assert(send(channel[1], "r", 1, 0) == 1);
     assert(session.launch(42));
     assert(session.visible());
+    // A preview begun or cancelled while the VT switch was in transit
+    // cannot substitute for the presenter's retirement acknowledgment.
+    assert(send(channel[1], "b", 1, 0) == 1);
+    assert(send(channel[1], "c", 1, 0) == 1);
+    assert(send(channel[1], "p", 1, 0) == 1);
+    assert(session.expect('p'));
+    assert(send(channel[1], "c", 1, 0) == 1);
+    assert(!session.expect('r'));
     session.stop_delivery();
     assert(!session.restore_text());
     assert(session.restore_text());

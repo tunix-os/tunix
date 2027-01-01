@@ -9,6 +9,7 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <tunix/greeter.h>
+#include <tunix/display_desktop.h>
 #include <sys/wait.h>
 #include <grp.h>
 #include <signal.h>
@@ -93,18 +94,28 @@ bool restore(Handoff& handoff) {
     }
 }
 
-bool serve_session(int scope, int channel, pid_t pid, int switches, int listener) {
+bool serve_session(int scope, int channel, const tunix_seat_offer& offer, int switches,
+                   int listener) {
     Handoff handoff(scope, channel);
-    bool live = handoff.launch(pid);
+    bool live = handoff.launch(offer.pid);
+    // TVVT owns the 15-second dialog and normally restores the old layout
+    // itself. The extra five seconds allow for a pending presentation fence.
+    // If the compositor wedges, withdraw only this incarnation's fronts.
+    int64_t preview = 0;
     int64_t retry = 0;
     while (live) {
         const auto now = now_ms();
         if (now < 0)
             break;
+        if (preview && now >= preview)
+            break;
         const bool wait = retry > now;
+        int64_t until = wait ? retry : INT64_MAX;
+        if (preview && preview < until)
+            until = preview;
         pollfd events[]{
             {channel, POLLIN, 0}, {switches, POLLIN, 0}, {wait ? -1 : listener, POLLIN, 0}};
-        if (poll(events, 3, wait ? int(retry - now) : -1) < 0) {
+        if (poll(events, 3, until == INT64_MAX ? -1 : int(until - now)) < 0) {
             if (errno == EINTR)
                 continue;
             break;
@@ -114,9 +125,17 @@ bool serve_session(int scope, int channel, pid_t pid, int switches, int listener
             const auto n = recv(channel, &request, sizeof(request), MSG_DONTWAIT | MSG_TRUNC);
             if (n < 0 && (errno == EAGAIN || errno == EINTR))
                 continue;
+            if (n == 1 && (request.operation == 'b' || request.operation == 'c')) {
+                if (request.operation == 'c')
+                    preview = 0;
+                else if (!preview && handoff.visible())
+                    preview = now_ms() + 20000;
+                continue;
+            }
             if ((n != 1 && n != sizeof(request)) || !tunix_lock_style_valid(&request) ||
                 !handoff.visible())
                 break;
+            preview = 0;
             if (!unlock_login(scope, &handoff, request))
                 return false;
             char stale[64];
@@ -136,12 +155,17 @@ bool serve_session(int scope, int channel, pid_t pid, int switches, int listener
         }
         if (events[1].revents) {
             char byte;
-            if (read(switches, &byte, 1) == 1)
+            if (read(switches, &byte, 1) == 1) {
                 live = handoff.toggle();
+                if (live)
+                    preview = 0;
+            }
         }
     }
     handoff.stop_delivery();
     shutdown(channel, SHUT_RDWR);
+    if (preview)
+        tunix_display_withdraw_desktop(scope, offer.process);
     return restore(handoff);
 }
 
@@ -289,7 +313,7 @@ inline int serve(int scope) {
                     close(other->fd);
                     free(other);
                 }
-                const bool restored = serve_session(scope, fd, offer.pid, switches[0], listener);
+                const bool restored = serve_session(scope, fd, offer, switches[0], listener);
                 tunix_release_seat(fd, &offer);
                 if (!restored) {
                     close(fd);

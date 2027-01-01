@@ -58,6 +58,8 @@ static const char* directory;
 struct Spaces;
 
 struct Probe {
+    struct wl_registry* display_registry;
+    uint32_t display_global;
     struct Spaces* spaces;
     struct xdg_activation_v1* activation;
     struct zwp_idle_inhibit_manager_v1* inhibit_idle;
@@ -127,6 +129,10 @@ static void global(void* data, struct wl_registry* registry, uint32_t id, const 
     struct Probe* probe = data;
     if (!strcmp(interface, "wl_compositor"))
         probe->compositor = wl_registry_bind(registry, id, &wl_compositor_interface, 1);
+    else if (!strcmp(interface, "tvvt_display_manager_v1")) {
+        probe->display_registry = registry;
+        probe->display_global = id;
+    }
     else if (!strcmp(interface, "wl_shm"))
         probe->shm = wl_registry_bind(registry, id, &wl_shm_interface, 1);
     else if (!strcmp(interface, "xdg_wm_base"))
@@ -636,6 +642,8 @@ static struct xdg_toplevel* open_window(struct Probe* probe, bool frame, const c
     return top;
 }
 
+#include "display_contract.h"
+
 static void expect_task(const char* record, const char* state, unsigned flags, const char* title) {
     char path[256], expected[120], line[120] = "";
     snprintf(path, sizeof(path), "%s/%s", directory, record);
@@ -1036,9 +1044,47 @@ static int crash_guard(const char* target) {
     return 1;
 }
 
+// Launched on the disposable test VT before startwayland. Stop only the
+// compositor from our own login, leaving display-srv, its driver and their
+// input route alive. The external harness checks recovery before SIGCONT.
+static int stall_preview(void) {
+    const struct timespec step = {.tv_nsec = 50000000};
+    for (int i = 0; i < 400; ++i) {
+        if (running("tvvt-settings") > 0) {
+            sleep(4); // Allow the desktop to present its keep-or-revert prompt.
+            pid_t pid = running("tvvt-wc");
+            if (pid <= 0 || getsid(pid) != getsid(0))
+                return 1;
+            struct tunix_process_query query = {
+                .version = TU_PROCESS_INFO_VERSION, .bytes = sizeof(query), .pid = pid};
+            if (tunix_process_query(&query) || !query.count || kill(pid, SIGSTOP))
+                return 1;
+            uint64_t process = query.records[0].incarnation;
+            // Only the text VT receives this patch. It must appear before
+            // we let the compositor process another input event.
+            puts("Preview compositor paused\033[45m            \033[m");
+            fflush(stdout);
+            sleep(25);
+            query.after = query.limit = 0;
+            if (tunix_process_query(&query) || !query.count ||
+                query.records[0].incarnation != process ||
+                query.records[0].state != TU_PROCESS_STOPPED || kill(pid, SIGCONT))
+                return 1;
+            puts("Preview compositor resumed");
+            return 0;
+        }
+        nanosleep(&step, NULL);
+    }
+    return 1;
+}
+
 #include "capture.h"
 
 int main(int argc, char** argv) {
+    if (argc == 2 && !strcmp(argv[1], "--check-displays"))
+        return display_contract();
+    if (argc == 2 && !strcmp(argv[1], "--stall-preview"))
+        return stall_preview();
     if (argc == 2 && (!strcmp(argv[1], "--capture") || !strcmp(argv[1], "--capture-unplug")))
         return capture_test(!strcmp(argv[1], "--capture-unplug"));
     if (argc == 3 && !strcmp(argv[1], "--crash-guard"))

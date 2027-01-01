@@ -2,7 +2,7 @@
   "version": 1,
   "name": "tunix-manpages",
   "package_version": "2",
-  "package_revision": 6,
+  "package_revision": 7,
   "build_system": "data",
   "source": {"kind": "local", "path": "userspace/man"},
   "host_tools": ["ln"],

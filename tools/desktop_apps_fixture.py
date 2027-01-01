@@ -305,6 +305,10 @@ def supertuxkart(desktop):
 
 
 def exercise(desktop):
+    if desktop.suite == "display":
+        from tvvt_display_fixture import exercise_display
+        return exercise_display(desktop)
+
     if desktop.suite == "layout":
         from tvvt_editor_fixture import exercise_editor
         return exercise_editor(desktop)
@@ -338,6 +342,10 @@ def exercise(desktop):
 
 
 def collect(desktop):
+    if desktop.suite == "display":
+        from tvvt_display_fixture import collect_display
+        return collect_display(desktop)
+
     if desktop.suite == 'layout':
         report = guest_command(desktop.qmp, desktop.serial,
                                "cat ~/.config/tvvt-shell/layout.json", timeout=12)

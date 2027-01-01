@@ -1,0 +1,363 @@
+--- a/hw/xwayland/meson.build
++++ b/hw/xwayland/meson.build
+@@ -118,4 +118,7 @@
+         srcs += client_header.process(buffer_xml)
+         srcs += code.process(buffer_xml)
++        display_xml = native_protocol.get_variable(pkgconfig: 'pkgdatadir') / 'tvvt-display-v1.xml'
++        srcs += client_header.process(display_xml)
++        srcs += code.process(display_xml)
+         xwayland_dep += [dependency('egl'), dependency('gl')]
+     else
+--- a/randr/randrstr.h
++++ b/randr/randrstr.h
+@@ -833,4 +833,6 @@
+  RROutputChanged(RROutputPtr output, Bool configChanged);
+ 
++void RRSetPrimaryOutput(ScreenPtr screen, rrScrPrivPtr randr, RROutputPtr output);
++
+ /*
+  * Create an output
+--- a/randr/rroutput.c
++++ b/randr/rroutput.c
+@@ -593,5 +593,5 @@
+ }
+ 
+-static void
++void
+ RRSetPrimaryOutput(ScreenPtr pScreen, rrScrPrivPtr pScrPriv, RROutputPtr output)
+ {
+--- a/hw/xwayland/xwayland-screen.h
++++ b/hw/xwayland/xwayland-screen.h
+@@ -52,4 +52,9 @@
+     int depth;
+     int global_surface_scale;
++    /* One reference density across the entire X root, in Wayland 120ths. */
++    int root_scale120;
++    Bool root_reference, default_dpi;
++    struct tvvt_display_manager_v1 *tvvt;
++    char *tvvt_primary;
+     int output_name_serial;
+     ScreenPtr screen;
+@@ -169,4 +174,11 @@
+ };
+ 
++static inline int
++xwl_root_to_surface(struct xwl_screen *screen, int pixels)
++{
++    int scale = screen->root_scale120;
++    return ((int64_t) pixels * 120 + scale / 2) / scale;
++}
++
+ /* Apps which use randr/vidmode to change the mode when going fullscreen,
+  * usually change the mode of only a single monitor, so this should be plenty.
+--- a/hw/xwayland/xwayland-screen.c
++++ b/hw/xwayland/xwayland-screen.c
+@@ -53,4 +53,7 @@
+ #include "xwayland-cursor.h"
+ #include "xwayland-screen.h"
++#ifdef XWL_HAS_TUNIX
++#include "tvvt-display-v1-client-protocol.h"
++#endif
+ #include "xwayland-window.h"
+ #include "xwayland-window-buffers.h"
+@@ -297,4 +300,9 @@
+     }
+ 
++#ifdef XWL_HAS_TUNIX
++    if (xwl_screen->tvvt)
++        tvvt_display_manager_v1_destroy(xwl_screen->tvvt);
++    free(xwl_screen->tvvt_primary);
++#endif
+     wl_registry_destroy(xwl_screen->registry);
+     wl_registry_destroy(xwl_screen->input_registry);
+@@ -534,4 +542,25 @@
+ };
+ 
++#ifdef XWL_HAS_TUNIX
++/* TVVT sends the reference on bind. Passive listeners need no snapshot,
++ * and cannot receive request results or partially staged configurations. */
++static void
++tvvt_reference(void *data, struct tvvt_display_manager_v1 *manager,
++               const char *primary, uint32_t scale)
++{
++    struct xwl_screen *screen = data;
++    if (!screen->root_reference && scale >= 120 && scale <= INT32_MAX / DEFAULT_DPI) {
++        screen->root_scale120 = scale;
++        if (screen->default_dpi)
++            monitorResolution = (DEFAULT_DPI * (int64_t)scale + 60) / 120;
++    }
++    xwl_output_reference(screen, primary);
++}
++
++static const struct tvvt_display_manager_v1_listener tvvt_listener = {
++    .reference = tvvt_reference,
++};
++#endif
++
+ static void
+ registry_global(void *data, struct wl_registry *registry, uint32_t id,
+@@ -549,4 +578,14 @@
+             wl_registry_bind(registry, id, &wl_compositor_interface, request_version);
+     }
++#ifdef XWL_HAS_TUNIX
++    else if (xwl_screen->rootless && !xwl_screen->tvvt &&
++             strcmp(interface, tvvt_display_manager_v1_interface.name) == 0) {
++        xwl_screen->tvvt = wl_registry_bind(registry, id,
++                                           &tvvt_display_manager_v1_interface, 1);
++        tvvt_display_manager_v1_add_listener(xwl_screen->tvvt, &tvvt_listener,
++                                             xwl_screen);
++        xwl_screen->expecting_event++;
++    }
++#endif
+     else if (strcmp(interface, wl_shm_interface.name) == 0) {
+         xwl_screen->shm = wl_registry_bind(registry, id, &wl_shm_interface, 1);
+@@ -1144,4 +1183,6 @@
+     xwl_screen->global_surface_scale = 1;
+ 
++    xwl_screen->root_scale120 = 120;
++    xwl_screen->default_dpi = !monitorResolution;
+     if (!monitorResolution)
+         monitorResolution = DEFAULT_DPI;
+@@ -1161,4 +1202,9 @@
+     xwl_screen_roundtrip(xwl_screen);
+ 
++    if (xwl_screen->root_scale120 != 120 &&
++        (!xwl_screen_has_viewport_support(xwl_screen) || !xwl_screen->xdg_output_manager)) {
++        ErrorF("Rootless HiDPI needs viewporter, buffer damage and xdg-output\n");
++        return FALSE;
++    }
+     if (xwl_screen->fullscreen && !xwl_screen_has_viewport_support(xwl_screen)) {
+         ErrorF("missing viewport support in the compositor, ignoring fullscreen\n");
+--- a/hw/xwayland/xwayland-output.h
++++ b/hw/xwayland/xwayland-output.h
+@@ -58,4 +58,5 @@
+     uint32_t server_output_id;
+     int32_t logical_x, logical_y, logical_w, logical_h;
++    int32_t wayland_x, wayland_y, wayland_w, wayland_h;
+     int32_t mode_width, mode_height, refresh, scale;
+     double xscale; /* Effective scale, can be fractional */
+@@ -82,4 +83,5 @@
+ Bool xwl_screen_init_output(struct xwl_screen *xwl_screen);
+ 
++void xwl_output_reference(struct xwl_screen *screen, const char *primary);
+ void xwl_output_set_name(struct xwl_output *xwl_output, const char *name);
+ 
+--- a/hw/xwayland/xwayland-output.c
++++ b/hw/xwayland/xwayland-output.c
+@@ -706,4 +706,14 @@
+ }
+ 
++/* Clip only X11's projection at the RandR screen limit. No overflowing
++ * X origin may wrap around and alias a different monitor. */
++static int
++root_edge(int64_t coordinate, int scale)
++{
++    int64_t value = coordinate * scale;
++    value = (value + (value < 0 ? -60 : 60)) / 120;
++    return max(INT16_MIN, min(INT16_MAX, value));
++}
++
+ static void
+ apply_output_change(struct xwl_output *xwl_output)
+@@ -719,7 +729,40 @@
+     xwl_output->xdg_output_done = FALSE;
+ 
++    /* XDG may update position and size independently. Round the shared
++     * edges once in the root coordinate system to avoid seams. */
++    if (xwl_output->xdg_output) {
++        int scale = xwl_screen->root_scale120;
++        int64_t x = xwl_output->wayland_x, y = xwl_output->wayland_y;
++        if (xwl_screen->root_reference) {
++            xwl_output->logical_x = root_edge(x, scale);
++            xwl_output->logical_y = root_edge(y, scale);
++            xwl_output->logical_w = root_edge(x + xwl_output->wayland_w, scale) -
++                                    xwl_output->logical_x;
++            xwl_output->logical_h = root_edge(y + xwl_output->wayland_h, scale) -
++                                    xwl_output->logical_y;
++        } else {
++            xwl_output->logical_x = x;
++            xwl_output->logical_y = y;
++            xwl_output->logical_w = xwl_output->wayland_w;
++            xwl_output->logical_h = xwl_output->wayland_h;
++        }
++    }
+     output_get_logical_mode(xwl_output, &logical_width, &logical_height);
+ 
+-    if (xwl_output->randr_output) {
++    /* TVVT exposes a single X pixel grid. A larger physical mode here
++     * would extend the root into unreachable space, and hint a different
++     * preferred DPI to fullscreen clients. Keep smaller emulated modes. */
++    if (xwl_screen->root_reference && xwl_output->xdg_output) {
++        xwl_output->mode_width = logical_width;
++        xwl_output->mode_height = logical_height;
++    }
++
++    if (xwl_output->randr_output && xwl_screen->root_reference &&
++        (logical_width <= 0 || logical_height <= 0)) {
++        RRCrtcNotify(xwl_output->randr_crtc, NULL, 0, 0, RR_Rotate_0, NULL, 0, NULL);
++        RROutputSetConnection(xwl_output->randr_output, RR_Disconnected);
++    } else if (xwl_output->randr_output) {
++        if (xwl_screen->root_reference)
++            RROutputSetConnection(xwl_output->randr_output, RR_Connected);
+         /* Build a fresh modes array using the current refresh rate */
+         randr_modes = output_get_rr_modes(xwl_output, logical_width, logical_height,
+@@ -764,6 +807,35 @@
+         RRTellChanged(xwl_screen->screen);
+ 
++    if (xwl_screen->tvvt_primary && xwl_output->randr_output &&
++        !strcmp(xwl_screen->tvvt_primary, xwl_output->randr_output->name))
++        RRSetPrimaryOutput(xwl_screen->screen, rrGetScrPriv(xwl_screen->screen),
++                           xwl_output->randr_output);
++
+     /* If running rootful and fullscreen, make sure to match the new setup */
+     maybe_update_fullscreen_state(xwl_output);
++}
++
++void
++xwl_output_reference(struct xwl_screen *screen, const char *primary)
++{
++    Bool initial = !screen->root_reference;
++    struct xwl_output *output;
++    if (initial) {
++        --screen->expecting_event;
++        screen->root_reference = TRUE;
++    } else if (screen->tvvt_primary && !strcmp(screen->tvvt_primary, primary))
++        return;
++
++    free(screen->tvvt_primary);
++    screen->tvvt_primary = strdup(primary);
++    xorg_list_for_each_entry(output, &screen->output_list, link) {
++        /* Registry order is unspecified. Reproject any outputs received
++         * before the initial reference, once, before accepting X clients. */
++        if (initial)
++            apply_output_change(output);
++        else if (output->randr_output && !strcmp(output->randr_output->name, primary))
++            RRSetPrimaryOutput(screen->screen, rrGetScrPriv(screen->screen),
++                               output->randr_output);
++    }
+ }
+ 
+@@ -866,6 +938,6 @@
+     struct xwl_output *xwl_output = data;
+ 
+-    xwl_output->logical_x = x;
+-    xwl_output->logical_y = y;
++    xwl_output->wayland_x = x;
++    xwl_output->wayland_y = y;
+ }
+ 
+@@ -876,6 +948,6 @@
+     struct xwl_output *xwl_output = data;
+ 
+-    xwl_output->logical_w = width;
+-    xwl_output->logical_h = height;
++    xwl_output->wayland_w = width;
++    xwl_output->wayland_h = height;
+ }
+ 
+--- a/hw/xwayland/xwayland-window.c
++++ b/hw/xwayland/xwayland-window.c
+@@ -465,4 +465,6 @@
+ 
+     output_get_logical_extents(xwl_output, &logical_width, &logical_height);
++    logical_width = max(1, xwl_root_to_surface(xwl_screen, logical_width));
++    logical_height = max(1, xwl_root_to_surface(xwl_screen, logical_height));
+ 
+     if (!xwl_window_has_viewport_enabled(xwl_window)) {
+@@ -700,5 +702,24 @@
+     if (xwl_window_should_enable_viewport(xwl_window, &xwl_output, &emulated_mode))
+         xwl_window_enable_viewport_for_output(xwl_window, xwl_output, &emulated_mode);
+-    else if (xwl_window_should_enable_fractional_scale_viewport(xwl_window))
++    else if (xwl_window->xwl_screen->root_scale120 != 120) {
++        struct xwl_screen *screen = xwl_window->xwl_screen;
++        DrawablePtr drawable = &xwl_window->toplevel->drawable;
++        int width = max(1, xwl_root_to_surface(screen, drawable->width));
++        int height = max(1, xwl_root_to_surface(screen, drawable->height));
++
++        /* Unlike rootful -hidpi, all windows must agree on the same
++         * reference DPI. Never crop a previous buffer during resize. */
++        if (!xwl_window->viewport)
++            xwl_window->viewport = wp_viewporter_get_viewport(screen->viewporter,
++                                                              xwl_window->surface);
++        else {
++            wl_fixed_t unset = wl_fixed_from_double(-1.0);
++            wp_viewport_set_source(xwl_window->viewport, unset, unset, unset, unset);
++        }
++        wp_viewport_set_destination(xwl_window->viewport, width, height);
++        xwl_window->viewport_scale_x = (double) drawable->width / width;
++        xwl_window->viewport_scale_y = (double) drawable->height / height;
++        xwl_window_set_input_region(xwl_window, wInputShape(xwl_window->toplevel));
++    } else if (xwl_window_should_enable_fractional_scale_viewport(xwl_window))
+         return;
+     else if (xwl_window_has_viewport_enabled(xwl_window))
+--- a/hw/xwayland/xwayland-input.c
++++ b/hw/xwayland/xwayland-input.c
+@@ -543,6 +543,8 @@
+         return;
+ 
+-    sx = wl_fixed_to_int(sx_w) * xwl_screen->global_surface_scale;
+-    sy = wl_fixed_to_int(sy_w) * xwl_screen->global_surface_scale;
++    /* Enter uses the same viewport as the subsequent motion events. */
++    struct xwl_window *focus = wl_surface_get_user_data(surface);
++    sx = wl_fixed_to_double(sx_w) * xwl_screen->global_surface_scale * focus->viewport_scale_x;
++    sy = wl_fixed_to_double(sy_w) * xwl_screen->global_surface_scale * focus->viewport_scale_y;
+ 
+     xwl_seat->xwl_screen->serial = serial;
+--- a/hw/xwayland/xwayland-input.h
++++ b/hw/xwayland/xwayland-input.h
+@@ -51,4 +51,5 @@
+     struct wl_surface *surface;
+     struct wl_callback *frame_cb;
++    struct wp_viewport *viewport;
+     Bool needs_update;
+ };
+--- a/hw/xwayland/xwayland-cursor.c
++++ b/hw/xwayland/xwayland-cursor.c
+@@ -37,4 +37,5 @@
+ #include "xwayland-pixmap.h"
+ #include "xwayland-screen.h"
++#include "viewporter-client-protocol.h"
+ #include "xwayland-shm.h"
+ #include "xwayland-types.h"
+@@ -149,4 +150,12 @@
+     }
+ 
++    if (xwl_screen->root_scale120 != 120) {
++        if (!xwl_cursor->viewport)
++            xwl_cursor->viewport = wp_viewporter_get_viewport(xwl_screen->viewporter,
++                                                              xwl_cursor->surface);
++        wp_viewport_set_destination(xwl_cursor->viewport,
++            max(1, xwl_root_to_surface(xwl_screen, pixmap->drawable.width)),
++            max(1, xwl_root_to_surface(xwl_screen, pixmap->drawable.height)));
++    }
+     wl_surface_attach(xwl_cursor->surface, buffer, 0, 0);
+     wl_surface_set_buffer_scale(xwl_cursor->surface, xwl_screen->global_surface_scale);
+@@ -214,6 +223,8 @@
+     xwl_cursor_copy_bits_to_pixmap(cursor, pixmap);
+ 
+-    xhot = xwl_seat->x_cursor->bits->xhot / xwl_screen->global_surface_scale;
+-    yhot = xwl_seat->x_cursor->bits->yhot / xwl_screen->global_surface_scale;
++    xhot = xwl_root_to_surface(xwl_screen, xwl_seat->x_cursor->bits->xhot) /
++           xwl_screen->global_surface_scale;
++    yhot = xwl_root_to_surface(xwl_screen, xwl_seat->x_cursor->bits->yhot) /
++           xwl_screen->global_surface_scale;
+ 
+     wl_pointer_set_cursor(xwl_seat->wl_pointer,
+@@ -259,6 +270,8 @@
+     xwl_cursor_copy_bits_to_pixmap(cursor, pixmap);
+ 
+-    xhot = xwl_seat->x_cursor->bits->xhot / xwl_screen->global_surface_scale;
+-    yhot = xwl_seat->x_cursor->bits->yhot / xwl_screen->global_surface_scale;
++    xhot = xwl_root_to_surface(xwl_screen, xwl_seat->x_cursor->bits->xhot) /
++           xwl_screen->global_surface_scale;
++    yhot = xwl_root_to_surface(xwl_screen, xwl_seat->x_cursor->bits->yhot) /
++           xwl_screen->global_surface_scale;
+ 
+     zwp_tablet_tool_v2_set_cursor(xwl_tablet_tool->tool,
+@@ -274,4 +287,6 @@
+ xwl_cursor_release(struct xwl_cursor *xwl_cursor)
+ {
++    if (xwl_cursor->viewport)
++        wp_viewport_destroy(xwl_cursor->viewport);
+     wl_surface_destroy(xwl_cursor->surface);
+     xwl_cursor_clear_frame_cb(xwl_cursor);

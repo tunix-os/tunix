@@ -151,22 +151,46 @@ static bool draw_text(struct TitleImage* image, FT_Face face, const char* text, 
     return complete && text && !*text;
 }
 
-// Shared text rasterizer for trusted UI, overview cards and decoration labels.
-bool label_buffer(struct Desktop* desktop, struct wlr_scene_buffer* node, const char* text,
-                  uint32_t color, int width, int height, enum LabelFit fit) {
-    if (!desktop->title_font || width <= 0 || height <= 0 ||
+// Rasterize at the output density and give the scene a logical destination.
+// Round shared edges, not the sizes of adjacent elements independently.
+static int physical(int logical, float scale) {
+    double pixels = logical * (double)scale;
+    return pixels >= INT_MAX   ? INT_MAX
+           : pixels <= INT_MIN ? INT_MIN
+                               : (int)(pixels + (pixels < 0 ? -.5 : .5));
+}
+
+static struct TitleImage* image_for(int width, int height) {
+    if (width < 1 || width > INT_MAX / 4 || height < 1 ||
         (size_t)width > (SIZE_MAX - sizeof(struct TitleImage)) / sizeof(uint32_t) / height)
-        return false;
-    struct TitleImage* image =
-        calloc(1, sizeof(*image) + (size_t)width * height * sizeof(uint32_t));
+        return NULL;
+    return calloc(1, sizeof(struct TitleImage) + (size_t)width * height * sizeof(uint32_t));
+}
+
+// FreeType state belongs to the display loop. Reuse its current size for
+// successive labels. Callers needing logical advances use the base metrics.
+static FT_Face label_face(struct Desktop* desktop, float scale) {
+    FT_Face face = desktop->title_font;
+    int size = physical(desktop->decor_theme.title_height * 2 / 3, scale);
+    if (!face || (face->size->metrics.y_ppem != size && FT_Set_Pixel_Sizes(face, 0, size)))
+        return NULL;
+    return face;
+}
+
+bool label_buffer(struct Output* output, struct wlr_scene_buffer* node, const char* text,
+                  uint32_t color, int width, int height, enum LabelFit fit) {
+    float scale = output->wlr ? output->wlr->scale : 1;
+    FT_Face face = label_face(output->desktop, scale);
+    int w = physical(width, scale), h = physical(height, scale);
+    struct TitleImage* image = face ? image_for(w, h) : NULL;
     if (!image)
         return false;
-    if (!draw_text(image, desktop->title_font, text, color, 0, 0, width, width, height) &&
-        fit == REQUIRE_FULL_LABEL) {
+    if (!draw_text(image, face, text, color, 0, 0, w, w, h) && fit == REQUIRE_FULL_LABEL) {
         free(image);
         return false;
     }
-    wlr_buffer_init(&image->base, &title_impl, width, height);
+    wlr_buffer_init(&image->base, &title_impl, w, h);
+    wlr_scene_buffer_set_dest_size(node, width, height);
     wlr_scene_buffer_set_buffer(node, &image->base);
     wlr_buffer_drop(&image->base);
     return true;
@@ -184,65 +208,83 @@ static void paint_title(struct View* view, int width, int height) {
         end = last <= 0 ? 0 : last < width ? last : width;
     }
     const int span = end - start;
-    if (view->title_width == width && view->title_start == start && view->title_span == span)
+    struct Output* output = view_output(view);
+    const float scale = output->wlr ? output->wlr->scale : 1;
+    if (view->title_width == width && view->title_start == start && view->title_span == span &&
+        view->title_scale == scale)
         return;
     if (span < 1) {
         wlr_scene_buffer_set_buffer(view->title_image, NULL);
         view->title_width = 0;
         return;
     }
-    struct TitleImage* image = calloc(1, sizeof(*image) + (size_t)span * height * sizeof(uint32_t));
+    const int logical_start = start, logical_span = span, logical_height = height;
+    start = physical(start, scale);
+    end = physical(end, scale);
+    height = physical(height, scale);
+    const int stride = end - start;
+    struct TitleImage* image = image_for(stride, height);
     if (!image)
         return;
     const struct DecorationTheme* theme = &view->desktop->decor_theme;
-    const int text_end = button_left(theme, width, 0) - 5;
+    const int text_end = physical(button_left(theme, width, 0) - 5, scale);
     const bool vector = theme->style == APPEARANCE_VECTOR;
-    // Vector adds a slanted lead mark and cut separators beside the controls.
+    const int margin = physical(4, scale);
     if (vector) {
         const uint32_t accent = 0xff000000 | view->desktop->appearance.accent;
-        for (int y = 4; y < height - 4; ++y) {
-            const int leading = theme->border + 3 + y / 3;
+        for (int y = margin; y < height - margin; ++y) {
+            const int leading = physical(theme->border + 3, scale) + y / 3;
             const int trailing = text_end - y / 3;
             if (leading >= start && leading < end)
-                image->pixels[(size_t)y * span + leading - start] = accent;
+                image->pixels[(size_t)y * stride + leading - start] = accent;
             if (trailing >= start && trailing < end)
-                image->pixels[(size_t)y * span + trailing - start] = accent;
+                image->pixels[(size_t)y * stride + trailing - start] = accent;
         }
     }
-    draw_text(image, view->desktop->title_font, view_title(view), theme->ink,
-              theme->border + (vector ? 15 : 7), start, end, text_end, height);
+    draw_text(image, label_face(view->desktop, scale), view_title(view), theme->ink,
+              physical(theme->border + (vector ? 15 : 7), scale), start, end, text_end, height);
 
     for (int i = 0; i < BUTTON_COUNT; ++i) {
-        const int center = button_left(theme, width, i) + height / 2;
-        // Inset the visible keycap without shrinking its full-height hit target.
+        int logical = button_left(theme, width, i);
+        if (logical >= logical_start + logical_span || logical + logical_height <= logical_start)
+            continue;
+        const int center = physical(logical + logical_height / 2, scale);
+        const int inset = physical(3, scale);
+        // Inset the visible keycap without shrinking its logical hit target.
         if (theme->style != APPEARANCE_CLASSIC) {
-            const int left = center - height / 2 + 2, right = left + height - 5;
+            const int left = physical(logical + 2, scale);
+            const int right = physical(logical + logical_height - 2, scale) - 1;
             const uint32_t edge = title_ink(theme->ink, 52);
             const uint32_t face = title_ink(theme->ink, 11);
-            for (int y = 3; y < height - 3; ++y) {
+            for (int y = inset; y < height - inset; ++y) {
                 for (int x = left < start ? start : left; x <= right && x < end; ++x) {
-                    const bool rim = x == left || x == right || y == 3 || y == height - 4;
-                    image->pixels[(size_t)y * span + x - start] = rim ? edge : face;
+                    const bool rim =
+                        x == left || x == right || y == inset || y == height - inset - 1;
+                    image->pixels[(size_t)y * stride + x - start] = rim ? edge : face;
                 }
             }
         }
-        for (int y = -4; y <= 4; ++y)
-            for (int x = -4; x <= 4; ++x) {
-                const bool ink = theme->buttons[i] == CLOSE      ? (x == y || x == -y)
-                                 : theme->buttons[i] == MAXIMIZE ? (abs(x) == 4 || abs(y) == 4)
-                                                                 : y == 3;
+        int stroke = physical(1, scale);
+        for (int y = -margin; y <= margin; ++y)
+            for (int x = -margin; x <= margin; ++x) {
+                const bool ink = theme->buttons[i] == CLOSE ? abs(abs(x) - abs(y)) < stroke
+                                 : theme->buttons[i] == MAXIMIZE
+                                     ? (abs(x) > margin - stroke || abs(y) > margin - stroke)
+                                     : y >= inset && y < inset + stroke;
                 const int px = center + x, py = height / 2 + y;
                 if (ink && px >= start && px < end && py >= 0 && py < height)
-                    image->pixels[(size_t)py * span + (px - start)] = 0xff000000 | theme->ink;
+                    image->pixels[(size_t)py * stride + px - start] = 0xff000000 | theme->ink;
             }
     }
 
-    wlr_buffer_init(&image->base, &title_impl, span, height);
-    wlr_scene_node_set_position(&view->title_image->node, start, theme->border);
+    wlr_buffer_init(&image->base, &title_impl, stride, height);
+    wlr_scene_node_set_position(&view->title_image->node, logical_start, theme->border);
+    wlr_scene_buffer_set_dest_size(view->title_image, logical_span, logical_height);
     wlr_scene_buffer_set_buffer(view->title_image, &image->base);
     wlr_buffer_drop(&image->base);
+    view->title_scale = scale;
     view->title_width = width;
-    view->title_start = start;
+    view->title_start = logical_start;
     view->title_span = span;
 }
 
@@ -510,6 +552,7 @@ void load_decoration_theme(struct Desktop* desktop) {
     }
     if (!desktop->fonts && FT_Init_FreeType(&desktop->fonts))
         return;
-    if (!FT_New_Face(desktop->fonts, desktop->decor_theme.font, 0, &desktop->title_font))
-        FT_Set_Pixel_Sizes(desktop->title_font, 0, desktop->decor_theme.title_height * 2 / 3);
+    if (!FT_New_Face(desktop->fonts, desktop->decor_theme.font, 0, &desktop->title_font) &&
+        label_face(desktop, 1))
+        desktop->title_advance = (desktop->title_font->size->metrics.max_advance >> 6) + 1;
 }

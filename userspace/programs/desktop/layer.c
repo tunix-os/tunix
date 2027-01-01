@@ -386,6 +386,8 @@ void new_panel(struct wl_listener* listener, void* data) {
     struct Output* output = desktop->current;
     if (surface->output)
         output = surface->output->data;
+    else if (desktop->primary && surface->pending.layer != ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY)
+        output = desktop->primary;
     if (!output || !output->wlr) {
         wlr_layer_surface_v1_destroy(surface);
         return;

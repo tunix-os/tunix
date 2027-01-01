@@ -122,7 +122,7 @@ class GraphicalLoginFixture(LoginFixture):
                     'displayctl set 1920x1080; echo output-status:$?')
             self.stage = 27
         elif self.stage == 27 and prompt:
-            required = {'0: 1920x1080 current', 'Wayland output 1920x1080 scale=1 passed',
+            required = {'0: 1920x1080 current preferred', 'Wayland output 1920x1080 scale=1 passed',
                         'Wayland output 1280x720 scale=1 passed', 'output-status:0'}
             if not required <= set(observed.splitlines()):
                 raise RuntimeError('native Wayland output mode qualification failed: ' + observed)

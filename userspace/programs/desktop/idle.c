@@ -20,6 +20,7 @@ static void blank(struct Desktop* desktop, bool enabled) {
     if (enabled) {
         close_launcher(desktop);
         close_overview(desktop);
+        monitors_power(desktop, false);
         cancel_prompt(desktop);
         revoke_capture(desktop);
     }
@@ -37,6 +38,7 @@ static void blank(struct Desktop* desktop, bool enabled) {
     if (enabled)
         wlr_cursor_unset_image(desktop->input.cursor);
     else {
+        monitors_power(desktop, true);
         wlr_cursor_set_xcursor(desktop->input.cursor, desktop->input.theme, "default");
         update_pointer(desktop, 0);
     }
@@ -233,6 +235,7 @@ static void transition(void* opaque, unsigned operation) {
     switch (operation) {
     case TU_SEAT_SUSPEND_OUTPUT:
         idle->parked = true;
+        monitors_power(desktop, false);
         end_interactions(desktop);
         arm(idle, 0);
         break;

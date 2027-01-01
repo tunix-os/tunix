@@ -178,7 +178,7 @@ static void redraw(void) {
 }
 
 static void animate(GLFWmonitor* monitor, const GLFWvidmode* mode, const char* shape,
-                    const char* frames) {
+                    const char* frames, unsigned percent) {
     const bool full = !strcmp(shape, "fullscreen");
     const bool fixed = !strcmp(shape, "fixed");
     require(full || fixed || !strcmp(shape, "window"), "animation shape");
@@ -190,12 +190,17 @@ static void animate(GLFWmonitor* monitor, const GLFWvidmode* mode, const char* s
     // The compositor's suggested floating size depends on panel height. Send
     // min=max in the *initial* xdg_toplevel commit, before the first configure.
     // A later size request can race that configure and change the workload.
-    const int requested_width = full    ? mode->width
-                                : fixed ? mode->width * 2 / 3
-                                        : mode->width * 3 / 4;
-    const int requested_height = full    ? mode->height
-                                 : fixed ? mode->height * 2 / 3
-                                         : mode->height * 3 / 4;
+    // wl_output modes are physical. GLFW requests an xdg_toplevel in
+    // logical units, then rounds its fractional-scale buffer to the
+    // nearest pixel. A non-divisible mode can lose a pixel at an edge.
+    const int logical_width = (int)((int64_t)mode->width * 100 / percent);
+    const int logical_height = (int)((int64_t)mode->height * 100 / percent);
+    const int requested_width = full    ? logical_width
+                                : fixed ? logical_width * 2 / 3
+                                        : logical_width * 3 / 4;
+    const int requested_height = full    ? logical_height
+                                 : fixed ? logical_height * 2 / 3
+                                         : logical_height * 3 / 4;
     if (fixed) {
         glfwWindowHint(GLFW_RESIZABLE, GLFW_FALSE);
         shape = "window";
@@ -215,10 +220,17 @@ static void animate(GLFWmonitor* monitor, const GLFWvidmode* mode, const char* s
         glfwGetFramebufferSize(window, &width, &height);
         present(window, width, height, i / 12.f, 0.5f, 0.2f);
     }
-    require(!full || (width == mode->width && height == mode->height), "animation fullscreen mode");
-    if (fixed && (width != requested_width || height != requested_height)) {
+    int w, h;
+    float sx, sy;
+    glfwGetWindowSize(window, &w, &h);
+    glfwGetWindowContentScale(window, &sx, &sy);
+    require(sx == percent / 100.f && sy == sx, "animation fractional surface scale");
+    require(width == ((int64_t)w * percent + 50) / 100 &&
+                height == ((int64_t)h * percent + 50) / 100,
+            "animation native framebuffer pixels");
+    if ((fixed || full) && (w != requested_width || h != requested_height)) {
         fprintf(stderr, "GLFW paired animation requested %dx%d, received %dx%d\n", requested_width,
-                requested_height, width, height);
+                requested_height, w, h);
         exit(1);
     }
     const uint64_t cpu = clock_ns(CLOCK_PROCESS_CPUTIME_ID);
@@ -274,15 +286,23 @@ int main(int argc, char** argv) {
     float sx, sy;
     glfwGetMonitorPos(monitor, &x, &y);
     glfwGetMonitorContentScale(monitor, &sx, &sy);
-    require(!x && !y && sx == 1 && sy == 1, "logical origin and scale");
+    require(!x && !y, "logical origin");
     expected_width = mode->width;
     expected_height = mode->height;
 
-    if (argc == 4 && !strcmp(argv[1], "--animate")) {
-        animate(monitor, mode, argv[2], argv[3]);
+    if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--animate")) {
+        char* end;
+        unsigned long percent = argc == 5 ? strtoul(argv[4], &end, 10) : 100;
+        require((argc == 4 || !*end) && percent >= 100 && percent <= UINT32_MAX,
+                "animation output scale");
+        // Legacy wl_output scale is integral. Validate the exact scale
+        // separately once the window has entered the output.
+        require(sx == (percent + 99) / 100 && sy == sx, "integer output scale");
+        animate(monitor, mode, argv[2], argv[3], percent);
         glfwTerminate();
         return 0;
     }
+    require(sx == 1 && sy == 1, "unit scale");
     GLFWwindow* window = glfwCreateWindow(128, 96, "Tunix GLFW", NULL, NULL);
     require(window != NULL, "GLES window through EGL");
     glfwMakeContextCurrent(window);

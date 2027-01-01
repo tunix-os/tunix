@@ -11,7 +11,9 @@ struct Prompt {
     struct Output* output;
     struct wlr_scene_tree* tree;
     bool submitted, visible, capture, review;
-    struct wlr_scene_buffer* text;
+    struct wlr_scene_buffer *title, *text;
+    bool monitor;
+    int pressed;
     int width;
     char* line;
     size_t length;
@@ -51,16 +53,17 @@ void dismiss_prompt(struct Desktop* desktop, void* data) {
 static bool paint_line(struct Desktop* desktop, struct Prompt* prompt) {
     // Scroll the command so the next key always has room. Use the actual
     // face advance bound instead of assuming a particular monospace font.
-    if (!desktop->title_font)
+    if (!desktop->title_font || !desktop->title_advance)
         return false;
-    size_t cells = prompt->width / ((desktop->title_font->size->metrics.max_advance >> 6) + 1);
+    size_t cells = prompt->width / desktop->title_advance;
     const char* start = prompt->line + prompt->length;
     while (cells-- && start > prompt->line) {
         --start;
         while (start > prompt->line && (*start & 0xc0) == 0x80)
             --start;
     }
-    return label_buffer(desktop, prompt->text, start, 0xffffff, prompt->width, 32, CLIP_LABEL);
+    return label_buffer(prompt->output, prompt->text, start, 0xffffff, prompt->width, 32,
+                        CLIP_LABEL);
 }
 
 bool prompt_available(struct Desktop* desktop) {
@@ -76,13 +79,15 @@ bool prompt_available(struct Desktop* desktop) {
 }
 
 static bool prompt(struct Desktop* desktop, const char* label, void (*done)(void*, bool),
-                   void* data, bool capture, bool review) {
+                   void* data, bool capture, bool review, unsigned monitor) {
     if (!prompt_available(desktop))
         return false;
     close_launcher(desktop);
     struct Output* output = desktop->current;
     struct Input* input = &desktop->input;
     int width = output->bounds.width - output->bounds.width / 4;
+    if (monitor)
+        width = output->bounds.width < 480 ? output->bounds.width : 480;
     if (width < 90 || output->bounds.height < 100)
         return false;
     struct Prompt* p = calloc(1, sizeof(*p));
@@ -92,6 +97,7 @@ static bool prompt(struct Desktop* desktop, const char* label, void (*done)(void
     p->output = output;
     p->capture = capture;
     p->review = review;
+    p->monitor = monitor;
     p->tree = wlr_scene_tree_create(&desktop->scene->tree);
     p->width = width - 32;
     p->done = done;
@@ -100,14 +106,42 @@ static bool prompt(struct Desktop* desktop, const char* label, void (*done)(void
     if (!p->tree || !wlr_scene_rect_create(p->tree, width, 92, base) ||
         !wlr_scene_rect_create(p->tree, width, 3, desktop->decor_theme.accent))
         goto fail;
-    struct wlr_scene_buffer* title = wlr_scene_buffer_create(p->tree, NULL);
+    struct wlr_scene_buffer* title = p->title = wlr_scene_buffer_create(p->tree, NULL);
     p->text = wlr_scene_buffer_create(p->tree, NULL);
-    if (!title || !p->text ||
-        !label_buffer(desktop, title, label, 0xffffff, p->width, 32,
-                      done ? REQUIRE_FULL_LABEL : CLIP_LABEL))
+    if (!title || !p->text)
         goto fail;
-    if (done) {
-        if (!label_buffer(desktop, p->text,
+    if (!label_buffer(p->output, title, label, 0xffffff, p->width, 32,
+                      done ? REQUIRE_FULL_LABEL : CLIP_LABEL)) {
+        if (!monitor || !label_buffer(p->output, title, monitor == 2 ? "Keep?" : "Preview?",
+                                      0xffffff, p->width, 32, REQUIRE_FULL_LABEL))
+            goto fail;
+    }
+    if (monitor) {
+        const float dismiss[] = {.11f, .14f, .2f, 1};
+        const float apply[] = {.09f, .26f, .39f, 1};
+        const int half = p->width / 2;
+        struct wlr_scene_rect* yes = wlr_scene_rect_create(p->tree, half - 4, 32, apply);
+        struct wlr_scene_rect* no = wlr_scene_rect_create(p->tree, half - 4, 32, dismiss);
+        struct wlr_scene_buffer* other = wlr_scene_buffer_create(p->tree, NULL);
+        if (!yes || !no || !other)
+            goto fail;
+        if (!label_buffer(output, p->text, monitor == 2 ? "Alt+Y  Keep" : "Alt+Y  Preview",
+                          0xffffff, half - 12, 32, REQUIRE_FULL_LABEL) ||
+            !label_buffer(output, other, monitor == 2 ? "Esc  Revert" : "Esc  Cancel", 0xffffff,
+                          half - 12, 32, REQUIRE_FULL_LABEL)) {
+            // Portrait outputs at high scale may have little logical width.
+            // Keep complete button labels or reject the layout automatically.
+            if (!label_buffer(output, p->text, "Yes", 0xffffff, half - 12, 32,
+                              REQUIRE_FULL_LABEL) ||
+                !label_buffer(output, other, "No", 0xffffff, half - 12, 32, REQUIRE_FULL_LABEL))
+                goto fail;
+        }
+        wlr_scene_node_set_position(&yes->node, 12, 46);
+        wlr_scene_node_set_position(&no->node, 12 + half, 46);
+        wlr_scene_node_set_position(&other->node, 16 + half, 46);
+        wlr_scene_node_raise_to_top(&p->text->node);
+    } else if (done) {
+        if (!label_buffer(p->output, p->text,
                           review
                               ? (data ? "Alt+Y  Stop      Tab  Next      Esc  Back" : "Esc  Back")
                           : capture ? "Alt+Y  One frame      Alt+S  Stream      Esc  Deny"
@@ -135,17 +169,57 @@ fail:
 
 bool start_prompt(struct Desktop* desktop, const char* label, void (*done)(void*, bool),
                   void* data) {
-    return prompt(desktop, label, done, data, false, false);
+    return prompt(desktop, label, done, data, false, false, 0);
 }
 
 bool capture_prompt(struct Desktop* desktop, const char* label, void (*done)(void*, bool),
                     void* data) {
-    return prompt(desktop, label, done, data, true, false);
+    return prompt(desktop, label, done, data, true, false, 0);
 }
 
 bool review_prompt(struct Desktop* desktop, const char* label, void (*done)(void*, bool),
                    void* data) {
-    return prompt(desktop, label, done, data, false, true);
+    return prompt(desktop, label, done, data, false, true, 0);
+}
+
+bool monitor_prompt(struct Desktop* desktop, unsigned seconds, void (*done)(void*, bool),
+                    void* data) {
+    char line[80];
+    snprintf(line, sizeof(line), "Keep display settings?  %u seconds", seconds);
+    return prompt(desktop, seconds ? line : "Preview new display settings?", done, data, false,
+                  false, seconds ? 2 : 1);
+}
+
+bool monitor_countdown(struct Desktop* desktop, void* data, unsigned seconds) {
+    struct Prompt* p = desktop->prompt;
+    if (!p || !p->monitor || p->data != data)
+        return false;
+    char line[80];
+    snprintf(line, sizeof(line), "Keep display settings?  %u seconds", seconds);
+    if (label_buffer(p->output, p->title, line, 0xffffff, p->width, 32, REQUIRE_FULL_LABEL))
+        return true;
+    snprintf(line, sizeof(line), "Keep? %us", seconds);
+    return label_buffer(p->output, p->title, line, 0xffffff, p->width, 32, REQUIRE_FULL_LABEL);
+}
+
+// Only a press and release over the same visible compositor button count.
+// Other permission prompts retain their keyboard-only approval policy.
+void prompt_button(struct Desktop* desktop, bool press) {
+    struct Prompt* p = desktop->prompt;
+    if (!p || !p->visible || !p->monitor)
+        return;
+    double x = desktop->input.cursor->x - p->tree->node.x - 12;
+    double y = desktop->input.cursor->y - p->tree->node.y - 46;
+    int half = p->width / 2;
+    int hit = 0;
+    if (y >= 0 && y < 32 && x >= 0 && x < half * 2 && (int)x % half < half - 4)
+        hit = x < half ? 1 : 2;
+    if (press)
+        p->pressed = hit;
+    else if (hit && hit == p->pressed)
+        close_prompt(desktop, hit == 1);
+    else
+        p->pressed = 0;
 }
 
 // Never approve a request before the frame containing this very prompt

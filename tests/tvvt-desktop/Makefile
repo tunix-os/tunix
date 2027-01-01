@@ -36,6 +36,13 @@ tasks.c: $(TASKS)
 	wayland-scanner private-code $< $@
 
 SHELL_XML := $(shell $(PKG_CONFIG) --variable=pcfiledir wayland-server)/../../share/tunix-wayland/tvvt-shell-v1.xml
+DISPLAY_XML := $(dir $(SHELL_XML))tvvt-display-v1.xml
+tvvt-desktop-probe: display_contract.h display_control.h display_control.c
+display_control.h: $(DISPLAY_XML)
+	wayland-scanner client-header $< $@
+display_control.c: $(DISPLAY_XML)
+	wayland-scanner private-code $< $@
+
 shell.h: $(SHELL_XML)
 	wayland-scanner client-header $< $@
 shell.c: $(SHELL_XML)

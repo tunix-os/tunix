@@ -27,10 +27,12 @@ On the 9950X use `make -j32` with one target below. Set
 | `test-settings-tvvt` | Create and edit a local administrator, read man and Info manuals, then launch Date & Time from the terminal and launcher. Authenticate, change the clock, zone, format and SNTP, then check revocation on lock. Verify terminal and panel fonts, shared colors in open and newly started Qt and GTK apps, and Qt switch indicators. Use `TVVT_NATIVE_LOGIN=demo` for root unlock and a live SNTP server change. |
 | `test-file-manager` / `benchmark-file-manager` | [Files](file-manager.md) on a logged-in desktop, removable media and folder model workloads. |
 | `test-launcher` / `benchmark-launcher` | [Search and launch](launcher.md) across two outputs, panel recovery, lock and latency with a large catalog. |
-| `test-tvvt-layout` | Host Qt 6.11 Core and Qml. Exercise the shipped layout algorithms, undo, recovery, file replacement and widget discovery in an isolated account directory. Set `TVVT_HOST_QT` to the host Qt prefix if needed. |
+| `test-tvvt-layout` | Host Qt 6.11 Core and Qml, Wayland headers and scanner. Exercise monitor drag and snapping, panel layout, undo, recovery, file replacement and widget discovery. Set `TVVT_HOST_QT` to the host Qt prefix if needed. |
 | `test-tvvt-editor` | Run the graphical editor with real keyboard and pointer input. Verify live changes, persistence, auto-hide, overlap, QML reload and recovery. Reject bad syntax and bindings before applying and restoring a clock face. Add `TVVT_EXTENDED=1 TVVT_HOTPLUG=1` to move a panel across displays and unplug the destination. |
 | `test-tvvt-native` | Authenticated desktop, window and overview, VT switching, lock, static idle, launcher and compositor crash. Quickshell is the default. This exercises task controls, panel restart, live TVVT Settings updates, icon and pointer selection, shortcut recording for both scopes, saved values and PTY resize. |
 | `test-tvvt-hotplug` | Independent keyboard focus on both terminals via USB mouse, panel on two outputs, visible client area after a window move, a third output appearing after login, resizes, loss of every output, reconnection and protected hotplug. |
+| `test-tvvt-monitors` | Host checks for layout connectivity, coordinate overflow, X11 rounding, reordering, ambiguous identities and malformed preferences. |
+| `test-tvvt-display` | [Display settings and recovery](#display-settings-and-recovery) on two native outputs with Quickshell. |
 | `test-tvvt-guard TVVT_EXTENDED=1` | Automatic lock, inhibitors, blank/wake, VT attempts, wrong and correct passwords. Terminate the locker, compositor, display policy, account provider and GPU driver in separate trials. |
 | `test-tvvt-capture` | Consent, single-frame and stream semantics, buffer offsets and padding, slow consumers, lock and disconnect revocation, rotated output and decoded PNGs. |
 | `test-tvvt-capture TVVT_NATIVE_PANEL=quickshell` | Revoke a stalled client's stream through **Sharing** on the dashboard. The compositor retains the consent prompt and the panel receives no frames. |
@@ -38,7 +40,7 @@ On the 9950X use `make -j32` with one target below. Set
 
 For the upgrade test, save pre-WC archives as `tunix-compositor.tpkg`,
 `tunix-desktop.tpkg` and `libwlroots-0.20.tpkg` under a directory supplied
-as `TVVT_UPGRADE_FROM`. The fixture builds a disposable ext2 root with the
+as `TVVT_UPGRADE_FROM`. The fixture builds a disposable ext4 root with the
 old ownership records, then runs `tpkg add --replace` in the guest.
 
 The two Qt tests select the renderer with `QT6_RENDERER=egl` or
@@ -55,6 +57,21 @@ exercise htop transitions and buffer reuse. `TVVT_EXTENDED=1` requests two
 scanouts. The fixture deliberately holds back one output by 80 ms while
 checking that its peer can submit frames. A live clock and cursor still
 cause updates. The static check runs without either client.
+
+## Display settings and recovery
+
+Run `make -j32 test-tvvt-display TVVT_NATIVE_RENDERER=egl`, then repeat
+with `TVVT_NATIVE_RENDERER=pixman`. Use separate `TVVT_NATIVE_RESULTS`
+directories. The fixture sends USB input to Settings and observes the
+presented images, including the second monitor.
+
+| Scenario | What to verify |
+| --- | --- |
+| Client permissions | A background request, a stale serial, an incomplete draft and an unknown head all fail before a prompt. |
+| Display modes | All six scales, drag placement, an EDID size, custom 4K at 200%, rotation, mirroring and disabling a display. |
+| Recovery | Revert by mouse, Escape, timeout, VT switch, unplug and client exit. Remove the primary while the only remaining screen is mirrored or disabled. |
+| Session | Keep a confirmed mode through a second login and lock. Pause the compositor during preview and check that the display service independently restores the console. |
+| X11 | Check both coordinate grids and DPI hints. Move a running X client between densities, verify its visible area and click position, then change policy without disconnecting it. |
 
 ## Measuring the panel
 
@@ -166,6 +183,15 @@ Each case retains its raw input-to-RFB-pixel observations, forced-refresh
 control, and verified thread placement. The VirGL guest report also records bytes
 copied on successful partial SHM uploads and the bytes that full snapshots
 would have copied for those same updates.
+
+For a HiDPI comparison, repeat the GUI and terminal replay with
+`TVVT_W9_SCALE=125` or `TVVT_W9_SCALE=200` on the same physical scanout.
+Use a separate results directory for each scale. The fixture changes the
+scale through the normal compositor shortcut before warmup, verifies the
+rendered panel height and writes `output-scale.json` for scaled runs.
+Set `TVVT_W9_SIZE=3840x2160 TVVT_W9_SCALE=200` to compare 4K with 1080p
+at the same logical desktop size. The test checks the physical scanout too.
+Fixed-coordinate application replays require the original 100% layout.
 
 The [W9 benchmark](graphics-render-plan.md#wayland-w9) adds storage and GPU
 load, joined guest timings and EGL frame pacing. The

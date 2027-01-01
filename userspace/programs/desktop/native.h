@@ -65,3 +65,21 @@ void native_watch(struct NativeDesktop*, void (*transition)(void*, unsigned), vo
 bool native_failed(const struct NativeDesktop*);
 /// Retire scanout and input, then let display-srv restore the text VT.
 void native_stop(struct NativeDesktop*);
+
+struct tunix_display_metadata;
+struct tunix_display_sink;
+/// Mode operations run on the display thread. Query and test do not alter the
+/// active lease. Select requires a retired presenter and returns errno.
+const struct tunix_display_metadata* native_current_mode(struct NativeDesktop*);
+int native_query_mode(struct NativeDesktop*, unsigned ordinal, struct tunix_display_metadata*);
+int native_test_mode(struct NativeDesktop*, const struct tunix_display_metadata*,
+                     struct tunix_display_sink*);
+int native_select_mode(struct NativeDesktop*, const struct tunix_display_metadata*, bool enabled);
+bool native_configuration_ready(const struct NativeDesktop*);
+/// True after each enabled lease has retired at least one complete frame.
+bool native_scanouts_presented(const struct NativeDesktop* seat);
+/// Keep display-srv's recovery deadline armed until the replacement leases
+/// have presented. A seat handoff cancels the deadline separately.
+bool native_preview(struct NativeDesktop*, bool active);
+/// Observe coherent inventory changes, including metadata-only revisions.
+void native_on_inventory(struct NativeDesktop*, void (*changed)(void*));

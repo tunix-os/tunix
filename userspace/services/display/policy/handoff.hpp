@@ -42,6 +42,9 @@ public:
             const auto count = recv(control_, &byte, 1, MSG_DONTWAIT | MSG_TRUNC);
             if (count < 0 && (errno == EINTR || errno == EAGAIN))
                 continue;
+            // A VT switch may race the preview watchdog handshake.
+            if (count == 1 && expected == 'p' && (byte == 'b' || byte == 'c'))
+                continue;
             return count == 1 && byte == expected;
         }
         return false;

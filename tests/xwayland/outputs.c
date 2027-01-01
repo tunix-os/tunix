@@ -115,10 +115,11 @@ static bool workarea_matches(Display* d, int width, int height) {
     return ok;
 }
 
-static void expect_outputs(Display* d, int width, int height, int root_w, int root_h) {
-    // Nested output 1 stays at 960x600. The second is attached on its right.
-    // Upstream Xwayland reserves the larger of the physical and logical
-    // extents for mode emulation. Placement and work area are logical.
+static void expect_outputs(Display* d, int width, int height) {
+    // With TVVT scaling, XRandR and the work area must end at the same
+    // reachable logical edge. Reserving physical extents for emulated modes
+    // here would leave an invisible strip beyond the scaled side output.
+    const int root_w = 960 + width, root_h = height > 600 ? height : 600;
     Window root = DefaultRootWindow(d);
     int x = 0, y = 0, n = 0;
     unsigned w = 0, h = 0;
@@ -127,6 +128,8 @@ static void expect_outputs(Display* d, int width, int height, int root_w, int ro
         CHECK(XGetWindowAttributes(d, root, &a));
         XRRScreenResources* rr = XRRGetScreenResourcesCurrent(d, root);
         CHECK(rr);
+        RROutput primary = XRRGetOutputPrimary(d, root);
+        bool found_primary = false;
         n = 0;
         for (int j = 0; j < rr->ncrtc; ++j) {
             XRRCrtcInfo* crtc = XRRGetCrtcInfo(d, rr, rr->crtcs[j]);
@@ -139,13 +142,15 @@ static void expect_outputs(Display* d, int width, int height, int root_w, int ro
                     y = crtc->y;
                     w = crtc->width;
                     h = crtc->height;
-                }
+                } else if (crtc->noutput && crtc->outputs[0] == primary && !crtc->y &&
+                           crtc->width == 960 && crtc->height == 600)
+                    found_primary = true;
             }
             XRRFreeCrtcInfo(crtc);
         }
         XRRFreeScreenResources(rr);
-        if (a.width == root_w && a.height == root_h && workarea_matches(d, 960 + width, 600) &&
-            n == (width ? 2 : 1) &&
+        if (a.width == root_w && a.height == root_h && workarea_matches(d, root_w, root_h) &&
+            found_primary && n == (width ? 2 : 1) &&
             (!width || (x == 960 && y == 0 && w == (unsigned)width && h == (unsigned)height)))
             return;
         pause_tick();
@@ -172,20 +177,20 @@ void test_outputs(int channel) {
     CHECK(d);
     int major, minor;
     CHECK(XRRQueryVersion(d, &major, &minor));
-    expect_outputs(d, 0, 0, 960, 600);
+    expect_outputs(d, 0, 0);
     Window w = XCreateSimpleWindow(d, DefaultRootWindow(d), 0, 0, 230, 150, 0, 0, 0x29d7dc);
     XMapWindow(d, w);
     expect_focus(d, w);
     command(channel, '+');
-    expect_outputs(d, 700, 520, 1660, 600);
+    expect_outputs(d, 700, 520);
     command(channel, '>');
     expect_side(d, w, true);
     command(channel, 's');
-    expect_outputs(d, 560, 416, 1660, 600);
+    expect_outputs(d, 560, 416);
     command(channel, 'r');
-    expect_outputs(d, 416, 560, 1480, 700);
+    expect_outputs(d, 416, 560);
     command(channel, '-');
-    expect_outputs(d, 0, 0, 960, 600);
+    expect_outputs(d, 0, 0);
     expect_side(d, w, false);
     XDestroyWindow(d, w);
     XCloseDisplay(d);

@@ -9,13 +9,14 @@ BUFFER_XML := $(shell $(PKG_CONFIG) --variable=pcfiledir wayland-server)/../../s
 
 APPEARANCE_XML := $(dir $(BUFFER_XML))tunix-appearance-v1.xml
 
-SOURCES := desktop.c xwayland.c xwindow.c native.c native_monitor.c native_frame.c frame_stats.c accel.c trace.c output.c workspace.c placement.c tiling.c view.c decorations.c taskbar.c \
+SOURCES := monitors.c monitor_inventory.c monitor_layout.c monitor_store.c mirror.c desktop.c xwayland.c xwindow.c native.c native_monitor.c native_frame.c frame_stats.c accel.c trace.c output.c workspace.c placement.c tiling.c view.c decorations.c taskbar.c \
            layer.c overview.c effects.c capture.c screenshot.c idle.c input.c pointer.c shortcuts.c prompt.c launcher.c appearance.c session.c shell.c media.c microphone.c
-HEADERS := renderer.h default_bindings.h desktop.h native.h native_internal.h native_topology.h \
+HEADERS := xunits.h monitor_inventory.h monitor_layout.h renderer.h default_bindings.h desktop.h native.h native_internal.h native_topology.h \
            native_pacing.h frame_stats.h accel.h graphics_session.h appearance_config.h
 SHELL_XML ?= $(dir $(BUFFER_XML))tvvt-shell-v1.xml
 STAGING := $(shell $(PKG_CONFIG) --variable=pkgdatadir wayland-protocols)/staging
-PROTOCOLS := tunix-appearance-v1 tunix-buffer-v1 tvvt-shell-v1 ext-image-capture-source-v1 ext-foreign-toplevel-list-v1
+DISPLAY_XML := $(dir $(BUFFER_XML))tvvt-display-v1.xml
+PROTOCOLS := tvvt-display-v1 tunix-appearance-v1 tunix-buffer-v1 tvvt-shell-v1 ext-image-capture-source-v1 ext-foreign-toplevel-list-v1
 
 ext-image-capture-source-v1-protocol.c ext-image-capture-source-v1-server.h: $(STAGING)/ext-image-capture-source/ext-image-capture-source-v1.xml
 ext-foreign-toplevel-list-v1-protocol.c ext-foreign-toplevel-list-v1-server.h: $(STAGING)/ext-foreign-toplevel-list/ext-foreign-toplevel-list-v1.xml
@@ -42,4 +43,9 @@ tunix-appearance-v1-server.h: $(APPEARANCE_XML)
 tvvt-shell-v1-protocol.c: $(SHELL_XML)
 	wayland-scanner private-code $< $@
 tvvt-shell-v1-server.h: $(SHELL_XML)
+	wayland-scanner server-header $< $@
+
+tvvt-display-v1-protocol.c: $(DISPLAY_XML)
+	wayland-scanner private-code $< $@
+tvvt-display-v1-server.h: $(DISPLAY_XML)
 	wayland-scanner server-header $< $@

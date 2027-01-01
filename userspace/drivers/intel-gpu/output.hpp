@@ -5,7 +5,7 @@
 #include "connection.hpp"
 #include "scanout.hpp"
 #include "../../services/control_runtime.hpp"
-#include <tunix/display_metadata.h>
+#include <tunix/display_desktop.h>
 #include <tunix/service_peer.h>
 #include <sys/ioctl.h>
 #include <pthread.h>
@@ -24,6 +24,7 @@ class IntelOutput {
     pthread_mutex_t configuration_ = PTHREAD_MUTEX_INITIALIZER;
     uint64_t revision_{1}, current_{1};
     int presentation_fd_ = -1;
+    uint64_t desktop_owner_{};
     bool replacement_ = false;
 
     struct Lock {
@@ -44,6 +45,8 @@ class IntelOutput {
         int fd;
         uint64_t command_pages;
         bool may_modeset;
+        tunix_intel_mode initial;
+        uint64_t timing, revision;
     };
 
     bool timing(uint64_t id, tunix_intel_mode& mode, bool& preferred) const {
@@ -125,15 +128,13 @@ class IntelOutput {
         return nullptr;
     }
 
-    void run(int fd, uint64_t command_pages, bool may_modeset) {
+    void run(const Connection& connection) {
+        const auto& [owner, fd, command_pages, may_modeset, mode, initial, revision] = connection;
         Frame frames[2];
         auto* front = &frames[0];
         auto* spare = &frames[1];
         EventPage submits, completions;
-        tunix_intel_mode mode{};
-        mode.width = firmware_.width;
-        mode.height = firmware_.height;
-        mode.pitch = firmware_.pitch;
+        front->id = initial;
         bool preferred;
         int error = ENOMEM;
         if (submits.create(false) && completions.create(true))
@@ -221,9 +222,20 @@ class IntelOutput {
                     ::service::control::send(fd, &status, sizeof(status)) != sizeof(status))
                     break;
             } else {
-                if (!front->present(sequence, false, status) || event.publish())
+                // A lease-local desktop timing becomes visible on its first
+                // full paint. The firmware timing remains the recovery default.
+                if (!visible && initial != 1) {
+                    Lock lock(configuration_);
+                    if (revision != revision_ || !presence_.connected() ||
+                        !front->present(sequence, true, status) || status)
+                        break;
+                } else if (!front->present(sequence, false, status))
                     break;
+                // The hardware may own this front even if the peer died
+                // before observing completion. Restore before freeing it.
                 visible = true;
+                if (event.publish())
+                    break;
             }
             ++sequence;
         }
@@ -241,7 +253,7 @@ class IntelOutput {
         const auto connection = *static_cast<Connection*>(context);
         free(context);
         auto& driver = connection.owner;
-        driver.run(connection.fd, connection.command_pages, connection.may_modeset);
+        driver.run(connection);
         {
             Lock lock(driver.configuration_);
             driver.occupied_ = false;
@@ -301,7 +313,8 @@ class IntelOutput {
                     info.width = mode.width;
                     info.height = mode.height;
                     info.refresh_mhz = refresh(id);
-                    info.flags = (presence_.connected() ? unsigned(TU_DISPLAY_CONNECTED) : 0u) |
+                    info.flags = TU_DISPLAY_DESKTOP_MODES |
+                                 (presence_.connected() ? unsigned(TU_DISPLAY_CONNECTED) : 0u) |
                                  (id == current_ ? unsigned(TU_DISPLAY_CURRENT_MODE) : 0u) |
                                  (preferred ? unsigned(TU_DISPLAY_PREFERRED_MODE) : 0u);
                 }
@@ -327,40 +340,80 @@ class IntelOutput {
             ::service::control::send(fd, &error, sizeof(error));
             return false;
         }
+        if (op == TU_DISPLAY_DESKTOP_REVOKE) {
+            tunix_display_revoke_request revoke{};
+            if (recv(fd, &revoke, sizeof(revoke), MSG_TRUNC) != sizeof(revoke) ||
+                identity.role != TU_ROLE_DISPLAY_POLICY || !revoke.process ||
+                revoke.provider != provider_ || revoke.reserved)
+                return false;
+            {
+                Lock lock(configuration_);
+                if (occupied_ && revoke.process == desktop_owner_)
+                    shutdown(presentation_fd_, SHUT_RDWR);
+            }
+            constexpr uint32_t ack = 0;
+            ::service::control::send(fd, &ack, sizeof(ack));
+            return false;
+        }
+        const bool desktop = op == TU_DISPLAY_DESKTOP_OPEN || op == TU_DISPLAY_DESKTOP_TEST;
         tunix_display_checked_open checked{};
         const auto& open = checked.session;
-        if (op != TU_DISPLAY_CHECKED_OPEN ||
+        if ((!desktop && op != TU_DISPLAY_CHECKED_OPEN) ||
             recv(fd, &checked, sizeof(checked), MSG_TRUNC) != sizeof(checked)) {
             refuse_open(fd, EINVAL);
             return false;
         }
+        // Capture the approved timing under the catalog lock. Never retain
+        // an index into a sink's list after dropping the lock.
+        tunix_intel_mode mode{};
+        tunix_display_sink result{op, 0, 0, 0};
         {
             Lock lock(configuration_);
-            if (!presence_.connected() || checked.reserved || checked.revision != revision_ ||
-                checked.output != 1 || checked.timing != current_ || open.provider != provider_ ||
-                open.connector || open.version != TU_DISPLAY_LINEAR_SESSION ||
-                !open.command_pages || identity.role == TU_ROLE_DISPLAY_POLICY ||
-                (identity.role != TU_ROLE_INIT && !seat_)) {
-                refuse_open(fd, EINVAL);
-                return false;
+            bool preferred;
+            if (identity.role == TU_ROLE_DISPLAY_POLICY ||
+                (identity.role != TU_ROLE_INIT && !seat_) ||
+                (desktop && identity.flags != TUNIX_SERVICE_PEER_DISPLAY))
+                result.error = EACCES;
+            else if (!presence_.connected() || checked.reserved || checked.revision != revision_ ||
+                     checked.output != 1 || (!desktop && checked.timing != current_) ||
+                     open.provider != provider_ || open.connector ||
+                     !timing(checked.timing, mode, preferred) || open.width != mode.width ||
+                     open.height != mode.height)
+                result.error = ESTALE;
+            else if (open.version != TU_DISPLAY_LINEAR_SESSION)
+                result.error = ENOTSUP;
+            else if (op == TU_DISPLAY_DESKTOP_TEST)
+                result.identity = sink_.identity();
+            else if (!open.command_pages)
+                result.error = EINVAL;
+            else if (occupied_)
+                result.error = EBUSY;
+            else {
+                occupied_ = true;
+                presentation_fd_ = fd;
+                desktop_owner_ =
+                    identity.flags == TUNIX_SERVICE_PEER_DISPLAY ? identity.incarnation : 0;
             }
-            if (occupied_) {
-                refuse_open(fd, EBUSY);
-                return false;
-            }
-            if (open.width != firmware_.width || open.height != firmware_.height) {
-                refuse_open(fd, ESTALE);
-                return false;
-            }
-            occupied_ = true;
-            presentation_fd_ = fd;
+        }
+        if (op == TU_DISPLAY_DESKTOP_TEST) {
+            ::service::control::send(fd, &result, sizeof(result));
+            return false;
+        }
+        if (result.error) {
+            refuse_open(fd, result.error);
+            return false;
         }
         auto* connection = static_cast<Connection*>(malloc(sizeof(Connection)));
         pthread_t worker;
         int error = ENOMEM;
         if (connection) {
-            new (connection)
-                Connection{*this, fd, open.command_pages, identity.role == TU_ROLE_TERMINAL};
+            new (connection) Connection{*this,
+                                        fd,
+                                        open.command_pages,
+                                        identity.role == TU_ROLE_TERMINAL,
+                                        mode,
+                                        checked.timing,
+                                        checked.revision};
             error = pthread_create(&worker, nullptr, session, connection);
         }
         if (error) {

@@ -20,7 +20,7 @@
 #include <sys/socket.h>
 #include <time.h>
 #include <tunix/display_frame.h>
-#include <tunix/display_metadata.h>
+#include <tunix/display_desktop.h>
 #include <tunix/display_selection.h>
 #include <unistd.h>
 #include <wayland-server-core.h>
@@ -67,6 +67,7 @@ struct NativeDesktop {
     bool synchronizing;
     bool (*attach)(void*, struct NativeDesktop*);
     void* attach_context;
+    void (*inventory_changed)(void*);
     struct wlr_backend backend;
     struct wlr_output output;
     struct wlr_allocator allocator;
@@ -79,7 +80,9 @@ struct NativeDesktop {
     struct tunix_display_pool* pool;
     struct NativeSource* sources;
     struct tunix_gpu_output gpu;
-    struct tunix_display_metadata metadata;
+    // Reconcile the provider's ordinary open independently of a local mode.
+    struct tunix_display_metadata advertised, metadata;
+    bool configured, disabled;
     struct Accel* accel;
     struct tunix_display_damage* rectangles;
     size_t rectangle_capacity;
@@ -107,7 +110,7 @@ struct NativeDesktop {
     void* input_batch_context;
     bool trace_input;
     unsigned width, height;
-    bool failed, ready, enabled, accelerated;
+    bool failed, ready, enabled, accelerated, ending_preview;
 };
 
 static inline uint64_t as_ns(struct timespec time) {

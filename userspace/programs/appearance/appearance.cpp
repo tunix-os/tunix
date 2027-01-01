@@ -8,6 +8,7 @@
 #include "launcher_preferences.hpp"
 #include "fonts.hpp"
 #include "time_page.hpp"
+#include "display_page.hpp"
 #include "users_page.hpp"
 #include "sound_page.hpp"
 
@@ -94,10 +95,16 @@ class Settings : public QWidget {
         scroll->setWidgetResizable(true);
         scroll->setFrameShape(QFrame::NoFrame);
         scroll->setWidget(content);
+        addCategory(name, scroll);
+        return form;
+    }
+
+    void addCategory(const QString& name, QWidget* page) {
         static const QStringList symbols{"preferences-desktop-theme",
                                          "utilities-terminal",
                                          "system-search",
                                          "input-keyboard",
+                                         "preferences-system-privacy",
                                          "video-display",
                                          "preferences-system-time",
                                          "system-users",
@@ -106,8 +113,7 @@ class Settings : public QWidget {
                                        style()->standardIcon(QStyle::SP_ComputerIcon));
         auto* item = new QListWidgetItem(symbol, name, &sidebar);
         item->setSizeHint(QSize(0, 46));
-        tabs.addWidget(scroll);
-        return form;
+        tabs.addWidget(page);
     }
 
     static void choice(QFormLayout* form, QString label, QComboBox& box, QStringList ids,
@@ -553,8 +559,9 @@ public:
             if (!notify(true))
                 status.setText("Sharing review unavailable.");
         });
+        const int firstProtected = tabs.count();
+        addCategory("Display", displayPage());
         auto* system = page("Date & Time");
-        const int firstProtected = tabs.count() - 1;
         system->addRow(new TimePage([] { notify(); }));
         page("User Management")->addRow(new UsersPage());
         page("Sound")->addRow(new SoundPage());
@@ -609,12 +616,12 @@ int main(int argc, char** argv) {
     Settings window;
     const auto args = app.arguments();
     if (args.size() != 1) {
-        const QStringList pages{"desktop", "terminal", "launcher", "shortcuts",
-                                "sharing", "datetime", "users",    "sound"};
+        const QStringList pages{"desktop", "terminal", "launcher", "shortcuts", "sharing",
+                                "display", "datetime", "users",    "sound"};
         const int page = pages.indexOf(args.value(2));
         if (args.size() != 3 || args[1] != "--page" || page < 0) {
             fputs(
-                "usage: tvvt-settings [--page desktop|terminal|launcher|shortcuts|sharing|datetime|users|sound]\n",
+                "usage: tvvt-settings [--page desktop|terminal|launcher|shortcuts|sharing|display|datetime|users|sound]\n",
                 stderr);
             return 1;
         }

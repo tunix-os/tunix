@@ -118,6 +118,32 @@ queues. A busy presenter holds its own source until acknowledgement. Another
 output can continue submitting. Scene coordinates remain logical while the
 buffers, strides and capture extents use physical pixels.
 
+### Configuring a layout
+
+[Display settings](tvvt-controls.md#displays-and-scaling) uses
+`tvvt_display_manager_v1`. A client receives logical positions, scales in
+120ths, physical mode sizes and refresh rates in millihertz. A scale of
+150 means 125%. A primary display and any extended displays form one
+edge-connected, non-overlapping desktop. A mirror occupies no logical space.
+
+| Phase | Owner and guarantee |
+| --- | --- |
+| Snapshot | TVVT holds one inventory per revision. Head and mode indices belong to that client's snapshot. Only a mapped, keyboard-focused client can ask to apply a complete proposal. |
+| Preview | The compositor obtains consent, drains outstanding presents and rechecks [provider modes](display-contract.md#desktop-modes). It opens changed leases, then publishes the layout. Outputs can switch at different physical instants. |
+| Decision | Compositor buttons become active after presentation. Only explicit confirmation saves the layout. Timeout, client loss, locking or a stale inventory cancels the preview. |
+| Recovery | Revalidate before restoring. If a sink disappeared, use the surviving hardware. A separate 20-second watchdog in `display-srv` can withdraw a stalled preview and recover the text seat. |
+
+Preferences live in `$XDG_CONFIG_HOME/tvvt-wc/displays/` (default
+`~/.config/tvvt-wc/displays/`). A topology hash picks a candidate file.
+TVVT verifies the complete set of monitor identities and resolves timings
+again. Identical monitors require distinct durable connector keys. Ambiguous
+matches stay session-local. Files contain neither grants nor live object IDs.
+
+Mirrors sample the primary image, including the software cursor. A busy
+mirror skips intermediate frames and catches up after retirement. It never
+creates a second panel or terminal. Mirroring requires composition on the
+source, while unrelated screens keep their direct scanout eligibility.
+
 ### Input and frame timing
 
 Without a hardware vblank timestamp, each output uses its refresh rate to

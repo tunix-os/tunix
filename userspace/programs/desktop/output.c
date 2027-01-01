@@ -56,8 +56,8 @@ static void update_layout(struct Desktop* desktop) {
             wlr_output_layout_get(desktop->layout, output->wlr);
         if (!position)
             continue;
-        const int x = vertical ? 0 : offset;
-        const int y = vertical ? offset : 0;
+        const int x = desktop->manual_layout ? output->layout_x : vertical ? 0 : offset;
+        const int y = desktop->manual_layout ? output->layout_y : vertical ? offset : 0;
         if (position->x != x || position->y != y)
             wlr_output_layout_add(desktop->layout, output->wlr, x, y);
         // Modal UI is above all monitor roots in global scene coordinates.
@@ -68,7 +68,8 @@ static void update_layout(struct Desktop* desktop) {
         wlr_scene_node_set_position(&output->root->node, x, y);
         int width, height;
         wlr_output_effective_resolution(output->wlr, &width, &height);
-        offset += vertical ? height : width;
+        if (!desktop->manual_layout)
+            offset += vertical ? height : width;
     }
     desktop->positioning = false;
     // Moving a monitor changes the absolute X root coordinates, including
@@ -86,25 +87,27 @@ static void update_layout(struct Desktop* desktop) {
 static int reorder(struct Desktop* desktop, enum MonitorOrder order) {
     if (order == BAD_ORDER)
         return EINVAL;
-    if (order == desktop->order)
+    if (order == desktop->order && !desktop->manual_layout)
         return 0;
     if (!fits(desktop, order, NULL, 0, 0))
         return EOVERFLOW;
     end_grab(desktop);
     close_overview(desktop);
     cancel_region(desktop);
+    desktop->manual_layout = false;
     desktop->order = order;
     update_layout(desktop);
     map_pointers(desktop);
     repick_pointer(desktop);
     announce_outputs(desktop);
+    monitors_changed(desktop);
     return 0;
 }
 
 void layout_changed(struct wl_listener* listener, void* data) {
     (void)data;
     struct Desktop* desktop = wl_container_of(listener, desktop, layout_changed);
-    if (desktop->positioning)
+    if (desktop->positioning || desktop->placing)
         return;
     close_overview(desktop);
     if (!fits(desktop, desktop->order, NULL, 0, 0)) {
@@ -155,6 +158,12 @@ void arrange(struct Output* output) {
 static void finish_frame(void* opaque) {
     struct Output* output = opaque;
     struct Desktop* desktop = output->desktop;
+    if (desktop->draining)
+        monitors_frame_retired(desktop);
+    if (!output->wlr) {
+        mirror_ready(output);
+        return;
+    }
     refresh_idle(desktop);
     prompt_visible(output);
     deliver_captures(output);
@@ -177,7 +186,8 @@ static void finish_frame(void* opaque) {
 
 static void render_frame(struct Output* output) {
     struct Desktop* desktop = output->desktop;
-    if (output->native && native_frame_pending(output->native))
+    if (desktop->draining || !output->wlr ||
+        (output->native && native_frame_pending(output->native)))
         return;
 
     struct FrameProbe* probe = &desktop->probe;
@@ -234,6 +244,10 @@ static int paced_frame(void* data) {
 static void frame(struct wl_listener* listener, void* data) {
     (void)data;
     struct Output* output = wl_container_of(listener, output, frame);
+    if (!output->wlr) {
+        mirror_ready(output);
+        return;
+    }
     if (!output->pacer) {
         render_frame(output);
         return;
@@ -249,12 +263,14 @@ static void frame(struct wl_listener* listener, void* data) {
 static void output_mode(struct wl_listener* listener, void* data) {
     struct Output* output = wl_container_of(listener, output, mode);
     struct wlr_output_event_request_state* request = data;
-    if (!wlr_output_commit_state(output->wlr, request->state))
+    if (output->wlr && !wlr_output_commit_state(output->wlr, request->state))
         wlr_log(WLR_ERROR, "Could not apply output change on %s", output->wlr->name);
 }
 
 static void output_committed(struct wl_listener* listener, void* data) {
     struct Output* output = wl_container_of(listener, output, committed);
+    if (output->desktop->placing || !output->wlr)
+        return;
     const struct wlr_output_event_commit* event = data;
     if (event->state->committed &
         (WLR_OUTPUT_STATE_MODE | WLR_OUTPUT_STATE_SCALE | WLR_OUTPUT_STATE_TRANSFORM)) {
@@ -269,6 +285,7 @@ static void output_committed(struct wl_listener* listener, void* data) {
             wlr_damage_ring_add_whole(&output->scene->damage_ring);
         wlr_output_schedule_frame(output->wlr);
         announce_outputs(output->desktop);
+        monitors_changed(output->desktop);
     }
     if (output->scene && output->wlr->enabled &&
         (event->state->committed & WLR_OUTPUT_STATE_ENABLED)) {
@@ -278,7 +295,7 @@ static void output_committed(struct wl_listener* listener, void* data) {
 }
 
 void collect_output(struct Output* output) {
-    if (output->wlr || output->active || output->terminal_child.pid > 0 ||
+    if (connector(output) || output->active || output->terminal_child.pid > 0 ||
         output->terminal_child.connection || output->terminal)
         return;
     if (output->terminal_retry)
@@ -313,8 +330,18 @@ static void disconnect_output(struct wl_listener* listener, void* data) {
         wlr_ext_workspace_group_handle_v1_destroy(output->group);
         output->group = NULL;
     }
-    output->wlr->data = NULL;
-    output->wlr = NULL;
+    connector(output)->data = NULL;
+    output->wlr = output->standby = NULL;
+    if (output->mirror) {
+        output->mirror = output->mirror_waiting = false;
+        desktop->has_mirrors = false;
+        struct Output* peer;
+        wl_list_for_each(peer, &desktop->outputs, link)
+            desktop->has_mirrors |= peer->mirror;
+    }
+    if (desktop->primary == output)
+        desktop->primary = NULL;
+    desktop->manual_layout = false;
     output->scene = NULL;
     if (desktop->probe.awaiting == output)
         desktop->probe.awaiting = NULL;
@@ -322,6 +349,8 @@ static void disconnect_output(struct wl_listener* listener, void* data) {
         return;
 
     end_grab(desktop);
+    map_pointers(desktop);
+    monitors_changed(desktop);
     wlr_scene_node_set_enabled(&output->root->node, false);
     struct Panel *panel, *next;
     wl_list_for_each_safe(panel, next, &output->panels, link)
@@ -330,7 +359,10 @@ static void disconnect_output(struct wl_listener* listener, void* data) {
     wl_list_for_each(target, &desktop->outputs, link) {
         if (!target->wlr)
             continue;
-        migrate_spaces(output, target);
+        if (!desktop->primary)
+            desktop->primary = target;
+        if (output->active)
+            migrate_spaces(output, target);
         collect_output(output);
         announce_outputs(desktop);
         return;
@@ -345,9 +377,7 @@ static void disconnect_output(struct wl_listener* listener, void* data) {
 
 bool add_output(struct Desktop* desktop, struct wlr_output* wlr, struct NativeDesktop* native,
                 int width, int height, uint32_t cadence, struct Output* reuse) {
-    // wlroots 0.20 indexes scene outputs in a uint64_t visibility mask and
-    // asserts on overflow. Refuse unsupported scenes before changing hardware.
-    if (wl_list_length(&desktop->scene->outputs) >= (int)(sizeof(uint64_t) * CHAR_BIT) ||
+    if (wl_list_length(&desktop->scene->outputs) >= scene_output_capacity ||
         (!reuse && desktop->last_output == UINT64_MAX))
         return false;
     if (!wlr || !wlr_output_init_render(wlr, native ? native_allocator(native) : desktop->allocator,
@@ -358,6 +388,7 @@ bool add_output(struct Desktop* desktop, struct wlr_output* wlr, struct NativeDe
     if (!output)
         return false;
     output->desktop = desktop;
+    desktop->manual_layout = false;
     output->wlr = wlr;
     output->native = native;
     if (!reuse) {
@@ -441,9 +472,11 @@ bool add_output(struct Desktop* desktop, struct wlr_output* wlr, struct NativeDe
     if (!reuse)
         wl_list_insert(desktop->outputs.prev, &output->link);
     wlr_scene_node_set_enabled(&output->root->node, true);
+    if (!desktop->primary)
+        desktop->primary = output;
     if (!desktop->current || !desktop->current->wlr) {
         struct Output* parked = desktop->current;
-        if (parked && parked != output) {
+        if (parked && parked != output && parked->active) {
             migrate_spaces(parked, output);
             collect_output(parked);
         }
@@ -468,6 +501,7 @@ bool add_output(struct Desktop* desktop, struct wlr_output* wlr, struct NativeDe
             wlr->refresh);
     refresh_terminal(output);
     announce_outputs(desktop);
+    monitors_changed(desktop);
     return true;
 fail:
     if (output->group) {
@@ -494,7 +528,7 @@ int attach_virtual(struct Desktop* desktop, struct Output* reuse, int width, int
                    uint32_t cadence) {
     if (desktop->native)
         return EACCES;
-    if (reuse && reuse->wlr)
+    if (reuse && connector(reuse))
         return EBUSY;
     // A single wl_shm pool and all logical origins must fit signed wire fields.
     if (width <= 0 || height <= 0 || width > INT_MAX / 4 / height || cadence > INT_MAX)
@@ -548,6 +582,7 @@ int configure_output(struct Output* output, uint32_t scale120, uint32_t transfor
     wlr_output_state_init(&next);
     wlr_output_state_set_scale(&next, (float)scale120 / 120);
     wlr_output_state_set_transform(&next, transform);
+    output->desktop->manual_layout = false;
     bool ok = wlr_output_commit_state(wlr, &next);
     wlr_output_state_finish(&next);
     return ok ? 0 : EIO;
@@ -570,4 +605,227 @@ int output_action(struct Desktop* desktop, const char* name, const char* arg) {
     if (n % 90 || n >= 360)
         return EINVAL;
     return configure_output(output, output->wlr->scale * 120 + .5f, n / 90);
+}
+
+struct Output* connected_output(struct Desktop* desktop, uint64_t id) {
+    struct Output* output;
+    wl_list_for_each(output, &desktop->outputs, link)
+        if (output->id == id && connector(output))
+            return output;
+    return NULL;
+}
+
+// A mirror or a disabled connector must disappear from the logical layout,
+// including wl_output globals and layer surfaces. The old workspace tree and
+// PTY stay alive through preview so Escape can restore them in place.
+static void hide_output(struct Output* output) {
+    if (!output->wlr)
+        return;
+    struct Desktop* desktop = output->desktop;
+    launcher_output_lost(output);
+    struct View* view;
+    wl_list_for_each(view, &desktop->views, link)
+        if (view->task && view_output(view) == output)
+            wlr_foreign_toplevel_handle_v1_output_leave(view->task, output->wlr);
+    output->standby = output->wlr;
+    output->wlr = NULL;
+    wlr_scene_node_set_enabled(&output->root->node, false);
+    struct Panel *panel, *next;
+    wl_list_for_each_safe(panel, next, &output->panels, link)
+        wlr_layer_surface_v1_destroy(panel->surface);
+    wlr_ext_workspace_group_handle_v1_destroy(output->group);
+    output->group = NULL;
+    wlr_scene_output_destroy(output->scene);
+    output->scene = NULL;
+    wlr_output_layout_remove(desktop->layout, output->standby);
+}
+
+static bool show_output(struct Output* output) {
+    if (output->wlr)
+        return true;
+    struct Desktop* desktop = output->desktop;
+    if (!output->active && !(output->active = new_workspace(output)))
+        return false;
+    output->group = wlr_ext_workspace_group_handle_v1_create(
+        desktop->spaces, EXT_WORKSPACE_GROUP_HANDLE_V1_GROUP_CAPABILITIES_CREATE_WORKSPACE);
+    if (!output->group)
+        return false;
+    output->group->data = output;
+    if (!wlr_output_layout_add(desktop->layout, output->standby, output->layout_x,
+                               output->layout_y))
+        goto fail;
+    output->scene = wlr_scene_output_create(desktop->scene, output->standby);
+    if (!output->scene) {
+        wlr_output_layout_remove(desktop->layout, output->standby);
+        goto fail;
+    }
+    output->wlr = output->standby;
+    output->standby = NULL;
+    wlr_ext_workspace_group_handle_v1_output_enter(output->group, output->wlr);
+    wlr_scene_node_set_enabled(&output->active->windows->node, true);
+    wlr_scene_node_set_enabled(&output->root->node, true);
+    struct View* view;
+    wl_list_for_each(view, &desktop->views, link)
+        if (view->task && view_output(view) == output)
+            wlr_foreign_toplevel_handle_v1_output_enter(view->task, output->wlr);
+    return true;
+fail:
+    wlr_ext_workspace_group_handle_v1_destroy(output->group);
+    output->group = NULL;
+    return false;
+}
+
+void retire_hidden_spaces(struct Desktop* desktop) {
+    struct Output* output;
+    wl_list_for_each(output, &desktop->outputs, link)
+        if (output->standby && output->active)
+            migrate_spaces(output, desktop->primary);
+    schedule_spaces(desktop);
+}
+
+// A mirror has no independent scene, so it cannot deliver even the first
+// frame after its source disappears. Establish a new primary before the
+// seat waits for that frame. This only publishes an already enabled lease.
+bool promote_survivor(struct Desktop* desktop) {
+    struct Output* output;
+    wl_list_for_each(output, &desktop->outputs, link) {
+        if (!output->standby || !output->standby->enabled)
+            continue;
+        desktop->placing = true;
+        bool ok = show_output(output);
+        desktop->placing = false;
+        if (!ok)
+            return false;
+        output->mirror = output->mirror_waiting = false;
+        desktop->has_mirrors = false;
+        struct Output* peer;
+        wl_list_for_each(peer, &desktop->outputs, link)
+            desktop->has_mirrors |= peer->mirror;
+        desktop->primary = output;
+        desktop->manual_layout = false;
+        struct Output* parked = desktop->current;
+        if (parked && parked != output && !connector(parked) && parked->active) {
+            migrate_spaces(parked, output);
+            collect_output(parked);
+        }
+        desktop->current = output;
+        update_layout(desktop);
+        map_pointers(desktop);
+        arrange(output);
+        restore_focus(output, NULL);
+        refresh_terminal(output);
+        wlr_damage_ring_add_whole(&output->scene->damage_ring);
+        wlr_output_schedule_frame(output->wlr);
+        schedule_spaces(desktop);
+        announce_outputs(desktop);
+        wlr_log(WLR_INFO, "Promoted surviving display %s", output->wlr->name);
+        break;
+    }
+    return true;
+}
+
+static int apply_output(struct Output* output, const struct MonitorChoice* choice) {
+    if (!output)
+        return ESTALE;
+    struct wlr_output* wlr = connector(output);
+    if (output->native) {
+        int error = native_select_mode(output->native, &choice->mode, choice->role != MONITOR_OFF);
+        if (error)
+            return error;
+    }
+    if (choice->role != MONITOR_OFF) {
+        struct wlr_output_state state;
+        wlr_output_state_init(&state);
+        wlr_output_state_set_scale(&state, (float)choice->scale120 / 120);
+        wlr_output_state_set_transform(&state, choice->transform);
+        bool ok = wlr_output_commit_state(wlr, &state);
+        wlr_output_state_finish(&state);
+        if (!ok)
+            return EIO;
+    }
+    output->layout_x = choice->x;
+    output->layout_y = choice->y;
+    output->mirror = choice->role == MONITOR_MIRROR;
+    output->mirror_waiting = false;
+    return 0;
+}
+
+// Called only after validation and retirement. No Wayland requests or
+// presentation callbacks can interleave. Keep the existing logical outputs
+// intact while opening the new modes, then publish the new scene together.
+// On any failure the caller drains submitted frames and restores its snapshot.
+int install_layout(struct Desktop* desktop, const struct MonitorLayout* layout) {
+    end_grab(desktop);
+    close_overview(desktop);
+    close_launcher(desktop);
+    cancel_region(desktop);
+    revoke_capture(desktop);
+    desktop->placing = true;
+    struct Output *output, *primary = NULL;
+    bool mirrors = false;
+    int error = 0;
+    wl_list_for_each(output, &desktop->outputs, link)
+        stop_transition(output);
+    for (size_t i = 0; i < layout->count; ++i) {
+        const struct MonitorChoice* choice = &layout->heads[i];
+        output = connected_output(desktop, choice->id);
+        error = apply_output(output, choice);
+        if (error)
+            goto out;
+        if (choice->role == MONITOR_PRIMARY)
+            primary = output;
+        mirrors |= output->mirror;
+    }
+    if (!primary) {
+        error = ESTALE;
+        goto out;
+    }
+    for (size_t i = 0; i < layout->count; ++i) {
+        const struct MonitorChoice* choice = &layout->heads[i];
+        output = connected_output(desktop, choice->id);
+        if (!monitor_extended(choice))
+            hide_output(output);
+    }
+    for (size_t i = 0; i < layout->count; ++i) {
+        const struct MonitorChoice* choice = &layout->heads[i];
+        output = connected_output(desktop, choice->id);
+        if (monitor_extended(choice) && !show_output(output)) {
+            error = ENOMEM;
+            goto out;
+        }
+    }
+    bool focus_lost = !desktop->current || !desktop->current->wlr;
+    if (focus_lost) {
+        focus_view(desktop, NULL);
+        desktop->current = primary;
+    }
+    desktop->primary = primary;
+    monitors_reference_changed(desktop);
+    desktop->manual_layout = true;
+    desktop->has_mirrors = mirrors;
+    desktop->x11_native = layout->x11_native;
+    update_layout(desktop);
+    map_pointers(desktop);
+    struct wlr_cursor* cursor = desktop->input.cursor;
+    wlr_cursor_warp_closest(cursor, NULL, cursor->x, cursor->y);
+    wl_list_for_each(output, &desktop->outputs, link) {
+        if (!output->wlr)
+            continue;
+        arrange(output);
+        wlr_log(WLR_DEBUG, "Placed %s logical=%dx%d origin=%d,%d scale=%u/120%s", output->wlr->name,
+                output->bounds.width, output->bounds.height, output->root->node.x,
+                output->root->node.y, (unsigned)(output->wlr->scale * 120 + .5f),
+                output == primary ? " primary" : "");
+        refresh_terminal(output);
+        wlr_damage_ring_add_whole(&output->scene->damage_ring);
+        wlr_output_schedule_frame(output->wlr);
+    }
+    if (focus_lost)
+        restore_focus(primary, NULL);
+    repick_pointer(desktop);
+    schedule_spaces(desktop);
+    announce_outputs(desktop);
+out:
+    desktop->placing = false;
+    return error;
 }

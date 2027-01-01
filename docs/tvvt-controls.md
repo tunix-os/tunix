@@ -31,11 +31,38 @@ create another. Empty workspaces disappear after use unless named or pinned.
 When a monitor disappears, its workspaces move to a surviving monitor.
 Detached Big Terminals keep their own PTYs for reconnection.
 
-The default row runs left to right. For monitors stacked top to bottom, start
-the session with `TVVT_MONITOR_LAYOUT=column startwayland`. Use `row-reverse`
-or `column-reverse` to reverse the order. A shortcut or panel can change it
-while the desktop runs. Origins follow the logical size of each output,
-including rotation and fractional scale.
+## Displays and scaling
+
+Open **TVVT Settings → Display** or run `tvvt-settings --page display`.
+Choose **Identify** to match the numbered rectangles to your screens. Select
+a rectangle or use the **Display** list, which also includes inactive outputs.
+
+| Control | Effect |
+| --- | --- |
+| Display role | Choose one **Primary display**. **Extend desktop** gives another screen its own workspace, panel and optional terminal. **Mirror primary** fits the primary image with black margins. **Turn off** requires driver support for blanking. |
+| Resolution and refresh rate | Select a mode offered by the driver. **Custom** accepts a pixel size on virtual displays that support it. **Automatic** leaves timing to the provider. |
+| Orientation | Rotate a screen by a quarter, half or three-quarter turn. |
+| Scale | Choose **100%, 125%, 150%, 175%, 200% or 250%** per independent display. At 200% a 3840×2160 screen has a 1920×1080 workspace and still scans out all its pixels. |
+| Legacy X11 apps | **Scaled by TVVT** follows each display. **Applications scale themselves** uses one reference DPI for the whole X desktop. [X11 scaling](xwayland.md#x11-scaling) explains the tradeoff. |
+
+Drag the rectangles to match your desk. Edges snap together so the pointer
+can cross between screens. **Arrange automatically** puts them in a row.
+**Reload** discards edits. Without a saved layout, TVVT starts in a row by
+default. `TVVT_MONITOR_LAYOUT=column startwayland` stacks the monitors.
+`row-reverse` and `column-reverse` reverse the initial order.
+
+1. Select **Apply** and approve the preview with **Alt+Y**.
+2. Check each screen. Press **Alt+Y** again to keep the layout or **Escape**
+   to revert. If the screen goes dark, wait 15 seconds.
+3. TVVT remembers confirmed choices for this combination of displays.
+   Settings reports when it can apply a layout only for the current session.
+
+Closing Settings during a preview cancels it. If the compositor stops
+responding during the switch, the display service requests a return to the
+console after 20 seconds. If the last independent display disappears, TVVT
+can bring back a connected mirror or disabled screen.
+
+## Overview
 
 In the overview, click a window or press Enter to open it. Escape backs out.
 Drag a thumbnail onto a workspace to move the window.

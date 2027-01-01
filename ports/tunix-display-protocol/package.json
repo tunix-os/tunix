@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "name": "tunix-display-protocol",
+  "package_version": "1",
+  "source": {"kind": "local", "path": "ports/tunix-display-protocol/data"},
+  "build_system": "data",
+  "install_files": [
+    {"source": true, "from": "tvvt-display-v1.xml", "to": "usr/share/tunix-wayland/tvvt-display-v1.xml", "mode": "644"}
+  ]
+}

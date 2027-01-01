@@ -52,7 +52,7 @@ static struct View* find_view(struct Desktop* desktop, uint64_t id) {
 static bool label(struct Output* out, struct wlr_scene_tree* parent, const char* text, uint32_t ink,
                   int x, int y, int width, int height) {
     struct wlr_scene_buffer* line = wlr_scene_buffer_create(parent, NULL);
-    if (!line || !label_buffer(out->desktop, line, text, ink, width, height, CLIP_LABEL))
+    if (!line || !label_buffer(out, line, text, ink, width, height, CLIP_LABEL))
         return false;
     wlr_scene_node_set_position(&line->node, x, y);
     return true;

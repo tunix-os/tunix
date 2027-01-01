@@ -9,6 +9,22 @@ bool native_open_lease(struct NativeDesktop* native, int scope) {
     const uint64_t previous = native->metadata.output;
     const uint64_t provider = native->metadata.provider;
     native->had_frame = false;
+    if (native->configured && native->connector != TU_DISPLAY_CONNECTED_OUTPUT) {
+        int selected = tunix_display_begin_mode(scope, native->connector, &native->metadata,
+                                                native->accelerated ? &native->gpu : NULL,
+                                                native->accelerated ? NULL : &native->pool,
+                                                native->accelerated ? NULL : &native->lease);
+        if (!selected) {
+            native->width = native->metadata.width;
+            native->height = native->metadata.height;
+            return true;
+        }
+        // A VT switch can span a replacement. Only the ordinary enrollment
+        // path may follow a new inventory; never replay its old timing.
+        if (errno != ESTALE)
+            return false;
+    }
+    native->configured = false;
     int error =
         native->accelerated
             ? tunix_display_begin_gpu_output(scope, native->connector, &native->gpu,
@@ -24,6 +40,7 @@ bool native_open_lease(struct NativeDesktop* native, int scope) {
         errno = ESTALE;
         return false;
     }
+    native->advertised = native->metadata;
     native->width = native->accelerated ? native->gpu.width
                     : native->pool      ? native->metadata.width
                                         : native->lease.width;
@@ -80,6 +97,10 @@ bool native_start_seat(struct NativeDesktop* seat, int scope) {
     bool ready = true;
     for (unsigned i = 0; i < snapshot->count; ++i) {
         const unsigned flags = outputs[i].enabled;
+        // The bootstrap selector is not a connector ordinal. Resolve the
+        // policy nomination even on a provider without hotplug events.
+        if (flags & TU_DISPLAY_SEAT_OUTPUT)
+            seat->connector = i;
         if (!(flags & TU_DISPLAY_SEAT_MEMBER) ||
             (flags & (TU_DISPLAY_SEAT_OUTPUT | TU_DISPLAY_DETACHED)))
             continue;
@@ -198,15 +219,24 @@ static bool prepare_target(struct NativeDesktop* seat, struct NativeTarget* targ
         *last = head;
     } else {
         head->connector = target->connector;
+        if (!same_target(&head->advertised, &target->mode))
+            head->configured = false;
+        if (!attach && head->disabled) {
+            head->advertised = head->metadata = target->mode;
+            head->configured = false;
+            return !held(head) || native_park(head);
+        }
         if (held(head)) {
-            if (head->enabled)
+            if (head->enabled) {
+                head->metadata.revision = head->advertised.revision = target->mode.revision;
                 return true;
+            }
         } else if (!native_open_lease(head, seat->scope)) {
             return false;
         }
     }
     if (head->metadata.revision != seat->notice.revision ||
-        !same_target(&head->metadata, &target->mode) ||
+        !same_target(&head->advertised, &target->mode) ||
         (head->accelerated &&
          !accel_supports(seat->accel, head->gpu.provider, head->metadata.import_layouts)))
         return false;
@@ -237,7 +267,7 @@ bool native_apply_topology(struct NativeDesktop* seat) {
                 return false;
             target->head = head;
         }
-        if (held(head) && (!target || !same_target(&head->metadata, &target->mode))) {
+        if (held(head) && (!target || !same_target(&head->advertised, &target->mode))) {
             if (!native_suspend_output(head))
                 return false;
             waiting |= native_frame_pending(head);
@@ -245,10 +275,26 @@ bool native_apply_topology(struct NativeDesktop* seat) {
     }
     if (waiting)
         return true;
+    // "Off" applies to a layout, never to the only way back into a
+    // desktop. If hotplug removed every enabled display (possibly while
+    // locked), reacquire one survivor before waiting for first presents.
+    // Prefer the policy's bootstrap connector when it is still present.
+    struct NativeDesktop* fallback = NULL;
+    for (unsigned i = 0; i < snapshot->count; ++i) {
+        struct NativeDesktop* head = snapshot->targets[i].head;
+        if (!head || head->detached || !head->disabled) {
+            fallback = NULL;
+            break;
+        }
+        if (!fallback || head == seat)
+            fallback = head;
+    }
+    if (fallback)
+        fallback->disabled = fallback->configured = false;
     for (struct NativeDesktop* head = seat; head; head = head->next)
         if (held(head) && !head->enabled) {
             struct NativeTarget* target = find_target(snapshot, head->metadata.output);
-            if ((!target || !same_target(&head->metadata, &target->mode)) && !native_park(head))
+            if ((!target || !same_target(&head->advertised, &target->mode)) && !native_park(head))
                 return false;
         }
     for (unsigned i = 0; i < snapshot->count; ++i)
@@ -259,6 +305,7 @@ bool native_apply_topology(struct NativeDesktop* seat) {
         if (head->detached || find_target(snapshot, head->metadata.output))
             continue;
         wlr_log(WLR_DEBUG, "Disconnected %s", head->output.name);
+        head->disabled = head->configured = false;
         head->detached = true;
         head->retired = NULL;
         head->retire_context = NULL;
@@ -271,6 +318,8 @@ bool native_apply_topology(struct NativeDesktop* seat) {
     free(snapshot);
     seat->topology = NULL;
     seat->synchronizing = false;
+    if (seat->inventory_changed)
+        seat->inventory_changed(seat->attach_context);
     return send(seat->monitor, &seat->notice, sizeof(seat->notice), MSG_DONTWAIT | MSG_NOSIGNAL) ==
                sizeof(seat->notice) &&
            native_publish(seat);
@@ -309,4 +358,88 @@ bool native_start_monitor(struct NativeDesktop* seat) {
         wl_event_loop_add_fd(wl_display_get_event_loop(seat->display), seat->monitor,
                              WL_EVENT_READABLE, monitor_event, seat);
     return seat->monitor_source != NULL;
+}
+
+void native_on_inventory(struct NativeDesktop* seat, void (*changed)(void*)) {
+    seat->inventory_changed = changed;
+}
+
+bool native_configuration_ready(const struct NativeDesktop* head) {
+    const struct NativeDesktop* seat = head->seat;
+    return seat->ready && seat->scope >= 0 && !seat->topology && !seat->park_pending &&
+           !seat->sleep_requested && !seat->asleep && !head->detached;
+}
+
+bool native_preview(struct NativeDesktop* seat, bool active) {
+    // Opening the old mode again on rollback isn't proof that its first
+    // frame made it to the screen. Disarm from the presentation callback.
+    seat->ending_preview = !active && !seat->park_pending && !native_scanouts_presented(seat);
+    if (seat->ending_preview)
+        return true;
+    return send(seat->control, active ? "b" : "c", 1, MSG_DONTWAIT | MSG_NOSIGNAL) == 1;
+}
+
+const struct tunix_display_metadata* native_current_mode(struct NativeDesktop* head) {
+    return &head->metadata;
+}
+
+int native_query_mode(struct NativeDesktop* head, unsigned ordinal,
+                      struct tunix_display_metadata* out) {
+    if (!native_configuration_ready(head))
+        return EBUSY;
+    if (!(head->advertised.flags & TU_DISPLAY_DESKTOP_MODES)) {
+        if (ordinal)
+            return ENOENT;
+        *out = head->metadata;
+        out->modes = 1;
+        return 0;
+    }
+    const struct tunix_display_query request = {
+        TU_DISPLAY_QUERY_METADATA, head->connector,          ordinal, 0,
+        head->advertised.provider, head->advertised.revision};
+    if (tunix_display_query_output(head->seat->scope, &request, out))
+        return errno;
+    return out->output == head->advertised.output && (out->flags & TU_DISPLAY_CONNECTED) ? 0
+                                                                                         : ESTALE;
+}
+
+int native_test_mode(struct NativeDesktop* head, const struct tunix_display_metadata* mode,
+                     struct tunix_display_sink* sink) {
+    if (!native_configuration_ready(head))
+        return EBUSY;
+    if (head->advertised.revision != mode->revision || head->advertised.output != mode->output ||
+        head->advertised.provider != mode->provider)
+        return ESTALE;
+    if (!(head->advertised.flags & TU_DISPLAY_DESKTOP_MODES))
+        return same_target(mode, &head->metadata) ? 0 : ENOTSUP;
+    return tunix_display_test_mode(head->seat->scope, head->connector, mode, head->accelerated,
+                                   sink)
+               ? errno
+               : 0;
+}
+
+int native_select_mode(struct NativeDesktop* head, const struct tunix_display_metadata* mode,
+                       bool enabled) {
+    if (!native_configuration_ready(head))
+        return EBUSY;
+    if (enabled && held(head) && head->enabled && same_target(mode, &head->metadata))
+        return 0;
+    if (!enabled && !(mode->flags & TU_DISPLAY_RETIRE_BLANKS))
+        return ENOTSUP;
+    if (native_frame_pending(head))
+        return EBUSY;
+    if (held(head) && !native_park(head)) {
+        native_fail(head); // No proof that the old hardware readers retired.
+        return EIO;
+    }
+    head->metadata = *mode;
+    head->configured = !same_target(mode, &head->advertised);
+    head->disabled = !enabled;
+    if (!enabled)
+        return 0;
+    if (!native_open_lease(head, head->seat->scope))
+        return errno ?: EIO;
+    if (!same_target(mode, &head->metadata) || head->metadata.revision != mode->revision)
+        return ESTALE;
+    return native_enable(head) ? 0 : EIO;
 }

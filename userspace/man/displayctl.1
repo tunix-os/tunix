@@ -1,6 +1,6 @@
 .\" SPDX-License-Identifier: GPL-2.0-or-later
 .\" Copyright (c) 2026 Tunix contributors
-.Dd December 22, 2026
+.Dd January 1, 2027
 .Dt DISPLAYCTL 1
 .Os Tunix
 .Sh NAME
@@ -20,6 +20,8 @@ text grid.
 .It Cm modes
 List zero-based mode indices, resolutions, available refresh rates and
 preferred or current flags.
+Virtual displays may offer resolutions from the viewer's EDID without a
+fixed refresh rate.
 .It Cm set-mode Ar index
 Select a listed timing.
 Use this form to distinguish refresh rates with the same dimensions.
@@ -39,4 +41,5 @@ displayctl modes
 displayctl set 1920x1080
 .Ed
 .Sh SEE ALSO
-.Xr startwayland 1
+.Xr startwayland 1 ,
+.Xr tvvt-settings 1

@@ -7,6 +7,7 @@
 #include "userspace/services/display/virtio/presentation.hpp"
 #include "userspace/services/display/virtio/surface_arena.hpp"
 #include "userspace/services/display/virtio/render_commands.hpp"
+#include "userspace/services/display/virtio/geometry.hpp"
 #include <cassert>
 #include <initializer_list>
 
@@ -534,7 +535,49 @@ static void verify_completion_deadline() {
     assert(!burst.begin(time) && !burst.begin(1));
 }
 
+static void check_viewer_sizes() {
+    // The viewer uses 16:10. The CTA extension offers 720p twice at
+    // different rates, 1080p, interlaced video and one 4K mode.
+    uint8_t data[256]{};
+    for (unsigned i = 1; i <= 6; ++i)
+        data[i] = 255;
+    data[18] = 1;
+    data[19] = 4;
+    data[21] = 48;
+    data[22] = 30;
+    data[126] = 1;
+    uint8_t extension[] = {2, 3, 10, 0, 0x45, 4, 19, 16, 5, 97};
+    __builtin_memcpy(data + 128, extension, sizeof(extension));
+    for (unsigned i = 0; i < 127; ++i) {
+        data[127] -= data[i];
+        data[255] -= data[i + 128];
+    }
+    Viewer first, small, invalid;
+    assert(first.prepare(1440, 900, data, sizeof(data), 1920 * 1080, 0));
+    assert(first.width_mm == 480 && first.height_mm == 300 && first.identity);
+    uint32_t w = 1440, h = 900, count;
+    assert(first.select(0, w, h, count) == 1 && count == 3);
+    auto timing = first.select(1, w, h, count);
+    assert(w == 1280 && h == 720 && first.matches(timing, w, h));
+    assert(!first.matches(timing, w, h + 1));
+    // A custom current size adds an entry, while a selected size moves
+    // to the front without appearing twice.
+    assert(first.select(2, w, h, count) && count == 3 && w == 1920 && h == 1080);
+    w = 1600;
+    h = 1000;
+    assert(first.select(1, w, h, count) && count == 4 && w == 1440 && h == 900);
+    assert(!first.select(3, w, h, count));
+    assert(small.prepare(w, h, data, sizeof(data), UINT64_MAX, 1500));
+    assert(small.select(0, w, h, count) && count == 2);
+    data[129] ^= 1;
+    assert(invalid.prepare(w, h, data, sizeof(data), UINT64_MAX, 0));
+    first.adopt(invalid);
+    assert(!invalid.prepared() && first.select(0, w, h, count) && count == 1);
+    assert(!first.matches(timing, 1280, 720));
+}
+
 int main() {
+    check_viewer_sizes();
     verify_completion_deadline();
     verify_virgl_layout();
     verify_virgl_flights();

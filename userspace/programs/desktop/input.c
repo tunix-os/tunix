@@ -150,20 +150,27 @@ static void pointer_destroy(struct wl_listener* listener, void* data) {
     free(pointer);
 }
 
-// A nested Wayland pointer is absolute relative to its parent window. Native
-// seat devices with no associated output traverse the entire layout.
+// wlroots applies rotation to absolute devices mapped to a physical output.
+// On one screen that mapping is unambiguous. With several screens an
+// unassociated seat tablet instead spans the logical desktop. A nested
+// pointer is always relative to its named parent window.
 void map_pointers(struct Desktop* desktop) {
     struct Pointer* pointer;
     wl_list_for_each(pointer, &desktop->pointers, link) {
         pointer->sampled = false;
-        if (!pointer->device->output_name)
-            continue;
+        const char* name = pointer->device->output_name;
+        struct wlr_output* target = NULL;
         struct Output* output;
         wl_list_for_each(output, &desktop->outputs, link) {
-            if (output->wlr && !strcmp(pointer->device->output_name, output->wlr->name))
-                wlr_cursor_map_input_to_output(desktop->input.cursor, &pointer->device->base,
-                                               output->wlr);
+            if (!output->wlr || (name && strcmp(name, output->wlr->name)))
+                continue;
+            if (target) {
+                target = NULL;
+                break;
+            }
+            target = output->wlr;
         }
+        wlr_cursor_map_input_to_output(desktop->input.cursor, &pointer->device->base, target);
     }
 }
 
@@ -182,8 +189,7 @@ static void new_input(struct wl_listener* listener, void* data) {
         }
 
         wlr_cursor_attach_input_device(desktop->input.cursor, input);
-        if (device->output_name)
-            map_pointers(desktop);
+        map_pointers(desktop);
         wlr_seat_set_capabilities(desktop->input.seat,
                                   desktop->input.seat->capabilities | WL_SEAT_CAPABILITY_POINTER);
         return;
@@ -587,8 +593,11 @@ static void pointer_button(struct wl_listener* listener, void* data) {
             cancel_region(desktop);
         return;
     }
-    if (desktop->prompt)
+    if (desktop->prompt) {
+        if (event->button == PRIMARY_BUTTON)
+            prompt_button(desktop, event->state == WL_POINTER_BUTTON_STATE_PRESSED);
         return;
+    }
     bool consumed = desktop->input.grab_button != 0;
     if (event->state == WL_POINTER_BUTTON_STATE_PRESSED && !consumed &&
         !desktop->input.seat->pointer_state.button_count && !desktop->input.grab &&

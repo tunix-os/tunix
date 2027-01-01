@@ -3338,7 +3338,7 @@ $(BUILD_DIR)/tests/display_policy_handoff_test: tests/display_policy_handoff_tes
 test: test-virtio-gpu-control
 test-virtio-gpu-control: $(BUILD_DIR)/tests/virtio_gpu_control_test
 	$<
-$(BUILD_DIR)/tests/virtio_gpu_control_test: tests/virtio_gpu_control_test.cpp userspace/services/display/virtio/virgl_batch.hpp userspace/services/display/virtio/virgl_layout.hpp userspace/services/display/virtio/virgl_flights.hpp userspace/services/display/virtio/virgl_transfers.hpp userspace/services/display/virtio/virgl_state.hpp third_party/virgl/virgl_hw.h third_party/virgl/virgl_protocol.h third_party/virgl/formats.inc $(wildcard include/tunix/render*.h) include/tunix/virgl.h userspace/services/display/virtio/render_commands.hpp userspace/services/display/virtio/surface_arena.hpp userspace/services/display/virtio/presentation.hpp data/driver-sdk/include/tunix/driver/display_pixels.hpp userspace/services/display/virtio/resource.hpp userspace/services/display/virtio/control.hpp data/driver-sdk/include/tunix/driver/display_state.hpp
+$(BUILD_DIR)/tests/virtio_gpu_control_test: tests/virtio_gpu_control_test.cpp userspace/services/display/virtio/virgl_batch.hpp userspace/services/display/virtio/virgl_layout.hpp userspace/services/display/virtio/virgl_flights.hpp userspace/services/display/virtio/virgl_transfers.hpp userspace/services/display/virtio/virgl_state.hpp third_party/virgl/virgl_hw.h third_party/virgl/virgl_protocol.h third_party/virgl/formats.inc $(wildcard include/tunix/render*.h) include/tunix/virgl.h userspace/services/display/virtio/render_commands.hpp userspace/services/display/virtio/surface_arena.hpp userspace/services/display/virtio/presentation.hpp data/driver-sdk/include/tunix/driver/display_pixels.hpp userspace/services/display/virtio/resource.hpp userspace/services/display/virtio/control.hpp data/driver-sdk/include/tunix/driver/display_state.hpp userspace/services/display/virtio/geometry.hpp $(wildcard userspace/services/display/edid/*.hpp)
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -Wall -Wextra -Werror -I. -Iinclude "$<" -o "$@"
 
@@ -3548,6 +3548,8 @@ TVVT_KEY_POINTER ?= 0
 TVVT_SYNC_PRESENT ?= 0
 TVVT_W9_TUNING ?=
 TVVT_W9_ANIMATION ?= 0
+TVVT_W9_SCALE ?= 100
+TVVT_W9_SIZE ?=
 TVVT_FORCE_COMPOSE ?= 0
 TVVT_KEY_PATTERN ?=
 TVVT_KEY_SEED ?= 1
@@ -3598,6 +3600,16 @@ test: test-tvvt-tools
 test-tvvt-tools:
 	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tests/tvvt_tools_test.py
 
+.PHONY: test-tvvt-monitors
+test: test-tvvt-monitors
+test-tvvt-monitors:
+	@mkdir -p "$(BUILD_DIR)/tests"
+	$(HOST_CC) -D_GNU_SOURCE -std=c11 -Wall -Wextra -Werror -Iinclude -Iuserspace/programs/desktop \
+	  -fsanitize=address,undefined -fno-sanitize-recover=all tests/tvvt_monitor_test.c \
+	  userspace/programs/desktop/monitor_layout.c userspace/programs/desktop/monitor_store.c \
+	  -o "$(BUILD_DIR)/tests/tvvt-monitors"
+	cd "$(BUILD_DIR)/tests" && ./tvvt-monitors
+
 # Layout transactions run against host Qt and an isolated XDG config directory.
 # Prefer an explicit prefix when more than one Qt generator cache exists.
 TVVT_HOST_QT ?= $(firstword $(wildcard $(or $(TPKG_CACHE_DIR),$(or $(XDG_CACHE_HOME),$(HOME)/.cache)/tunix/tpkg)/host-tools/qt-host/*/prefix))
@@ -3607,6 +3619,7 @@ test-tvvt-layout:
 	  -DCMAKE_PREFIX_PATH="$(TVVT_HOST_QT)"
 	+$(MAKE) -C "$(BUILD_DIR)/layout-test"
 	cd "$(BUILD_DIR)/layout-test" && ./layout-test
+	cd "$(BUILD_DIR)/layout-test" && ./arrangement-test
 
 benchmark-tvvt-wc: test-tvvt-tools
 	+$(MAKE) benchmark-wayland-w9 TVVT_NATIVE_DIR="$(WC_BUILD_DIR)/egl" \
@@ -3824,6 +3837,12 @@ test-launcher benchmark-launcher:
 	  TVVT_NATIVE_DIR="$(if $(filter command line,$(origin TVVT_NATIVE_DIR)),$(TVVT_NATIVE_DIR),$(BUILD_DIR)/launcher/$(TVVT_NATIVE_RENDERER))" \
 	  TVVT_NATIVE_EXTRA_PORTS="launcher-probe htop $(TVVT_NATIVE_EXTRA_PORTS)"
 
+.PHONY: test-tvvt-display
+test-tvvt-display:
+	+$(MAKE) test-tvvt-native TVVT_NATIVE_PANEL=quickshell TVVT_SUITE=display LTO_DEFAULT=1 \
+	  TVVT_EXTENDED=1 TVVT_NATIVE_ROOT_SIZE_MB=1536 \
+	  TVVT_NATIVE_EXTRA_PORTS="xterm xprop xrandr $(TVVT_NATIVE_EXTRA_PORTS)"
+
 .PHONY: test-settings-tvvt
 test-settings-tvvt:
 	+$(MAKE) test-tvvt-native TVVT_NATIVE_PANEL=quickshell LTO_DEFAULT=1 \
@@ -3858,6 +3877,8 @@ test-tvvt-native: tvvt-native-images
 	  $(foreach load,$(TVVT_W9_LOADS),--tvvt-w9-load "$(load)") $(if $(filter 1,$(TVVT_W9_TRACE)),--tvvt-w9-trace) \
 	  $(if $(filter 1,$(TVVT_FORCE_COMPOSE)),--tvvt-force-compose) \
 	  $(if $(filter-out 0,$(TVVT_W9_ANIMATION)),--tvvt-w9-animation "$(TVVT_W9_ANIMATION)") \
+	  $(if $(filter-out 100,$(TVVT_W9_SCALE)),--tvvt-w9-scale "$(TVVT_W9_SCALE)") \
+	  $(if $(TVVT_W9_SIZE),--tvvt-w9-size "$(TVVT_W9_SIZE)") \
 	  $(if $(TVVT_KEY_PATTERN),--tvvt-key-latency "$(TVVT_KEY_PATTERN)" --key-seed "$(TVVT_KEY_SEED)") $(if $(filter 1,$(TVVT_KEY_FLUSH)),--tvvt-key-flush) \
 	  $(if $(filter 1,$(TVVT_KEY_POINTER)),--tvvt-key-pointer) \
 	  $(if $(TVVT_GEANY),--tvvt-geany "$(TVVT_GEANY)") $(if $(filter 1,$(TVVT_PROFILE_TRACE)),--tvvt-profile-trace) \

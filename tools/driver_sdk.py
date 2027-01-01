@@ -33,7 +33,7 @@ INTERFACES = {
             DATA / 'include/tunix/driver/protocol.hpp'],
     'regions': [INCLUDE / 'device_regions.h'],
     'display': [INCLUDE / f for f in ('service_peer.h', 'display_console.h', 'display_inventory.h',
-                'display_surface.h', 'display_layout.h', 'display_pool.h', 'display_metadata.h', 'display_presentation.hpp')] +
+                'display_surface.h', 'display_layout.h', 'display_pool.h', 'display_metadata.h', 'display_desktop.h', 'display_presentation.hpp')] +
                [DATA / 'include/tunix/driver/directional_event.hpp'],
     'render': [INCLUDE / f for f in ('render_allocation.h', 'render_completion.h', 'render.h',
                'event_deadline.h', 'render_image.h', 'render_provider.h', 'render_sync.h',

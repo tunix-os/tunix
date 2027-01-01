@@ -208,7 +208,7 @@ static bool restore_scanout(struct NativeDesktop* seat) {
     for (struct NativeDesktop* head = seat; head; head = head->next) {
         // Reopen the bootstrap connector for admission even when its host
         // viewer has left. It remains dark until the watcher sees a return.
-        if (head->detached && (head != seat || seat->monitor >= 0))
+        if (head->disabled || (head->detached && (head != seat || seat->monitor >= 0)))
             continue;
         if (!(head->pool || head->lease.lease || head->gpu.fd >= 0) &&
             !native_open_lease(head, seat->scope))
@@ -222,6 +222,14 @@ static bool restore_scanout(struct NativeDesktop* seat) {
 bool native_power(struct NativeDesktop* seat, bool on) {
     if (!seat || !seat->ready || seat->park_pending || seat->scope < 0)
         return false;
+    // A blanked output won't complete a new front until wake.
+    if (!on && seat->ending_preview) {
+        seat->ending_preview = false;
+        if (send(seat->control, "c", 1, MSG_DONTWAIT | MSG_NOSIGNAL) != 1) {
+            native_fail(seat);
+            return false;
+        }
+    }
     if (on) {
         if (seat->sleep_requested) {
             seat->sleep_requested = false;
@@ -287,6 +295,7 @@ static int control_event(int fd, uint32_t mask, void* opaque) {
         if (change.operation == TU_SEAT_SUSPEND_OUTPUT && native->scope >= 0 &&
             !native->park_pending) {
             native_stop_monitor(native);
+            native->ending_preview = false;
             native->sleep_requested = false;
             native->park_pending = true;
             detach_input(native);
@@ -434,14 +443,23 @@ failed:
     return NULL;
 }
 
+bool native_scanouts_presented(const struct NativeDesktop* seat) {
+    for (const struct NativeDesktop* head = seat; head; head = head->next)
+        if (!head->detached && !head->disabled && !head->had_frame)
+            return false;
+    return true;
+}
+
 bool native_publish(struct NativeDesktop* native) {
     native = native->seat;
+    if (native->ending_preview && native_scanouts_presented(native) &&
+        !native_preview(native, false)) {
+        native_fail(native);
+        return false;
+    }
     if (!native->ready) {
-        if (native->synchronizing || native->park_pending)
+        if (native->synchronizing || native->park_pending || !native_scanouts_presented(native))
             return true;
-        for (struct NativeDesktop* head = native; head; head = head->next)
-            if (!head->detached && !head->had_frame)
-                return true;
         if (!native_start_monitor(native)) {
             native_fail(native);
             return false;
@@ -451,6 +469,8 @@ bool native_publish(struct NativeDesktop* native) {
             return false;
         }
         native->ready = true;
+        if (native->inventory_changed)
+            native->inventory_changed(native->attach_context);
         wlr_log(WLR_DEBUG, "All native outputs ready");
     }
     return true;

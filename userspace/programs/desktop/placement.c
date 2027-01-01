@@ -120,16 +120,18 @@ struct SizeHints size_hints(struct View* view) {
         const xcb_size_hints_t* h = view->x11->size_hints;
         const bool min = h && (h->flags & XCB_ICCCM_SIZE_HINT_P_MIN_SIZE);
         const bool max = h && (h->flags & XCB_ICCCM_SIZE_HINT_P_MAX_SIZE);
-        int w = x + clamp_axis(min ? h->min_width : 1, 1, UINT16_MAX);
-        int height = y + clamp_axis(min ? h->min_height : 1, 1, UINT16_MAX);
-        return (struct SizeHints){
-            w,
-            height,
-            x + clamp_axis(max && h->max_width > 0 ? h->max_width : UINT16_MAX, w - x, UINT16_MAX),
-            y + clamp_axis(max && h->max_height > 0 ? h->max_height : UINT16_MAX, height - y,
-                           UINT16_MAX),
-            x,
-            y};
+        uint32_t scale = view->desktop->x11_scale120;
+        int w = clamp_axis(min ? h->min_width : 1, 1, UINT16_MAX);
+        int height = clamp_axis(min ? h->min_height : 1, 1, UINT16_MAX);
+        int max_w = clamp_axis(max && h->max_width > 0 ? h->max_width : UINT16_MAX, w, UINT16_MAX);
+        int max_h =
+            clamp_axis(max && h->max_height > 0 ? h->max_height : UINT16_MAX, height, UINT16_MAX);
+        return (struct SizeHints){x + clamp_axis(x11_logical(w, scale), 1, UINT16_MAX),
+                                  y + clamp_axis(x11_logical(height, scale), 1, UINT16_MAX),
+                                  x + clamp_axis(x11_logical(max_w, scale), 1, UINT16_MAX),
+                                  y + clamp_axis(x11_logical(max_h, scale), 1, UINT16_MAX),
+                                  x,
+                                  y};
     }
     const struct wlr_xdg_toplevel_state* client = &view->toplevel->current;
     int w = clamp_axis((int64_t)client->min_width + x, x + 1, INT_MAX);
@@ -187,16 +189,18 @@ void place_window(struct View* view) {
     int h = clamp_axis((int64_t)anchor.height * 2 / 3, hints.min_h, hints.max_h);
     // X11 chooses an initial content size before the WM sees MapRequest.
     if (view->x11) {
-        w = view->x11->width + hints.extra_w;
-        h = view->x11->height + hints.extra_h;
+        w = x11_logical(view->x11->width, view->desktop->x11_scale120) + hints.extra_w;
+        h = x11_logical(view->x11->height, view->desktop->x11_scale120) + hints.extra_h;
     }
     view->floating = (struct wlr_box){anchor.x + (anchor.width - w) / 2,
                                       anchor.y + (anchor.height - h) / 2, w, h};
     if (view->x11 && view->x11->size_hints &&
         (view->x11->size_hints->flags & XCB_ICCCM_SIZE_HINT_US_POSITION)) {
         const struct wlr_scene_node* root = &view_output(view)->root->node;
-        view->floating.x = view->x11->x - root->x - hints.extra_w / 2;
-        view->floating.y = view->x11->y - root->y - hints.extra_h + hints.extra_w / 2;
+        view->floating.x =
+            x11_logical(view->x11->x, view->desktop->x11_scale120) - root->x - hints.extra_w / 2;
+        view->floating.y = x11_logical(view->x11->y, view->desktop->x11_scale120) - root->y -
+                           hints.extra_h + hints.extra_w / 2;
     }
     layout_view(view, true);
 }

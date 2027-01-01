@@ -23,11 +23,13 @@ function(client_binding name xml)
     endforeach()
 endfunction()
 set(data "${CMAKE_SYSROOT}/usr/share")
+client_binding(display_control "${data}/tunix-wayland/tvvt-display-v1.xml")
 client_binding(shell "${data}/tunix-wayland/tvvt-shell-v1.xml")
 client_binding(appearance "${data}/tunix-wayland/tunix-appearance-v1.xml")
 find_package(Freetype REQUIRED)
 find_package(Fontconfig REQUIRED)
 add_executable(tunix-appearance appearance.cpp sound_model.cpp sound_model.hpp fonts.cpp admin_grant.cpp time_page.cpp users_page.cpp session.c
+    display_page.cpp display_layout.cpp display_control.h display_control.c
     shell.h shell.c appearance.h appearance.c)
 target_include_directories(tunix-appearance PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
 target_link_libraries(tunix-appearance PRIVATE xkbcommon Qt6::Widgets Qt6::Concurrent tunix-audio wayland-client

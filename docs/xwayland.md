@@ -46,6 +46,22 @@ The GL version, extensions and maximum dimensions depend on the active
 display or call `eglGetDisplay` with that display. The default EGL display
 remains surfaceless. An X display does not grant modesetting authority.
 
+## X11 scaling
+
+In [Display settings](tvvt-controls.md#displays-and-scaling), choose how
+TVVT handles legacy X windows. Both choices keep native Wayland clients on
+their own per-output scales.
+
+| Policy | X desktop | Best fit |
+| --- | --- | --- |
+| Scaled by TVVT (default) | One X pixel per logical pixel. The compositor samples the window at each destination's scale. | Older apps and mixed-density monitors. Enlargement can soften text. |
+| Applications scale themselves | One X grid at the primary's scale when Xwayland starts. TVVT supplies Xft DPI and cursor size hints. | DPI-aware clients can draw at native resolution on the primary. Apps that ignore DPI can look small. Other monitors may still require resampling. |
+
+Xwayland starts on demand. A running server keeps its grid so existing
+windows, menus, pointer coordinates and grabs stay consistent. A changed
+policy takes effect at the next server start. Signing out and back in
+guarantees a new server.
+
 ## Inspecting a running desktop
 
 | Command | What to look for |
@@ -103,7 +119,7 @@ when clients should not share an X display.
 | Windows | TVVT associates an X window with its current Wayland surface. Withdrawal ends that association. A later map can pair the same X ID with a new surface. |
 | Placement | Normal windows use the desktop's decorations and layout. The X adapter translates root coordinates, size increments, transient parents and state changes. Override-redirect menus follow their owner without a separate task. |
 | Focus | ICCCM No Input windows leave the keyboard with the current client. A background X activation request cannot take focus from a native application or switch workspaces. |
-| Outputs | RandR follows the Wayland layout. The X root can retain a larger extent after a scale or topology change. `_NET_WORKAREA` describes a bounding rectangle. TVVT places windows using each output's own usable area. |
+| Outputs | RandR follows TVVT's primary and each independent output. Adjacent screens share a rounded edge on the X grid. The X root is limited by RandR's 32767-pixel axes. `_NET_WORKAREA` gives a bounding rectangle. TVVT places windows using each output's own usable area. |
 | Clipboard | X access to the regular clipboard and the mouse selection (`PRIMARY`) requires X keyboard focus. They have separate owners. Large X selections use INCR handshakes with nonblocking writes to the receiver. |
 | Drag and drop | X and Wayland clients exchange XDND offers. For X-to-Wayland copies TVVT validates a real seat grab and hit-tests the native destination. The bridge offers copy only in this direction. |
 | Transport | Eligible streams use [direct Unix I/O](unix-direct.md). Ancillary descriptors retain kernel ordering. MIT-SHM supports both descriptor-backed and System V segments. The client must wait for server consumption before reusing pixels. |

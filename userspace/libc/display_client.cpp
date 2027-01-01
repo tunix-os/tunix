@@ -10,7 +10,7 @@
 #include <tunix/display_frame.h>
 #include <tunix/display_pool.h>
 #include <tunix/display_layout.h>
-#include <tunix/display_metadata.h>
+#include <tunix/display_desktop.h>
 #include <tunix/ipc.h>
 #include <stdlib.h>
 #include <string.h>
@@ -87,7 +87,16 @@ int select_connector(int fd, unsigned& connector, tunix_display_connector& chose
 }
 
 int send_open(int scope, int fd, const tunix_display_open& open,
-              const tunix_display_connector& chosen, tunix_display_metadata* result) {
+              const tunix_display_connector& chosen, tunix_display_metadata* result,
+              bool desktop = false) {
+    if (desktop) {
+        if (!(chosen.enabled & TU_DISPLAY_HAS_METADATA) || !result ||
+            result->provider != open.provider)
+            return fail(ESTALE);
+        tunix_display_checked_open checked{
+            TU_DISPLAY_DESKTOP_OPEN, 0, result->revision, result->output, result->timing, open};
+        return service::control::send(fd, &checked, sizeof(checked)) == sizeof(checked) ? 0 : -1;
+    }
     if (!(chosen.enabled & TU_DISPLAY_HAS_METADATA)) {
         if (result) {
             *result = {};
@@ -130,13 +139,15 @@ int send_open(int scope, int fd, const tunix_display_open& open,
 }
 
 int prepare(Lease& lease, int scope, unsigned connector, tunix_pixel_output& output,
-            tunix_display_metadata* meta) {
+            tunix_display_metadata* meta, bool desktop) {
     tunix_display_connector chosen;
     uint64_t provider;
     if (select_connector(lease.fd, connector, chosen, provider))
         return -1;
     if ((chosen.enabled & TU_DISPLAY_POOL_AVAILABLE) &&
         !(chosen.enabled & TU_DISPLAY_LINEAR_AVAILABLE)) {
+        if (desktop)
+            return fail(ENOTSUP);
         close(lease.fd);
         lease.fd = -1;
         tunix_display_metadata current{};
@@ -156,9 +167,13 @@ int prepare(Lease& lease, int scope, unsigned connector, tunix_pixel_output& out
         output = {lease.staging, current.width, current.height, current.width * 4, &lease};
         return 0;
     }
+    if (desktop) {
+        chosen.width = meta->width;
+        chosen.height = meta->height;
+    }
     const unsigned session = tunix_display_software_session(chosen.enabled);
     const tunix_display_open open{session, connector, chosen.width, chosen.height, provider, 1};
-    if (send_open(scope, lease.fd, open, chosen, meta) || !readable(lease.fd))
+    if (send_open(scope, lease.fd, open, chosen, meta, desktop) || !readable(lease.fd))
         return -1;
     service::control::Received writer;
     tunix_display_linear_offer layout{};
@@ -380,9 +395,8 @@ extern "C" int tunix_display_begin_gpu(int scope, unsigned connector, tunix_gpu_
     return tunix_display_begin_gpu_output(scope, connector, output, nullptr);
 }
 
-extern "C" int tunix_display_begin_gpu_output(int scope, unsigned connector,
-                                              tunix_gpu_output* output,
-                                              tunix_display_metadata* meta) {
+static int begin_gpu(int scope, unsigned connector, tunix_gpu_output* output,
+                     tunix_display_metadata* meta, bool desktop) {
     if (!output)
         return fail(EINVAL);
     *output = {-1, 0, 0, 0};
@@ -396,10 +410,14 @@ extern "C" int tunix_display_begin_gpu_output(int scope, unsigned connector,
         meta = &local;
     int result = select_connector(fd, connector, chosen, provider);
     if (!result) {
+        if (desktop) {
+            chosen.width = meta->width;
+            chosen.height = meta->height;
+        }
         const tunix_display_open open{TU_DISPLAY_GPU_SESSION, connector, chosen.width,
                                       chosen.height,          provider,  0};
         uint32_t error;
-        if (send_open(scope, fd, open, chosen, meta) || !readable(fd))
+        if (send_open(scope, fd, open, chosen, meta, desktop) || !readable(fd))
             result = -1;
         else if (recv(fd, &error, sizeof(error), MSG_TRUNC) != sizeof(error))
             result = fail(EPROTO);
@@ -413,6 +431,12 @@ extern "C" int tunix_display_begin_gpu_output(int scope, unsigned connector,
     }
     *output = {fd, chosen.width, chosen.height, meta->render_provider};
     return 0;
+}
+
+extern "C" int tunix_display_begin_gpu_output(int scope, unsigned connector,
+                                              tunix_gpu_output* output,
+                                              tunix_display_metadata* meta) {
+    return begin_gpu(scope, connector, output, meta, false);
 }
 
 extern "C" int tunix_display_present_gpu(const tunix_gpu_output* output, int leaf) {
@@ -447,8 +471,8 @@ extern "C" int tunix_display_begin(int scope, unsigned connector, tunix_pixel_ou
     return tunix_display_begin_output(scope, connector, output, nullptr);
 }
 
-extern "C" int tunix_display_begin_output(int scope, unsigned connector, tunix_pixel_output* output,
-                                          tunix_display_metadata* meta) {
+static int begin_linear(int scope, unsigned connector, tunix_pixel_output* output,
+                        tunix_display_metadata* meta, bool desktop) {
     if (!output)
         return fail(EINVAL);
     *output = {};
@@ -461,13 +485,18 @@ extern "C" int tunix_display_begin_output(int scope, unsigned connector, tunix_p
         return fail(ENOMEM);
     }
     auto* lease = new (storage) Lease(fd);
-    if (prepare(*lease, scope, connector, *output, meta)) {
+    if (prepare(*lease, scope, connector, *output, meta, desktop)) {
         const int error = errno;
         lease->~Lease();
         free(lease);
         return fail(error);
     }
     return 0;
+}
+
+extern "C" int tunix_display_begin_output(int scope, unsigned connector, tunix_pixel_output* output,
+                                          tunix_display_metadata* meta) {
+    return begin_linear(scope, connector, output, meta, false);
 }
 
 static int write_damage(PresentationSlot& command, uint64_t& sequence, size_t capacity,
@@ -652,8 +681,8 @@ static int pool_events(tunix_display_pool& pool, uint64_t provider) {
     return 0;
 }
 
-extern "C" int tunix_display_pool_begin(int scope, unsigned connector, tunix_display_metadata* meta,
-                                        tunix_display_pool** result) {
+static int begin_pool(int scope, unsigned connector, tunix_display_metadata* meta,
+                      tunix_display_pool** result, bool desktop) {
     if (!result || !meta)
         return fail(EINVAL);
     *result = nullptr;
@@ -672,9 +701,13 @@ extern "C" int tunix_display_pool_begin(int scope, unsigned connector, tunix_dis
     if (!error && !(chosen.enabled & TU_DISPLAY_POOL_AVAILABLE))
         error = fail(ENOTSUP);
     if (!error) {
+        if (desktop) {
+            chosen.width = meta->width;
+            chosen.height = meta->height;
+        }
         tunix_display_open open{TU_DISPLAY_POOL_SESSION, connector, chosen.width,
                                 chosen.height,           provider,  1};
-        error = send_open(scope, fd, open, chosen, meta);
+        error = send_open(scope, fd, open, chosen, meta, desktop);
         if (!error)
             error = pool_events(*pool, provider);
     }
@@ -688,6 +721,11 @@ extern "C" int tunix_display_pool_begin(int scope, unsigned connector, tunix_dis
     pool->group.height = chosen.height;
     *result = pool;
     return 0;
+}
+
+extern "C" int tunix_display_pool_begin(int scope, unsigned connector, tunix_display_metadata* meta,
+                                        tunix_display_pool** result) {
+    return begin_pool(scope, connector, meta, result, false);
 }
 
 extern "C" int tunix_display_pool_grow(tunix_display_pool* pool, tunix_display_source** result,
@@ -858,4 +896,76 @@ static int submit_staging(Lease& lease, const tunix_pixel_output& out,
         return -1;
     lease.last = source;
     return 0;
+}
+
+// The control connection is used only during configuration. Normal frame
+// submission continues on the original pool, linear or GPU transport.
+static int desktop_control(int scope, void* message, size_t bytes, void* reply, size_t expected,
+                           uint64_t& provider) {
+    int fd = tunix_service_connect(scope, "display", SOCK_NONBLOCK | SOCK_CLOEXEC);
+    if (fd < 0)
+        return -1;
+    const auto exchange = [&]() -> int {
+        if (!readable(fd))
+            return errno;
+        tunix_display_inventory header{};
+        const auto n = recv(fd, &header, sizeof(header), MSG_TRUNC);
+        if (header.version != 1 || !header.provider ||
+            n != ssize_t(sizeof(header) + size_t(header.count) * sizeof(tunix_display_connector)))
+            return EPROTO;
+        if (provider && provider != header.provider)
+            return ESTALE;
+        provider = header.provider;
+        if (service::control::send(fd, message, bytes) != ssize_t(bytes) || !readable(fd))
+            return errno;
+        return recv(fd, reply, expected, MSG_TRUNC) == ssize_t(expected) ? 0 : EPROTO;
+    };
+    int error = exchange();
+    close(fd);
+    return error ? fail(error) : 0;
+}
+
+extern "C" int tunix_display_test_mode(int scope, unsigned connector,
+                                       const tunix_display_metadata* meta, int accelerated,
+                                       tunix_display_sink* sink) {
+    if (!meta || !sink || !(meta->flags & TU_DISPLAY_DESKTOP_MODES))
+        return fail(EINVAL);
+    tunix_display_checked_open request{
+        TU_DISPLAY_DESKTOP_TEST,
+        0,
+        meta->revision,
+        meta->output,
+        meta->timing,
+        {accelerated ? TU_DISPLAY_GPU_SESSION : TU_DISPLAY_LINEAR_SESSION, connector, meta->width,
+         meta->height, meta->provider, 0}};
+    if (desktop_control(scope, &request, sizeof(request), sink, sizeof(*sink),
+                        request.session.provider))
+        return -1;
+    if (sink->version != request.version)
+        return fail(EPROTO);
+    return sink->error ? fail(sink->error) : 0;
+}
+
+extern "C" int tunix_display_begin_mode(int scope, unsigned connector,
+                                        const tunix_display_metadata* mode, tunix_gpu_output* gpu,
+                                        tunix_display_pool** pool, tunix_pixel_output* linear) {
+    if (!mode || !(mode->flags & TU_DISPLAY_DESKTOP_MODES) || !mode->width || !mode->height ||
+        (gpu ? (pool || linear) : (!pool || !linear)))
+        return fail(EINVAL);
+    auto selected = *mode;
+    if (gpu)
+        return begin_gpu(scope, connector, gpu, &selected, true);
+    *linear = {};
+    if (!begin_pool(scope, connector, &selected, pool, true))
+        return 0;
+    return errno == ENOTSUP ? begin_linear(scope, connector, linear, &selected, true) : -1;
+}
+
+extern "C" int tunix_display_withdraw_desktop(int scope, uint64_t process) {
+    tunix_display_revoke_request request{TU_DISPLAY_DESKTOP_REVOKE, 0, 0, process};
+    uint32_t status;
+    if (desktop_control(scope, &request, sizeof(request), &status, sizeof(status),
+                        request.provider))
+        return -1;
+    return status ? fail(status) : 0;
 }
