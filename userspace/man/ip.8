@@ -1,6 +1,6 @@
 .\" SPDX-License-Identifier: GPL-2.0-or-later
 .\" Copyright (c) 2026 Tunix contributors
-.Dd December 22, 2026
+.Dd January 1, 2027
 .Dt IP 8
 .Os Tunix
 .Sh NAME
@@ -80,8 +80,20 @@ Inspect the upstreams, options and domain rules.
 .It Cm set Ar endpoint ...
 Replace the server list and clear domain rules.
 Use IPv4[:port], IPv6 or [IPv6]:port.
+.It Cm doh Ar endpoint Ar https-url
+Replace static upstreams and rules with one HTTPS resolver.
+The numeric endpoint defaults to port 443.
+Use a hostname and path in the URL.
+The transport checks the server certificate and never falls back to plaintext.
+.It Cm dnssec Cm off | validate | require
+Configure validation independently of the transport.
+Use validate to accept securely signed answers and proven unsigned delegations.
+Use require to exclude unsigned domains.
+Both require EDNS.
+The default is off.
 .It Cm clear
-Remove upstreams and rules.
+Remove static upstreams and rules, retaining options including DNSSEC.
+Learned servers may become active again.
 .It Cm bind Ar index Cm dev Ar interface
 Restrict the indexed server to one link.
 .It Cm route Ar domain Op Ar index ...
@@ -100,7 +112,7 @@ Read /etc/network/resolver.conf or the specified policy file.
 Import a nameserver-only resolv.conf, by default /etc/resolv.conf.
 .It Cm export-resolv
 Print nameserver lines.
-Refuse to discard scopes, custom ports or domain rules that cannot be
+Refuse to discard HTTPS, DNSSEC, scopes, custom ports or domain rules that cannot be
 represented.
 .El
 .Pp

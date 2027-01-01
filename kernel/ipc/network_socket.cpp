@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (c) 2026 Tunix contributors
 
+#include <tunix/internal/doh.h>
 #include "funded.hpp"
 #include <tunix/network_receive.hpp>
 #include <kernel/cap_profile.hpp>
@@ -19,6 +20,7 @@
 #include <tunix/socket_options.h>
 #include <tunix/network_management.h>
 #include <tunix/network_context.h>
+#include <tunix/service.h>
 #include <tunix/network_direct.hpp>
 #include "../proc/user_internal.hpp"
 #include <new>
@@ -160,6 +162,7 @@ struct Endpoint {
     uint64_t receive_timeout = 0, send_timeout = 0;
     unsigned references = 1; // Registry owner and transient wake pins.
     bool alive = false, closing = false;
+    bool dns_https = false; // Outbound TCP to the parent provider's approved DNS destinations.
 };
 
 ObjectIndex endpoints, remote_endpoints; // Both protected by the broker lock.
@@ -1240,13 +1243,8 @@ long management_vector(int descriptor, uintptr_t address) {
     const auto record_bytes = ipv4  ? sizeof(tunix_net_record)
                               : dns ? 1
                                     : sizeof(tunix_net_ipv6_record);
-    constexpr size_t maximum_dns_bytes =
-        sizeof(tunix_dns_policy_header) +
-        TUNIX_DNS_STATIC_SERVERS_MAX * sizeof(tunix_dns_upstream) +
-        TUNIX_DNS_STATIC_ROUTES_MAX * sizeof(tunix_dns_suffix) +
-        TUNIX_DNS_STATIC_SERVERS_MAX * TUNIX_DNS_STATIC_ROUTES_MAX * sizeof(uint32_t);
-    if (dns && input.count > maximum_dns_bytes)
-        return -TU_E2BIG;
+    // DNS includes variable-length URLs. The sealed vector and mapping
+    // budgets bound storage. Only the provider knows the record layout.
     constexpr size_t page_mask = 4095;
     if (input.count > (SIZE_MAX - page_mask) / record_bytes)
         return -TU_EOVERFLOW;
@@ -1786,10 +1784,14 @@ namespace {
 long create_endpoint(unsigned kind, unsigned flags, const tunix_resolve_query* query) {
     auto& p = *user::current_task()->process;
     const auto context = __atomic_load_n(&p.network_context, __ATOMIC_ACQUIRE);
+    const bool https = user::active_service_role(p) == service_image::Role::dns_https;
+    if (https && (query || !stream(kind)))
+        return -TU_EPERM; // No DNS recursion or plaintext UDP from the helper.
     Endpoint* e = nullptr;
     const auto allocation = allocate_endpoint(context, kind, e);
     if (allocation)
         return allocation;
+    e->dns_https = https;
     Buffer storage;
     auto* memory_file = memory::allocate(sizeof(vfs::File));
     if (!storage.message || !memory_file) {
@@ -1852,6 +1854,8 @@ long listen(int descriptor, int backlog) {
     if (pin.error)
         return pin.error;
     auto& e = *static_cast<Endpoint*>(pin.file->context);
+    if (e.dns_https)
+        return -TU_EPERM;
     if (!stream(e.type))
         return -TU_ENOTSUP;
     Buffer storage;
@@ -1967,6 +1971,13 @@ long address(int descriptor, unsigned operation, uintptr_t address, uintptr_t le
     m.request.operation = wire::Operation(operation);
     if (operation == unsigned(wire::Operation::bind) ||
         operation == unsigned(wire::Operation::connect)) {
+        if (e.dns_https) {
+            if (operation != unsigned(wire::Operation::connect))
+                return -TU_EPERM;
+            // A private marker on broker-only CONNECT. The network service
+            // checks the current endpoint set before admitting a SYN.
+            m.request.argument[1] = TU_ROLE_DOH;
+        }
         AddressValue value{};
         auto error = decode_address(e.type, address, length, value, operation == 3);
         if (error)

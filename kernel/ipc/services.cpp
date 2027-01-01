@@ -291,6 +291,13 @@ long get_scope(int descriptor, uint64_t rights, vfs::File*& file,
              static_cast<Scope*>(current->context)->role == service_image::Role::gpu_driver))
             *delegated = {TU_ROLE_INIT, TUNIX_SERVICE_PEER_SUPERVISOR, caller.incarnation,
                           directory.image, 0};
+        if (delegated && !delegated->flags && directory.supervisor == caller.pid &&
+            directory.incarnation == caller.incarnation &&
+            directory.image == __atomic_load_n(&caller.image_epoch, __ATOMIC_ACQUIRE) &&
+            user::active_service_role(caller) == service_image::Role::network &&
+            static_cast<Scope*>(current->context)->role == service_image::Role::dns_https)
+            *delegated = {TU_ROLE_NETWORK, TUNIX_SERVICE_PEER_SUPERVISOR, caller.incarnation,
+                          directory.image, 0};
         vfs::put(file);
         file = current;
     }

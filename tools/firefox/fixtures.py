@@ -135,11 +135,11 @@ def prepare(cc, packages, output, desktop):
         helper('peer', '-DFIREFOX_WEBGL_CTS', '-lssl', '-lcrypto')
     else:
         helper('peer', '-lssl', '-lcrypto')
+    helper('checkpoint')
     if not desktop:
         helper('pixels', '-lpng')
         helper('loopback')
         helper('datagrams')
-        helper('checkpoint')
         headers = packages / 'usr/share/firefox-esr-tests/include'
         helper('runtime', '-I' + str(headers / 'nss'), '-I' + str(headers / 'nspr'),
                '-DXP_UNIX', '-DXP_TUNIX', '-DNO_NSPR_10_SUPPORT', '-L' + str(mozilla),

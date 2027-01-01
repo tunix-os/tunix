@@ -42,6 +42,8 @@ private:
     }
 
     unsigned legacy_locked(tunix_dns_config& out, tunix_dns_config6* six) const {
+        if (options_.dnssec || static_.urls.size())
+            return EOPNOTSUPP;
         if (static_.servers.size() > 8 || static_.routes.size() > 16)
             return E2BIG;
         unsigned searches = 0;
@@ -308,12 +310,39 @@ public:
         RetryPolicy r{c.timeout_ns,      c.retry_ns, c.retry_cap_ns,
                       c.backpressure_ns, c.rounds,   c.udp_payload};
         SelectionPolicy s{c.aliases, c.addresses, c.targets};
-        return !(c.reserved || c.reserved2 || c.ndots > 15 || !r.valid() || !s.valid() ||
-                 !c.jobs_per_turn || c.jobs_per_turn > 8 || !c.events_per_turn ||
-                 c.events_per_turn > 4 || !c.scan_steps || c.scan_steps > 256 || !c.completions ||
-                 c.completions > 256 || !c.stops || c.stops > 8 || !c.reclaim_steps ||
-                 c.reclaim_steps > 8192 || c.positive_ttl > 0x7fffffffu ||
-                 c.negative_ttl > 0x7fffffffu);
+        return !(c.reserved || c.dnssec > TU_DNSSEC_REQUIRE || (c.dnssec && !c.udp_payload) ||
+                 c.ndots > 15 || !r.valid() || !s.valid() || !c.jobs_per_turn ||
+                 c.jobs_per_turn > 8 || !c.events_per_turn || c.events_per_turn > 4 ||
+                 !c.scan_steps || c.scan_steps > 256 || !c.completions || c.completions > 256 ||
+                 !c.stops || c.stops > 8 || !c.reclaim_steps || c.reclaim_steps > 8192 ||
+                 c.positive_ttl > 0x7fffffffu || c.negative_ttl > 0x7fffffffu);
+    }
+
+    /** Only checked on a new connect from the signed DNS transport.
+     * Numeric address and port must both appear in the active HTTPS set. */
+    bool permits_https(const socket::Message& message) {
+        configuration::SharedArray<Server> servers;
+        pthread_mutex_lock(&mutex_);
+        servers = static_.servers;
+        pthread_mutex_unlock(&mutex_);
+        for (const auto& server : servers) {
+            if (!server.https.size())
+                continue;
+            if (server.ipv6 && message.request.payload_bytes == sizeof(socket::Address6)) {
+                socket::Address6 address{};
+                memcpy(&address, message.data, sizeof(address));
+                if (!address.scope && server.port == read16(address.port) &&
+                    !memcmp(server.address6.bytes, address.address, 16))
+                    return true;
+            } else if (!server.ipv6 && message.request.payload_bytes == sizeof(socket::Address)) {
+                socket::Address address{};
+                memcpy(&address, message.data, sizeof(address));
+                if (server.port == read16(address.port) &&
+                    server.address == read32(address.address))
+                    return true;
+            }
+        }
+        return false;
     }
 
     bool has_ipv6() {
@@ -340,7 +369,7 @@ public:
     int dump(tunix_net_message& message) {
         auto& dump = message.resolver_dump;
         if (message.count || message.quiet_remaining_ns || dump.reserved ||
-            dump.kind > TU_NET_DNS_MEMBERS)
+            dump.kind > TU_NET_DNS_HTTPS)
             return EINVAL;
         StaticPolicy policy;
         pthread_mutex_lock(&mutex_);
@@ -351,7 +380,8 @@ public:
                 return EINVAL;
             }
             dump.header = {options_, uint32_t(static_.servers.size()),
-                           uint32_t(static_.routes.size()), uint32_t(static_.members.size()), 0};
+                           uint32_t(static_.routes.size()), uint32_t(static_.members.size()),
+                           uint32_t(static_.urls.size())};
             message.generation = current;
             pthread_mutex_unlock(&mutex_);
             return 0;
@@ -383,6 +413,8 @@ public:
         if (dump.kind == TU_NET_DNS_SUFFIXES)
             return page(dump.suffixes, policy.routes.size(),
                         [&](size_t i) { return policy.suffix(i); });
+        if (dump.kind == TU_NET_DNS_HTTPS)
+            return page(dump.https, policy.urls.size(), [&](size_t i) { return policy.urls[i]; });
         return page(dump.members, policy.members.size(),
                     [&](size_t i) { return policy.members[i]; });
     }
@@ -392,7 +424,11 @@ public:
         if (!bytes || size < sizeof(tunix_dns_policy_header))
             return EINVAL;
         const auto& header = *static_cast<const tunix_dns_policy_header*>(bytes);
-        if (header.reserved || !valid(header.options))
+#if !TUNIX_DNS_SECURITY
+        if (header.https_bytes || header.options.dnssec)
+            return EOPNOTSUPP;
+#endif
+        if (!valid(header.options))
             return EINVAL;
         const auto servers = header.server_count, routes = header.route_count;
         if (servers > StaticPolicy::maximum_servers || routes > StaticPolicy::maximum_routes ||
@@ -401,14 +437,16 @@ public:
         const auto server_bytes = servers * sizeof(tunix_dns_upstream);
         const auto route_bytes = routes * sizeof(tunix_dns_suffix);
         const auto member_bytes = header.member_count * sizeof(uint32_t);
-        if (size != sizeof(header) + server_bytes + route_bytes + member_bytes)
+        if (size != sizeof(header) + server_bytes + route_bytes + member_bytes + header.https_bytes)
             return EINVAL;
         const auto* upstreams = reinterpret_cast<const tunix_dns_upstream*>(&header + 1);
         const auto* suffixes = reinterpret_cast<const tunix_dns_suffix*>(upstreams + servers);
         const auto* members = reinterpret_cast<const uint32_t*>(suffixes + routes);
         StaticPolicy next;
-        if (const auto error = next.prepare(upstreams, servers, suffixes, routes, members,
-                                            header.member_count, admit))
+        if (const auto error =
+                next.prepare(upstreams, servers, suffixes, routes, members, header.member_count,
+                             admit, reinterpret_cast<const uint8_t*>(members + header.member_count),
+                             header.https_bytes))
             return error;
         pthread_mutex_lock(&mutex_);
         int error = generation_ == UINT64_MAX ? EOVERFLOW : EAGAIN;

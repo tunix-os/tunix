@@ -21,7 +21,7 @@
     "--without-libpsl",
     "--without-libidn2",
     "--without-libssh2",
-    "--without-nghttp2",
+    "--with-nghttp2",
     "--without-nghttp3",
     "--without-brotli",
     "--without-zstd",
@@ -59,7 +59,8 @@
       "runtime_dependencies": [
         "libssl3t64",
         "zlib1g",
-        "ca-certificates"
+        "ca-certificates",
+        "libnghttp2-14"
       ],
       "breaks": [
         "curl<0:8.23.0-1"
@@ -81,7 +82,8 @@
       "runtime_dependencies": [
         "libcurl4t64",
         "libssl-dev",
-        "zlib1g-dev"
+        "zlib1g-dev",
+        "libnghttp2-dev"
       ],
       "breaks": [
         "curl<0:8.23.0-1"
@@ -93,10 +95,11 @@
   },
   "build_dependencies": [
     "libssl-dev",
-    "zlib1g-dev"
+    "zlib1g-dev",
+    "libnghttp2-dev"
   ],
   "runtime_dependencies": [
     "libcurl4t64"
   ],
-  "package_revision": 1
+  "package_revision": 2
 }

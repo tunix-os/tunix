@@ -54,7 +54,7 @@ def system_manifest(name, version, target, dependencies=(), **metadata):
                 target=target, runtime_dependencies=list(dependencies), files={}, **metadata)
 
 
-def seed(tree, assembly, base_paths, inventory, *, version, api, native):
+def seed(tree, assembly, base_paths, inventory, *, version, api, native, linked=None):
     """Bind reviewed assembly metadata to final image paths and bytes."""
     target = json.loads(TARGET.read_bytes())
     manifests = assembly['packages']
@@ -80,8 +80,14 @@ def seed(tree, assembly, base_paths, inventory, *, version, api, native):
     by_name = {record['name']: record for record in manifests}
     # Include the metapackage's copyright in its archive too. Keep core
     # notices in the installed ownership database alongside the boot payload.
-    notices = {port_notices.install(tree, name, port_notices.project(name)): name
-               for name in system}
+    notices = {}
+    for name in system:
+        notice = port_notices.project(name)
+        if name == CORE and linked and linked.is_file():
+            # Link the notices of the actual static library providers, even
+            # when the image has no corresponding development packages.
+            notice += '\n\n' + port_notices.read_text(linked)
+        notices[port_notices.install(tree, name, notice)] = name
     entries = inventory(tree)
     for path, entry in entries.items():
         if (entry['kind'] == 'directory' or path == STATE or path.startswith(STATE + '/')):

@@ -75,5 +75,13 @@
     "after": "b56153f0087e8c7732381b1dfbf440e0d6a3f4924e2abc028ae67f5fc0f6206d",
     "legacy": "472714d697976995f5953c5636c048fbd2dc31ba4cec5c58615baba7a0b4239d",
     "interface_flags": "cf099916f4247b4647605dfa6f3d73b5dde2fb19ebe4dcc758ab6427717d8611"
+  },
+  "usr/include/tunix/network_management.h": {
+    "dns_transport": "dc758fc64a1acd14cff1c5e97bcb094bb28ad848e2bd8c383957e476abc88957",
+    "after": "b011114e789ff58a7bd274b7d5533d6af5578a5ca9ef2df1b2e7ccaf3c5419f4"
+  },
+  "usr/include/tunix/resolver.h": {
+    "dns_transport": "39814b9f88b27ecb7a2e294e9988949d1e93b73b2b12fdfa7bed88232b1f8c76",
+    "after": "dcf9c823759bd2603b0d8e01d5656ee783bc58961ea486c2d39c3c5a75a70002"
   }
 }

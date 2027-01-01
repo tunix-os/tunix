@@ -215,7 +215,7 @@ def main():
     if args.https_tools:
         import https_fixture
         with https_fixture.server(benchmark=args.https_benchmark, output=vm / 'https-linux.json',
-                                  pins=args.vcpu_pins, helpers=args.helper_cpus) as (port, cert, http_port):
+                                  pins=args.vcpu_pins, helpers=args.helper_cpus) as (port, cert, http_port, h2_port):
             with tempfile.TemporaryDirectory(prefix='https-root-', dir=build) as work:
                 overlay = Path(work) / 'packages'
                 shutil.copytree(build / 'ports-root', overlay, symlinks=True)
@@ -224,7 +224,8 @@ def main():
                                   packages=overlay, network='user', size_mb=512)
                 subprocess.run([*harness,
                     '--shell', '--shell-kind', 'busybox', '--one-disk', '--sdk-smoke',
-                    '--https-tools', '--https-port', str(port), '--https-http-port', str(http_port), '--nic', '--root-source', str(root),
+                    '--https-tools', '--https-port', str(port), '--https-http-port', str(http_port),
+                    '--https-h2-port', str(h2_port), '--nic', '--root-source', str(root),
                     '--vcpu-pins', args.vcpu_pins, '--helper-cpus', args.helper_cpus,
                     *(['--https-benchmark'] if args.https_benchmark else []),
                     *(['--https-internet'] if args.https_internet else []),

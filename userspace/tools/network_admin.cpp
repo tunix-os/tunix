@@ -382,6 +382,8 @@ int network_admin_main(int argc, char** argv) {
         puts("       ip neigh flush  (all admitted interfaces)");
         puts("       ip dhcp show|renew|release INTERFACE");
         puts("       ip dns show|set IPv4[:PORT]...|clear|option NAME VALUE|load [FILE]");
+        puts("       ip dns doh ADDRESS[:PORT] https://HOST/PATH");
+        puts("       ip dns dnssec off|validate|require");
         puts("       ip dns import-resolv [FILE]|export-resolv");
         puts("       ip dns route|search DOMAIN [SERVER_INDEX...]|routes-clear");
         puts("       ip dns bind SERVER_INDEX dev INTERFACE");

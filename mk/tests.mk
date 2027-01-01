@@ -2916,11 +2916,13 @@ test-netdb-lookup:
 
 .PHONY: test-network-dns-tool
 test: test-network-dns-tool
-test-network-dns-tool: $(BUILD_DIR)/tests/network_dns_tool_test
-	$<
-$(BUILD_DIR)/tests/network_dns_tool_test: tests/network_dns_tool_test.cpp userspace/tools/network_dns.cpp userspace/tools/network_inventory.hpp userspace/tools/network_replace.hpp $(wildcard userspace/services/network/configuration/*.hpp) $(wildcard userspace/services/network/resolver/*.hpp) include/tunix/resolver.h include/tunix/network_management.h include/tunix/dns_text.hpp
+DNS_TOOL_TESTS := $(addprefix $(BUILD_DIR)/tests/network_dns_tool_,test protected_test)
+test-network-dns-tool: $(DNS_TOOL_TESTS)
+	@set -e; for probe in $^; do "$$probe"; done
+$(BUILD_DIR)/tests/network_dns_tool_protected_test: private DNS_TEST_FLAGS = -DTUNIX_DNS_SECURITY=1
+$(DNS_TOOL_TESTS): tests/network_dns_tool_test.cpp userspace/tools/network_dns.cpp userspace/tools/network_inventory.hpp userspace/tools/network_replace.hpp $(wildcard userspace/services/network/configuration/*.hpp) $(wildcard userspace/services/network/resolver/*.hpp) include/tunix/resolver.h include/tunix/network_management.h include/tunix/dns_text.hpp
 	@mkdir -p "$(@D)"
-	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -Iinclude -idirafter userspace/include -pthread -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
+	$(HOST_CXX) $(DNS_TEST_FLAGS) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -Iinclude -idirafter userspace/include -pthread -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
 
 .PHONY: test-network-dns-domains
 test: test-network-dns-domains
@@ -3735,6 +3737,20 @@ test-inotify test-inotify-uefi benchmark-inotify: check-qemu
 	  --root-source "$(INOTIFY_DIR)/root.img" --executables "$(INOTIFY_DIR)/userspace" \
 	  --disk "$(INOTIFY_DIR)/images/tunix$(if $(filter %-uefi,$@),-uefi).img" \
 	  --output "$(INOTIFY_DIR)/$@-$(IOMMU_TEST_VENDOR)"
+
+FONT_TEST_DIR ?= $(BUILD_DIR)/font-packages/$(ROOT_FS)
+.PHONY: test-fonts test-fonts-uefi
+test-fonts test-fonts-uefi: check-qemu
+	+$(MAKE) $(if $(filter %-uefi,$@),disk-uefi,disk) root-reset \
+	  BUILD_DIR="$(FONT_TEST_DIR)" ROOT_IMAGE="$(abspath $(FONT_TEST_DIR)/root.img)" \
+	  ROOT_DISK=1 ROOT_TRANSPORT=ahci ROOT_SIZE_MB=768 ROOT_LOGIN_POLICY=autologin ROOT_BOOT_TEST=1 \
+	  BUSYBOX=1 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0 LTO_DEFAULT=1 PORTS="fonts libfontconfig1"
+	$(PYTHON) tools/ahci_test.py --profile root --shell --shell-kind busybox --sdk-smoke --one-disk \
+	  --native-product fonts --vendor "$(IOMMU_TEST_VENDOR)" --memory-mib 8192 \
+	  $(if $(filter %-uefi,$@),--uefi) --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" \
+	  --root-source "$(FONT_TEST_DIR)/root.img" --executables "$(FONT_TEST_DIR)/userspace" \
+	  --disk "$(FONT_TEST_DIR)/images/tunix$(if $(filter %-uefi,$@),-uefi).img" \
+	  --output "$(FONT_TEST_DIR)/$@-$(IOMMU_TEST_VENDOR)"
 
 GVFS_DIR ?= $(BUILD_DIR)/gvfs/$(ROOT_FS)
 .PHONY: test-gvfs test-gvfs-uefi benchmark-gvfs

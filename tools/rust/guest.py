@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Copyright (c) 2026 Tunix contributors
 
-"""Exercise native Rust binaries as an ordinary user on a disposable Tunix disk."""
+"""Exercise native compiler binaries as an ordinary user on a disposable Tunix disk."""
 
 import argparse
 import subprocess
@@ -18,6 +18,7 @@ from toolchain_guest_config import bootstrap_memory_mib, default_jobs  # noqa: E
 
 def run():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--product', choices=['llvm', 'rust'], default='rust')
     parser.add_argument('work', type=Path)
     parser.add_argument('overlay', type=Path)
     parser.add_argument('script', type=Path)
@@ -103,7 +104,7 @@ def run():
                 '--one-disk',
                 *extra,
                 '--native-product',
-                'rust',
+                args.product,
                 '--build-cpus',
                 str(args.jobs),
                 '--memory-mib',

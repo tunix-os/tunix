@@ -1,0 +1,9 @@
+Tunix desktop fonts
+
+The fonts package installs the desktop collection. For a smaller image,
+install individual fonts-* packages. Fonts are shared through Fontconfig.
+TVVT Settings shows scalable UI faces and offers fixed-width faces for
+the terminal. A font must cover basic Latin to be an application default.
+Other faces contribute glyphs through automatic fallback.
+
+See /usr/share/doc/<package>/copyright for the licenses of each family.

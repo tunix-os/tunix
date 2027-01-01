@@ -66,9 +66,12 @@ inline constexpr unsigned socket_max_rights = 253;
  * Only the kernel supplies the sender, never a caller's control payload. */
 struct SocketRights {
     SocketRights* next = nullptr;
+    SocketRights* graph_next = nullptr; ///< Independent membership in one receiving endpoint.
+    SocketRights** graph_link = nullptr;
     unsigned position = 0;
     unsigned count = 0;
     unsigned capacity;
+    bool nested = false; ///< At least one retained endpoint can itself hold descriptors.
     tunix_ucred sender{};
 
     vfs::Descriptor* descriptors() {
@@ -119,7 +122,9 @@ long transfer_socket(vfs::File&, vfs::Transfer&, size_t, unsigned flags, bool se
 long message_socket(vfs::File&, uintptr_t header, unsigned flags, bool send, uint64_t outer_rights);
 void shutdown_socket(vfs::File&, int how, bool drain);
 /// Adopt the exact rights list on success. The caller starts with a null result.
-long collect_socket_rights(user::Process&, uintptr_t control, size_t bytes, SocketRights*& result);
+/// Only anonymous pair channels may reserve references to other pairs.
+long collect_socket_rights(user::Process&, uintptr_t control, size_t bytes, SocketRights*& result,
+                           const vfs::File* channel = nullptr);
 long nic_buffer_map(int, bool, uint64_t&, uint64_t&, uint32_t&);
 long network_delegate(uintptr_t);
 long nic_queue_control(unsigned, uintptr_t);
@@ -129,14 +134,14 @@ void set_login_peer(vfs::File& unpublished, const tunix_login_peer&);
 void set_service_peer(vfs::File& unpublished, const tunix_service_peer& peer,
                       uint64_t display_grant = 0);
 // Before publication only. Server endpoints of a controlled service cannot
-// survive exec; anonymous transports already prohibit descriptor transfer.
+// survive exec; service transports prohibit descriptor transfer.
 uint64_t account_incarnation();
 /// Pin the current signed account provider. Returns a lookup-only FD or negative errno.
 long install_account_directory(vfs::Files&, bool cloexec);
 /// Validate a storage broker directory in the caller's table and retain lookup only.
 long retain_storage_directory(vfs::Files&, int source);
 /// Anonymous streams, packet pairs, and private connection scopes can be
-/// handed to a new process directly. They still cannot be queued in SCM_RIGHTS.
+/// handed to a new process directly. Only pairs participate in the SCM_RIGHTS graph.
 bool worker_transport(const vfs::File&);
 bool worker_scope(const vfs::File&);
 

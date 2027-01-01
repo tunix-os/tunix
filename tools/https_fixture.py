@@ -22,17 +22,32 @@ PAYLOAD = b'Tunix verified HTTPS payload\n' * 1024
 LARGE = bytes(range(256)) * (64 * 4096)
 
 
+def certificate(work):
+    cert, key = work / 'peer.pem', work / 'peer.key'
+    subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes',
+                    '-keyout', str(key), '-out', str(cert), '-days', '2',
+                    '-subj', '/CN=tunix-https.test', '-addext',
+                    'subjectAltName=DNS:tunix-https.test,DNS:tunix-http.test,IP:10.0.2.2,IP:fec0::2,IP:127.0.0.1,IP:::1'],
+                   check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    return cert, key
+
+
+@contextlib.contextmanager
+def http2_server(work, *, registry=False):
+    script = Path(__file__).resolve().parents[1] / 'tests/ports/https-h2.cjs'
+    with subprocess.Popen(['node', script, *(['--registry'] if registry else [])], cwd=work, stdout=subprocess.PIPE, text=True) as peer:
+        try:
+            yield int(peer.stdout.readline())
+        finally:
+            peer.terminate()
+
+
 @contextlib.contextmanager
 def server(*, benchmark=False, output=None, pins="1,2", helpers="0,8,16,24"):
     """Use an ephemeral test root/leaf, never install its private key in Tunix."""
     with tempfile.TemporaryDirectory(prefix='tunix-https-') as work:
         work = Path(work)
-        cert, key = work / 'peer.pem', work / 'peer.key'
-        subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes',
-                        '-keyout', str(key), '-out', str(cert), '-days', '2',
-                        '-subj', '/CN=tunix-https.test', '-addext',
-                        'subjectAltName=DNS:tunix-https.test,DNS:tunix-http.test,IP:10.0.2.2,IP:fec0::2,IP:127.0.0.1,IP:::1'],
-                       check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        cert, key = certificate(work)
 
         class Handler(BaseHTTPRequestHandler):
             protocol_version = 'HTTP/1.1'
@@ -94,7 +109,8 @@ def server(*, benchmark=False, output=None, pins="1,2", helpers="0,8,16,24"):
             # The child harness must see the full allowed host CPU set when
             # validating its explicit vCPU assignments. Peer threads stay pinned.
             os.sched_setaffinity(0, previous_affinity)
-            yield peer.server_port, cert, plain.server_port
+            with http2_server(work) as h2_port:
+                yield peer.server_port, cert, plain.server_port, h2_port
         finally:
             plain.shutdown()
             plain.server_close()
@@ -108,11 +124,19 @@ def server(*, benchmark=False, output=None, pins="1,2", helpers="0,8,16,24"):
             os.sched_setaffinity(0, previous_affinity)
 
 
-def exercise(qmp, serial, port, *, benchmark=False, internet=False, http_port=0):
+def exercise(qmp, serial, port, *, benchmark=False, internet=False, http_port=0, h2_port=0):
     """Exercise seed/threading, TLS negotiation, trust and hostname enforcement."""
     command = lambda line, marker: guest_command(qmp, serial, line, marker)
     results = [command('/usr/bin/wave6-smoke', 'Wave6 crypto/TLS/native pthread suite passed:')]
     url = f'https://10.0.2.2:{port}/payload'
+    h2 = f'https://10.0.2.2:{h2_port}'
+    curl = 'curl -fsS --http2 --max-time 15 --cacert /etc/ssl/test-peer.pem'
+    results.append(command(
+        f'{curl} --parallel --parallel-max 2 -o /home/first -o /home/second {h2}/one {h2}/two '
+        '&& grep -qx h2/one /home/first && grep -qx h2/two /home/second && echo HTTP2-multiplexed',
+        '\nHTTP2-multiplexed'))
+    results.append(command(f"{curl} -w 'protocol=%{{http_version}}\\n' -o /dev/null {url}",
+                           'protocol=1.1'))
     for protocol in ('--tlsv1.2 --tls-max 1.2', '--tlsv1.3'):
         results.append(command(f'curl -fsS {protocol} --cacert /etc/ssl/test-peer.pem -o /home/curl-https {url} && echo TLS-download-ok', '\nTLS-download-ok'))
     results.append(command(f'wget -q --ca-certificate=/etc/ssl/test-peer.pem -O /home/wget-https {url} && echo wget-https-ok', '\nwget-https-ok'))
@@ -186,6 +210,6 @@ def exercise(qmp, serial, port, *, benchmark=False, internet=False, http_port=0)
             for algorithm in ('aes-128-gcm', 'sha256'):
                 results.append(command(f'{mode}openssl speed -elapsed -seconds 1 -bytes 16384 -evp {algorithm}', '16384 bytes'))
         print('HTTPS 64-MiB guest samples: ' + str(samples), flush=True)
-    print('PASS: native OpenSSL, curl/wget TLS 1.2/1.3, payload equality, unknown CA and hostname refusal')
+    print('PASS: native OpenSSL, curl HTTP/2 multiplexing and fallback, curl/wget TLS 1.2/1.3, payload equality, unknown CA and hostname refusal')
     command('sync /home/curl-https /home/wget-https && echo TLS-files-synced', '\nTLS-files-synced')
     return '\n'.join(results)

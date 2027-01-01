@@ -86,6 +86,9 @@ def workflow(ports, sdk, action, names):
         raise ValueError('select one training port')
     name = ports.training_source(names[0])
     recipe, _ = ports.recipe(name)
+    if (recipe.get('build_system') == 'firefox' and
+            ports.features.get((name, 'clang'), recipe['features']['clang']['default'])):
+        raise ValueError('GCC feedback requires PORTS_FEATURES=firefox-esr.clang=off')
     if '-flto' not in sdk['profile']['flags']:
         raise ValueError('training requires a declared workload and a production SDK')
     store = ports.profiles

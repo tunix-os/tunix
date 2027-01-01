@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (c) 2026 Tunix contributors
 
+#include <tunix/internal/doh.h>
 #include "../build_version.hpp"
+#include "../supervisor.hpp"
 #include "../benchmark_wait.hpp"
 #include "control.hpp"
 #include "runtime/service.hpp"
@@ -177,6 +179,13 @@ extern "C" int main(int argc, char** argv, char** env) {
     const int listener = tunix_service_listen(3, "network", SOCK_SEQPACKET | SOCK_NONBLOCK, 2);
     check(listener >= 0, "supervisor control listener");
     close(3);
+#if TUNIX_DNS_SECURITY
+    service::Supervisor doh(TU_ROLE_DOH);
+    service::Retry retry;
+    if (doh.start())
+        dprintf(2, "network-srv: HTTPS resolver transport unavailable errno=%d\n", errno);
+    network::resolver::start_protection(doh.scope(), doh.instance());
+#endif
     check(!tunix_cap_enter(), "confinement");
 #if TUNIX_NIC_MULTI_TEST
     check(fork() == -1 && errno == EPERM, "no inherited delegated transports");
@@ -281,8 +290,35 @@ extern "C" int main(int argc, char** argv, char** env) {
                 worker.fd = -1;
                 worker.done = false;
             }
-        pollfd events[]{{4, POLLIN, 0}, {listener, POLLIN, 0}, {completion[0], POLLIN, 0}};
-        const auto result = poll(events, 3, -1);
+        int timeout = -1;
+#if TUNIX_DNS_SECURITY
+        // The first launch is the only one which can acquire a directory.
+        // In capability mode the supervisor can replace its retired child
+        // through that directory, never start an unrelated provider.
+        if (doh.scope() >= 0) {
+            if (retry.due(doh)) {
+                if (doh.start())
+                    dprintf(2, "network-srv: HTTPS provider restart failed errno=%d\n", errno);
+                else {
+                    network::resolver::publish_helper(doh.instance());
+                    dprintf(2, "network-srv: HTTPS provider restarted instance=%llu\n",
+                            static_cast<unsigned long long>(doh.instance()));
+                }
+            }
+            timeout = retry.timeout(doh);
+        }
+#endif
+        pollfd events[]{
+            {4, POLLIN, 0},
+            {listener, POLLIN, 0},
+            {completion[0], POLLIN, 0},
+#if TUNIX_DNS_SECURITY
+            {doh.monitor(), 0, 0},
+#endif
+        };
+        const auto result = poll(events, sizeof(events) / sizeof(events[0]), timeout);
+        if (!result)
+            continue;
         if (result < 0 && errno == EINTR)
             continue;
         check(result > 0, "supervisor wait");
@@ -293,6 +329,15 @@ extern "C" int main(int argc, char** argv, char** env) {
             network::dispose(network_runtime);
             return 0;
         }
+#if TUNIX_DNS_SECURITY
+        if (events[3].revents) {
+            dprintf(2, "network-srv: HTTPS provider lost instance=%llu\n",
+                    static_cast<unsigned long long>(doh.instance()));
+            network::resolver::publish_helper(0);
+            if (doh.stop())
+                dprintf(2, "network-srv: HTTPS provider retirement failed errno=%d\n", errno);
+        }
+#endif
         if (events[2].revents) {
             char bytes[2];
             (void)read(completion[0], bytes, sizeof(bytes));

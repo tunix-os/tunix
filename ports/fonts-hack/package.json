@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "name": "fonts-hack",
+  "package_version": "3.003",
+  "package_revision": 3,
+  "source": {
+    "kind": "local",
+    "path": "ports/fonts/import",
+    "files": [
+      {
+        "url": "https://deb.debian.org/debian/pool/main/f/fonts-hack/fonts-hack_3.003-3_all.deb",
+        "sha256": "ee85559100f4657f7214f23462cf43100d233858f468e3efa0c0a8500f2b7382",
+        "path": "fonts.deb"
+      }
+    ]
+  },
+  "build_system": "data",
+  "host_tools": [
+    "ar",
+    "python3"
+  ],
+  "install_files": [],
+  "install_commands": [
+    [
+      "python3",
+      "-B",
+      "{source}/install.py",
+      "{recipe}",
+      "{destdir}"
+    ]
+  ]
+}

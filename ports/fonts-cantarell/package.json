@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "name": "fonts-cantarell",
+  "package_version": "0.303.1",
+  "package_revision": 4,
+  "source": {
+    "kind": "local",
+    "path": "ports/fonts/import",
+    "files": [
+      {
+        "url": "https://deb.debian.org/debian/pool/main/f/fonts-cantarell/fonts-cantarell_0.303.1-4_all.deb",
+        "sha256": "21f8160696cd2b51ac104e735fd63d0e2245cd84cf75f17919f1425dce4ea258",
+        "path": "fonts.deb"
+      }
+    ]
+  },
+  "build_system": "data",
+  "host_tools": [
+    "ar",
+    "python3"
+  ],
+  "install_files": [],
+  "install_commands": [
+    [
+      "python3",
+      "-B",
+      "{source}/install.py",
+      "{recipe}",
+      "{destdir}"
+    ]
+  ]
+}

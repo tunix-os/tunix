@@ -5,6 +5,10 @@
 extern "C" const uint8_t tunix_rtl8169_elf_start[], tunix_rtl8169_elf_end[],
     tunix_rtl8169_record_start[], tunix_rtl8169_record_end[];
 
+#if TUNIX_ROOT_DISK
+extern "C" const uint8_t tunix_doh_start[], tunix_doh_end[], tunix_doh_record_start[],
+    tunix_doh_record_end[];
+#endif
 #include <kernel/audio_policy.hpp>
 extern "C" const uint8_t tunix_usb_audio_start[], tunix_usb_audio_end[],
     tunix_usb_audio_record_start[], tunix_usb_audio_record_end[];
@@ -68,6 +72,9 @@ struct Entry {
 };
 
 const Entry entries[] = {
+#if TUNIX_ROOT_DISK
+    {tunix_doh_start, tunix_doh_end, tunix_doh_record_start, tunix_doh_record_end, Role::dns_https},
+#endif
     {tunix_usb_audio_start, tunix_usb_audio_end, tunix_usb_audio_record_start,
      tunix_usb_audio_record_end, Role::usb_audio_driver},
     {tunix_hda_start, tunix_hda_end, tunix_hda_record_start, tunix_hda_record_end,

@@ -43,7 +43,10 @@ template <size_t Count> constexpr Budget driver_budget(const DeviceRule (&device
 // The Unix principal is independent of the signed service role. In particular,
 // the two privileged policy services run as root without sharing a role.
 namespace id = tunix::accounts::core;
+constexpr Role network_launches[]{Role::dns_https};
 constexpr Launch launches[]{
+    {Role::dns_https, id::doh, id::doh, 0077, "/sbin/doh-srv", "--service-bootstrap",
+     "--service-provider", "dns-https", 0},
     {Role::usb_audio_driver, id::sound, id::sound, 0077, "/usr/libexec/drivers/usb-audio-drv",
      "--service-bootstrap", "--service-provider", "usb-audio", 0},
     {Role::audio_driver, id::sound, id::sound, 0077, "", "--service-bootstrap", "--service-device",
@@ -119,7 +122,20 @@ constexpr Profile profiles[]{
     // One privileged account writer. Root DAC/credential authority is explicit;
     // no device, raw-input, service-launch or filesystem-provider capabilities.
     {Role::users, service_image::policy_abi, 1, {}, {}, nullptr, 0, nullptr, 0, nullptr, 0},
-    {Role::network, service_image::policy_abi, 2, {}, {}, nullptr, 0, nullptr, 0, nullptr, 0},
+    // Private child of one network provider. PID 1 cannot launch it in
+    // isolation, and the child cannot publish or administer a network.
+    {Role::dns_https, service_image::policy_abi, 2, {}, {}, nullptr, 0, nullptr, 0, nullptr, 0},
+    {Role::network,
+     service_image::policy_abi,
+     2,
+     {},
+     {},
+     network_launches,
+     1,
+     nullptr,
+     0,
+     nullptr,
+     0},
     {Role::stream, service_image::policy_abi, 2, {}, {}, nullptr, 0, nullptr, 0, nullptr, 0},
     {Role::compatibility, service_image::policy_abi, 2, {}, {}, nullptr, 0, nullptr, 0, nullptr, 0},
     {Role::input, service_image::policy_abi, 1, {}, {}, nullptr, 0, nullptr, 0, nullptr, 0},
@@ -403,7 +419,7 @@ static bool check_launch(const Profile& profile, const Launch& entry, bool regis
                 profile.role == Role::network || profile.role == Role::users ||
                 profile.role == Role::storage || profile.role == Role::display_policy ||
                 profile.role == Role::device_policy || profile.role == Role::audio ||
-                profile.role == Role::usb_audio_driver);
+                profile.role == Role::usb_audio_driver || profile.role == Role::dns_https);
     for (size_t i = 0; i < profile.device_count; ++i) {
         if (profile.devices[i].policy->id == entry.device_policy) {
             return true;

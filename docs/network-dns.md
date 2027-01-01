@@ -1,11 +1,76 @@
 # DNS resolver
 
-`network-srv` provides a native asynchronous resolver on its existing socket owners.
-Wire parsing, retry/failover, alias continuation, caching and waiter coalescing
-are integrated with ordinary UDP/TCP engines. The application API and typed
-policy controls are described below. Libc hostname/reverse lookup, native configuration tools and boot-file loading
-are integrated. Static routes and DHCPv4, DHCPv6 and router-advertisement DNS
-contributions share the same scoped resolver policy.
+`network-srv` resolves names on its existing socket owners. Libc, `resolve`
+and applications using the system resolver share one policy per network
+provider. Static routes take precedence over learned DNS settings.
+
+## Encrypted DNS and local validation
+
+Transport and answer validation are independent. [DNS over HTTPS](https://www.rfc-editor.org/rfc/rfc8484)
+protects the connection to a recursive resolver. [DNSSEC](https://www.rfc-editor.org/rfc/rfc4035)
+lets Tunix verify signed answers, including authenticated denials of existence.
+An HTTPS provider can still observe questions, withhold answers and choose
+what to return for unsigned names.
+
+| `ip dns dnssec` mode | Signed and valid | Proven unsigned delegation | Bogus, indeterminate or expired |
+| --- | --- | --- | --- |
+| `off` (default) | No local validation | No local validation | No local validation |
+| `validate` | Accept | Accept | Reject |
+| `require` | Accept | Reject | Reject |
+
+`require` excludes legitimate unsigned domains. Use `validate` for general
+browsing with a DNSSEC-capable upstream. Both validating modes require EDNS
+and an accurate wall clock. Set the clock before relying on a hostname for
+time synchronization.
+
+This example selects a public HTTPS provider for this boot. It requires
+network administration rights.
+
+```sh
+ip dns doh 1.1.1.1 https://cloudflare-dns.com/dns-query
+ip dns dnssec validate
+ip dns show
+resolve example.org.
+```
+
+`doh` replaces the static servers and domain rules. For an atomic change
+use `ip dns load` with [a resolver file](#resolver-configuration-file).
+`ip dns dnssec off` stops local validation. `ip dns clear` removes static
+servers and routes, allowing learned servers again. These commands preserve
+the other options. No external provider is selected by default.
+
+### Trust and lifetime
+
+| Owner | Contract |
+| --- | --- |
+| Application | Uses native resolver descriptors. Ordinary HTTP, HTTP/2 and other application data stay on the regular socket path. Applications with a private resolver can choose a different DNS policy. |
+| `network-srv` | Owns routing, deadlines, coalescing, result selection and validation. The peer's AD bit never supplies a verdict. |
+| [Signed `doh-srv`](service-identity.md#network-bootstrap-authority) | Multiplexes DNS POSTs over verified HTTP/2. Uses the numeric endpoint for connection setup and the URL host for SNI and certificate checks. No recursive bootstrapping, proxies, cookies, redirects or plaintext retries. |
+| Validator | The private libunbound event adapter submits every DS, DNSKEY and other subquery to the same owner and upstream. It has no independent network path. Classic UDP retries truncation over TCP. |
+| Trust material | TLS uses a snapshot of the root-owned CA bundle at helper start. DNSSEC uses the [IANA root DS records](https://www.iana.org/dnssec/files) in `resolver/anchors.hpp`. Update anchors with the signed service after verifying IANA's signed publication. There is no automatic anchor management. |
+
+Each owner retains its private connection to the authenticated child.
+Only a new incarnation published by the original supervisor can replace it.
+Connection loss fails affected exchanges. New work can reconnect after
+restart. The helper returns DNS wire data and HTTP Age. The owner checks
+the question and adjusts TTLs before caching. Validating jobs bypass the
+ordinary result cache so that the validator enforces signature lifetimes.
+Policy generation, route, upstream and clock changes separate validation
+contexts.
+
+Basic recovery builds omit the TLS and validation libraries. They reject
+protected configurations. A disk boot without a usable CA bundle can still
+use classic DNS and DNSSEC, but HTTPS lookups fail.
+
+### Verification
+
+Use `make -j32 test-dns-protected` or `test-dns-protected-uefi` with a
+host Python containing `dnspython[dnssec]` and `h2`. The dedicated build
+uses a local DNS root and a temporary TLS certificate. It exercises signed
+delegations, unsigned zones, expired signatures, tampered data, scope
+separation and helper replacement. Never deploy the fixture image.
+`test-dns-protected-live` separately uses the production trust stores,
+a public resolver and host `tcpdump` to check for plaintext DNS.
 
 ## Names and packet views
 
@@ -110,8 +175,7 @@ method returns, and completion capacity must be reserved before admission.
 Backpressure retains the prepared attempt/ID and arms a bounded deadline rather
 than spinning. A matching writable notification permits earlier retry. Cancellation
 and shutdown publish one terminal completion and retire any accepted attempt.
-The caller must stop/cancel before destroying an active object. Future coalescing
-must cancel the wire transaction only when its final interested waiter leaves;
+The caller must stop/cancel before destroying an active object. Coalescing cancels the wire transaction only when its final interested waiter leaves;
 one client's cancellation must not cancel other clients' shared lookup.
 
 ## Owning answers and continuation
@@ -123,8 +187,8 @@ answer-section IN records at the original name or an explicitly connected CNAME
 target can supply results. Additional addresses, unrelated aliases and foreign
 classes cannot populate a result. Record order does not determine alias traversal.
 Conflicting CNAME targets, cycles, CNAME/data coexistence and NXDOMAIN/data
-contradictions fail without publishing partial results. DNSSEC metadata is ignored,
-not authenticated. Unsynthesized DNAME is unsupported rather than cached as NODATA.
+contradictions fail without publishing partial results. When DNSSEC is enabled
+the validator runs before selection. Unsynthesized DNAME remains unsupported.
 
 The selector allocates address and name storage as records arrive. Small sets
 stay inline and larger sets share immutable backing across cache and pending
@@ -449,15 +513,12 @@ The initial policy has no upstreams. Centrally configured policy allocates up to
 256 upstreams and 256 suffixes, matching systemd-resolved's manager counts.
 Learned link contributions use a separate publication.
 
-An optional
-interface/attachment pair restricts attempt
-admission to that current route. Zero pairs use ordinary routing. Upstream identity
+An optional interface/attachment pair restricts classic DNS admission to that current route. Zero pairs use ordinary routing. Upstream identity
 is not an additional capability. Scoped servers bind an eligible source on their exact interface/attachment,
 including when a globally preferred route uses another link. Stale/down or
 unroutable scopes fail instead of borrowing another link.
 
-Network configuration
-cannot move a bound source to another attachment while its socket remains live.
+Network configuration cannot move a bound source to another attachment while its socket remains live.
 [systemd-resolved manager admission counts](https://github.com/systemd/systemd/blob/v257/src/resolve/resolved-manager.h)
 Each admitted transaction sizes its retry and EDNS downgrade state from its
 selected upstream list. The legacy management request's array size does not
@@ -471,14 +532,12 @@ lease address and its exact attachment. Static general servers and an explicit
 root rule take precedence over learned servers. Private static domain rules
 keep their original server indices, and their failures remain final.
 
-New
-requests use the new resolver view after lease publication or expiry.
+New requests use the new resolver view after lease publication or expiry.
 Learned lists use immutable vectors. A learned suffix may match contributions
 on multiple interfaces with the same longest canonical suffix. Each selected
 endpoint retains the attachment generation of its own contribution.
 
-Learned
-publication under allocation pressure is retried by the IPv6 control owner.
+Learned publication under allocation pressure is retried by the IPv6 control owner.
 New work needing that learned view returns unavailable until publication succeeds.
 Management snapshots and edits contain static policy. Use `ip dhcp show` to
 inspect each lease's DNS list.
@@ -545,11 +604,28 @@ separates fields; `#` introduces a comment.
 | Directive | Effect |
 | --- | --- |
 | `nameserver IP_ENDPOINT [dev INTERFACE]` | Declare an upstream. Resolve an optional interface through the retained management FD. |
+| `doh IP_ENDPOINT HTTPS_URL` | Declare an HTTP/2 POST endpoint. The default port is 443. Supply a hostname and path in the URL. Put any custom port on the numeric endpoint. |
+| `dnssec off`, `dnssec validate` or `dnssec require` | Set validation for all selected servers, including learned ones. |
 | `route DOMAIN [SERVER_INDEX...]` | Associate the routing suffix with upstreams. |
 | `search DOMAIN [SERVER_INDEX...]` | Declare a search suffix and its optional upstreams. |
 | `option NAME VALUE` | Override the corresponding snapshot option. |
 
-Indices start at zero in nameserver declaration order. The parser allocates
+Number both kinds of upstream from zero in declaration order. Each route
+and the remaining default set must use a single transport. The following
+policy keeps a local suffix on classic DNS and uses HTTPS elsewhere.
+
+```text
+nameserver 192.0.2.53
+doh 192.0.2.54 https://resolver.example/dns-query
+route internal.example 0
+dnssec validate
+```
+
+Replace the example endpoints and choose a validation policy appropriate
+for the private zone. HTTPS endpoints currently require ordinary routing.
+A link-bound HTTPS endpoint is rejected.
+
+The parser allocates
 space for complete lines and preflights the entire file before replacing one
 exact-generation snapshot. Unknown directives, malformed values or provider
 rejection leave the prior policy intact. Success replaces all servers and
@@ -564,9 +640,8 @@ and scope-selection transaction through the variable-length management API.
 
 `ip dns import-resolv [FILE]` explicitly imports nameserver-only IPv4/IPv6 policy from
 `/etc/resolv.conf`; unsupported search/domain/options directives fail.
-`ip dns export-resolv` prints nameserver lines to stdout and refuses scoped or
-nonstandard-port entries or domain rules that resolv.conf cannot represent. Compatibility files
-never become an independent policy writer.
+`ip dns export-resolv` prints nameserver lines to stdout and refuses HTTPS servers,
+DNSSEC policy, scoped or nonstandard-port entries and domain rules.
 
 Fresh demo NAT roots learn `10.0.2.3` from DHCPv4. Static NAT roots configure
 that forwarder in the resolver file. Isolated roots contain a commented policy. Existing disk roots are not
@@ -574,14 +649,8 @@ silently rewritten. `resolve [-4|-6] NAME` prints addresses; `resolve -r ADDRESS
 uses PTR lookup. `httpget` resolves IPv4/IPv6 hostnames and tries returned addresses;
 `--address` remains a numeric override and preserves the URL Host header.
 
-The hostname integration tests caught a cold-start interaction: fragmentable DNS
-queries could wait behind the normal two-minute IPv4 ID-recovery gate, while
-atomic TCP downloads already worked. The internal DF query path fixes this
-without lowering the fragmentable-traffic gate. A cold BIOS/AMD NIC/NAT capture
-verified a checksummed DF UDP query/reply and an 8-MiB hostname download before
-that gate expired (the last pre-lookup snapshot reported 53.493 seconds remaining).
-Captures are
-functional packet evidence, not a network throughput comparison.
+The internal DF query path lets DNS use IPv4 during the initial recovery
+period for fragmentable traffic.
 
 ## Scoped routing and search execution
 
@@ -635,7 +704,8 @@ unqualified input.
 | Valid negative answer | Try the next explicitly configured candidate within the original deadline. After a scoped candidate, suppress an unmatched unqualified tail so the name cannot leak to the general pool. |
 | Empty or unavailable matching scope | End the request in that scope. |
 | Upstream failure, resource error or timeout | End the request with that error. |
-| Coupled A/AAAA lookup | Both families use the same candidate, upstream set and deadline. One positive can succeed alone. Two positives must agree on the canonical name. Advance to another suffix only after two valid negatives. |
+| Coupled A/AAAA lookup | Both families use the same candidate, upstream set and deadline. One positive can succeed alone. Advance to another suffix only after two valid negatives. |
+| Family-specific aliases | Each answer must have a valid chain for the selected name. When two positive answers have different targets, return both sets of addresses and use the fully qualified candidate as their common name. |
 
 Coalescing is owner-local. Absolute and search requests with different original names can land on different owners.
 
@@ -653,5 +723,6 @@ validation limits and cache-view changes. The live NIC test requires the scope
 marker on both provider incarnations and checks an unavailable private resolver
 against a working general responder, libc search and absolute input behavior.
 Host and live tests also check that an AAAA success paired with A NODATA keeps
-both families on the selected candidate. The host fixture rejects two positive
-answers with different CNAME targets.
+both families on the selected candidate. The host fixture covers common and
+family-specific CNAME targets. Conflicting aliases within a single answer
+remain invalid.

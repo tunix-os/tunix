@@ -1,0 +1,42 @@
+{
+  "version": 1,
+  "name": "fonts",
+  "package_version": "1.0",
+  "source": {
+    "kind": "local",
+    "path": "ports/fonts/meta"
+  },
+  "build_system": "data",
+  "install_files": [
+    {
+      "source": true,
+      "from": "README",
+      "to": "usr/share/doc/fonts/README"
+    }
+  ],
+  "runtime_dependencies": [
+    "fonts-cabin",
+    "fonts-cantarell",
+    "fonts-crosextra-caladea",
+    "fonts-crosextra-carlito",
+    "fonts-dejavu-core",
+    "fonts-dejavu-mono",
+    "fonts-firacode",
+    "fonts-freefont-ttf",
+    "fonts-hack",
+    "fonts-inconsolata",
+    "fonts-inter-variable",
+    "fonts-jetbrains-mono",
+    "fonts-lato",
+    "fonts-liberation",
+    "fonts-linuxlibertine",
+    "fonts-noto-cjk",
+    "fonts-noto-color-emoji",
+    "fonts-noto-core",
+    "fonts-noto-mono",
+    "fonts-open-sans",
+    "fonts-roboto-slab",
+    "fonts-roboto-unhinted",
+    "fonts-unifont"
+  ]
+}

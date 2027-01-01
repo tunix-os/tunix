@@ -119,7 +119,8 @@ struct tunix_net_record {
 };
 
 enum tunix_dns_dump_kind {
-    TU_NET_DNS_HEADER, TU_NET_DNS_UPSTREAMS, TU_NET_DNS_SUFFIXES, TU_NET_DNS_MEMBERS
+    TU_NET_DNS_HEADER, TU_NET_DNS_UPSTREAMS, TU_NET_DNS_SUFFIXES, TU_NET_DNS_MEMBERS,
+    TU_NET_DNS_HTTPS
 };
 
 /** Obtain the header at cursor/generation zero. Read each remaining kind at
@@ -132,6 +133,7 @@ struct tunix_dns_dump {
         struct tunix_dns_upstream upstreams[64];
         struct tunix_dns_suffix suffixes[20];
         uint32_t members[64];
+        uint8_t https[64]; ///< Byte offsets in the packed HTTPS URL table.
     };
 };
 

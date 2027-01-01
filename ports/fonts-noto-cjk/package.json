@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "name": "fonts-noto-cjk",
+  "package_version": "20240730+repack1",
+  "package_revision": 1,
+  "package_epoch": 1,
+  "source": {
+    "kind": "local",
+    "path": "ports/fonts/import",
+    "files": [
+      {
+        "url": "https://deb.debian.org/debian/pool/main/f/fonts-noto-cjk/fonts-noto-cjk_20240730+repack1-1_all.deb",
+        "sha256": "f5dc28a754e17327d99f0a612134d92c8dd6187314ae967cb77f25df60860139",
+        "path": "fonts.deb"
+      }
+    ]
+  },
+  "build_system": "data",
+  "host_tools": [
+    "ar",
+    "python3"
+  ],
+  "install_files": [],
+  "install_commands": [
+    [
+      "python3",
+      "-B",
+      "{source}/install.py",
+      "{recipe}",
+      "{destdir}"
+    ]
+  ]
+}

@@ -86,3 +86,16 @@ benchmark-rust: sdk rust-production-vm
 	$(RUST_BUILD) bench
 	$(RUST_GUEST) "$(RUST_DIR)/probes" tests/rust/benchmark.sh --benchmark \
 	  $(if $(RUST_VCPU_PINS),--vcpu-pins "$(RUST_VCPU_PINS)") $(if $(RUST_HELPERS),--helper-cpus "$(RUST_HELPERS)")
+
+# Use saved compiler products. Only the tiny example crate is built in the VM.
+CARGO_HTTP2_DIR ?= $(abspath $(BUILD_DIR)/cargo-http2)
+.PHONY: test-cargo-http2 test-cargo-http2-uefi
+test-cargo-http2 test-cargo-http2-uefi:
+	+$(MAKE) $(if $(filter %-uefi,$@),disk-uefi,disk) root-programs check-gpr sdk \
+	  BUILD_DIR="$(CARGO_HTTP2_DIR)/vm" $(RUST_VM_FLAGS) USER_LTO=1 KERNEL_LTO=1
+	+GNU_PRODUCTS="$(or $(GNU_PRODUCTS),$(GNU_CROSS_DIR)/products)" $(PYTHON) -B tools/ports.py stage \
+	  $(TPKG_SELECTION_FLAGS) --port gcc --port rustc --port libstd-rust-dev --port cargo --port libcurl4t64 \
+	  --build-dir "$(CARGO_HTTP2_DIR)" --sdk "$(CARGO_HTTP2_DIR)/vm/sdk"
+	$(PYTHON) -B tools/rust/http2.py "$(CARGO_HTTP2_DIR)/vm" "$(CARGO_HTTP2_DIR)/ports-root" \
+	  --vendor "$(IOMMU_TEST_VENDOR)" $(if $(RUST_GUEST_JOBS),--jobs $(RUST_GUEST_JOBS)) \
+	  $(if $(filter %-uefi,$@),--uefi)

@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "name": "fonts-crosextra-carlito",
+  "package_version": "20230309",
+  "package_revision": 2,
+  "source": {
+    "kind": "local",
+    "path": "ports/fonts/import",
+    "files": [
+      {
+        "url": "https://deb.debian.org/debian/pool/main/f/fonts-crosextra-carlito/fonts-crosextra-carlito_20230309-2_all.deb",
+        "sha256": "1f86d76afaef81e19ce3b425dff6d9523ffb186f1f0fd9e40292e39d81c28147",
+        "path": "fonts.deb"
+      }
+    ]
+  },
+  "build_system": "data",
+  "host_tools": [
+    "ar",
+    "python3"
+  ],
+  "install_files": [],
+  "install_commands": [
+    [
+      "python3",
+      "-B",
+      "{source}/install.py",
+      "{recipe}",
+      "{destdir}"
+    ]
+  ]
+}

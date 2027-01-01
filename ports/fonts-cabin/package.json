@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "name": "fonts-cabin",
+  "package_version": "1.5",
+  "package_revision": 3,
+  "source": {
+    "kind": "local",
+    "path": "ports/fonts/import",
+    "files": [
+      {
+        "url": "https://deb.debian.org/debian/pool/main/f/fonts-cabin/fonts-cabin_1.5-3_all.deb",
+        "sha256": "3a7a7d6057956273b1afa22534383896e2901bcb98439033d8e7852223365238",
+        "path": "fonts.deb"
+      }
+    ]
+  },
+  "build_system": "data",
+  "host_tools": [
+    "ar",
+    "python3"
+  ],
+  "install_files": [],
+  "install_commands": [
+    [
+      "python3",
+      "-B",
+      "{source}/install.py",
+      "{recipe}",
+      "{destdir}"
+    ]
+  ]
+}

@@ -16,6 +16,7 @@ include mk/qemu.mk
 include mk/tests.mk
 include mk/lx.mk
 include mk/docs.mk
+include mk/llvm.mk
 include mk/ports.mk
 include mk/rust.mk
 include mk/firefox.mk
@@ -31,12 +32,20 @@ help:
 	  'make kernel           Build only the kernel ELF' \
 	  'make userspace        Build bundled static userspace ELF programs and libc' \
 	  'make sdk              Export the native static/shared C SDK under BUILD_DIR/sdk' \
+	  'make llvm-cross       Build the Linux-hosted Tunix Clang and LLD' \
+	  'make llvm             Package native Clang, LLD and LLVM 23' \
+	  'make test-llvm        Compile, link and run C and C++ inside Tunix' \
+	  'make test-fonts       Check the desktop font package selection in Tunix' \
+	  'make test-https       Check HTTP/2 multiplexing, HTTP/1.1 fallback and TLS' \
+	  'make test-dns-protected  Exercise HTTPS DNS and local DNSSEC with a test root' \
+	  'make test-dns-protected-live  Check public DNS using production trust anchors' \
 	  'make rust-deps        Resolve the existing C/C++ packages used for Rust' \
 	  'make rust-cross       Build the opt-in Linux-hosted Rust toolchain for Tunix' \
 	  'make rust-packages    Package native LLVM, Rust, Cargo, SDK crates, tools and rg' \
 	  'make test-rust-tools  Check host wrappers, source pins and package reuse' \
 	  'make test-rust        Test target ABI, runtime, networking and ripgrep in a VM' \
 	  'make test-rust-native Exercise the installed native compiler and Cargo offline' \
+	  'make test-cargo-http2  Fetch a crate over a local HTTPS sparse registry' \
 	  'make test-rust-install Install the Rust packages with tpkg inside a fresh VM' \
 	  'make test-elfx86exts   Install and run the Rust instruction inspector in Tunix' \
 	  'make test-rust-selfhost  Rebuild and exercise rustc inside Tunix' \
@@ -49,6 +58,7 @@ help:
 	  'make test-firefox-desktop  Exercise TVVT, GTK Wayland and uBlock Origin' \
 	  'make test-firefox-webgl   Exercise WebGL 1 and 2 and GPU WebRender in Firefox ESR' \
 	  'make test-firefox-audio   Check Web Audio samples at the virtual output' \
+	  'make test-firefox-live    Open public websites in disposable Firefox profiles' \
 	  'make benchmark-firefox  Measure JS, Wasm calls and browser process lifetimes' \
 	  'make lxqualify        Build the offline Linux ELF and wheel checker' \
 	  'make test-lxqualify   Test ELF, CET and dependency checks without running inputs' \

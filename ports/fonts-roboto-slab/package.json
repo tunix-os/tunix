@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "name": "fonts-roboto-slab",
+  "package_version": "1.100263+20170512",
+  "package_revision": 2,
+  "source": {
+    "kind": "local",
+    "path": "ports/fonts/import",
+    "files": [
+      {
+        "url": "https://deb.debian.org/debian/pool/main/f/fonts-roboto-slab/fonts-roboto-slab_1.100263+20170512-2_all.deb",
+        "sha256": "bbc315d672de850a7c980bc2283e41b4f322fd5a2b2bb2d00f07c15983b950b1",
+        "path": "fonts.deb"
+      }
+    ]
+  },
+  "build_system": "data",
+  "host_tools": [
+    "ar",
+    "python3"
+  ],
+  "install_files": [],
+  "install_commands": [
+    [
+      "python3",
+      "-B",
+      "{source}/install.py",
+      "{recipe}",
+      "{destdir}"
+    ]
+  ]
+}

@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "name": "unbound",
+  "package_name": "libunbound-tunix-dev",
+  "package_version": "1.26.3",
+  "source": {
+    "kind": "archive",
+    "url": "https://nlnetlabs.nl/downloads/unbound/unbound-1.26.3.tar.gz",
+    "sha256": "9a5d920d9bfbfda561a9e14fad286f3d76906d037c5a152c75c895539da5df04"
+  },
+  "host_tools": ["patch", "make", "install", "gcc"],
+  "build_dependencies": ["libssl-dev", "libm-dev", "libexpat1-dev"],
+  "runtime_dependencies": ["libssl-dev", "libm-dev", "libexpat1-dev"],
+  "configure_args": [
+    "--disable-shared", "--enable-static", "--with-libunbound-only",
+    "--enable-event-api", "--with-pthreads", "--without-pythonmodule", "--without-pyunbound",
+    "--without-libevent", "--without-libnghttp2",
+    "--without-libngtcp2", "--without-dnstap", "--disable-gost", "--disable-flto"
+  ],
+  "make_args": ["libunbound.la"],
+  "install_files": [
+    {"from": ".libs/libunbound.a", "to": "usr/lib/libunbound.a"},
+    {"from": "libunbound/unbound.h", "to": "usr/include/unbound.h", "source": true},
+    {"from": "libunbound/unbound-event.h", "to": "usr/include/unbound-event.h", "source": true}
+  ]
+}

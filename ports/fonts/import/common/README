@@ -1,0 +1,6 @@
+Verbatim license texts referenced by the Debian copyright files. Taken from
+usr/share/common-licenses in Debian trixie base-files 13.8+deb13u8 by extracting
+data.tar.xz. The archive is pool/main/b/base-files/base-files_13.8+deb13u8_amd64.deb
+with SHA-256 f5a0546098f38bad5843380521781fe7214e5a283d3bed63f79c505545f262af.
+Each individual font package carries the texts it needs, independently of
+the host distribution or other packages in the target image.

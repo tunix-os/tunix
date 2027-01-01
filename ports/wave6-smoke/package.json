@@ -13,6 +13,7 @@
   ],
   "runtime_dependencies": [
     "curl",
+    "openssl",
     "wget",
     "ca-certificates",
     "coreutils",

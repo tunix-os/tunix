@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "name": "fonts-open-sans",
+  "package_version": "1.11",
+  "package_revision": 2,
+  "source": {
+    "kind": "local",
+    "path": "ports/fonts/import",
+    "files": [
+      {
+        "url": "https://deb.debian.org/debian/pool/main/f/fonts-open-sans/fonts-open-sans_1.11-2_all.deb",
+        "sha256": "ed8c4258af6c23e5105fa18940544f060f3c9664fbe881f25130fe0c65bc1485",
+        "path": "fonts.deb"
+      }
+    ]
+  },
+  "build_system": "data",
+  "host_tools": [
+    "ar",
+    "python3"
+  ],
+  "install_files": [],
+  "install_commands": [
+    [
+      "python3",
+      "-B",
+      "{source}/install.py",
+      "{recipe}",
+      "{destdir}"
+    ]
+  ]
+}

@@ -289,7 +289,8 @@ def stage_tree(programs, tree, shell="busybox", include_bash=False, network="iso
         import tpkg_image
         version, api = tpkg_image.system_versions(programs)
         record = tpkg_image.seed(tree, assembly, base, scan, version=version, api=api,
-                                 native=tpkg_image.native_owners(inventory))
+                                 native=tpkg_image.native_owners(inventory),
+                                 linked=programs.parent / 'dns-libs/copyright')
         tpkg_image.write_database(tree, record)
         if package_seed is not None:
             package_seed.write_text(json.dumps(record, sort_keys=True) + "\n")

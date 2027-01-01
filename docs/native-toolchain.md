@@ -1,4 +1,4 @@
-# Native GNU C and C++ toolchain {#native_toolchain_plan}
+# Native C and C++ toolchains {#native_toolchain_plan}
 
 The native GNU development environment supplies GCC/G++ 15.2.0, binutils 2.46
 and Make 4.4.1 for `x86_64-unknown-tunix`. An ordinary user can generate a
@@ -7,6 +7,35 @@ filesystem. The toolchain builds itself inside Tunix. Boot image construction st
 uses host tools, including GRUB and the service signer.
 
 The [Rust toolchain](rust.md) uses the same target GCC driver, startup files and unwinder.
+
+## Clang and LLVM
+
+The LLVM 23.1.8 port targets `x86_64-unknown-tunix` in both the Linux-hosted
+cross driver and native compiler. `clang` and `clang++` use Tunix headers,
+GCC's runtime and libstdc++, LLD, the native dynamic loader and PIE. The
+target selects x86-64-v3 with the additional [Tunix CPU features](x86-execution.md)
+and emits CET shadow-stack metadata. GCC remains the default system compiler.
+
+| Task | Command |
+| --- | --- |
+| Compile in Tunix | `clang -O2 hello.c -o hello` or `clang++ -O2 -pthread app.cc -o app` |
+| Inspect native tools | `clang -dumpmachine`, `llvm-config-23 --host-target`, `ld.lld -v` |
+| Build cross tools on Linux | `make -j32 llvm-cross` |
+| Produce the native packages | `make -j32 llvm` |
+| Run the native compiler in a VM | `make -j32 test-llvm` or `make -j32 test-llvm-uefi` |
+
+The demo includes the `clang`, `llvm` and `lld` selectors, versioned binaries,
+`llvm-23-dev` and `libclang-23-dev`. Use `llvm-config-23` for the LLVM and
+Clang C APIs. The unversioned `llvm-config` belongs to Rust's LLVM 21 SDK.
+Keep LLVM bitcode and the tool that consumes it on the same release.
+Native object files provide the interchange format between compiler families.
+
+A source build needs Clang 22 on Linux, CMake, Ninja and the GNU target
+toolchain. The port prepares a versioned host-tool directory under
+`LLVM_DIR` (default `build/llvm`). Host TableGen programs generate the
+target tables. A matching binary package skips LLVM source extraction and
+host compilation. The VM fixture covers TLS, C++ thread exceptions, static
+archives, ThinLTO, virtual-call CFI, CET notes and the LLVM/Clang C APIs.
 
 ## Build, host and target
 

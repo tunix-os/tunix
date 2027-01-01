@@ -604,7 +604,7 @@ void coupled_search(bool first_positive) {
     assert(!s.finish(req, retry).reply.error);
 }
 
-void coupled_conflict() {
+void coupled_aliases(bool same) {
     Setup s;
     s.upstream();
     auto req = s.create("host", 0, TU_RESOLVE_ADDRESSES);
@@ -613,14 +613,20 @@ void coupled_conflict() {
         s.turn();
     assert(s.f->sends == 2);
     respond_leg(s, 0, true, "v6.example");
-    respond_leg(s, 1, true, "v4.example");
+    respond_leg(s, 1, true, same ? "v6.example" : "v4.example");
     for (unsigned i = 0; i < 12; ++i)
         s.turn();
     tunix_resolve_addresses_result result{};
     auto read = s.operation(req, socket::Operation::receive, sizeof(result), 1);
     assert(!read.reply.error);
     memcpy(&result, read.data + sizeof(socket::Datagram), sizeof(result));
-    assert(result.status == TU_RESOLVE_FAILURE && !result.count);
+    assert(result.status == TU_RESOLVE_SUCCESS && result.kind == TU_RESOLVE_POSITIVE);
+    assert(result.count == 2 && result.ipv6 == 1);
+    assert(result.addresses[0][15] == 42 && result.addresses[1][3] == 42);
+    Name canonical;
+    size_t at = 0;
+    assert(Name::decode(result.canonical, result.canonical_bytes, at, canonical));
+    assert(canonical == named(same ? "v6.example" : "host"));
     assert(!s.finish(req, read).reply.error);
 }
 
@@ -723,7 +729,8 @@ extern "C" int tunix_network_dns_service_test() {
     route_cache_epoch();
     coupled_search(true);
     coupled_search(false);
-    coupled_conflict();
+    coupled_aliases(true);
+    coupled_aliases(false);
     puts("network DNS service: descriptor offers, policy and native transport passed");
     return 0;
 }

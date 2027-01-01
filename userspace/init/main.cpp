@@ -1529,30 +1529,9 @@ static void ext2_tests() {
 extern "C" int network_udp_exec_test(const char*, const char*);
 #endif
 namespace {
-// Throttle failing providers independently. A newly reaped child does not
-// prove that the old DMA owner has retired. Restart always uses the retained
-// scope, and a refused restart never falls back to another device index.
-struct Retry {
-    uint64_t after{}, previous{};
-    unsigned delay{};
-
-    bool due(service::Supervisor& child) {
-        if (child.pid() > 0)
-            return false;
-        timespec ts{};
-        if (clock_gettime(CLOCK_MONOTONIC, &ts))
-            return false;
-        const uint64_t now = uint64_t(ts.tv_sec) * 1000000000 + ts.tv_nsec;
-        if (now < after)
-            return false;
-        if (now - previous > 60000000000ull)
-            delay = 0;
-        previous = now;
-        delay = delay == 0 ? 1 : delay < 16 ? delay * 2 : delay;
-        after = now + 1000000000ull * delay;
-        return true;
-    }
-};
+// A reaped child may still have outstanding DMA retirement. Always use
+// the retained scope, even after a refused restart.
+using service::Retry;
 
 class DriverSupervision {
     unsigned role_;

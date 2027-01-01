@@ -74,6 +74,13 @@ def check(root, *, tests=False):
             main['package_revision'] == recipe['package_revision'], 'wrong ESR release')
     require(main['source'] == recipe['source'], 'stale application or toolchain pin')
     require(main['patches'] == patch_series(), 'stale Firefox patch series')
+    features = main.get('features', {})
+    options = main.get('optimization', {})
+    if features.get('clang'):
+        require(options.get('compiler') == 'clang' and options.get('lto') in ('thin', 'off'),
+                'inconsistent Clang optimization policy')
+        require(bool(options.get('cfi')) == bool(features.get('cfi')) and
+                (not options.get('cfi') or options['lto'] == 'thin'), 'unexpected CFI policy')
     require({'fonts-dejavu-core', 'fonts-dejavu-mono', 'fonts-unifont',
              'fonts-noto-color-emoji'} <= packages.keys(), 'missing browser font fallback')
     browser_ops = ('worker_spawn_limited', 'confinement_get', 'network_management',

@@ -274,7 +274,8 @@ def previous_headers(sysroot, files):
     # acquire an alias. Keep exact SDK and redistributed headers untouched.
     # A port can include both net/if.h and the previously extended socket
     # headers. Match the SDK immediately before the interface flags first.
-    for successor, predecessor in (('interface_flags', 'after'), ('current', 'after'),
+    for successor, predecessor in (('dns_transport', 'after'), ('interface_flags', 'after'),
+                                   ('current', 'after'),
                                    ('after', 'before')):
         changed = {name: dict(files[name], sha256=pair[predecessor])
                    for name, pair in SDK_ADDITIONS.items()
@@ -295,7 +296,7 @@ def previous_headers(sysroot, files):
     yield result
     legacy = {name: dict(files[name], sha256=pair['legacy'])
               for name, pair in SDK_ADDITIONS.items()
-              if files.get(name, {}).get('sha256') == pair.get('before', pair['after'])}
+              if 'legacy' in pair and files.get(name, {}).get('sha256') == pair.get('before', pair['after'])}
     if legacy:
         result = {**result, **legacy}
         yield result

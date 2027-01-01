@@ -208,7 +208,7 @@ static int received_descriptor(struct msghdr* message) {
     return descriptor;
 }
 
-// An endpoint can travel only when *both* queues reject descriptor batches.
+// An explicitly data-only pair rejects descriptor batches on both queues.
 // Test both directions, including re-export of the received file description.
 static void byte_stream_pair(void) {
     int bus[2], stream[2];
@@ -234,6 +234,108 @@ static void byte_stream_pair(void) {
     }
     CHECK(close(stream[0]) == 0 && close(stream[1]) == 0);
     CHECK(close(bus[0]) == 0 && close(bus[1]) == 0);
+}
+
+static int take_descriptor(int fd, int flags) {
+    char byte;
+    struct iovec vector = {&byte, 1};
+    union control_buffer control = {0};
+    struct msghdr message = {.msg_iov = &vector,
+                             .msg_iovlen = 1,
+                             .msg_control = control.bytes,
+                             .msg_controllen = sizeof(control.bytes)};
+    CHECK(recvmsg(fd, &message, MSG_CMSG_CLOEXEC | flags) == 1 && byte == 'p');
+    int received = received_descriptor(&message);
+    CHECK(fcntl(received, F_GETFD) == FD_CLOEXEC);
+    return received;
+}
+
+struct reciprocal_transfer {
+    pthread_barrier_t* start;
+    int sender, offered, error;
+};
+
+static void* send_reciprocal(void* opaque) {
+    struct reciprocal_transfer* op = opaque;
+    int ready = pthread_barrier_wait(op->start);
+    CHECK(!ready || ready == PTHREAD_BARRIER_SERIAL_THREAD);
+    int n = send_descriptor(op->sender, op->offered, 'p', MSG_DONTWAIT);
+    op->error = n < 0 ? errno : 0;
+    CHECK(n == 1 || (n == -1 && op->error == ENOTSUP));
+    return NULL;
+}
+
+// Both directions are legal in isolation. The reachability test and edge
+// reservation need one linearization point across distinct receiving queues.
+static void reciprocal_pairs(int a[2], int b[2]) {
+    pthread_barrier_t start;
+    CHECK(!pthread_barrier_init(&start, NULL, 2));
+    struct reciprocal_transfer left = {&start, a[0], b[1], 0};
+    struct reciprocal_transfer right = {&start, b[0], a[1], 0};
+    pthread_t thread;
+    CHECK(!pthread_create(&thread, NULL, send_reciprocal, &left));
+    send_reciprocal(&right);
+    CHECK(!pthread_join(thread, NULL));
+    CHECK(!pthread_barrier_destroy(&start));
+    CHECK(!left.error != !right.error);
+    CHECK(!close(take_descriptor(left.error ? b[1] : a[1], 0)));
+}
+
+static void nested_pairs(void) {
+    int a[2], b[2], c[2];
+    CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, a) == 0);
+    CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, b) == 0);
+    CHECK(socketpair(AF_UNIX, SOCK_SEQPACKET, 0, c) == 0);
+    reciprocal_pairs(a, b);
+
+    // This is how a browser connects existing workers. Both ends of a new
+    // descriptor-capable pair travel through independent parent channels.
+    CHECK(send_descriptor(a[0], c[0], 'p', 0) == 1 && !close(c[0]));
+    CHECK(send_descriptor(b[0], c[1], 'p', 0) == 1 && !close(c[1]));
+    c[0] = take_descriptor(a[1], 0);
+    c[1] = take_descriptor(b[1], 0);
+    int stream[2];
+    CHECK(!pipe(stream));
+    CHECK(send_descriptor(c[0], stream[0], 'p', 0) == 1 && !close(stream[0]));
+    stream[0] = take_descriptor(c[1], 0);
+    char byte;
+    CHECK(write(stream[1], "z", 1) == 1 && read(stream[0], &byte, 1) == 1 && byte == 'z');
+    CHECK(!close(stream[0]) && !close(stream[1]));
+
+    // A -> B -> C. A peek and a failed receive must both retain the edge.
+    CHECK(send_descriptor(a[0], b[1], 'p', 0) == 1);
+    CHECK(send_descriptor(b[0], c[1], 'p', 0) == 1);
+    CHECK(!close(take_descriptor(a[1], MSG_PEEK)));
+    struct iovec bad = {(void*)1, 1};
+    struct msghdr msg = {.msg_iov = &bad, .msg_iovlen = 1};
+    CHECK(recvmsg(a[1], &msg, 0) == -1 && errno == EFAULT);
+    CHECK(send_descriptor(c[0], a[1], 'p', 0) == -1 && errno == ENOTSUP);
+    CHECK(recv(c[1], &byte, 1, MSG_DONTWAIT) == -1 && errno == EAGAIN);
+    CHECK(!close(take_descriptor(a[1], 0)));
+    CHECK(send_descriptor(c[0], a[1], 'p', 0) == 1);
+    CHECK(!close(take_descriptor(c[1], 0)));
+    CHECK(!close(take_descriptor(b[1], 0)));
+
+    // A failed send cannot leave a phantom edge blocking the reverse path.
+    CHECK(!shutdown(a[1], SHUT_RD));
+    CHECK(send_descriptor(a[0], b[1], 'p', MSG_NOSIGNAL) == -1 && errno == EPIPE);
+    CHECK(send_descriptor(b[0], a[1], 'p', 0) == 1);
+    CHECK(!close(take_descriptor(b[1], 0)));
+    for (unsigned i = 0; i < 2; ++i)
+        CHECK(!close(a[i]) && !close(b[i]) && !close(c[i]));
+
+    // Only the first input and last output retain external owners. Closing
+    // the head discards every intermediate receiver on a single kernel stack.
+    CHECK(!socketpair(AF_UNIX, SOCK_STREAM, 0, a));
+    for (unsigned i = 0; i < 256; ++i) {
+        CHECK(!socketpair(AF_UNIX, SOCK_STREAM, 0, b));
+        CHECK(send_descriptor(a[0], b[1], 'p', 0) == 1);
+        CHECK(!close(b[1]) && !close(a[0]));
+        a[0] = b[0];
+    }
+    CHECK(!close(a[1]));
+    CHECK(recv(a[0], &byte, 1, MSG_DONTWAIT) == 0);
+    CHECK(!close(a[0]));
 }
 
 static void stream_capacity(int receiver, int sender) {
@@ -1498,6 +1600,7 @@ int main(int argc, char** argv) {
     CHECK(close(sender) == 0);
     CHECK(unlink(service.sun_path) == 0 && unlink(client.sun_path) == 0);
     byte_stream_pair();
+    nested_pairs();
     stream_or_packet(SOCK_STREAM);
     stream_or_packet(SOCK_SEQPACKET);
     packet_readiness();

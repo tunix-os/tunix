@@ -1,0 +1,235 @@
+--- a/util/ub_event.c
++++ b/util/ub_event.c
+@@ -506,10 +506,7 @@
+ 
+ void ub_comm_base_now(struct comm_base* cb)
+ {
+-#ifdef USE_MINI_EVENT
+-/** minievent updates the time when it blocks. */
+-	(void)cb; /* nothing to do */
+-#else /* !USE_MINI_EVENT */
++/* Tunix pumps the mesh directly, outside mini-event dispatch. */
+ /** fillup the time values in the event base */
+ 	time_t *tt;
+ 	struct timeval *tv;
+@@ -520,6 +517,5 @@
+ #ifndef S_SPLINT_S
+ 	*tt = tv->tv_sec;
+ #endif
+-#endif /* USE_MINI_EVENT */
+-}
+-
++}
++
+--- a/libunbound/context.h
++++ b/libunbound/context.h
+@@ -62,7 +62,11 @@
+  *	qq : write queries to the async service pid/tid.
+  *	rr : read results from the async service pid/tid.
+  */
++#include "libunbound/unbound-event.h"
+ struct ub_ctx {
++    void* tunix_owner;
++    ub_tunix_start_fn tunix_start;
++    ub_tunix_stop_fn tunix_stop;
+ 	/* --- pipes --- */
+ 	/** mutex on query write pipe */
+ 	lock_basic_type qqpipe_lock;
+--- a/libunbound/libworker.c
++++ b/libunbound/libworker.c
+@@ -62,6 +62,7 @@
+ #include "util/random.h"
+ #include "util/config_file.h"
+ #include "util/netevent.h"
++#include "util/ub_event.h"
+ #include "util/proxy_protocol.h"
+ #include "util/storage/lookup3.h"
+ #include "util/storage/slabhash.h"
+@@ -123,7 +124,10 @@
+ {
+ 	if(!w) return;
+ 	libworker_delete_env(w);
+-	comm_base_delete_no_base(w->base);
++	if(w->ctx->event_base)
++        comm_base_delete_no_base(w->base);
++    else
++        comm_base_delete(w->base);
+ 	free(w);
+ }
+ 
+@@ -157,9 +161,10 @@
+ 	w->env->scratch = regional_create_custom(cfg->msg_buffer_size);
+ 	w->env->scratch_buffer = sldns_buffer_new(cfg->msg_buffer_size);
+ #ifdef HAVE_SSL
+-	w->sslctx = connect_sslctx_create(NULL, NULL,
++	if(!ctx->tunix_start)
++		w->sslctx = connect_sslctx_create(NULL, NULL,
+ 		cfg->tls_cert_bundle, cfg->tls_win_cert);
+-	if(!w->sslctx) {
++	if(!ctx->tunix_start && !w->sslctx) {
+ 		/* to make the setup fail after unlock */
+ 		sldns_buffer_free(w->env->scratch_buffer);
+ 		w->env->scratch_buffer = NULL;
+@@ -689,6 +694,8 @@
+ 			sec = 1;
+ 		else if(s == sec_status_secure)
+ 			sec = 2;
++        else if(ctx->tunix_start && s != sec_status_insecure)
++            sec = 3;
+ 		(*cb)(cb_arg, rcode, (buf?(void*)sldns_buffer_begin(buf):NULL),
+ 			(buf?(int)sldns_buffer_limit(buf):0), sec, why_bogus, was_ratelimited);
+ 	}
+@@ -708,10 +715,12 @@
+ 	qid = 0;
+ 	qflags = BIT_RD;
+ 	q->w = w;
++    if(ctx->tunix_start)
++        ub_comm_base_now(w->base);
+ 	/* see if there is a fixed answer */
+ 	sldns_buffer_write_u16_at(w->back->udp_buff, 0, qid);
+ 	sldns_buffer_write_u16_at(w->back->udp_buff, 2, qflags);
+-	if(local_zones_answer(ctx->local_zones, w->env, &qinfo, &edns, 
++	if(!ctx->tunix_start && local_zones_answer(ctx->local_zones, w->env, &qinfo, &edns,
+ 		w->back->udp_buff, w->env->scratch, NULL, NULL, 0, NULL, 0,
+ 		NULL, 0, NULL, 0, NULL)) {
+ 		regional_free_all(w->env->scratch);
+@@ -900,6 +909,18 @@
+ 	if(!e)
+ 		return NULL;
+ 	e->qstate = q;
++    if(w->ctx->tunix_start) {
++        if(qinfo->qclass != LDNS_RR_CLASS_IN ||
++            addrlen > sizeof(e->tunix_remote))
++            return NULL;
++        e->qsent = NULL;
++        e->tunix_stop = w->ctx->tunix_stop;
++        e->tunix_remote_len = addrlen;
++        memcpy(&e->tunix_remote, addr, addrlen);
++        e->tunix_handle = w->ctx->tunix_start(w->ctx->tunix_owner,
++            e, qinfo->qname, qinfo->qname_len, qinfo->qtype);
++        return e->tunix_handle ? e : NULL;
++    }
+ 	e->qsent = outnet_serviced_query(w->back, qinfo, flags, dnssec,
+ 		want_dnssec, nocaps, check_ratelimit, tcp_upstream, ssl_upstream,
+ 		tls_auth_name, addr, addrlen, zone, zonelen, q,
+@@ -937,6 +958,42 @@
+ 	return 0;
+ }
+ 
++int
++ub_tunix_transport(struct ub_ctx* ctx, void* owner,
++    ub_tunix_start_fn start, ub_tunix_stop_fn stop)
++{
++    if(!ctx || ctx->finalized || !start || !stop)
++        return UB_SYNTAX;
++    ctx->tunix_owner = owner;
++    ctx->tunix_start = start;
++    ctx->tunix_stop = stop;
++    return UB_NOERROR;
++}
++
++void
++ub_tunix_reply(struct outbound_entry* e, const void* wire, size_t size)
++{
++    struct libworker* w = (struct libworker*)e->qstate->env->worker;
++    struct comm_point point;
++    struct comm_reply reply;
++    int error = NETEVENT_TIMEOUT;
++    memset(&point, 0, sizeof(point));
++    memset(&reply, 0, sizeof(reply));
++    point.buffer = w->back->udp_buff;
++    reply.c = &point;
++    reply.remote_addr = e->tunix_remote;
++    reply.remote_addrlen = e->tunix_remote_len;
++    ub_comm_base_now(w->base);
++    if(wire && size >= LDNS_HEADER_SIZE && size <= 65535 &&
++        size <= sldns_buffer_capacity(point.buffer)) {
++        sldns_buffer_clear(point.buffer);
++        sldns_buffer_write(point.buffer, wire, size);
++        sldns_buffer_flip(point.buffer);
++        error = NETEVENT_NOERROR;
++    }
++    libworker_handle_service_reply(&point, e, error, &reply);
++}
++
+ /* --- fake callbacks for fptr_wlist to work --- */
+ void worker_handle_control_cmd(struct tube* ATTR_UNUSED(tube), 
+ 	uint8_t* ATTR_UNUSED(buffer), size_t ATTR_UNUSED(len),
+--- a/libunbound/unbound-event.h
++++ b/libunbound/unbound-event.h
+@@ -59,7 +59,22 @@
+ extern "C" {
+ #endif
+ 
++#include <stddef.h>
+ struct ub_ctx;
++struct outbound_entry;
++
++/** Native, single-owner event adapter. Never open a resolver socket.
++ * start() copies the borrowed IN question and returns a cancellation handle.
++ * The adapter owns the entry until stop() runs (including on context deletion).
++ * Neither callback may reenter the resolver. */
++typedef void* (*ub_tunix_start_fn)(void*, struct outbound_entry*,
++    const unsigned char*, size_t, unsigned);
++typedef void (*ub_tunix_stop_fn)(void*);
++int ub_tunix_transport(struct ub_ctx*, void*, ub_tunix_start_fn, ub_tunix_stop_fn);
++/** Complete on the owning thread with a checked reply or a null timeout.
++ * The callbacks may retire this entry before the function returns. */
++void ub_tunix_reply(struct outbound_entry*, const void*, size_t);
++
+ struct ub_result;
+ struct event_base;
+ 
+--- a/services/outbound_list.h
++++ b/services/outbound_list.h
+@@ -59,6 +59,11 @@
+  * query from the qstate. Double linked list to aid removal.
+  */
+ struct outbound_entry {
++    /** Only for contexts explicitly registered with ub_tunix_transport. */
++    void* tunix_handle;
++    void (*tunix_stop)(void*);
++    struct sockaddr_storage tunix_remote;
++    socklen_t tunix_remote_len;
+ 	/** next in list */
+ 	struct outbound_entry* next;
+ 	/** prev in list */
+--- a/services/outbound_list.c
++++ b/services/outbound_list.c
+@@ -50,14 +50,25 @@
+ 	list->first = NULL;
+ }
+ 
+-void 
++static void
++outbound_stop(struct outbound_entry* e)
++{
++    if(e->qsent)
++        outnet_serviced_query_stop(e->qsent, e);
++    else if(e->tunix_handle) {
++        e->tunix_stop(e->tunix_handle);
++        e->tunix_handle = NULL;
++    }
++}
++
++void
+ outbound_list_clear(struct outbound_list* list)
+ {
+ 	struct outbound_entry *p, *np;
+ 	p = list->first;
+ 	while(p) {
+ 		np = p->next;
+-		outnet_serviced_query_stop(p->qsent, p);
++		outbound_stop(p);
+ 		/* in region, no free needed */
+ 		p = np;
+ 	}
+@@ -79,7 +90,7 @@
+ {
+ 	if(!e)
+ 		return;
+-	outnet_serviced_query_stop(e->qsent, e);
++	outbound_stop(e);
+ 	if(e->next)
+ 		e->next->prev = e->prev;
+ 	if(e->prev)

@@ -115,7 +115,7 @@ admission rule.
 
 | Transition | Effect on the byte stream |
 | --- | --- |
-| Raw syscall, proxy descriptor or `SCM_RIGHTS` send | The kernel freezes publication and records a private boundary. Read the shared prefix before the mediated suffix. Delivery of descriptor references stays in the kernel. |
+| Raw syscall, proxy descriptor or `SCM_RIGHTS` send | The kernel freezes publication and records a private boundary. Read the shared prefix before the mediated suffix. Delivery and [cycle checks for nested pairs](ipc.md#descriptor-receive-outcomes) stay in the kernel. |
 | Raw receive or concurrent reader | A reservation freezes consumption. A losing direct claim cannot commit the same bytes twice. A peek or failed copy leaves the head unchanged. |
 | Receiver enables `SO_PASSCRED` | Preserve the old unstamped prefix. Subsequent writes use kernel-stamped credentials, including a change of writer on an inherited FD. Only this direction needs mediation. |
 | Mediated tail drains | Resume direct writes if still open and per-send credentials are off. |

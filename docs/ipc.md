@@ -434,10 +434,21 @@ with MSG_CMSG_CLOEXEC available; shared open-file flags/offsets remain shared.
 
 Namespace-backed files, [PTY endpoints](pty.md), pipes, event counters,
 shared memory and Internet sockets can travel through `SCM_RIGHTS`.
-Ordinary local sockets, listeners and scope FDs return `ENOTSUP` to prevent
-reference cycles.
 
-For a transferable bidirectional stream, include `<tunix/socket_pair.h>` and
+An ordinary anonymous socket pair can also carry another descriptor-capable
+pair. This lets an existing process broker establish a channel between two
+workers. Both the sending endpoint and the transferred FD still require
+`TU_RIGHT_TRANSFER`. Pathname sockets, service channels and listeners cannot
+carry these nested pairs. Service scopes and listeners remain nontransferable.
+
+| Case | Queue lifetime |
+| --- | --- |
+| Nested send | Reserve an edge from the receiving endpoint to each queued pair before making payload visible. A cycle fails the whole send with `ENOTSUP`. |
+| Peek or failed receive | Leave the edge in place until the original record is consumed. |
+| Failed send, discard or consume | Remove the reserved edges and release the queue's references. Final closes drain iteratively, including long chains of unopened channels. |
+| Ordinary bytes or leaf handles | Skip the graph walk and graph lock. |
+
+For a stream that never needs to pass descriptors, include `<tunix/socket_pair.h>` and
 use `socketpair(AF_UNIX, SOCK_STREAM | TU_SOCK_DATA_ONLY, 0, pair)`.
 Neither endpoint can queue descriptors. Sending ancillary data through
 either endpoint returns `ENOTSUP`, including after duplication or transfer.

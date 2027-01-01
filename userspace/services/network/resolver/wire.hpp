@@ -99,12 +99,13 @@ struct Question {
 };
 
 /** Encode an ordinary recursive IN question and optional version-zero EDNS.
- * All bounds/type checks precede output mutation. No DNSSEC validation is
- * requested or implied; UDP payload advertisement defaults to 1232 bytes.
+ * Internal validator questions request DNSSEC data (DO) and disable upstream
+ * checking (CD). They can also carry types other than the application set.
  */
-inline size_t query(const Question& q, uint8_t* output, size_t capacity, unsigned udp = 1232) {
-    if (!output ||
-        (q.type != Type::a && q.type != Type::aaaa && q.type != Type::ptr &&
+inline size_t query(const Question& q, uint8_t* output, size_t capacity, unsigned udp = 1232,
+                    bool validation = false) {
+    if (!output || (validation && (!udp || !unsigned(q.type))) ||
+        (!validation && q.type != Type::a && q.type != Type::aaaa && q.type != Type::ptr &&
          q.type != Type::cname) ||
         (udp && (udp < 512 || udp > 4096)))
         return 0;
@@ -113,7 +114,7 @@ inline size_t query(const Question& q, uint8_t* output, size_t capacity, unsigne
         return 0;
     memset(output, 0, length);
     write16(output, q.id);
-    write16(output + 2, 0x0100);
+    write16(output + 2, validation ? 0x0110 : 0x0100);
     write16(output + 4, 1);
     memcpy(output + 12, q.name.data(), q.name.size());
     auto* end = output + 12 + q.name.size();
@@ -123,6 +124,8 @@ inline size_t query(const Question& q, uint8_t* output, size_t capacity, unsigne
         write16(output + 10, 1);
         write16(end + 5, unsigned(Type::opt));
         write16(end + 7, udp);
+        if (validation)
+            write16(end + 11, 0x8000);
     }
     return length;
 }

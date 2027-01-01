@@ -32,21 +32,32 @@ def query(*args):
     return subprocess.check_output(args, text=True).strip()
 
 
-def compiler(directory, cross, sysroot, feedback):
+def compiler(directory, cross, sysroot, feedback, llvm=None):
     """Translate Unix driver switches without leaking them into host builds.
 
-    GNU GCC supplies the target's baseline, CET, PIE and native interpreter.
+    Both native drivers supply the ISA, CET, PIE and interpreter defaults.
     Use an origin-relative runpath for private NSS and Gecko dependencies.
     """
     if query(cross, '-dumpmachine') != TARGET:
         raise ValueError('Firefox requires the Tunix GNU cross toolchain')
-    wrapper = directory / cross.name
+    driver = [str(cross)]
+    name = cross.name
+    if llvm:
+        name = 'clang++' if cross.name.endswith('g++') else 'clang'
+        driver = [str(llvm / 'bin' / name), '--target=' + TARGET,
+                  '--gcc-toolchain=' + str(cross.parent.parent)]
+        name = TARGET + '-' + name
+    wrapper = directory / name
     wrapper.write_text(
-        '#!/bin/bash\nset -eu\nargs=()\nlink=yes\nprevious=\n'
+        '#!/bin/bash\nset -eu\nargs=()\nlink=yes\nprevious=\nlto=no\nhidden=no\n'
         'profile=(' + shlex.join(feedback.get('flags', [])) + ')\n'
         'runtime=(' + shlex.join(feedback.get('link', [])) + ')\n'
         'for flag in "$@"; do\n'
         '  case "$flag" in\n'
+        '    -flto=thin) lto=yes ;;\n'
+        '    -fno-lto) lto=no ;;\n'
+        '    */config/gcc_hidden.h|-fvisibility=hidden) hidden=yes ;;\n'
+        '    -fvisibility=default) hidden=no ;;\n'
         '    -pthread) flag=-D_REENTRANT ;;\n'
         '    -rdynamic) flag=-Wl,--export-dynamic ;;\n'
         '    -lpthread|-ldl|-lrt) flag=-lc ;;\n'
@@ -55,8 +66,21 @@ def compiler(directory, cross, sysroot, feedback):
         '  esac\n'
         '  args+=("$flag"); previous=$flag\n'
         'done\n'
+        # Rust's LLVM reader may predate the target C++ compiler. The C
+        # objects packed into rlibs must use their native ELF representation.
+        # All inputs to a CFI link (even plain C) must agree on unit splitting.
+        'if [[ $lto == yes && ${CARGO_PKG_NAME:-} ]]; then\n'
+        '  args+=(-fno-lto); lto=no\n'
+        'elif [[ $lto == yes && ${TUNIX_CFI:-0} == 1 ]]; then\n'
+        '  args+=(-fsplit-lto-unit)\n'
+        'fi\n'
+        # The hidden Gecko classes have whole-DSO visibility under ThinLTO.
+        # Public ABI, Rust, host tools and JS-generated code stay outside CFI.
+        'if [[ ${TUNIX_CFI:-0} == 1 && $0 == *clang++ && $lto == yes && $hidden == yes ]]; then\n'
+        '  args+=(-fvisibility=hidden -fsanitize=cfi-vcall -fsanitize-trap=cfi-vcall)\n'
+        'fi\n'
         'if [[ $link == yes ]]; then args+=("${runtime[@]}" ' + shlex.quote('-Wl,--enable-new-dtags,-rpath,$ORIGIN') + '); fi\n'
-        'exec ' + shlex.join([str(cross), '-D_GNU_SOURCE', '--sysroot=' + str(sysroot)]) +
+        'exec ' + shlex.join([*driver, '-D_GNU_SOURCE', '--sysroot=' + str(sysroot)]) +
         ' "${args[@]}" "${profile[@]}"\n'
     )
     wrapper.chmod(0o755)
@@ -69,18 +93,23 @@ def environment(work, sdk, cc, rust, cargo):
     tools.mkdir(exist_ok=True)
     cxx = cc.with_name(TARGET + '-g++')
     metadata = json.loads((sdk / 'sdk.json').read_bytes())
-    for binary in (cc, cxx):
-        compiler(tools, binary, sysroot, metadata.get('feedback', {}))
+    options = metadata.get('optimization', {})
+    clang_host = os.getenv('TUNIX_FIREFOX_LLVM')
+    clang_host = Path(clang_host) if clang_host else None
+    if bool(clang_host) != (options.get('compiler') == 'clang'):
+        raise ValueError('the compiler does not match the Firefox package request')
+    c, cpp = [compiler(tools, binary, sysroot, metadata.get('feedback', {}), clang_host)
+              for binary in (cc, cxx)]
     headers = cc.parent.parent / TARGET / 'include/c++' / query(cc, '-dumpfullversion')
     if not (headers / TARGET / 'bits/c++config.h').is_file():
         raise ValueError('missing cross libstdc++ headers')
-    llvm = Path(query('llvm-config-22', '--libdir'))
+    llvm = clang_host / 'lib' if clang_host else Path(query('llvm-config-22', '--libdir'))
     # The runtime-only package supplies the versioned shared library. Mozilla
     # searches for the unversioned development link by basename.
     clang = next((p for p in (llvm / 'libclang.so', llvm / 'libclang-22.so.1',
                                llvm / 'libclang.so.1') if p.is_file()), None)
     if not clang:
-        raise FileNotFoundError('libclang for llvm-config-22')
+        raise FileNotFoundError('missing host libclang under ' + str(llvm))
     symlink = tools / 'libclang.so'
     if not symlink.is_symlink():
         symlink.symlink_to(clang)
@@ -98,7 +127,10 @@ def environment(work, sdk, cc, rust, cargo):
         os.environ.pop(key, None)
     # Scope GCC's plugin to target archives. Mozilla's Rust compiler and
     # WASI SDK are independent build domains, with their own object formats.
-    if '-flto' in metadata['flags']:
+    if clang_host:
+        for tool in ('ar', 'nm', 'ranlib'):
+            os.environ[tool.upper()] = str(clang_host / 'bin' / ('llvm-' + tool))
+    elif '-flto' in metadata['flags']:
         for tool in ('ar', 'nm', 'ranlib'):
             os.environ[tool.upper()] = str(cc.with_name(TARGET + '-gcc-' + tool))
     epoch = int(os.environ['SOURCE_DATE_EPOCH'])
@@ -112,7 +144,7 @@ def environment(work, sdk, cc, rust, cargo):
     os.environ.update(
         PATH=os.pathsep.join(map(str, paths)), LC_ALL='C.UTF-8', MOZ_NOSPAM='1',
         MOZ_BUILD_DATE=build_id, AUTOCONF=str(autoconf), MOZCONFIG='/dev/null', MOZBUILD_STATE_PATH=str(work / 'state'),
-        CC=cc.name, CXX=cxx.name, HOST_CC='gcc', HOST_CXX='g++',
+        CC=c.name, CXX=cpp.name, HOST_CC='gcc', HOST_CXX='g++',
         CXXFLAGS='-D_GLIBCXX_USE_C99_STDIO=1', LIBCLANG_PATH=str(llvm),
         BINDGEN_CFLAGS=shlex.join(bindgen), CARGO_HOME=str(work / 'cargo'),
         CARGO_NET_OFFLINE='true', CARGO=str(cargo),
@@ -150,10 +182,13 @@ def build(source, obj, jobs, options):
              '--enable-js-shell', '--enable-update-channel=esr', '--disable-updater',
              '--disable-crashreporter', '--disable-webrtc',
              '--enable-audio-backends=tunix']
-    # Use Mozilla's per-target exclusions (including assembly) and let
-    # configure derive the final GCC link job count from the selected jobs.
-    if options['lto'] == 'full':
-        flags.append('--enable-lto=full')
+    # Gecko owns the individual translation-unit exclusions. Never feed
+    # LLVM bitcode to the GCC plugin, nor mix target LTO into host tools.
+    if options['lto'] != 'off':
+        flags.append('--enable-lto=' + options['lto'])
+    os.environ.pop('TUNIX_CFI', None)
+    if options.get('cfi'):
+        os.environ['TUNIX_CFI'] = '1'
     subprocess.run([source / 'configure', *flags], cwd=obj, check=True)
     config = json.loads((obj / 'config.status.json').read_bytes())['defines']
     # Compile both JS backends. Process policy selects one at startup.
@@ -168,6 +203,21 @@ def build(source, obj, jobs, options):
         if config.get('MOZ_WASM_SANDBOXING_' + library) != '1':
             raise ValueError('missing RLBox isolation for ' + library)
     subprocess.run(['make', jobs], cwd=obj, check=True)
+    if options.get('compiler') == 'clang':
+        # The upstream packaging step strips this section.
+        tags = query('readelf', '-p', '.comment', obj / 'dist/bin/libxul.so')
+        if 'clang version' not in tags or 'Linker: LLD' not in tags:
+            raise ValueError('missing Clang or LLD producer in Gecko')
+    if options.get('cfi'):
+        # Catch build-system drift (a renamed hidden-visibility flag, for
+        # example) before accepting an uninstrumented browser as a CFI build.
+        # Inspect target bitcode, never execute Firefox on the build host.
+        for path in (obj / 'dom/base').glob('*.o'):
+            ir = path.read_bytes()
+            if b'llvm.type.test' in ir and b'llvm.ubsantrap' in ir:
+                break
+        else:
+            raise ValueError('no trapping CFI type checks found in Gecko DOM bitcode')
     subprocess.run(['make', jobs, 'stage-package'], cwd=obj, check=True)
 
 

@@ -16,6 +16,9 @@ USER_ELFS += $(BUILD_DIR)/userspace/libloader.so $(BUILD_DIR)/userspace/libtunix
 USER_ELFS += $(BUILD_DIR)/userspace/process.elf $(BUILD_DIR)/userspace/power.elf
 USER_ELFS += $(BUILD_DIR)/userspace/login.elf $(BUILD_DIR)/userspace/user-srv.elf $(BUILD_DIR)/userspace/storage-srv.elf
 USER_ELFS += $(addprefix $(BUILD_DIR)/userspace/,audio-srv.elf usb-audio-drv.elf hda-drv.elf virtio-snd-drv.elf audioctl.elf libtunix-audio.so.1)
+ifeq ($(ROOT_DISK),1)
+USER_ELFS += $(BUILD_DIR)/userspace/doh-srv.elf
+endif
 USER_ELFS += $(BUILD_DIR)/userspace/stream-srv.elf $(BUILD_DIR)/userspace/network-srv.elf
 USER_ELFS += $(BUILD_DIR)/userspace/compat-srv.elf $(BUILD_DIR)/userspace/compat-run.elf
 USER_ELFS += $(BUILD_DIR)/userspace/terminal-srv.elf $(BUILD_DIR)/userspace/input-srv.elf $(BUILD_DIR)/userspace/display-srv.elf
@@ -181,6 +184,7 @@ SERVICE_IMAGES := init:init edu:edu-drv nic:e1000e-drv virtio-net:virtio-net-drv
   gpu:virtio-gpu-drv intel-gpu:intel-gpu-drv display-policy:display-srv \
   device-policy:device-srv audio:audio-srv virtio-snd:virtio-snd-drv hda:hda-drv \
   usb-audio:usb-audio-drv
+include mk/dns.mk
 service_record = $(firstword $(subst :, ,$1))
 service_image = $(BUILD_DIR)/userspace/$(lastword $(subst :, ,$1)).elf
 SERVICE_SIGN_FILES := $(addprefix $(BUILD_DIR)/service-signing/,trust.bin \
@@ -580,7 +584,7 @@ $(BUILD_DIR)/userspace/tests/network_nic_queue.o: tests/network_nic_queue_test.c
 -include $(BUILD_DIR)/userspace/tests/network_nic_queue.d
 
 $(BUILD_DIR)/userspace/network-srv.elf: $(BUILD_DIR)/userspace/services/network/main.o $(USER_COMMON)
-	+$(USER_LD) -z shstk -pie --no-dynamic-linker -z now -z relro --gc-sections -o "$@" $(filter %.o,$^)
+	+$(USER_LD) -z shstk -pie --no-dynamic-linker -z now -z relro --gc-sections -o "$@" $(filter %.o,$^) $(if $(DNS_CHECK),--strip-debug --start-group $(DNS_CHECK) --end-group)
 -include $(BUILD_DIR)/userspace/services/network/main.d
 
 $(BUILD_DIR)/userspace/tests/network_internet.o: tests/network_internet_test.cpp tests/network_internet_owner_test.hpp $(wildcard userspace/services/network/internet/*.hpp) $(BUILD_DIR)/userspace/flags

@@ -152,6 +152,58 @@ int main() {
     assert(current.upstreams.count == 72);
     exercise("# empty policy\n", true);
     assert(!current.upstreams.count);
+#if TUNIX_DNS_SECURITY
+    // URL bytes have independent pagination. A complete snapshot must
+    // round trip without changing the server ordinal or the TLS name.
+    const std::string url = "https://resolver.example/" + std::string(4096, 'q');
+    exercise(("doh 192.0.2.1 " + url +
+              "\ndoh [2001:db8::53]:8443 https://v6.example/dns-query\n"
+              "dnssec validate\n")
+                 .c_str(),
+             true);
+    assert(current.upstreams.count == 2 && current.options.dnssec == TU_DNSSEC_VALIDATE);
+    assert(current.upstreams[0].scope.port == 443 && current.upstreams[1].scope.port == 8443);
+    assert(current.upstreams[0].https_bytes == url.size() + 1);
+    assert(!memcmp(current.urls.entries, url.c_str(), url.size() + 1));
+    assert(!strcmp(reinterpret_cast<char*>(current.urls.entries) + url.size() + 1,
+                   "https://v6.example/dns-query"));
+    assert(provider.snapshot6(legacy) == EOPNOTSUPP);
+
+    // The broker supplies the helper identity. The provider must check
+    // the complete numeric endpoint against the current static policy.
+    network::socket::Message request{};
+    auto allowed = [&](const auto& address) {
+        request.request.payload_bytes = sizeof(address);
+        memcpy(request.data, &address, sizeof(address));
+        return provider.permits_https(request);
+    };
+    network::socket::Address peer{{192, 0, 2, 1}, {1, 187}, {}};
+    assert(allowed(peer));
+    ++peer.port[1];
+    assert(!allowed(peer));
+    network::socket::Address6 peer6{};
+    memcpy(peer6.address, current.upstreams[1].address6, 16);
+    network::resolver::write16(peer6.port, 8443);
+    assert(allowed(peer6));
+    peer6.scope = 7;
+    assert(!allowed(peer6));
+
+    exercise("nameserver 192.0.2.1\ndoh 192.0.2.2 https://dns.example/q\n", false);
+    exercise("doh 192.0.2.1 https://a.example/q\nnameserver 192.0.2.2\nroute lan 0 1\n", false);
+    exercise("dnssec require\noption udp_payload 0\n", false);
+    exercise("doh 192.0.2.1 http://resolver.example/q\n", false);
+    exercise("doh 192.0.2.1 https://user@resolver.example/q\n", false);
+    exercise("doh 192.0.2.1 https://resolver.example:443/q\n", false);
+    exercise("doh 192.0.2.1 https://a..example/q\n", false);
+    exercise("doh fe80::53%wan0 https://resolver.example/q\n", false);
+    assert(current.upstreams.count == 2 && current.options.dnssec == TU_DNSSEC_VALIDATE);
+    exercise("dnssec require\nnameserver 192.0.2.1:443\n", true);
+    peer.port[1] = 187;
+    assert(!allowed(peer) && current.options.dnssec == TU_DNSSEC_REQUIRE);
+#else
+    exercise("doh 192.0.2.1 https://dns.example/query\n", false);
+    exercise("dnssec require\n", false);
+#endif
     unlink(path);
     puts(
         "DNS tools: native policy preflight, typed options and explicit compatibility import passed");

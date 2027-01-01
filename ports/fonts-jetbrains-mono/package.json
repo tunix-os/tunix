@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "name": "fonts-jetbrains-mono",
+  "package_version": "2.304+ds",
+  "package_revision": 5,
+  "source": {
+    "kind": "local",
+    "path": "ports/fonts/import",
+    "files": [
+      {
+        "url": "https://deb.debian.org/debian/pool/main/f/fonts-jetbrains-mono/fonts-jetbrains-mono_2.304+ds-5_all.deb",
+        "sha256": "a3b42e1de29a93d8e78ae14ea6898a4534af5838ce946234ec3d8c7ab8ac271d",
+        "path": "fonts.deb"
+      }
+    ]
+  },
+  "build_system": "data",
+  "host_tools": [
+    "ar",
+    "python3"
+  ],
+  "install_files": [],
+  "install_commands": [
+    [
+      "python3",
+      "-B",
+      "{source}/install.py",
+      "{recipe}",
+      "{destdir}"
+    ]
+  ]
+}

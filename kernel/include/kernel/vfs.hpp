@@ -383,8 +383,9 @@ bool account_stdio(const File&);
 long pin_description(Files& files, int descriptor, uint64_t rights, Descriptor& result);
 /** Admit a queued descriptor owner plus its file pin under the source table lock.
  * Unlike an in-flight I/O pin, this keeps close_last from running in transit.
- * Ownership moves with the attachment record; balance with drop_transfer. */
-long get_transfer(Files& files, int descriptor, Descriptor& result);
+ * Ownership moves with the attachment record. Balance with drop_transfer.
+ * A pair channel must reserve a cycle-free graph edge before publication. */
+long get_transfer(Files& files, int descriptor, Descriptor& result, const File* channel = nullptr);
 /// Copy a reviewed subset of one source slot into an unpublished, private table.
 /// Preparation may allocate. Rollback is ordinary destruction of the private table.
 long delegate_worker(Files& parent, int source, Files& child, int target, uint64_t rights);

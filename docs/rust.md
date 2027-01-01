@@ -201,6 +201,7 @@ CPUs and jobs. Override the guest count with `RUST_GUEST_JOBS` where needed.
 | --- | --- |
 | `test-rust-tools` | Host wrappers, cross documentation, offline source checks, incomplete archives and changed provider interfaces |
 | `test-rust` | Core and alloc, C and C++ ABI, TLS, recursion, unwind, process creation, dynamic loading, confinement, networking, Mio, Tokio, Hyper, Rayon and ripgrep |
+| `test-cargo-http2` | Use a private TLS sparse registry served by Node.js. Verify HTTP/2 requests, fetch a fixture crate as an ordinary user and run `cargo run --frozen` from the cache. |
 | `test-rust-native` | Compiler, Cargo, macros, build scripts, formatter, Clippy, rustdoc and SDK on an extracted package image. Rebuild and run ripgrep from a portable source export. |
 | `test-rust-install` | Real tpkg installation, ownership and the native checks on a fresh GNU root |
 | `test-elfx86exts` | Install the application without Rust, check ownership and the manual, then inspect known opcodes, a program and a DSO as an ordinary user. |

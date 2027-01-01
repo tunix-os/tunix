@@ -1,0 +1,5 @@
+Copyright (c) 2027 Tunix contributors
+SPDX-License-Identifier: GPL-2.0-or-later
+
+This package describes the desktop font collection. The fonts are separate
+packages, each with its own copyright notices and license terms.

@@ -15,7 +15,7 @@ def backend(recipe):
     system = recipe.get('build_system', 'configure')
     if system in ('data', 'gcc-product', 'native-product', 'rust-product'):
         return system
-    if system in ('cargo', 'firefox'):
+    if system in ('cargo', 'firefox', 'llvm'):
         return system
     if system == 'meson' or recipe.get('cxx'):
         return 'gnu'
@@ -32,7 +32,7 @@ def policy(recipe, profile):
     settings = recipe.get('optimization', {})
     if not isinstance(settings, dict) or settings.keys() - {'lto', 'reason', 'level', 'pgo'}:
         raise ValueError('invalid optimization policy for ' + recipe['name'])
-    if engine not in ('sdk', 'gnu', 'cargo', 'firefox'):
+    if engine not in ('sdk', 'gnu', 'cargo', 'firefox', 'llvm'):
         if settings:
             raise ValueError('no target compilation for ' + recipe['name'])
         return dict(backend=engine)

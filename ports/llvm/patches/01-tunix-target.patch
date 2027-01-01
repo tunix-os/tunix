@@ -1,0 +1,319 @@
+--- a/llvm/include/llvm/TargetParser/Triple.h
++++ b/llvm/include/llvm/TargetParser/Triple.h
+@@ -349,7 +349,8 @@
+     Firmware,
+     QURT,
+     H2,
+-    LastOSType = H2
++    Tunix,
++    LastOSType = Tunix
+   };
+   enum EnvironmentType {
+     UnknownEnvironment,
+@@ -860,6 +861,7 @@
+ 
+   /// Tests whether the OS is H2.
+   bool isOSH2() const { return getOS() == Triple::H2; }
++  bool isOSTunix() const { return getOS() == Triple::Tunix; }
+ 
+   /// Tests whether the OS uses the ELF binary format.
+   bool isOSBinFormatELF() const { return getObjectFormat() == Triple::ELF; }
+--- a/llvm/include/llvm/TargetParser/TripleName.def
++++ b/llvm/include/llvm/TargetParser/TripleName.def
+@@ -81,6 +81,7 @@
+ TRIPLE_OS(Firmware, "firmware")
+ TRIPLE_OS(QURT, "qurt")
+ TRIPLE_OS(H2, "h2")
++TRIPLE_OS(Tunix, "tunix")
+ 
+ #undef TRIPLE_OS
+ #undef TRIPLE_OS_ALIAS
+--- a/clang/lib/Basic/Targets/OSTargets.h
++++ b/clang/lib/Basic/Targets/OSTargets.h
+@@ -1139,6 +1139,26 @@
+   }
+ };
+ 
++// Tunix uses the System V AMD64 data model and unsigned wint_t.
++template <typename Target>
++class LLVM_LIBRARY_VISIBILITY TunixTargetInfo : public OSTargetInfo<Target> {
++  void getOSDefines(const LangOptions &Opts, const llvm::Triple &,
++                    MacroBuilder &Builder) const override {
++    Builder.defineMacro("__tunix__");
++    DefineStd(Builder, "unix", Opts);
++    if (Opts.POSIXThreads)
++      Builder.defineMacro("_REENTRANT");
++    if (Opts.CPlusPlus)
++      Builder.defineMacro("_GNU_SOURCE");
++  }
++
++public:
++  TunixTargetInfo(const llvm::Triple &Triple, const TargetOptions &Opts)
++      : OSTargetInfo<Target>(Triple, Opts) {
++    this->WIntType = TargetInfo::UnsignedInt;
++  }
++};
++
+ } // namespace targets
+ } // namespace clang
+ #endif // LLVM_CLANG_LIB_BASIC_TARGETS_OSTARGETS_H
+--- a/clang/lib/Basic/Targets.cpp
++++ b/clang/lib/Basic/Targets.cpp
+@@ -690,6 +690,8 @@
+     case llvm::Triple::Managarm:
+       return std::make_unique<ManagarmTargetInfo<X86_64TargetInfo>>(Triple,
+                                                                     Opts);
++    case llvm::Triple::Tunix:
++      return std::make_unique<TunixTargetInfo<X86_64TargetInfo>>(Triple, Opts);
+     case llvm::Triple::Serenity:
+       return std::make_unique<SerenityTargetInfo<X86_64TargetInfo>>(Triple,
+                                                                     Opts);
+--- a/clang/lib/Driver/Driver.cpp
++++ b/clang/lib/Driver/Driver.cpp
+@@ -46,6 +46,7 @@
+ #include "ToolChains/SPIRVOpenMP.h"
+ #include "ToolChains/SYCL.h"
+ #include "ToolChains/Serenity.h"
++#include "ToolChains/Tunix.h"
+ #include "ToolChains/Solaris.h"
+ #include "ToolChains/TCE.h"
+ #include "ToolChains/UEFI.h"
+@@ -7163,6 +7164,9 @@
+       break;
+     case llvm::Triple::Managarm:
+       TC = std::make_unique<toolchains::Managarm>(*this, Target, Args);
++      break;
++    case llvm::Triple::Tunix:
++      TC = std::make_unique<toolchains::Tunix>(*this, Target, Args);
+       break;
+     case llvm::Triple::Serenity:
+       TC = std::make_unique<toolchains::Serenity>(*this, Target, Args);
+--- a/clang/lib/Driver/CMakeLists.txt
++++ b/clang/lib/Driver/CMakeLists.txt
+@@ -86,6 +86,7 @@
+   ToolChains/OpenBSD.cpp
+   ToolChains/PS4CPU.cpp
+   ToolChains/Serenity.cpp
++  ToolChains/Tunix.cpp
+   ToolChains/Solaris.cpp
+   ToolChains/SPIRV.cpp
+   ToolChains/SPIRVOpenMP.cpp
+--- a/clang/lib/Driver/ToolChains/Arch/X86.cpp
++++ b/clang/lib/Driver/ToolChains/Arch/X86.cpp
+@@ -100,6 +100,9 @@
+   if (Triple.isAndroid())
+     return Is64Bit ? "x86-64" : "i686";
+ 
++  if (Is64Bit && Triple.isOSTunix())
++    return "x86-64-v3";
++
+   // Everything else goes to x86-64 in 64-bit mode.
+   if (Is64Bit)
+     return "x86-64";
+@@ -119,6 +122,13 @@
+ void x86::getX86TargetFeatures(const Driver &D, const llvm::Triple &Triple,
+                                const ArgList &Args,
+                                std::vector<StringRef> &Features) {
++  // The Tunix SDK adds a common Zen 3 / Tiger Lake feature floor to
++  // x86-64-v3. Later explicit feature switches take precedence.
++  if (Triple.isOSTunix())
++    llvm::append_range(Features, ArrayRef<StringRef>{
++        "+aes", "+adx", "+xsavec", "+xsaves", "+clflushopt", "+xsaveopt",
++        "+pclmul", "+sha", "+clwb", "+shstk"});
++
+   // Claim and report unsupported -mabi=. Note: we don't support "sysv_abi" or
+   // "ms_abi" as default function attributes.
+   if (const Arg *A = Args.getLastArg(options::OPT_mabi_EQ)) {
+--- a/clang/lib/Driver/ToolChains/Clang.cpp
++++ b/clang/lib/Driver/ToolChains/Clang.cpp
+@@ -3815,6 +3815,11 @@
+                              ArgStringList &CmdArgs) {
+   const llvm::Triple &EffectiveTriple = TC.getEffectiveTriple();
+ 
++  if (EffectiveTriple.isOSTunix()) {
++    Args.addOptOutFlag(CmdArgs, options::OPT_fstack_clash_protection,
++                      options::OPT_fno_stack_clash_protection);
++    return;
++  }
+   if (!EffectiveTriple.isOSFreeBSD() && !EffectiveTriple.isOSLinux() &&
+       !EffectiveTriple.isOSFuchsia())
+     return;
+@@ -7406,6 +7411,8 @@
+     if (Arg *SA = Args.getLastArg(options::OPT_mcf_branch_label_scheme_EQ))
+       CmdArgs.push_back(Args.MakeArgString(Twine("-mcf-branch-label-scheme=") +
+                                            SA->getValue()));
++  } else if (Triple.isOSTunix()) {
++    CmdArgs.push_back("-fcf-protection=return");
+   } else if (Triple.isOSOpenBSD() && Triple.getArch() == llvm::Triple::x86_64) {
+     // Emit IBT endbr64 instructions by default
+     CmdArgs.push_back("-fcf-protection=branch");
+--- a/clang/lib/Driver/ToolChains/Gnu.cpp
++++ b/clang/lib/Driver/ToolChains/Gnu.cpp
+@@ -379,7 +379,9 @@
+     if (!isAndroid && !IsIAMCU) {
+       const char *crt1 = nullptr;
+       if (!Args.hasArg(options::OPT_shared)) {
+-        if (Args.hasArg(options::OPT_pg))
++        if (Triple.isOSTunix())
++          crt1 = "crt1.o";
++        else if (Args.hasArg(options::OPT_pg))
+           crt1 = "gcrt1.o";
+         else if (IsPIE)
+           crt1 = "Scrt1.o";
+@@ -391,7 +393,8 @@
+       if (crt1)
+         CmdArgs.push_back(Args.MakeArgString(ToolChain.GetFilePath(crt1)));
+ 
+-      CmdArgs.push_back(Args.MakeArgString(ToolChain.GetFilePath("crti.o")));
++      if (!Triple.isOSTunix())
++        CmdArgs.push_back(Args.MakeArgString(ToolChain.GetFilePath("crti.o")));
+     }
+ 
+     if (IsVE) {
+@@ -412,7 +415,7 @@
+       }
+       if (P.empty()) {
+         const char *crtbegin;
+-        if (Args.hasArg(options::OPT_shared))
++        if (Args.hasArg(options::OPT_shared) || Triple.isOSTunix())
+           crtbegin = isAndroid ? "crtbegin_so.o" : "crtbeginS.o";
+         else if (IsStatic)
+           crtbegin = isAndroid ? "crtbegin_static.o" : "crtbeginT.o";
+@@ -524,7 +527,7 @@
+ 
+       // We don't need libpthread neither for bionic (Android) nor for musl,
+       // (used by OHOS as runtime library).
+-      if (WantPthread && !isAndroid && !isOHOSFamily)
++      if (WantPthread && !isAndroid && !isOHOSFamily && !Triple.isOSTunix())
+         CmdArgs.push_back("-lpthread");
+ 
+       if (Args.hasArg(options::OPT_fsplit_stack))
+@@ -580,7 +583,7 @@
+         }
+         if (P.empty()) {
+           const char *crtend;
+-          if (Args.hasArg(options::OPT_shared))
++          if (Args.hasArg(options::OPT_shared) || Triple.isOSTunix())
+             crtend = isAndroid ? "crtend_so.o" : "crtendS.o";
+           else if (IsPIE || IsStaticPIE)
+             crtend = isAndroid ? "crtend_android.o" : "crtendS.o";
+@@ -590,7 +593,7 @@
+         }
+         CmdArgs.push_back(Args.MakeArgString(P));
+       }
+-      if (!isAndroid)
++      if (!isAndroid && !Triple.isOSTunix())
+         CmdArgs.push_back(Args.MakeArgString(ToolChain.GetFilePath("crtn.o")));
+     }
+   }
+@@ -1890,7 +1893,10 @@
+ 
+   // GCC toolchain for IAMCU doesn't have crtbegin.o, so look for libgcc.a.
+   FilterNonExistent NonExistent(
+-      Path, TargetTriple.isOSIAMCU() ? "/libgcc.a" : "/crtbegin.o", D.getVFS());
++      Path, TargetTriple.isOSIAMCU() ? "/libgcc.a"
++                                      : TargetTriple.isOSTunix() ? "/crtbeginS.o"
++                                                                 : "/crtbegin.o",
++      D.getVFS());
+ 
+   // Determine default multilib from: 32, 64, x32
+   // Also handle cases such as 64 on 32, 32 on 64, etc.
+--- /dev/null
++++ b/clang/lib/Driver/ToolChains/Tunix.h
+@@ -0,0 +1,32 @@
++// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
++// See https://llvm.org/LICENSE.txt for license information.
++// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
++
++#ifndef LLVM_CLANG_LIB_DRIVER_TOOLCHAINS_TUNIX_H
++#define LLVM_CLANG_LIB_DRIVER_TOOLCHAINS_TUNIX_H
++#include "Gnu.h"
++
++namespace clang::driver::toolchains {
++class LLVM_LIBRARY_VISIBILITY Tunix : public Generic_ELF {
++public:
++  Tunix(const Driver &, const llvm::Triple &, const llvm::opt::ArgList &);
++  bool HasNativeLLVMSupport() const override { return true; }
++  bool isPICDefault() const override { return true; }
++  bool isPIEDefault(const llvm::opt::ArgList &) const override { return true; }
++  const char *getDefaultLinker() const override { return "ld.lld"; }
++  std::string getDynamicLinker(const llvm::opt::ArgList &) const override {
++    return "/lib/ld-tunix.so";
++  }
++
++  void AddClangSystemIncludeArgs(const llvm::opt::ArgList &,
++                                 llvm::opt::ArgStringList &) const override;
++  void addLibStdCxxIncludePaths(const llvm::opt::ArgList &,
++                                llvm::opt::ArgStringList &) const override;
++  void addExtraOpts(llvm::opt::ArgStringList &) const override;
++
++protected:
++  Tool *buildLinker() const override;
++  Tool *buildAssembler() const override;
++};
++} // namespace clang::driver::toolchains
++#endif
+--- /dev/null
++++ b/clang/lib/Driver/ToolChains/Tunix.cpp
+@@ -0,0 +1,61 @@
++// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
++// See https://llvm.org/LICENSE.txt for license information.
++// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
++
++#include "Tunix.h"
++#include "clang/Driver/CommonArgs.h"
++#include "clang/Driver/Driver.h"
++#include "clang/Options/Options.h"
++#include "llvm/Support/Path.h"
++#include "llvm/Support/VirtualFileSystem.h"
++
++using namespace clang::driver;
++using namespace clang::driver::toolchains;
++using namespace clang;
++using namespace llvm::opt;
++
++Tunix::Tunix(const Driver &D, const llvm::Triple &Triple, const ArgList &Args)
++    : Generic_ELF(D, Triple, Args) {
++  GCCInstallation.init(Triple, Args);
++  auto &Paths = getFilePaths();
++  if (GCCInstallation.isValid()) {
++    Multilibs = GCCInstallation.getMultilibs();
++    SelectedMultilibs.assign({GCCInstallation.getMultilib()});
++    Generic_GCC::PushPPaths(getProgramPaths());
++    tools::addPathIfExists(D, GCCInstallation.getInstallPath(), Paths);
++    // A cross GCC keeps its runtimes next to the target includes.
++    tools::addPathIfExists(D, GCCInstallation.getParentLibPath() + "/../" +
++                                 Triple.str() + "/lib", Paths);
++  }
++  tools::addPathIfExists(D, computeSysRoot() + "/usr/lib", Paths);
++  tools::addPathIfExists(D, computeSysRoot() + "/lib", Paths);
++}
++
++void Tunix::AddClangSystemIncludeArgs(const ArgList &Args,
++                                      ArgStringList &CC1Args) const {
++  if (Args.hasArg(options::OPT_nostdinc))
++    return;
++  if (!Args.hasArg(options::OPT_nobuiltininc))
++    addSystemInclude(Args, CC1Args, getDriver().ResourceDir + "/include");
++  if (!Args.hasArg(options::OPT_nostdlibinc))
++    addExternCSystemInclude(Args, CC1Args, computeSysRoot() + "/usr/include");
++}
++
++void Tunix::addLibStdCxxIncludePaths(const ArgList &Args,
++                                     ArgStringList &CC1Args) const {
++  if (GCCInstallation.isValid())
++    addGCCLibStdCxxIncludePaths(Args, CC1Args);
++}
++
++void Tunix::addExtraOpts(ArgStringList &CmdArgs) const {
++  // Match the native loader and GCC specs, including the process CET note.
++  for (const char *Opt : {"-z", "noexecstack", "-z", "shstk", "-z", "now",
++                          "-z", "relro", "-z", "max-page-size=4096",
++                          "--hash-style=sysv", "--eh-frame-hdr"})
++    CmdArgs.push_back(Opt);
++}
++
++Tool *Tunix::buildLinker() const { return new tools::gnutools::Linker(*this); }
++Tool *Tunix::buildAssembler() const {
++  return new tools::gnutools::Assembler(*this);
++}

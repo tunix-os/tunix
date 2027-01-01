@@ -4,6 +4,7 @@
 #include "funded.hpp"
 #include "render_queues.hpp"
 #include "unix_lanes.hpp"
+#include "socket_graph.hpp"
 #include <kernel/user_iovecs.hpp>
 #include <kernel/vfs_nodes.hpp>
 #include <kernel/ipc.hpp>
@@ -566,6 +567,7 @@ struct Endpoint {
 #endif
     ClientBinding binding = ClientBinding::none;
     vfs::File* pending_next = nullptr;
+    socket_graph::Vertex incoming{};
 };
 
 struct Transport {
@@ -2265,16 +2267,8 @@ long socket_message(int descriptor, uintptr_t address, size_t bytes, unsigned fl
     return result;
 }
 
-void release_socket_rights(SocketRights* rights) {
-    while (rights) {
-        auto* next = rights->next;
-        const auto allocation = rights->allocation();
-        for (unsigned i = 0; i < rights->count; ++i)
-            vfs::drop_transfer(rights->descriptors()[i]);
-        ipc::funded::deallocate(rights);
-        local_socket_accounting.uncharge(allocation);
-        rights = next;
-    }
+socket_graph::Vertex* socket_graph::target(const vfs::File& file) {
+    return worker_transport(file) ? &static_cast<Endpoint*>(file.context)->incoming : nullptr;
 }
 
 static bool copy_socket_control(user::Space& space, tunix_msghdr& message, size_t capacity,
@@ -2343,7 +2337,7 @@ bool ReceivedControl::copy(user::Space& space, tunix_msghdr& header, const int* 
 }
 
 long collect_socket_rights(user::Process& process, uintptr_t address, size_t bytes,
-                           SocketRights*& result) {
+                           SocketRights*& result, const vfs::File* channel) {
     if (!bytes)
         return 0;
     if (!user::confinement::allows(process, TU_ALLOW_SEND_FDS))
@@ -2415,14 +2409,26 @@ long collect_socket_rights(user::Process& process, uintptr_t address, size_t byt
                 int fd;
                 x86::copy_ram(&fd, input + i * sizeof(fd), sizeof(fd));
                 auto& descriptor = *new (rights->descriptors() + rights->count) vfs::Descriptor{};
-                if (const auto error = vfs::get_transfer(*process.files, fd, descriptor))
+                if (const auto error = vfs::get_transfer(*process.files, fd, descriptor, channel))
                     return int(error);
                 ++rights->count;
+                rights->nested |= worker_transport(*descriptor.file);
             }
             return 0;
         })) {
         release_socket_rights(rights);
         return error;
+    }
+    if (rights->nested) {
+        // Install before copying any payload. A failed send retires the
+        // reservation on the same path as a completed or discarded record.
+        auto& sender = *static_cast<Endpoint*>(channel->context);
+        auto* ends = sender.transport->endpoints;
+        auto& receiver = ends[&sender == ends ? 1 : 0];
+        if (auto error = socket_graph::reserve(receiver.incoming, *rights)) {
+            release_socket_rights(rights);
+            return error;
+        }
     }
     result = rights;
     return 0;
@@ -2477,7 +2483,8 @@ long message_header(int descriptor, vfs::File* transport_file_override, uintptr_
                 result = -TU_ENOTSUP;
                 break;
             }
-            result = collect_socket_rights(process, header.control, header.controllen, control);
+            result =
+                collect_socket_rights(process, header.control, header.controllen, control, file);
             if (result)
                 break;
         }

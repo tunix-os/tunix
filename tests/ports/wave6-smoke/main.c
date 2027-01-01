@@ -98,6 +98,7 @@ int main(int argc, char** argv) {
     CHECK(curl_global_init(CURL_GLOBAL_DEFAULT) == CURLE_OK);
     CHECK(curl_version_info(CURLVERSION_NOW)->features & CURL_VERSION_SSL);
     CHECK(curl_version_info(CURLVERSION_NOW)->features & CURL_VERSION_IPV6);
+    CHECK(curl_version_info(CURLVERSION_NOW)->features & CURL_VERSION_HTTP2);
     for (unsigned i = 0; i < 4; ++i)
         CHECK(!pthread_create(&threads[i], NULL, worker, NULL));
     for (unsigned i = 0; i < 4; ++i)

@@ -61,6 +61,9 @@ extern "C" const uint8_t tunix_audio_start[], tunix_audio_end[], tunix_audioctl_
     tunix_audioctl_end[], tunix_audioso_start[], tunix_audioso_end[];
 extern "C" const uint8_t tunix_stream_start[], tunix_stream_end[];
 extern "C" const uint8_t tunix_network_start[], tunix_network_end[];
+#if TUNIX_ROOT_DISK
+extern "C" const uint8_t tunix_doh_start[], tunix_doh_end[];
+#endif
 extern "C" const uint8_t tunix_user_start[], tunix_user_end[];
 extern "C" const uint8_t tunix_storage_start[], tunix_storage_end[];
 extern "C" const uint8_t tunix_display_policy_start[], tunix_display_policy_end[];
@@ -1683,7 +1686,7 @@ long delegate_worker(Files& parent, int source, Files& child, int target, uint64
     return 0;
 }
 
-long get_transfer(Files& files, int fd, Descriptor& result) {
+long get_transfer(Files& files, int fd, Descriptor& result, const File* channel) {
     result = {};
     LockedIrq guard(files.lock);
     const auto* opened = files.lookup(fd);
@@ -1692,9 +1695,10 @@ long get_transfer(Files& files, int fd, Descriptor& result) {
     const auto& entry = *opened;
     if (!(entry.rights & TU_RIGHT_TRANSFER))
         return -TU_EPERM;
-    // Immutable namespace files and audited leaf objects cannot form FD cycles.
-    // Transports able to queue descriptors would need a cycle collector.
-    if (!entry.file->node && !entry.file->operations->transferable)
+    // Only the socketpair path maintains an in-flight reference graph.
+    // A worker launch, service or pathname socket still admits leaves only.
+    if (!entry.file->node && !entry.file->operations->transferable &&
+        !(channel && ipc::worker_transport(*channel) && ipc::worker_transport(*entry.file)))
         return -TU_ENOTSUP;
     if (!add_slot(*entry.file))
         return -TU_EOVERFLOW;

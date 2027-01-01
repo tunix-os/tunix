@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (c) 2026 Tunix contributors
 
+#include <tunix/internal/doh.h>
 #include <tunix/storage_service.h>
 #include <tunix/audio_protocol.h>
 #include <tunix/device_launch.h>
@@ -30,6 +31,27 @@ int fail(int error) {
     errno = error;
     return -1;
 }
+}
+
+bool Retry::due(const Supervisor& child) {
+    if (child.pid() > 0)
+        return false;
+    const uint64_t time = now();
+    if (time < after)
+        return false;
+    if (time - previous > 60000000000ull)
+        delay = 0;
+    previous = time;
+    delay = delay == 0 ? 1 : delay < 16 ? delay * 2 : delay;
+    after = time + 1000000000ull * delay;
+    return true;
+}
+
+int Retry::timeout(const Supervisor& child) const {
+    if (child.pid() > 0)
+        return -1;
+    const auto time = now();
+    return time >= after ? 0 : int((after - time + 999999) / 1000000);
 }
 
 void Supervisor::close_pipes() {
@@ -119,7 +141,7 @@ int Supervisor::start(unsigned timeout_ms, int user_scope, int device_index) {
             role_ == TU_ROLE_STORAGE ? tunix_service_start_storage(&storage, &next)
             : (role_ == TU_ROLE_COMPATIBILITY || role_ == TU_ROLE_STREAM || role_ == TU_ROLE_USER ||
                role_ == TU_ROLE_DEVICE || role_ == TU_ROLE_AUDIO ||
-               role_ == TU_ROLE_USB_AUDIO_DRIVER)
+               role_ == TU_ROLE_USB_AUDIO_DRIVER || role_ == TU_ROLE_DOH)
                 ? (launch_.scope < 0 ? tunix_service_start_provider(role_, &next)
                                      : tunix_service_restart_provider(role_, launch_.scope, &next))
             : (device_index >= 0 && launch_.scope < 0)

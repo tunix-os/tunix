@@ -6,7 +6,7 @@
 
 namespace service {
 /**
- * Initial init-owned supervision: explicit restart, bounded readiness/grace
+ * Private provider supervision: explicit restart, bounded readiness/grace
  * periods, no crash loop and no replay of requests with unknown outcomes.
  *
  * Owner of controlled launch supervision handles and collected child status.
@@ -37,6 +37,17 @@ public:
         return launch_.scope;
     }
 
+    /// Poll the borrowed stop writer with events=0 for provider exit (POLLERR).
+    /// A closed pipe is a reason to reap, not proof that the child has retired.
+    int monitor() const {
+        return launch_.stop;
+    }
+
+    /// Identity returned by the last ready launch, zero without a live child.
+    uint64_t instance() const {
+        return launch_.pid > 0 ? launch_.instance : 0;
+    }
+
     int pid() const {
         return launch_.pid;
     }
@@ -50,5 +61,18 @@ private:
     tunix_service_launch launch_{-1, -1, -1, -1, 0, 0, 0};
     int status_ = 0; ///< Last collected waitpid status, not a live-health measurement.
     void close_pipes();
+};
+
+/** Monotonic backoff for independent providers. Restart only through the
+ * retained scope. Never substitute a new device or unverified executable. */
+class Retry {
+    uint64_t after{}, previous{};
+    unsigned delay{};
+
+public:
+    /// Claim the next retry when the old child was collected and the delay elapsed.
+    bool due(const Supervisor& child);
+    /// poll() timeout in milliseconds, or -1 while watching a running child.
+    int timeout(const Supervisor& child) const;
 };
 }

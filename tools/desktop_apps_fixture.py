@@ -305,6 +305,10 @@ def supertuxkart(desktop):
 
 
 def exercise(desktop):
+    if desktop.suite == 'firefox-live':
+        from firefox import live
+        return live.exercise(desktop)
+
     if desktop.suite == "display":
         from tvvt_display_fixture import exercise_display
         return exercise_display(desktop)
@@ -342,6 +346,10 @@ def exercise(desktop):
 
 
 def collect(desktop):
+    if desktop.suite == 'firefox-live':
+        from firefox import live
+        return live.collect(desktop)
+
     if desktop.suite == "display":
         from tvvt_display_fixture import collect_display
         return collect_display(desktop)

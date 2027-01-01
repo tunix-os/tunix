@@ -1,0 +1,59 @@
+--- a/toolkit/xre/Bootstrap.h
++++ b/toolkit/xre/Bootstrap.h
+@@ -57,7 +57,13 @@
+  * any symbols. The singleton instance of this class is obtained from the
+  * exported method XRE_GetBootstrap.
+  */
++// The browser obtains its implementation from the separately linked libxul.
++// This abstract interface intentionally crosses the ThinLTO boundary.
++#if defined(__tunix__) && defined(__clang__)
++class [[clang::lto_visibility_public]] Bootstrap {
++#else
+ class Bootstrap {
++#endif
+  protected:
+   Bootstrap() = default;
+ 
+--- a/mozglue/misc/Printf.h
++++ b/mozglue/misc/Printf.h
+@@ -66,7 +66,12 @@
+  * This class may be subclassed to provide a way to get the output of
+  * a printf-like call, as the output is generated.
+  */
++// libxul supplies derived formatting sinks to mozglue in the browser executable.
++#if defined(__tunix__) && defined(__clang__)
++class [[clang::lto_visibility_public]] PrintfTarget {
++#else
+ class PrintfTarget {
++#endif
+  public:
+   /* The Printf-like interface.  */
+   bool MFBT_API print(const char* format, ...) MOZ_FORMAT_PRINTF(2, 3);
+--- a/xpcom/idl-parser/xpidl/header.py
++++ b/xpcom/idl-parser/xpidl/header.py
+@@ -264,6 +264,16 @@
+ header_end = """/* For IDL files that don't want to include root IDL files. */
+ #ifndef NS_NO_VTABLE
+ #define NS_NO_VTABLE
++#endif
++// XPCOM interfaces are a public ABI. JS stubs and Rust implement the
++// declared methods without inheriting from these C++ classes. Retain
++// hidden visibility and CFI on the actual internal C++ implementations.
++#ifndef MOZ_XPIDL_PUBLIC
++#  if defined(__tunix__) && defined(__clang__)
++#    define MOZ_XPIDL_PUBLIC [[clang::lto_visibility_public]]
++#  else
++#    define MOZ_XPIDL_PUBLIC
++#  endif
+ #endif
+ """
+ 
+@@ -557,7 +567,7 @@
+ 
+     printComments(fd, iface.doccomments, "")
+ 
+-    fd.write("class ")
++    fd.write("class MOZ_XPIDL_PUBLIC ")
+     foundcdata = False
+     for m in iface.members:
+         if isinstance(m, xpidl.CDATA):

@@ -35,7 +35,7 @@ def main():
         # Keep this expectation independent of the signer's role numbers.
         roles = ('init', 'edu', 'nic', 'terminal', 'input', 'compat', 'stream', 'network',
                  'user', 'storage', 'gpu', 'display-policy', 'device-policy', 'intel-gpu',
-                 'virtio-net', 'rtl8169', 'audio', 'hda', 'virtio-snd', 'usb-audio')
+                 'virtio-net', 'rtl8169', 'audio', 'hda', 'virtio-snd', 'usb-audio', 'doh')
         assert set(roles) == sign_services.ROLES.keys()
         aliases = {'compat': 'compatibility', 'intel-gpu': 'gpu',
                    'virtio-net': 'nic', 'rtl8169': 'nic',

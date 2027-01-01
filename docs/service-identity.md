@@ -43,6 +43,7 @@ conventionally end in `d` (for example, `sshd`); that convention is advisory.
 | `display-srv` | Seat, output ownership and compositor handoff | 12 |
 | `device-srv` | [Device discovery, devfs policy and driver preferences](device-management.md) | 13 |
 | `audio-srv` | [PCM streams, mixing, routes and recording consent](audio.md) | 14 |
+| `doh-srv` | [DNS over HTTPS](network-dns.md) for one network provider | 17 |
 | `edu-drv` | EDU device qualification driver | 2 |
 | `e1000e-drv`, `virtio-net-drv` | Intel and virtio NIC drivers | 3 |
 | `rtl8169-drv` | Reviewed Realtek NIC driver | 3 |
@@ -171,7 +172,7 @@ calculates the NIC and GPU totals at device enrollment.
 | Terminal and input services | 1 each | Process terminal requests and input reports without direct device grants. |
 | Account and display services | 1 each | Run as UID/GID 0 with distinct roles for account administration and seat control. |
 | Storage service | 1 | Uses explicit disk grants from init. |
-| Compatibility, stream and network services | 2 each | Use private scopes. Network access to NICs comes through delegated connection directories. |
+| Compatibility, stream, network and DNS-over-HTTPS services | 2 each | Use private scopes. Network access to NICs comes through delegated connection directories. |
 
 Only the driver roles can hold hardware grants under these profiles.
 The EDU rule matches the reviewed vendor, device, class, revision and register
@@ -477,13 +478,14 @@ Incremental builds reuse the key and build identity. Signing output is replaced
 only when its bytes change, so unchanged verification metadata does not relink
 the kernel. Build variants intentionally have independent identities.
 
-Only `trust.bin`, `init.record` and `edu.record` are embedded. Private material is
-never passed as command-line data or included in kernel artifacts. The host build
-directory is trusted: its owner can already replace kernel source and artifacts.
-Development keys remain there for incremental signing; do not distribute that
-directory as a release artifact. `make clean` removes its key along with all other
-build artifacts, so the next clean build creates a new identity. External key
-stores, stable release signing, rotation and rollback policy are future work.
+The kernel embeds `trust.bin` and the signed records for its configured
+images. Disk builds include the `doh-srv` record. Private material stays
+out of command-line arguments and kernel artifacts.
+
+Treat the host build directory as trusted. Its owner can replace kernel
+source and artifacts. Keep the directory private for incremental signing.
+Distribute only the resulting images and packages. A clean build after
+`make clean` creates a new identity.
 
 ## Validation
 
@@ -580,12 +582,28 @@ controls reset, interrupt routing and DMA authority. [Network protocols](network
 run in `network-srv` under role 8.
 
 Role 8 uses controlled `START_NETWORK` with a list of NIC scopes owned by its
-init supervisor. An empty list starts a loopback-only provider. Two retained role slots permit replacement overlap; it has no
-hardware grants, launch rights or protected endpoint rights. Process/image-bound
-scope snapshots and immutable accepted-peer attestation supply NIC access without
-trusting a numeric UID. Fork is refused; threads remain supported. See the
+init supervisor. An empty list starts a loopback-only provider. Two retained role
+slots permit replacement overlap. Process/image-bound scope snapshots and
+accepted-peer attestation supply NIC access. The provider can create threads
+but cannot fork or acquire hardware grants. See the
 [delegation contract](nic.md#delegation-and-replacement) for descriptor,
-exec, rollback and provider-loss semantics. Normal init supplies the scopes of the NIC drivers it has started.
+exec, rollback and provider-loss semantics.
+
+On disk builds, `network-srv` can start exactly one kind of child. The signed
+`doh-srv` transport has a private directory, a separate UID and the parent's
+network context. It verifies its supervisor's image and incarnation on the
+accepted connection. The parent verifies the provider before and after
+connecting. Both enter capability mode after setup.
+
+| Boundary | Enforcement |
+| --- | --- |
+| Lookup | The provider chooses the upstream and validates answers. The helper handles only the HTTPS exchange. |
+| Outgoing sockets | The kernel permits the helper TCP clients and marks their connect requests. The parent checks the destination address and port against its HTTPS policy. |
+| Restart | The supervisor can reuse its existing directory after retirement. A new incarnation requires a new connection, even if the PID is reused. |
+
+The helper is trusted for the contents of HTTPS responses. [Local DNSSEC
+validation](network-dns.md#encrypted-dns-and-local-validation) independently
+checks signed names and denials. It cannot authenticate an unsigned zone.
 
 ## Account service
 

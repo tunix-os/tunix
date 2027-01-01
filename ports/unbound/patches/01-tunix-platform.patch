@@ -1,0 +1,98 @@
+--- a/config.sub
++++ b/config.sub
+@@ -2128,6 +2128,7 @@
+ 	| tops10* \
+ 	| tops20* \
+ 	| tpf* \
++	| tunix* \
+ 	| tvos* \
+ 	| twizzler* \
+ 	| uclinux* \
+--- a/configure
++++ b/configure
+@@ -23838,7 +23838,7 @@
+ then :
+   withval=$with_libexpat;
+ else case e in #(
+-  e)  withval="/usr/local /opt/local /usr/lib /usr/pkg /usr/sfw /usr"  ;;
++  e)  withval="${TUNIX_SYSROOT:?}/usr"  ;;
+ esac
+ fi
+ 
+--- a/config.h.in
++++ b/config.h.in
+@@ -1389,6 +1389,7 @@
+ #endif
+ 
+ #ifdef HAVE_SYS_SOCKET_H
++#include <sys/time.h>
+ #include <sys/socket.h>
+ #endif
+ 
+--- a/sldns/str2wire.c
++++ b/sldns/str2wire.c
+@@ -2468,9 +2468,8 @@
+ 			else if(strcmp(token, "0") == 0) serv_port=0;
+ 			else if(strcasecmp(token, "domain")==0) serv_port=53;
+ 			else {
+-				struct servent *serv = getservbyname(token, proto_str);
+-				if(serv) serv_port=(int)ntohs((uint16_t)serv->s_port);
+-				else {
++				/* The private stub has no services database. WKS uses
++				 * numeric ports (or the standard domain spelling). */
+ #ifdef HAVE_ENDSERVENT
+ 					endservent();
+ #endif
+@@ -2479,7 +2478,6 @@
+ #endif
+ 					return RET_ERR(LDNS_WIREPARSE_ERR_SYNTAX,
+ 						sldns_buffer_position(&strbuf));
+-				}
+ 			}
+ 			if(serv_port < 0 || serv_port > 65535) {
+ #ifdef HAVE_ENDSERVENT
+--- a/sldns/wire2str.c
++++ b/sldns/wire2str.c
+@@ -1806,16 +1806,13 @@
+ int sldns_wire2str_wks_scan(uint8_t** d, size_t* dl, char** s, size_t* sl)
+ {
+ 	/* protocol, followed by bitmap of services */
+-	const char* proto_name = NULL;
+ 	struct protoent *protocol;
+-	struct servent *service;
+ 	uint8_t protocol_nr;
+ 	int bit, port, w = 0;
+ 	size_t i;
+ 	/* we cannot print with strings because they
+ 	 * are not portable, the presentation format may
+ 	 * not be able to be read in on another computer.  */
+-	int print_symbols = 0;
+ 
+ 	/* protocol */
+ 	if(*dl < 1) return -1;
+@@ -1825,7 +1822,6 @@
+ 	protocol = getprotobynumber((int)protocol_nr);
+ 	if(protocol && (protocol->p_name != NULL)) {
+ 		w += sldns_str_print(s, sl, "%s", protocol->p_name);
+-		proto_name = protocol->p_name;
+ 	} else if(protocol_nr == 6) {
+ 		w += sldns_str_print(s, sl, "tcp");
+ 	} else if(protocol_nr == 17) {
+@@ -1842,16 +1838,7 @@
+ 				continue;
+ 			port = (int)i*8 + bit;
+ 
+-			if(!print_symbols)
+-				service = NULL;
+-			else
+-				service = getservbyport(
+-					(int)htons((uint16_t)port), proto_name);
+-			if(service && service->s_name)
+-				w += sldns_str_print(s, sl, " %s",
+-					service->s_name);
+-			else 	w += sldns_str_print(s, sl, " %u",
+-					(unsigned)port);
++			w += sldns_str_print(s, sl, " %u", (unsigned)port);
+ 		}
+ 	}
+ 

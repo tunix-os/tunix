@@ -267,6 +267,7 @@ template <class Backend> class Service {
         auto& l = s.frozen;
         l.key.view = {s.provider, route_epoch_, policy.generation};
         l.key.policy = policy.generation;
+        l.dnssec = c.dnssec;
         l.key.type = Type(s.query.type);
         l.retry = {c.timeout_ns,      c.retry_ns, c.retry_cap_ns,
                    c.backpressure_ns, c.rounds,   c.udp_payload};
@@ -313,10 +314,6 @@ template <class Backend> class Service {
             if (advance_negative(s))
                 return;
         }
-        if (positive[0] && positive[1] && s.legs[0].canonical != s.legs[1].canonical) {
-            result(s, TU_RESOLVE_FAILURE);
-            return;
-        }
         auto& r = s.addresses;
         r = {};
         r.version = TUNIX_RESOLVE_VERSION;
@@ -330,7 +327,13 @@ template <class Backend> class Service {
         const auto& queried = *s.candidates.candidate(s.candidate);
         r.queried_bytes = queried.size();
         memcpy(r.queried, queried.data(), queried.size());
-        const auto& canonical = positive[0]   ? s.legs[0].canonical
+        // A CDN can steer the same candidate to independent A and AAAA
+        // alias chains. Each reply has already passed owner and scope
+        // checks. Only report a CNAME target if it describes both sets.
+        const bool divergent =
+            positive[0] && positive[1] && s.legs[0].canonical != s.legs[1].canonical;
+        const auto& canonical = divergent     ? queried
+                                : positive[0] ? s.legs[0].canonical
                                 : positive[1] ? s.legs[1].canonical
                                               : queried;
         r.canonical_bytes = canonical.size();
@@ -680,6 +683,10 @@ public:
             }
         }
         return runnable || next_deadline() == 0;
+    }
+
+    bool interest(pollfd& descriptor) const {
+        return owner_.interest(descriptor);
     }
 
     uint64_t next_deadline() const {

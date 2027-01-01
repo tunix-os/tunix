@@ -1,7 +1,7 @@
 # Native TLS and HTTPS tools {#https_ports}
 
-The Wave 6 ports build OpenSSL 3.5.9 LTS, curl/libcurl 8.23.0 and GNU Wget
-1.25.0 against the native SDK. Sources and platform patches are pinned in
+OpenSSL 3.5.9 LTS, curl/libcurl 8.23.0, nghttp2 1.72.0 and GNU Wget
+1.25.0 build against the native SDK. Sources and platform patches are pinned in
 `ports/`; installed licenses accompany the packages. These programs use Tunix's
 socket/libc dispatch and network-srv, not a Linux runtime or a second network stack.
 
@@ -30,6 +30,18 @@ curl -6 -fL -o /home/file.iso https://HOST/path/file.iso
 
 Both clients retain IPv6 and use native DNS lookup. The socket header exposes
 preprocessor-visible address-family constants without changing numeric ABI values.
+
+## HTTP/2
+
+`curl -V` reports `HTTP2` and the linked nghttp2 version. Use
+`curl --http2 -sS -o /dev/null -w '%{http_version}\n' https://example.org/`
+to see the negotiated protocol. HTTPS can still negotiate HTTP/1.1 when
+the server lacks HTTP/2. Libcurl and [Cargo](rust.md) share this support.
+The HTTP/2 library is packaged as `libnghttp2-14` and `libnghttp2-dev`.
+
+Application traffic uses ordinary Tunix sockets. Only a system lookup
+using an [HTTPS resolver](network-dns.md#encrypted-dns-and-local-validation)
+uses the dedicated DNS transport.
 
 ## CPU, threading and loader boundaries
 
@@ -66,7 +78,8 @@ make -j32 test-https HTTPS_INTERNET=1
 make -j32 benchmark-https
 ```
 
-Run VMs sequentially. The functional fixture uses an ephemeral local TLS peer,
+Run VMs sequentially. Host Node.js provides the HTTP/2 peer for
+multiplexing and protocol negotiation. The functional fixture uses an ephemeral local TLS peer,
 with only its public certificate copied into a disposable root. Its private key
 never enters the guest or the production trust bundle. Tests cover SHA/AES-GCM
 known answers, authentication-tag refusal, concurrent crypto/random use, native

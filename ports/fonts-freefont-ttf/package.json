@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "name": "fonts-freefont-ttf",
+  "package_version": "20211204+svn4273",
+  "package_revision": 2,
+  "source": {
+    "kind": "local",
+    "path": "ports/fonts/import",
+    "files": [
+      {
+        "url": "https://deb.debian.org/debian/pool/main/f/fonts-freefont/fonts-freefont-ttf_20211204+svn4273-2_all.deb",
+        "sha256": "50a67936694189a3609080f81afc14d49642dab37c1999328383fc7797174fdf",
+        "path": "fonts.deb"
+      }
+    ]
+  },
+  "build_system": "data",
+  "host_tools": [
+    "ar",
+    "python3"
+  ],
+  "install_files": [],
+  "install_commands": [
+    [
+      "python3",
+      "-B",
+      "{source}/install.py",
+      "{recipe}",
+      "{destdir}"
+    ]
+  ]
+}

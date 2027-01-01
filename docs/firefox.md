@@ -42,26 +42,49 @@ and matching test headers. The desktop needs only the main package. Its
 dependencies include proportional and monospace DejaVu, GNU Unifont for
 script fallback and Noto Color Emoji.
 
-A source build uses the Tunix GNU cross compiler, the Linux-hosted Tunix Rust
-slot and Mozilla's vendored crates. Have GCC, G++, Python, Perl, GNU Make,
+A source build uses the [Tunix Clang 23 cross driver](native-toolchain.md#clang-and-llvm),
+LLD, the GNU target runtime, the Linux-hosted Tunix Rust slot and Mozilla's
+vendored crates. Have GCC, G++, Python, Perl, GNU Make,
 pkg-config, Autoconf 2.13, NASM, LLVM/Clang 22 with libclang, bindgen and
 cbindgen on the host. Known working tool versions include NASM 3.01,
 bindgen 0.72.1 and cbindgen 0.29.4. Set `RUST_CROSS_DIR` for a nonstandard
 compiler workspace.
 
+### Compiler and control-flow checks
+
+| Configuration | C/C++ policy |
+| --- | --- |
+| Production SDK (default) | Clang ThinLTO and trapping virtual-call CFI on hidden Gecko C++ code. The package build checks the actual DOM bitcode and the linked engine. |
+| `PORTS_FEATURES=firefox-esr.cfi=off` | Keep Clang and ThinLTO, omit the virtual-call checks. |
+| `PORTS_FEATURES=firefox-esr.clang=off` | Select the GNU cross compiler and full GCC LTO for a production SDK. |
+| SDK with LTO disabled | No CFI. Explicitly requesting CFI with an incompatible compiler or SDK is an error. |
+
+The compiler must see every implementation of a checked interface in its
+link unit. Bootstrap and formatting interfaces cross shared-library
+boundaries. XPIDL interfaces can have JavaScript and Rust implementations.
+The patch marks these interfaces with [public LTO visibility](https://clang.llvm.org/docs/LTOVisibility.html).
+It preserves the runtime's symbol visibility. This is scoped virtual-call
+checking, without kernel KCFI or cross-DSO enforcement.
+
+Rust keeps its own LLVM version. Native objects used by Rust archives stay
+in machine-code form. The compiler choice leaves CET, worker confinement and
+the JIT publication rules intact. A CFI trap is an error. It must never
+silently change execution tiers.
+
 ### Trial builds with compiler feedback
 
-Production builds use Mozilla's full LTO mode for target C/C++. The optional
-GCC training workload runs two local page layouts and SpiderMonkey exercises
+The optional GCC training workload runs two local page layouts and SpiderMonkey exercises
 inside Tunix. Browser workers keep their normal filesystem and exit policies.
 Neither the workload nor the compiler counters are installed in the browser.
 
 ```sh
+export PORTS_FEATURES=firefox-esr.clang=off
 make -j32 port-train PORT=firefox-esr
 make -j32 port-sample PORT=firefox-esr
 make -j32 test-firefox TPKG_PGO=firefox-esr TPKG_BINARY_ONLY=1
 make -j32 benchmark-firefox TPKG_PGO=firefox-esr TPKG_BINARY_ONLY=1
 make -j32 benchmark-firefox TPKG_PGO=0 TPKG_BINARY_ONLY=1
+unset PORTS_FEATURES
 ```
 
 Stage both variants before timing. A binary-only run also requires the
@@ -105,6 +128,13 @@ segment permissions, worker catalog and pinned add-on.
 | Security | Keep certificate validation, Safe Browsing, Remote Settings and signed extension updates. |
 | Upgrades | Update the entire package with [tpkg](tpkg.md). The Mozilla application updater is disabled. Keep the OS libraries and browser revision current. |
 
+Firefox defaults to the [system resolver](network-dns.md#encrypted-dns-and-local-validation)
+(`network.trr.mode=5`). Its system DNS requests follow the selected network
+context, split DNS rules, DNS over HTTPS and local DNSSEC policy. To use
+Firefox's own resolver, select a provider in Privacy & Security under DNS
+over HTTPS. This is a separate browser policy. In particular, a private
+browser query bypasses system split DNS routing and local validation.
+
 Before the first navigation, Firefox can contact Mozilla for settings, push
 notifications and add-on checks. uBlock Origin can also contact third-party
 filter-list providers. Inspect `about:policies`, `about:support` and
@@ -138,7 +168,8 @@ fails the launch.
 
 Gecko's IPDL channels use native Unix socket pairs. Ordinary bytes can use
 the [direct path](unix-direct.md). Descriptor transfer and ordered fallback
-still use the kernel. Shared regions carry surfaces and bulk data. The
+still use the kernel. The parent can pass a new [IPDL socket pair](ipc.md#descriptor-receive-outcomes)
+between running workers. Shared regions carry surfaces and bulk data. The
 browser uses native pthreads, clock queries and the scoped resolver. While
 running, the parent samples link status through `network-srv` every five
 seconds using one low-priority timer. Refreshes run off the main thread and
@@ -205,14 +236,20 @@ exist only in temporary profiles.
 
 | Command | Evidence |
 | --- | --- |
-| `make -j32 test-firefox` | Runtime, worker policy, default profile creation, screenshots, persistent cookies and storage, TLS rejection and acceptance, native DNS, speculative lookup checks and an independent HTTPS peer across a virtual NIC. With host Node.js, also tests HTTP/2 and gzip. |
+| `make -j32 test-firefox` | Runtime, worker policy, default profile creation, screenshots, persistent cookies and storage, TLS rejection and acceptance, native DNS, speculative lookup checks and an independent HTTPS peer across a virtual NIC. With host Node.js, also tests HTTP/2, gzip, system DoH and opt-in browser DoH. |
 | `make -j32 test-firefox-uefi` | Same checks under UEFI. Use `FIREFOX_SUITE=runtime`, `headless`, `loopback`, `https` or `network` for one fixture. |
 | `make -j32 test-firefox-desktop FIREFOX_RENDERER=egl` | GTK presentation through EGL, canvas and WebGL pixels, mouse, tabs, Web Worker Wasm, IndexedDB, HTTPS filtering, support snapshot, clipboard, animation callbacks, downloads and exit. Repeat with `pixman` for software presentation. |
+| `make -j32 test-firefox-live` | Opt-in navigation to YouTube and Office with disposable signed-out profiles. Checks process exit and channel errors. Inspect the captured images for actual page content. |
 | `make -j32 test-firefox-audio` | Start Web Audio from a click and compare the samples rendered by the virtual sound device. |
 | `make -j32 test-firefox-webgl` | Requires GPU WebRender and independent WebGL 1 and 2 contexts, instancing, readback and loss/restoration. Runs selected upstream Khronos pages through the normal browser on a local HTTPS origin. |
 | `make -j32 test-firefox FIREFOX_SUITE=runtime` | Shell tier assertions, inlined bailouts, debugger changes, concurrent compilation and compacting GC, mixed JS/Wasm exceptions and denial across exec. |
 | `make -j32 benchmark-firefox` | First-call and repeated JS and Wasm timings, fresh and warm browser lifetimes, role observations and direct IPC endpoint counters. |
 | `make -j32 benchmark-firefox FIREFOX_SOURCE=/path/to/firefox-source` | Adds CodeLoad, Splay, PDF.js and TypeScript from the matching ESR's Octane suite. |
+
+For the live test, `FIREFOX_LIVE_NO_JIT=1` forces the existing portable
+interpreter for diagnosis. `FIREFOX_LIVE_CAPTURE=1` records guest network
+traffic. Treat captures as private. Live content, redirects, consent pages
+and regional availability can vary.
 
 The network fixture starts the browser with fragmentable UDP traffic queued
 during [IPv4 ID recovery](network-configuration.md#ipv4-id-history-and-recovery).

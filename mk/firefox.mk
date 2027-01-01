@@ -29,10 +29,11 @@ FIREFOX_VENDOR ?= $(IOMMU_TEST_VENDOR)
 FIREFOX_TEST_PORTS = firefox-esr-tests libpng-dev libssl-dev
 FIREFOX_QUALIFY = $(PYTHON) -B tools/firefox/qualify.py "$(FIREFOX_DIR)"
 
-.PHONY: test-firefox test-firefox-uefi test-firefox-desktop test-firefox-audio test-firefox-webgl benchmark-firefox
+.PHONY: test-firefox test-firefox-uefi test-firefox-desktop test-firefox-live test-firefox-audio test-firefox-webgl benchmark-firefox
 test-firefox test-firefox-uefi benchmark-firefox: check-qemu
 	+$(MAKE) firefox-vm
 	+$(MAKE) ports-stage BUILD_DIR="$(FIREFOX_DIR)/vm" \
+	  ROOT_DISK=1 ROOT_TRANSPORT=ahci ROOT_BOOT_TEST=1 BUSYBOX=1 BASH=0 \
 	  SELF_TESTS=0 SCHED_DEBUG=0 USER_LTO=1 KERNEL_LTO=1 PORTS="$(FIREFOX_TEST_PORTS)"
 	$(FIREFOX_QUALIFY) $(if $(filter benchmark-firefox,$@),benchmark,$(FIREFOX_SUITE)) \
 	  $(if $(FIREFOX_SOURCE),--source "$(FIREFOX_SOURCE)") \
@@ -40,9 +41,9 @@ test-firefox test-firefox-uefi benchmark-firefox: check-qemu
 
 test-firefox-webgl: FIREFOX_RENDERER = egl
 test-firefox-audio: FIREFOX_RENDERER = pixman
-test-firefox-desktop test-firefox-audio test-firefox-webgl: check-qemu
+test-firefox-desktop test-firefox-live test-firefox-audio test-firefox-webgl: check-qemu
 	+$(MAKE) tvvt-native-images LTO_DEFAULT=1 TVVT_NATIVE_PANEL=quickshell TVVT_NATIVE_ROOT_SIZE_MB=2048 \
 	  TVVT_NATIVE_DIR="$(FIREFOX_DIR)/$(FIREFOX_RENDERER)" TVVT_NATIVE_RENDERER="$(FIREFOX_RENDERER)" \
 	  TVVT_NATIVE_EXTRA_PORTS="$(FIREFOX_TEST_PORTS)"
-	$(FIREFOX_QUALIFY) $(if $(filter test-firefox-webgl,$@),webgl $(if $(FIREFOX_SOURCE),--source "$(FIREFOX_SOURCE)"),$(if $(filter test-firefox-audio,$@),audio,desktop)) \
+	$(FIREFOX_QUALIFY) $(if $(filter test-firefox-webgl,$@),webgl $(if $(FIREFOX_SOURCE),--source "$(FIREFOX_SOURCE)"),$(if $(filter test-firefox-audio test-firefox-live,$@),$(patsubst test-firefox-%,%,$@),desktop)) \
 	  --vendor "$(FIREFOX_VENDOR)" --renderer "$(FIREFOX_RENDERER)"

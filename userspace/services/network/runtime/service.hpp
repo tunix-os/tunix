@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Tunix contributors
 
 #pragma once
+#include <tunix/internal/doh.h>
 #include "../tcp/handoff.hpp"
 #include "../../benchmark_wait.hpp"
 #if TUNIX_NETWORK_BENCHMARK
@@ -19,6 +20,7 @@
 #include "../tcp/server.hpp"
 #include "../direct/owner.hpp"
 #include "../resolver/service.hpp"
+#include <tunix/service.h>
 #include "../internet/transport.hpp"
 #include "../ipv6/controller.hpp"
 #include "../../completion_notification.hpp"
@@ -539,7 +541,8 @@ class Runtime {
                                          ? r.count_
                                          : TUNIX_EVENT_VECTOR_MAX_WORDS - 1;
             if (!links.initialize(r.count_) || !configuration6.initialize(r.count_) ||
-                !wait_peers.initialize(event_peers) || !control_descriptors.initialize(r.count_) ||
+                !wait_peers.initialize(event_peers) ||
+                !control_descriptors.initialize(size_t(r.count_) + 1) ||
                 !pending.initialize(r.worker_count_) || !input6_turn.initialize(r.worker_count_) ||
                 !incoming_tcp.initialize(r.worker_count_) || !backlog.initialize(r.worker_count_) ||
                 !awaiting_space.initialize(r.worker_count_) ||
@@ -1491,6 +1494,26 @@ class Runtime {
         void socket_request(socket::Message& m, bool direct_request = false,
                             const uint8_t* window = nullptr, internet::Bytes bulk_send = {},
                             const uint8_t** bulk_receive = nullptr) {
+            if (m.request.operation == socket::Operation::connect &&
+                m.request.argument[1] == TU_ROLE_DOH) {
+                if (!runtime.resolver_policy_.permits_https(m)) {
+                    const auto& r = m.request;
+                    m.reply = {socket::version,
+                               r.operation,
+                               socket::Outcome::rejected_no_effect,
+                               r.request,
+                               r.endpoint,
+                               r.incarnation,
+                               r.cookie,
+                               EACCES,
+                               0,
+                               0,
+                               0};
+                    m.state_sequence = m.state_endpoint = m.readiness = 0;
+                    return;
+                }
+                m.request.argument[1] = 0;
+            }
             const bool listener =
                 streams.is_listener(m.request.endpoint) || streams6.is_listener(m.request.endpoint);
             if ((m.request.operation == socket::Operation::create &&
@@ -2409,6 +2432,9 @@ class Runtime {
                     auto* descriptors = control_descriptors.begin();
                     for (unsigned i = 0; i < runtime.count_; ++i)
                         descriptors[i] = {links[i].internet ? links[i].client.fd : -1, POLLIN, 0};
+                    // Add the owner's private DoH response FD only during active lookups.
+                    const auto polling =
+                        runtime.count_ + resolver.interest(descriptors[runtime.count_]);
                     bool ready;
                     ++waits;
                     timed += deadline != UINT64_MAX;
@@ -2421,8 +2447,8 @@ class Runtime {
                     {
                         profile::CpuSample sample(profile::worker_wait_samples,
                                                   profile::active != nullptr);
-                        if (event.wait_many(wait_peers.begin(), notifications, descriptors,
-                                            runtime.count_, deadline, ready, true,
+                        if (event.wait_many(wait_peers.begin(), notifications, descriptors, polling,
+                                            deadline, ready, true,
                                             profile::active ? &kernel_call : nullptr,
                                             profile::active ? &parked : nullptr,
                                             profile::active ? &observation : nullptr) < 0 &&
@@ -2439,8 +2465,8 @@ class Runtime {
                         if (links[i].internet && links[i].client.notification().active() &&
                             (descriptors[i].revents & POLLIN))
                             fatal(); // No unsolicited copied records in shared notification mode.
-                    for (const auto& descriptor : control_descriptors)
-                        if (descriptor.revents & (POLLERR | POLLHUP | POLLNVAL))
+                    for (unsigned i = 0; i < runtime.count_; ++i)
+                        if (descriptors[i].revents & (POLLERR | POLLHUP | POLLNVAL))
                             fatal();
                 }
             }

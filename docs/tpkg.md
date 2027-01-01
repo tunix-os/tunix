@@ -632,13 +632,21 @@ also exercises WAL recovery and offline filesystem verification.
 
 ### Keeping a demo package snapshot
 
-On the 9950X, `make -j32 demo-prebuilts` explicitly refreshes the demo runtime
-package lock and the separate static recovery checker lock, and copies their content-addressed artifacts to
-`$XDG_DATA_HOME/tunix/prebuilts/demo` (default `~/.local/share/tunix/prebuilts/demo`).
-`make -j32 demo-offline` stages this snapshot without building ports. Both
-accept `DEMO_PREBUILTS` to select another directory. Kernel and embedded
-root builds retain their usual prerequisites. Keep the matching SDK runtime
-when transferring a snapshot. Refresh older snapshots once to include `boot-checkers.lock`. Refresh publishes the lock after its objects.
+`make -j32 demo-prebuilts` publishes three locks and their content-addressed
+artifacts under `$XDG_DATA_HOME/tunix/prebuilts/demo` (default
+`~/.local/share/tunix/prebuilts/demo`). Each lock is published after its objects.
+
+| Lock | Consumer |
+| --- | --- |
+| `demo.lock` | Installed userland. Include `FIREFOX=1` when creating a snapshot for a browser image. |
+| `boot-checkers.lock` | Static filesystem checkers in recovery |
+| `dns-libs.lock` | Libraries linked into the signed resolver and HTTPS services |
+
+`make -j32 demo-offline` stages the snapshot without building ports. Both
+targets accept `DEMO_PREBUILTS` to select another directory. Refresh older
+snapshots that lack any of the locks. Kernel and embedded root builds retain
+their usual prerequisites. Keep the matching SDK runtime when transferring
+a snapshot.
 
 Administrator-approved [capability profiles](capability-profiles.md) use the installed inventory and repository signer identity during upgrades.
 

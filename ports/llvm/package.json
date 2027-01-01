@@ -1,0 +1,63 @@
+{
+  "version": 1,
+  "name": "llvm",
+  "package_version": "23.1.8",
+  "source": {
+    "kind": "archive",
+    "url": "https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.8/llvm-project-23.1.8.src.tar.xz",
+    "sha256": "3c29e3e3f31b01df916fabbbf3590bb1901e6e88f96daa1891f9722a33916433"
+  },
+  "build_system": "llvm",
+  "cxx": true,
+  "optimization": {
+    "lto": "off",
+    "reason": "Bootstrap with a matched Clang and LLD. LLVM development archives must contain native code usable by both GNU and LLVM linkers."
+  },
+  "host_tools": ["patch", "cmake", "ninja", "python3", "clang-22", "clang++-22"],
+  "build_dependencies": ["libm-dev", "libstdc++-15-dev"],
+  "runtime_dependencies": ["llvm-23"],
+  "subpackages": {
+    "libllvm23": {
+      "paths": ["usr/lib/libLLVM.so.23.1"],
+      "runtime_dependencies": ["libstdc++6", "libgcc-s1", "libm"]
+    },
+    "libclang-cpp23": {
+      "paths": ["usr/lib/libclang-cpp.so.23.1"],
+      "runtime_dependencies": ["libllvm23", "libstdc++6", "libgcc-s1", "libm"]
+    },
+    "libclang1-23": {
+      "globs": ["usr/lib/libclang.so.23*"],
+      "runtime_dependencies": ["libllvm23", "libstdc++6", "libgcc-s1", "libm"]
+    },
+    "lld-23": {
+      "paths": ["usr/lib/llvm-23/bin/lld", "usr/lib/llvm-23/bin/ld.lld", "usr/bin/lld-23", "usr/bin/ld.lld-23"],
+      "runtime_dependencies": ["libllvm23", "libstdc++6", "libgcc-s1", "libm"]
+    },
+    "lld": {
+      "paths": ["usr/bin/lld", "usr/bin/ld.lld"],
+      "runtime_dependencies": ["lld-23"]
+    },
+    "clang-23": {
+      "paths": ["usr/lib/llvm-23/lib/clang"],
+      "globs": ["usr/lib/llvm-23/bin/clang*", "usr/bin/clang*-23"],
+      "runtime_dependencies": ["libclang-cpp23", "libllvm23", "lld-23", "libstdc++-15-dev", "libgcc-15-dev", "libm-dev", "tunix-devel"]
+    },
+    "clang": {
+      "paths": ["usr/bin/clang", "usr/bin/clang++", "usr/bin/clang-cpp"],
+      "runtime_dependencies": ["clang-23", "lld"]
+    },
+    "libclang-23-dev": {
+      "paths": ["usr/lib/llvm-23/include/clang", "usr/lib/llvm-23/include/clang-c", "usr/lib/llvm-23/lib/libclang.so", "usr/lib/llvm-23/lib/libclang-cpp.so"],
+      "runtime_dependencies": ["libclang1-23", "libclang-cpp23", "llvm-23-dev"]
+    },
+    "llvm-23-dev": {
+      "paths": ["usr/lib/llvm-23/include", "usr/lib/llvm-23/lib/libLLVM.so", "usr/lib/llvm-23/lib/libLLVM-23.so"],
+      "runtime_dependencies": ["llvm-23", "libstdc++-15-dev", "libm-dev"]
+    },
+    "llvm-23": {
+      "paths": ["usr/lib/llvm-23/bin/llc", "usr/lib/llvm-23/bin/opt", "usr/bin/opt-23", "usr/bin/llc-23"],
+      "globs": ["usr/lib/llvm-23/bin/llvm-*", "usr/bin/llvm-*-23"],
+      "runtime_dependencies": ["libllvm23", "libstdc++6", "libgcc-s1", "libm"]
+    }
+  }
+}

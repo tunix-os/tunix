@@ -69,6 +69,41 @@ def check_rust_ports(base):
         assert set(rust_products.SPLITS) <= set(sys.argv[1:])
 
 
+def check_web_ports(base):
+    """Binary consumers need the producer identity, never a bootstrapped compiler."""
+    production = dict(target='x86_64-unknown-tunix', profile=dict(flags=['-flto']))
+    development = dict(production, profile=dict(flags=[]))
+    area = base / 'web-catalog'
+    with mock.patch.dict(os.environ, PATH=''):
+        catalog = Ports(area)
+        assert 'libnghttp2-14' in catalog.plan(['curl'], runtime_only=True)
+        assert 'libnghttp2-dev' in catalog.plan(['libcurl4-openssl-dev'], runtime_only=True)
+        assert {'fonts-noto-cjk', 'fonts-jetbrains-mono'} <= set(
+            catalog.plan(['fonts'], runtime_only=True))
+        compiler = catalog.request('llvm', production).selection['llvm']['compiler']
+        # The default browser must never see an existing GCC feedback pin.
+        with mock.patch.object(catalog.profiles, 'pin', side_effect=AssertionError):
+            browser = catalog.request('firefox-esr', production).selection
+        assert browser['clang'] == compiler
+        policy = browser['optimization']
+        assert policy['compiler'] == 'clang' and policy['lto'] == 'thin' and policy['cfi']
+        assert 'pgo' not in policy
+        debug = catalog.request('firefox-esr', development).selection
+        assert not debug['features']['cfi'] and debug['optimization']['lto'] == 'off'
+
+        def variant(*choices, sdk=production):
+            ports = Ports(area, features=['firefox-esr.' + option for option in choices])
+            return ports.request('firefox-esr', sdk, allow_feedback=False).selection
+
+        unchecked = variant('cfi=off')
+        assert not unchecked['optimization']['cfi'] and unchecked['optimization']['lto'] == 'thin'
+        gnu = variant('clang=off')
+        assert 'clang' not in gnu and not gnu['features']['cfi']
+        assert gnu['optimization']['lto'] == 'full'
+        rejected(lambda: variant('clang=off', 'cfi=on'))
+        rejected(lambda: variant('cfi=on', sdk=development))
+
+
 def check_supertuxkart(base):
     """A binary install needs game content and decoders, even without a build tree."""
     catalog = Ports(base / 'kart-catalog')
@@ -160,6 +195,7 @@ with tempfile.TemporaryDirectory(prefix='ports-test-', dir=ROOT / 'build') as te
     os.umask(0o022)
     base = Path(temporary)
     check_rust_ports(base)
+    check_web_ports(base)
     check_supertuxkart(base)
     check_libc_member_order(base)
     # Only the exact comment prefix can be ignored for compatible reuse.

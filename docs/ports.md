@@ -40,7 +40,8 @@ them, and the recovery image selects its own checker features.
 | Demo disk contents | Packages and behavior |
 | --- | --- |
 | Shell and utilities | GNU coreutils, [archive and text tools](archive-tools.md), [terminal libraries, bc and zsh](terminal-userland.md), [Vim](vim-port.md), [OpenSSL and HTTPS clients](https-ports.md), [pager, editor and disk tools](wave7-tools.md), and [tpkg](tpkg.md). Disk startup prefers zsh. BusyBox provides `/bin/sh` and the embedded recovery shell. |
-| Build tools | Native GCC/G++, LLVM, Rust, Cargo, Clippy, rustfmt, CMake, Autoconf, Automake, Bison, Flex, Libtool, M4, Patch, Perl, pkgconf and Texinfo. |
+| Build tools | [GCC/G++, Clang, LLD and LLVM](native-toolchain.md), Rust, Cargo, Clippy, rustfmt, CMake, Autoconf, Automake, Bison, Flex, Libtool, M4, Patch, Perl, pkgconf and Texinfo. |
+| Desktop | TVVT, Quickshell and the [font collection](#font-packages). Use `FIREFOX=1` to include [Firefox ESR](firefox.md). |
 | Build libraries | GMP, MPFR, MPC, Libarchive, Libsolv and SQLite. |
 | System tools | ripgrep (`rg`), htop, dosfstools, e2fsprogs and GRUB. See [build and installation tests](userland-waves.md). |
 
@@ -79,6 +80,25 @@ register its destination in `ports/tunix-manpages/package.json`. Use
 section 1 for user commands, 5 for file formats and 8 for administration.
 Update the task index in `tunix.7` if the command introduces a workflow.
 Run `make -j32 test-ports` and check the installed page with `man` in a guest.
+
+## Font packages
+
+The demo installs the `fonts` metapackage. To build a smaller desktop, select
+individual families in `PORTS`. The terminal, Qt and GTK use the same
+system fonts. Use `fc-list : family` to list installed families and
+`fc-match 'JetBrains Mono'` to check which file Fontconfig selects.
+
+| Use | Examples |
+| --- | --- |
+| Terminal and source code | `fonts-firacode`, `fonts-hack`, `fonts-inconsolata`, `fonts-jetbrains-mono` |
+| Interface and documents | `fonts-cantarell`, `fonts-inter-variable`, `fonts-lato`, `fonts-linuxlibertine`, `fonts-open-sans` |
+| Document layout compatibility | `fonts-crosextra-caladea`, `fonts-crosextra-carlito`, `fonts-liberation` |
+| Language and symbol coverage | `fonts-noto-core`, `fonts-noto-cjk`, `fonts-noto-color-emoji`, `fonts-unifont` |
+
+The Debian imports use pinned architecture-independent archives. The
+importer selects fonts and licensing data without running package scripts.
+Read `/usr/share/doc/<package>/copyright` for each family's license.
+`make -j32 test-fonts` checks actual font matching in a guest.
 
 ## SuperTuxKart 1.5
 
@@ -222,7 +242,7 @@ Other recipe fields:
 | `host_cflags` | Flags for host generators, separate from target flags |
 | `qt_host_tools` | Select [Qt host generators](qt6.md#cross-build) through `qt6-base`, `qt6-shadertools` or `qt6-declarative`. Data recipes can use `{qt_host}/libexec/rcc` in install commands. |
 | `qt_linguist` | With CMake and `qt_host_tools`, set to true to build the matched host `lrelease` and pass it as `TUNIX_LRELEASE`. Only opted-in ports depend on the translation tool. |
-| `build_system` | `configure` (default), `configure-in-tree`, `configure-simple`, `openssl`, `cmake`, `cmake-ninja`, `meson`, `make`, `data`, [`cargo` and `rust-product`](rust.md), [`firefox`](firefox.md), or [`gcc-product` and `native-product`](native-toolchain.md) |
+| `build_system` | `configure` (default), `configure-in-tree`, `configure-simple`, `openssl`, `cmake`, `cmake-ninja`, `meson`, `make`, `data`, [`cargo` and `rust-product`](rust.md), [`llvm`](native-toolchain.md#clang-and-llvm), [`firefox`](firefox.md), or [`gcc-product` and `native-product`](native-toolchain.md) |
 | `configure_args`, `make_args`, `install_args` | Argument arrays; no implicit shell evaluation |
 | `cflags`, `ldflags` | Additional target flags |
 | `install_target` | Upstream install target; defaults to `install` (OpenSSL uses `install_sw`) |

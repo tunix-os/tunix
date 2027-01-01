@@ -96,6 +96,7 @@ int main(int argc, char** argv) {
         {"audio", Role::audio},
         {"audio-driver", Role::audio_driver},
         {"usb-audio", Role::usb_audio_driver},
+        {"doh", Role::dns_https},
     };
 
     Role expected = argc == 4 ? Role::init : Role::none;

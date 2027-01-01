@@ -67,7 +67,7 @@
  */
 
 #pragma once
-#include "../configuration/buffer.hpp"
+#include "../configuration/shared_array.hpp"
 #include "../ip_address.hpp"
 #include "wire.hpp"
 
@@ -82,6 +82,7 @@ struct Server {
     uint32_t learned_source{}; ///< DHCP servers remain bound to the lease's address.
     network::ipv6::Address address6{}, learned_source6{};
     bool ipv6{};
+    configuration::SharedArray<uint8_t> https{}; ///< Immutable per-upstream DoH URL.
 
     bool valid() const {
         const bool ip = ipv6 ? !address && address6.unicast() && (!address6.link_local() || link)
@@ -92,7 +93,10 @@ struct Server {
     bool operator==(const Server& other) const {
         return address == other.address && port == other.port && link == other.link &&
                generation == other.generation && learned_source == other.learned_source &&
-               ipv6 == other.ipv6 && address6 == other.address6 && learned_source6 == other.learned_source6;
+               ipv6 == other.ipv6 && address6 == other.address6 &&
+               learned_source6 == other.learned_source6 && https.size() == other.https.size() &&
+               (https.begin() == other.https.begin() ||
+                !memcmp(https.begin(), other.https.begin(), https.size()));
     }
 };
 

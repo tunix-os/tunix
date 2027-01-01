@@ -30,13 +30,16 @@ make check-tools
 # make -j"$(nproc)" gnu-packages
 # make -j"$(nproc)" rust-deps
 # make -j"$(nproc)" rust-packages
+# With clang-22 and clang++-22 on the host, prepare Clang 23 as well.
+# make -j"$(nproc)" llvm
 make -j"$(nproc)" demo
 ```
 
 After exporting the demo SDK, use `make ports-plan` to see which packages
 would rebuild. `make demo TPKG_BINARY_ONLY=1` refuses missing prebuilt ports.
-Demo and live USB include native GCC, LLVM, Rust, Cargo and ripgrep.
-The image builder never bootstraps a missing compiler. See
+Demo and live USB include [GCC, Clang, LLD and LLVM](docs/native-toolchain.md), Rust, Cargo and ripgrep.
+The image builder reuses the saved GCC and Rust products. LLVM can build
+from source on a cache miss unless binary-only mode is enabled. See
 [Rust bootstrap prerequisites](docs/rust.md) and
 [package reuse and offline snapshots](docs/tpkg.md).
 Use the [host Wayland scanner and Python setup](docs/ports.md#wayland-packages)

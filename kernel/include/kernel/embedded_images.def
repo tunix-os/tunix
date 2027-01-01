@@ -124,3 +124,6 @@ LINK(116, 173, 1, "audioplay", "/bin/audioctl")
 LINK(117, 174, 1, "audiorecord", "/bin/audioctl")
 IMAGE(118, 175, 68, "hda-drv", tunix_hda, "hda-drv.elf")
 IMAGE(119, 176, 68, "usb-audio-drv", tunix_usb_audio, "usb-audio-drv.elf")
+#if TUNIX_ROOT_DISK
+IMAGE(120, 177, 60, "doh-srv", tunix_doh, "doh-srv.elf")
+#endif

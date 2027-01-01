@@ -39,6 +39,11 @@ def run():
         disk = Path(temp) / 'root.img'
         if network:
             from wire import host_peer
+            # The disposable test root and the browser test profile trust
+            # the same local issuer. Never modify a package's CA bundle.
+            (args.overlay / 'etc/ssl/certs').mkdir(exist_ok=True, parents=True)
+            for directory in ('etc', 'etc/ssl', 'etc/ssl/certs'):
+                (args.overlay / directory).chmod(0o755)
             files.extend(stack.enter_context(host_peer(Path(temp), runner)))
         else:
             files.append((runner, 'usr/bin/native-build'))

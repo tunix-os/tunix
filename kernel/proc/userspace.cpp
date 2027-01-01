@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (c) 2026 Tunix contributors
 
+#include <tunix/internal/doh.h>
 #include "account_launch.hpp"
 #include "worker.hpp"
 #include "linux_signal.hpp"
@@ -125,7 +126,8 @@ static_assert(uint32_t(service_image::Role::none) == TU_ROLE_NONE &&
               uint32_t(service_image::Role::device_policy) == TU_ROLE_DEVICE &&
               uint32_t(service_image::Role::audio) == TU_ROLE_AUDIO &&
               uint32_t(service_image::Role::audio_driver) == TU_ROLE_AUDIO_DRIVER &&
-              uint32_t(service_image::Role::usb_audio_driver) == TU_ROLE_USB_AUDIO_DRIVER);
+              uint32_t(service_image::Role::usb_audio_driver) == TU_ROLE_USB_AUDIO_DRIVER &&
+              uint32_t(service_image::Role::dns_https) == TU_ROLE_DOH);
 
 // Permanent retirement shards own creator references after off-stack publication.
 // Consumer identity follows the explicit queue pointer, not its current CPU.
@@ -1956,6 +1958,7 @@ long create_child(x86::InterruptFrame& frame, uint64_t flags, uintptr_t stack, u
                         profile->role == service_image::Role::device_policy ||
                         profile->role == service_image::Role::audio ||
                         profile->role == service_image::Role::usb_audio_driver ||
+                        profile->role == service_image::Role::dns_https ||
                         (flags & (TU_CLONE_VM | TU_CLONE_FILES)))) {
             parent.image_lock.unlock();
             // Hardware and network roles use threads or authorized launches.
@@ -3280,7 +3283,14 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint
     }
     const auto* profile = service_policy::lookup(service_role(parent));
     const auto role = Role(target);
-    if (!profile || !service_policy::may_launch(*profile, role) || capability_mode(parent)) {
+    // Capability mode permits replacing one already-delegated software
+    // provider, never acquiring a new directory. prepare_service_restart()
+    // below checks the original supervisor image, role and owner retirement.
+    const bool replace_transport = operation == TU_SERVICE_RESTART_PROVIDER &&
+                                   role == Role::dns_https && profile &&
+                                   profile->role == Role::network;
+    if (!profile || !service_policy::may_launch(*profile, role) ||
+        (capability_mode(parent) && !replace_transport)) {
         return -TU_EPERM;
     }
     // Both start entries use a compiled image, fresh credentials and fixed
@@ -3290,8 +3300,9 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint
         (network_start && role != Role::network) || (storage_start && role != Role::storage) ||
         (provider && !network_start && !storage_start && role != Role::compatibility &&
          role != Role::stream && role != Role::users && role != Role::device_policy &&
-         role != Role::audio && role != Role::usb_audio_driver) ||
-        ((role == Role::audio || role == Role::usb_audio_driver) && !provider) ||
+         role != Role::audio && role != Role::usb_audio_driver && role != Role::dns_https) ||
+        ((role == Role::audio || role == Role::usb_audio_driver || role == Role::dns_https) &&
+         !provider) ||
         ((role == Role::gpu_driver || role == Role::audio_driver) && !hardware) ||
         (role == Role::users && !provider) || (role == Role::storage && !storage_start) ||
         (role == Role::device_policy && !provider) ||
@@ -3429,6 +3440,10 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint
     if (!child) {
         return creation_error == task_resource::Error::memory ? -TU_ENOMEM : -TU_EAGAIN;
     }
+    // The transport has exactly one possible TCP provider, its signed parent.
+    // Never inherit an ambient login network or retarget an existing channel.
+    if (role == Role::dns_https)
+        child->network_context = parent.incarnation;
     bool reserved;
     {
         LockedIrq guard(service_lock);

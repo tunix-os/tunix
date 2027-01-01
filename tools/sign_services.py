@@ -100,7 +100,7 @@ ROLES = {
     'terminal': 4, 'input': 5, 'compat': 6, 'stream': 7, 'network': 8,
     'user': 9, 'storage': 10, 'gpu': 11, 'intel-gpu': 11,
     'display-policy': 12, 'device-policy': 13, 'audio': 14,
-    'virtio-snd': 15, 'hda': 15, 'usb-audio': 16,
+    'virtio-snd': 15, 'hda': 15, 'usb-audio': 16, 'doh': 17,
 }
 
 

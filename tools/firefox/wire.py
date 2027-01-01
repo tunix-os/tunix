@@ -34,6 +34,11 @@ def http2_peer(work):
     streams = (work / 'streams').read_text().splitlines()
     if not {'/', '/style.css', '/paint.js'}.issubset(streams):
         raise RuntimeError('missing HTTP/2 requests')
+    lookups = (work / 'lookups').read_text().splitlines()
+    for mode in ('native', 'trr'):
+        if f'/{mode} {mode}.tunix-http.test 1' not in lookups:
+            raise RuntimeError(f'missing {mode} DNS over HTTPS lookup')
+    print('Firefox system and browser DNS over HTTPS confirmed')
     print('Firefox HTTP/2, TLS 1.3, GPC and gzip:', streams)
 
 
@@ -75,7 +80,7 @@ def host_peer(work, runner):
             self.wfile.write(body)
 
     hostname = 'tunix-http.test'
-    certificates(work, 'DNS:' + hostname)
+    certificates(work, f'DNS:{hostname},DNS:*.{hostname}')
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.minimum_version = ssl.TLSVersion.TLSv1_3
     context.load_cert_chain(work / 'site.crt', work / 'site.key')
@@ -90,7 +95,15 @@ def host_peer(work, runner):
             # Change resolver policy in the boot fixture only. The regular
             # build-user runner then drops all groups and uid before Firefox.
             wrapper = work / 'network'
-            extra = f'export FIREFOX_HTTP2=https://{hostname}:{h2}/\n' if h2 else ''
+            extra = ''
+            if h2:
+                extra = (
+                    "cat > /tmp/dns-policy <<'EOF'\n"
+                    f'nameserver 10.0.2.2:{port}\n'
+                    f'doh 10.0.2.2:{h2} https://resolver.{hostname}/native\n'
+                    f'route native.{hostname} 1\nEOF\n'
+                    'ip dns load /tmp/dns-policy\n'
+                    f'export FIREFOX_HTTP2={hostname}:{h2}\n')
             wrapper.write_text('#!/bin/sh\nset -eu\n'
                                f'ip dns set 10.0.2.2:{port}\n'
                                f'export FIREFOX_UDP_PORT={udp.getsockname()[1]}\n'
@@ -98,7 +111,7 @@ def host_peer(work, runner):
                                f'{extra}'
                                'exec /usr/bin/ordinary-user\n')
             yield [(wrapper, 'usr/bin/native-build', 0o755), (runner, 'usr/bin/ordinary-user'),
-                   (work / 'issuer.crt', 'usr/share/wire-issuer.crt', 0o644)]
+                   (work / 'issuer.crt', 'etc/ssl/certs/ca-certificates.crt', 0o644)]
         finally:
             server.shutdown()
             thread.join()
@@ -110,3 +123,5 @@ def host_peer(work, runner):
             raise RuntimeError('fragmentable datagrams escaped IPv4 ID recovery during DNS')
         if issued := speculative.intersection(unrelated):
             raise RuntimeError(f'unexpected speculative DNS: {sorted(issued)}')
+        if issued := {name for name in unrelated if name.endswith(b'.tunix-http.test')}:
+            raise RuntimeError(f'encrypted name reached plain DNS: {sorted(issued)}')

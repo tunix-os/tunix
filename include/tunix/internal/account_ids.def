@@ -19,6 +19,7 @@ TU_CORE_ID(device, 12)
 TU_CORE_ID(greeter, 13)
 TU_CORE_ID(audio, 14)
 TU_CORE_ID(sound, 15)
+TU_CORE_ID(doh, 16)
 
 // Reserve even on minimal images, but create the locked accounts only when
 // the corresponding package is present. Profiles can reference these IDs.

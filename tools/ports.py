@@ -33,6 +33,7 @@ import feedback
 import port_notices
 import port_optimization as optimization
 import rust_products
+import llvm_build
 import tpkg
 import tpkg_abi as abi
 from port_resolver import Resolver
@@ -468,8 +469,10 @@ class Ports:
             info = optimization.policy(recipe, sdk['profile'])
             if training := recipe.get('optimization', {}).get('pgo'):
                 request = self.request(source, sdk)
-                pin = request.selection.get('optimization', {}).get('pgo')
-                disabled = not self.profiles.enabled or '-flto' not in sdk['profile']['flags']
+                info.update(request.selection.get('optimization', {}))
+                pin = info.pop('pgo', None)
+                disabled = (not self.profiles.enabled or info['lto'] != 'full' or
+                            info.get('compiler') == 'clang')
                 state = 'disabled' if disabled else 'untrained'
                 if pin:
                     state = 'candidate' if request.name in self.profiles.trials else 'active'
@@ -940,8 +943,22 @@ class Ports:
                                      inputs=tpkg.key(rust_products.compiler_inputs()),
                                      builder=tpkg.file_hash(ROOT / 'tools/rust/cargo_port.py'),
                                      notices=tpkg.file_hash(ROOT / 'tools/rust/notices.py'))
+        if recipe.get('build_system') == 'llvm':
+            selection['llvm'] = dict(compiler=llvm_build.inputs(self),
+                                     tools={f: tpkg.file_hash(ROOT / 'tools' / f) for f in (
+                                         'llvm_build.py', 'llvm/native.sh', 'llvm/tunix.cmake',
+                                         'llvm/install.py', 'rust/cmake/Platform/Tunix.cmake')})
         if recipe.get('build_system') == 'firefox':
             # A cache hit needs the recipe, never a bootstrapped compiler.
+            if not enabled['clang'] or '-flto' not in sdk['profile']['flags']:
+                if self.features.get((source_name, 'cfi')):
+                    raise ValueError('Firefox virtual-call CFI requires Clang and an LTO SDK')
+                enabled['cfi'] = False
+            if enabled.get('clang'):
+                selection['clang'] = llvm_build.inputs(self)
+                target = optimization.policy(recipe, sdk['profile'])
+                selection['optimization'] = dict(target, compiler='clang', cfi=enabled['cfi'],
+                                                 lto='off' if target['lto'] == 'off' else 'thin')
             selection['firefox'] = dict(
                 rust=tpkg.key(rust_products.compiler_inputs()),
                 tools={name: tpkg.file_hash(ROOT / 'tools' / name) for name in (
@@ -982,7 +999,7 @@ class Ports:
             selection['standalone_static'] = True
         # These host helpers are pinned separately from the recipe directory.
         # Keep the exact request intact, even when a prior binary is reusable.
-        if allow_feedback and '-flto' in sdk['profile']['flags']:
+        if allow_feedback and 'clang' not in selection and '-flto' in sdk['profile']['flags']:
             pin = self.profiles.pin(name, recipe, selection)
             if pin:
                 selection['optimization'] = dict(optimization.policy(recipe, sdk['profile']), pgo=pin)
@@ -1062,7 +1079,9 @@ class Ports:
         inputs, selection = request.source, request.selection
         source_name = recipe['name']
         provenance = None
-        if recipe.get('build_system') == 'native-product':
+        if recipe.get('build_system') == 'llvm':
+            source = llvm_build.source(self)
+        elif recipe.get('build_system') == 'native-product':
             source, provenance = self.native_product(name, directory, selection, inputs.spec)
         else:
             source, _ = self.prepare(source_name, inputs)
@@ -1270,7 +1289,7 @@ class Ports:
         elif system == 'openssl':
             run(['perl', 'Configure', '--prefix=/usr', '--libdir=lib',
                  '--openssldir=/etc/ssl', *recipe.get('configure_args', [])])
-        elif system not in ('make', 'data', 'gcc-product', 'native-product', 'firefox'):
+        elif system not in ('make', 'data', 'gcc-product', 'native-product', 'llvm', 'firefox'):
             raise ValueError('unsupported build system: ' + system)
         if system == 'data' and 'install_files' not in recipe:
             raise ValueError('data recipe requires explicit install_files: ' + name)
@@ -1279,15 +1298,24 @@ class Ports:
             for role, variable in [('CROSS_CC', 'CC'), ('CROSS_CXX', 'CXX')]:
                 make_tools.append(f"{variable}={shlex.quote(frontend(role))} --sysroot={shlex.quote(str(view / 'sysroot'))}")
             make_tools.extend(key + '=' + environment[key] for key in ('AR', 'RANLIB', 'NM'))
-        if system not in ('meson', 'cmake-ninja', 'data', 'cargo', 'firefox', 'gcc-product', 'native-product'):
+        if system not in ('meson', 'cmake-ninja', 'data', 'cargo', 'firefox', 'llvm', 'gcc-product', 'native-product'):
             run(['make', *make_tools, *recipe.get('make_args', [])])
         payload = stage / 'root'
         payload.mkdir()
-        if system == 'firefox':
+        if system == 'llvm':
+            scripts = ROOT / 'tools/llvm'
+            prefix = Path(tool_inputs['CROSS_CC']['path']).parent.parent
+            run([str(scripts / 'native.sh'), str(source), str(llvm_build.prepare(self)), str(prefix), llvm_build.jobs()])
+            run([sys.executable, '-B', str(scripts / 'install.py'), 'native', str(payload)])
+        elif system == 'firefox':
             cross = tool_inputs['RUST']
             cc = tool_inputs['CROSS_CC']['path']
             if not cc:
                 raise ValueError('Firefox requires the Tunix GCC cross compiler')
+            if enabled.get('clang'):
+                environment['TUNIX_FIREFOX_LLVM'] = str(llvm_build.prepare(self))
+            else:
+                environment.pop('TUNIX_FIREFOX_LLVM', None)
             run([sys.executable, '-B', str(ROOT / 'tools/firefox/build.py'), str(source),
                  str(directory), str(view), cc, cross['path'], cross['cargo'], str(payload)])
         elif system in ('gcc-product', 'native-product'):

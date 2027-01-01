@@ -3,11 +3,12 @@
 
 DEMO_PORTS := coreutils zlib1g-dev bzip2 libbz2-dev xz-utils liblzma-dev gzip tar \
 	grep sed gawk diffutils findutils which tree mandoc tunix-manpages libncurses-dev libreadline-dev bc bash zsh vim \
-	openssl libssl-dev openssl-provider-legacy ca-certificates curl libcurl4-openssl-dev wget \
+	openssl libssl-dev openssl-provider-legacy ca-certificates curl libcurl4-openssl-dev libnghttp2-dev wget \
 	less ed util-linux libblkid-dev libfdisk-dev libsmartcols-dev uuid-dev \
 	tpkg gcc make htop cmake dosfstools e2fsprogs grub runit cronie
 DEMO_PORTS += tzdata openssh tunix-compositor tunix-desktop waybar tvvt-shell tunix-appearance libpng-dev libfreetype-dev
-DEMO_PORTS += mesa-dev
+DEMO_PORTS += mesa-dev fonts
+DEMO_PORTS += $(LLVM_PORTS)
 # TVVT stays a Wayland session. The first local X client starts Xwayland.
 DEMO_PORTS += xauth xdpyinfo xrandr xprop xev x11perf mesa-utils xterm xclock xeyes
 DEMO_PORTS += libx11-dev libx11-xcb-dev libxext-dev libxfixes-dev libxrender-dev libxrandr-dev \
@@ -48,11 +49,16 @@ demo-prebuilts:
 	+$(MAKE) boot-checkers BUILD_DIR="$(DEMO_BUILD_DIR)" $(DEMO_BUILD_OPTIONS)
 	+GNU_PRODUCTS="$(GNU_CROSS_DIR)/products" $(PYTHON) tools/tpkg.py lock create --runtime-only $(TPKG_SELECTION_FLAGS) \
 	  --build-dir "$(DEMO_BUILD_DIR)" --sdk "$(abspath $(DEMO_BUILD_DIR))/sdk" "$(DEMO_BUILD_DIR)/demo.lock" $(DEMO_PORTS)
+	+$(PYTHON) tools/tpkg.py lock create --runtime-only $(TPKG_SELECTION_FLAGS) \
+	  --build-dir "$(DEMO_BUILD_DIR)/dns-libs" --sdk "$(abspath $(DEMO_BUILD_DIR))/sdk" \
+	  "$(DEMO_BUILD_DIR)/dns-libs/dns-libs.lock" $(DNS_PORTS)
+	$(PYTHON) tools/tpkg.py lock export --directory "$(DEMO_PREBUILTS)" "$(DEMO_BUILD_DIR)/dns-libs/dns-libs.lock"
 	$(PYTHON) tools/tpkg.py lock export --directory "$(DEMO_PREBUILTS)" "$(DEMO_BUILD_DIR)/demo.lock"
 	$(PYTHON) tools/tpkg.py lock export --directory "$(DEMO_PREBUILTS)" "$(DEMO_BUILD_DIR)/boot-checkers/boot-checkers.lock"
 
 demo-offline:
-	+$(MAKE) demo TPKG_BINARY_ONLY=1 TPKG_CACHE_DIR="$(DEMO_PREBUILTS)" TPKG_LOCK="$(DEMO_PREBUILTS)/demo.lock" BOOT_CHECKERS_LOCK="$(DEMO_PREBUILTS)/boot-checkers.lock"
+	+$(MAKE) demo TPKG_BINARY_ONLY=1 TPKG_CACHE_DIR="$(DEMO_PREBUILTS)" TPKG_LOCK="$(DEMO_PREBUILTS)/demo.lock" \
+	  DNS_LIBS_LOCK="$(DEMO_PREBUILTS)/dns-libs.lock" BOOT_CHECKERS_LOCK="$(DEMO_PREBUILTS)/boot-checkers.lock"
 
 .PHONY: test-htop test-htop-uefi
 test-htop test-htop-uefi: sdk

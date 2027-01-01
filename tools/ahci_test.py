@@ -260,8 +260,22 @@ def exercise_sdk_shell(qmp, serial, *, benchmark=False, pressure=False, mesa_bac
         commands = [(f'test-{product}{option}', f'{product} Tunix qualification passed')]
     elif native_product == 'pgo':
         commands = [('native-build', 'Tunix optimization workload passed')]
+    elif native_product == 'fonts':
+        # Ask the guest to find installed TTF, OTF and collection faces by
+        # family, both on the initial scan and when reusing its cache.
+        commands = [('fc-match hack', 'Hack-Regular.ttf'),
+                    ('fc-match carlito', 'Carlito-Regular.ttf'),
+                    ('fc-match inconsolata', 'Inconsolata.otf'),
+                    ('fc-match jetbrainsmono', 'JetBrainsMono-Regular.ttf'),
+                    ('fc-match notosanscjkjp', 'NotoSansCJK-Regular.ttc'),
+                    ('fc-match notosanskannada', 'NotoSansKannada-Regular.ttf'),
+                    ('fc-match hack', 'Hack-Regular.ttf')]
     elif native_product == 'firefox':
         commands = [('native-build', 'Firefox native qualification passed')]
+    elif native_product in ('secure-dns', 'cargo-http2'):
+        commands = [('native-build', f'{native_product} qualification passed')]
+    elif native_product == 'llvm':
+        commands = [('native-build', 'Clang native qualification passed')]
     elif native_product == 'rust':
         commands = [('native-build', 'Rust native qualification passed')]
     elif native_product == 'driver-sdk':
@@ -290,6 +304,8 @@ def exercise_sdk_shell(qmp, serial, *, benchmark=False, pressure=False, mesa_bac
                 "SDK pressure failure", "Coreutils failure", "Coreutils unexpected",
                 "Coreutils abnormal", "Wave3 failure", "Wave3 unexpected",
                 "Wave3 benchmark failure", "VM benchmark failure", "platform failure", "inotify failure", "GVfs failure", "Userfs failure", "Xwayland fixture failed", "[panic]")
+    if native_product in ('secure-dns', 'cargo-http2'):
+        failures += ('network qualification failed',)
     if native_product == 'lx-packages':
         failures += ('Linux package failure',)
     if native_product == 'gvfs':
@@ -303,8 +319,8 @@ def exercise_sdk_shell(qmp, serial, *, benchmark=False, pressure=False, mesa_bac
             key = {'/': 'slash', '-': 'minus', ' ': 'spc', '\n': 'ret'}.get(char, char)
             qmp_commands(qmp, [('human-monitor-command', {'command-line': 'sendkey ' + key + ' 10'})])
             time.sleep(.025)
-        long_native = native_product and native_product not in ('lx-packages', 'gvfs', 'vm', 'vm-fragment', 'platform', 'userfs', 'inotify', 'mesa', 'wayland-wire', 'wayland-scene', 'wlroots', 'xwayland', 'tvvt-desktop', 'tvvt-upgrade', *QT_PRODUCTS)
-        deadline = time.monotonic() + (14400 if native_product == "cmake" else 150 if native_product in ("firefox", "pgo", "pgo-egl") else 3600 if long_native else 600 if maintainer or compiler_install else 120 if utilities or utilities_benchmark else 60)
+        long_native = native_product and native_product not in ('lx-packages', 'fonts', 'gvfs', 'vm', 'vm-fragment', 'platform', 'userfs', 'inotify', 'mesa', 'wayland-wire', 'wayland-scene', 'wlroots', 'xwayland', 'tvvt-desktop', 'tvvt-upgrade', *QT_PRODUCTS)
+        deadline = time.monotonic() + (14400 if native_product == "cmake" else 150 if native_product in ('firefox', 'pgo', 'pgo-egl', 'secure-dns', 'cargo-http2') else 3600 if long_native else 600 if maintainer or compiler_install else 120 if utilities or utilities_benchmark else 60)
         cursor = start
         transcript = bytearray()
         qt_key = False
@@ -346,6 +362,8 @@ def exercise_sdk_shell(qmp, serial, *, benchmark=False, pressure=False, mesa_bac
                             'GVfs timing ', 'userfs timing ')
                 if native_product == 'firefox':
                     prefixes += ('Firefox ', 'SpiderMonkey ', 'NSPR ', 'NSS ', 'build metrics: ')
+                if native_product == 'llvm':
+                    prefixes += ('Clang ', 'clang ', 'LLD ', 'build metrics: ')
                 if native_product == 'rust':
                     prefixes += ('Rust ', 'ABI: ', 'runtime: ', 'deep shadow-stack ', 'Mio ',
                                  'Rayon ', 'Tokio ', 'Native Cargo SDK: ', 'Hyper ', 'build metrics: ')
@@ -540,7 +558,7 @@ def run(args):
     if measure_wayland:
         from wayland_latency import renderer_helpers
         args.helper_cpus = renderer_helpers(args.vcpu_pins, args.helper_cpus)
-    clean_shutdown = args.native_product in ('cmake', 'cmake-matrix', 'vm', 'vm-fragment', 'platform', 'cache-scale', 'lx-packages', 'gvfs', 'userfs', 'inotify', 'driver-sdk', 'rust', 'firefox', 'pgo', 'mesa', 'virgl-cts',
+    clean_shutdown = args.native_product in ('cmake', 'cmake-matrix', 'vm', 'vm-fragment', 'platform', 'cache-scale', 'lx-packages', 'fonts', 'gvfs', 'userfs', 'inotify', 'driver-sdk', 'rust', 'llvm', 'secure-dns', 'cargo-http2', 'firefox', 'pgo', 'mesa', 'virgl-cts',
                                                'wayland-wire', 'wayland-scene', 'wlroots', 'xwayland', 'tvvt-desktop', 'tvvt-upgrade', *QT_PRODUCTS)
     args.output.mkdir(parents=True, exist_ok=True)
     label = ('uefi' if args.uefi else 'bios') + '-' + args.vendor + '-' + args.profile + ('-nvme' if args.transport == 'nvme' else '') + ('-nic' if args.nic else '') + ('-production' if args.production else '') + ('-shell' if args.shell else '') + ('-one-disk' if args.one_disk else '')
@@ -762,7 +780,8 @@ def run(args):
             command += ['-device', 'pcie-root-port,id=nicport,bus=pcie.0,addr=3,chassis=3',
                         '-device', ('virtio-net-pci,disable-legacy=on,iommu_platform=on,ats=off,mq=off,vectors=2' if args.httpget_nic == 'virtio' else 'e1000e') + ',id=nic0,bus=nicport,addr=0,romfile=,mac=52:54:00:12:34:56']
         if (args.httpget or args.openssh or args.sntp or args.dhcp_peer or args.https_tools
-                or (args.nic and (args.tpkg_tools or args.native_product == 'firefox'))):
+                or (args.nic and (args.tpkg_tools or args.native_product in ('firefox', 'secure-dns', 'cargo-http2')
+                                  or args.tvvt_suite == 'firefox-live'))):
             command[-1] += ',netdev=httpwire'
             backend = 'user,id=httpwire,net=10.0.2.0/24'
             if args.ssh_forward:
@@ -1058,10 +1077,10 @@ def run(args):
                         # The browser harness has its own progress watchdog.
                         # Don't charge a long, active suite against login and
                         # shutdown time or depend on the number of test pages.
-                        if webgl:
+                        if webgl or args.tvvt_suite == 'firefox-live':
                             tick_started = time.monotonic()
                         login.tick(text)
-                        if webgl:
+                        if webgl or args.tvvt_suite == 'firefox-live':
                             deadline += time.monotonic() - tick_started
                     if getattr(args, 'busybox_input', False) and not exercised_busybox and 'busybox-test$ ' in text:
                         exercise_busybox(qmp, serial)
@@ -1195,7 +1214,7 @@ def run(args):
                                     observed = exercise(qmp, serial, args.ssh_forward, args.openssh_key, args.openssh_raw_port)
                                 elif args.https_tools:
                                     import https_fixture
-                                    observed = https_fixture.exercise(qmp, serial, args.https_port, benchmark=args.https_benchmark, internet=args.https_internet, http_port=args.https_http_port)
+                                    observed = https_fixture.exercise(qmp, serial, args.https_port, benchmark=args.https_benchmark, internet=args.https_internet, http_port=args.https_http_port, h2_port=args.https_h2_port)
                                 elif args.vim:
                                     import vim_fixture
                                     observed = vim_fixture.exercise(qmp, serial, uefi=args.uefi)
@@ -1794,7 +1813,7 @@ if __name__ == '__main__':
     parser.add_argument('--tvvt-native', choices=('pixman', 'egl'))
     parser.add_argument('--tvvt-native-panel', choices=('none', 'gtk', 'waybar', 'quickshell'), default='none')
     parser.add_argument('--tvvt-suite', choices=('accounts', 'settings', 'settings-demo', 'layout', 'display', 'firefox',
-                                                  'firefox-audio', 'sound', 'supertuxkart',
+                                                  'firefox-live', 'firefox-audio', 'sound', 'supertuxkart',
                                                   'xwayland', 'xwayland-benchmark', 'files', 'files-benchmark', 'launcher',
                                                   'launcher-benchmark', 'platform-benchmark'))
     parser.add_argument('--tvvt-guard', action='store_true')
@@ -1865,7 +1884,7 @@ if __name__ == '__main__':
     parser.add_argument('--fsbench-crash', action='store_true', help='Abrupt stop after unsynced writes; verify synchronized baseline and fsck repair')
     parser.add_argument('--fsbench-large', type=int, default=0, metavar='MiB')
     parser.add_argument('--dg-run', action='store_true')
-    parser.add_argument('--native-product', choices=('perl', 'libtool', 'cmake', 'cmake-matrix', 'vm', 'vm-fragment', 'platform', 'cache-scale', 'lx-packages', 'gvfs', 'userfs', 'inotify', 'driver-sdk', 'rust', 'firefox', 'pgo', 'mesa', 'virgl-cts', 'wayland-wire', 'wayland-scene', 'wlroots', 'xwayland', 'tvvt-desktop', 'tvvt-upgrade', *QT_PRODUCTS))
+    parser.add_argument('--native-product', choices=('perl', 'libtool', 'cmake', 'cmake-matrix', 'vm', 'vm-fragment', 'platform', 'cache-scale', 'lx-packages', 'fonts', 'gvfs', 'userfs', 'inotify', 'driver-sdk', 'rust', 'llvm', 'secure-dns', 'cargo-http2', 'firefox', 'pgo', 'mesa', 'virgl-cts', 'wayland-wire', 'wayland-scene', 'wlroots', 'xwayland', 'tvvt-desktop', 'tvvt-upgrade', *QT_PRODUCTS))
     parser.add_argument('--wayland-output', action='store_true')
     parser.add_argument('--wayland-seat', action='store_true')
     parser.add_argument('--wayland-latency-trace', action='store_true')
@@ -1896,6 +1915,7 @@ if __name__ == '__main__':
     parser.add_argument('--scheduler-placement', action='store_true')
     parser.add_argument('--scheduler-probe', type=Path)
     parser.add_argument('--https-port', type=int, default=0)
+    parser.add_argument('--https-h2-port', type=int, default=0)
     parser.add_argument('--https-http-port', type=int, default=0)
     parser.add_argument('--sntp', action='store_true')
     parser.add_argument('--app-bench',
@@ -2029,7 +2049,7 @@ if __name__ == '__main__':
         args.build_cpus = len(args.vcpu_pins)
     if args.collect_profiles and not (args.profile == 'root' and args.native_product and args.one_disk):
         parser.error('profile collection requires a single disposable native root')
-    if args.build_cpus != 2 and not (topology_benchmark or args.native_build or args.native_product in ('rust', 'firefox', 'driver-sdk', 'pgo') or args.app_bench or args.scheduler_probe or args.sdk_pressure or args.fsbench):
+    if args.build_cpus != 2 and not (topology_benchmark or args.native_build or args.native_product in ('rust', 'llvm', 'secure-dns', 'cargo-http2', 'firefox', 'driver-sdk', 'pgo') or args.app_bench or args.scheduler_probe or args.sdk_pressure or args.fsbench):
         parser.error('custom CPU counts require a native build, benchmark, scheduler probe or pressure fixture')
     if sum((args.sdk_pressure, args.sdk_benchmark, args.coreutils, args.utilities, args.utilities_benchmark, args.terminal_tools, args.bash_tools, args.vim)) > 1:
         parser.error('pressure, startup benchmarking, coreutils and utilities use separate fixtures')

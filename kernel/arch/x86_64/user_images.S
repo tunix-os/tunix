@@ -152,6 +152,18 @@ tunix_compat_run_start:
 tunix_compat_run_end:
 
 .balign 16
+#if TUNIX_ROOT_DISK
+.global tunix_doh_start, tunix_doh_end
+tunix_doh_start:
+.incbin TUNIX_DOH_ELF
+tunix_doh_end:
+.balign 16
+.global tunix_doh_record_start, tunix_doh_record_end
+tunix_doh_record_start:
+.incbin TUNIX_DOH_RECORD
+tunix_doh_record_end:
+.balign 16
+#endif
 .global tunix_usb_audio_start, tunix_usb_audio_end
 tunix_usb_audio_start:
 .incbin TUNIX_USB_AUDIO_ELF

@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "name": "fonts-roboto-unhinted",
+  "package_version": "0~20170802",
+  "package_revision": 4,
+  "package_epoch": 2,
+  "source": {
+    "kind": "local",
+    "path": "ports/fonts/import",
+    "files": [
+      {
+        "url": "https://deb.debian.org/debian/pool/main/f/fonts-roboto/fonts-roboto-unhinted_0~20170802-4_all.deb",
+        "sha256": "048f1e05cfb1ad1e5cd1c283cd61f2276c6a36f75e85032ddfd65db252b4634e",
+        "path": "fonts.deb"
+      }
+    ]
+  },
+  "build_system": "data",
+  "host_tools": [
+    "ar",
+    "python3"
+  ],
+  "install_files": [],
+  "install_commands": [
+    [
+      "python3",
+      "-B",
+      "{source}/install.py",
+      "{recipe}",
+      "{destdir}"
+    ]
+  ]
+}

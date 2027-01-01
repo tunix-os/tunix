@@ -23,6 +23,7 @@ struct Policy {
     Buffer<tunix_dns_upstream> upstreams;
     Buffer<tunix_dns_suffix> routes;
     Buffer<uint32_t> members;
+    Buffer<uint8_t> urls;
 
     void clear_routes() {
         routes.clear();
@@ -31,15 +32,17 @@ struct Policy {
 
     void clear() {
         upstreams.clear();
+        urls.clear();
         clear_routes();
     }
 
     bool replace(int fd) const {
         const tunix_dns_policy_header header{options, uint32_t(upstreams.count),
-                                             uint32_t(routes.count), uint32_t(members.count), 0};
+                                             uint32_t(routes.count), uint32_t(members.count),
+                                             uint32_t(urls.count)};
         const size_t used = sizeof(header) + upstreams.count * sizeof(tunix_dns_upstream) +
                             routes.count * sizeof(tunix_dns_suffix) +
-                            members.count * sizeof(uint32_t);
+                            members.count * sizeof(uint32_t) + urls.count;
         Buffer<uint8_t> bytes;
         if (!bytes.reserve(used)) {
             errno = ENOMEM;
@@ -55,6 +58,7 @@ struct Policy {
         pack(upstreams.entries, upstreams.count * sizeof(tunix_dns_upstream));
         pack(routes.entries, routes.count * sizeof(tunix_dns_suffix));
         pack(members.entries, members.count * sizeof(uint32_t));
+        pack(urls.entries, urls.count);
         tunix_net_vector request{};
         request.version = TUNIX_NET_VERSION;
         request.size = sizeof(request);
@@ -102,7 +106,8 @@ bool snapshot(int fd, Policy& out) {
     if (tunix_network_management(fd, &page))
         return false;
     const auto& header = page.resolver_dump.header;
-    if (!page.generation || page.cursor || page.count || header.reserved ||
+    if (!page.generation || page.cursor || page.count ||
+        header.options.dnssec > TU_DNSSEC_REQUIRE ||
         header.server_count > TUNIX_DNS_STATIC_SERVERS_MAX ||
         header.route_count > TUNIX_DNS_STATIC_ROUTES_MAX ||
         header.member_count > size_t(header.server_count) * header.route_count) {
@@ -117,8 +122,23 @@ bool snapshot(int fd, Policy& out) {
         !pages(fd, TU_NET_DNS_SUFFIXES, &tunix_dns_dump::suffixes, header.route_count,
                next.generation, next.routes) ||
         !pages(fd, TU_NET_DNS_MEMBERS, &tunix_dns_dump::members, header.member_count,
-               next.generation, next.members))
+               next.generation, next.members) ||
+        !pages(fd, TU_NET_DNS_HTTPS, &tunix_dns_dump::https, header.https_bytes, next.generation,
+               next.urls))
         return false;
+    size_t at = 0;
+    for (const auto& server : next.upstreams) {
+        if (server.https_bytes > next.urls.count - at ||
+            (server.https_bytes && next.urls[at + server.https_bytes - 1])) {
+            errno = EIO;
+            return false;
+        }
+        at += server.https_bytes;
+    }
+    if (at != next.urls.count) {
+        errno = EIO;
+        return false;
+    }
     for (const auto& route : next.routes)
         if (route.first_member > next.members.count ||
             route.member_count > next.members.count - route.first_member) {
@@ -177,7 +197,7 @@ bool scope(int fd, tunix_dns_server& server, const char* device);
 
 /** Parse a native DNS endpoint. IPv6 ports require brackets; dev bindings
  * resolve later through the retained management FD, never pathname state. */
-bool server(int fd, Policy& config, const char* text) {
+bool server(int fd, Policy& config, const char* text, const char* url = nullptr) {
     // Printable IPv6 address, scope (decimal interface ID or interface name),
     // brackets, colon and a five-digit port.
     char copy[INET6_ADDRSTRLEN + 1 + 20 + 3 + 5];
@@ -197,7 +217,7 @@ bool server(int fd, Policy& config, const char* text) {
         *colon = 0;
         port_text = colon + 1;
     }
-    unsigned port = 53;
+    unsigned port = url ? 443 : 53;
     if (port_text) {
         char* end;
         errno = 0;
@@ -225,6 +245,14 @@ bool server(int fd, Policy& config, const char* text) {
     if (zone && (endpoint.family != AF_INET6 || !scope(fd, endpoint.scope, zone)))
         return false;
     endpoint.scope.port = uint16_t(port);
+    if (url) {
+        const size_t size = strlen(url) + 1;
+        if (size > UINT32_MAX - config.urls.count || !config.urls.reserve(config.urls.count + size))
+            return false;
+        memcpy(config.urls.entries + config.urls.count, url, size);
+        config.urls.count += size;
+        endpoint.https_bytes = size;
+    }
     return config.upstreams.append(endpoint);
 }
 
@@ -311,6 +339,17 @@ bool scope(int fd, tunix_dns_server& s, const char* device) {
     return false;
 }
 
+constexpr const char* modes[] = {"off", "validate", "require"};
+
+bool dnssec(tunix_dns_options& config, const char* text) {
+    for (unsigned mode = 0; mode <= TU_DNSSEC_REQUIRE; ++mode)
+        if (!strcmp(text, modes[mode])) {
+            config.dnssec = mode;
+            return true;
+        }
+    return false;
+}
+
 /** Preflight the whole file into a snapshot; only one later management request
  * can mutate the provider. Unknown compatibility directives fail explicitly. */
 bool load(int fd, Policy& config, const char* path, bool compatibility) {
@@ -341,6 +380,10 @@ bool load(int fd, Policy& config, const char* path, bool compatibility) {
                 ok = !compatibility && !strcmp(value, "dev") && device && !word(at) &&
                      scope(fd, config.upstreams[config.upstreams.count - 1].scope, device);
             }
+        } else if (!compatibility && !strcmp(kind, "doh")) {
+            ok = key && value && !word(at) && server(fd, config, key, value);
+        } else if (!compatibility && !strcmp(kind, "dnssec")) {
+            ok = key && !value && dnssec(config.options, key);
         } else if (!compatibility && (!strcmp(kind, "route") || !strcmp(kind, "search"))) {
             ok = domain(config, key, !strcmp(kind, "search"), [&] {
                 const auto* current = value;
@@ -384,8 +427,8 @@ int network_dns_main(int argc, char** argv) {
     }
     int result = 0;
     if ((show || export_file) && argc <= 2) {
-        if (export_file && config.routes.count) {
-            fputs("ip dns: resolv.conf cannot represent domain routing\n", stderr);
+        if (export_file && (config.routes.count || config.urls.count || config.options.dnssec)) {
+            fputs("ip dns: resolv.conf cannot represent routing or protected DNS\n", stderr);
             close(fd);
             return 1;
         }
@@ -399,9 +442,12 @@ int network_dns_main(int argc, char** argv) {
                 }
         if (show)
             printf("DNS generation %llu\n", (unsigned long long)config.generation);
+        if (show)
+            printf("dnssec %s\n", modes[config.options.dnssec]);
+        size_t url = 0;
         for (const auto& endpoint : config.upstreams) {
             const auto& s = endpoint.scope;
-            printf("nameserver ");
+            fputs(endpoint.https_bytes ? "doh " : "nameserver ", stdout);
             if (endpoint.family == AF_INET6) {
                 char text[INET6_ADDRSTRLEN];
                 if (!inet_ntop(AF_INET6, endpoint.address6, text, sizeof(text))) {
@@ -414,6 +460,10 @@ int network_dns_main(int argc, char** argv) {
             if (show)
                 printf(":%u interface=%llu attachment=%llu", s.port,
                        (unsigned long long)s.interface_id, (unsigned long long)s.attachment);
+            if (endpoint.https_bytes) {
+                printf(" %s", reinterpret_cast<const char*>(config.urls.entries + url));
+                url += endpoint.https_bytes;
+            }
             putchar('\n');
         }
         if (show)
@@ -442,6 +492,11 @@ int network_dns_main(int argc, char** argv) {
             ok = true;
             for (int i = 2; ok && i < argc; ++i)
                 ok = server(fd, config, argv[i]);
+        } else if (!strcmp(action, "doh") && argc == 4) {
+            config.clear();
+            ok = server(fd, config, argv[2], argv[3]);
+        } else if (!strcmp(action, "dnssec") && argc == 3) {
+            ok = dnssec(config.options, argv[2]);
         } else if ((!strcmp(action, "route") || !strcmp(action, "search")) && argc >= 3) {
             int at = 3;
             ok = domain(config, argv[2], !strcmp(action, "search"),

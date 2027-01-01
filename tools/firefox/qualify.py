@@ -70,23 +70,38 @@ def check_workers(log, *, jit_allowed=True):
                 content_jit_events={pid: sorted(tiers) for pid, tiers in content.items()})
 
 
-def desktop(base, overlay, renderer, vendor, audio=False):
+def desktop(base, overlay, renderer, vendor, mode):
+    live = mode == 'live'
+    audio = mode == 'audio'
     vm = base / renderer
     with tempfile.TemporaryDirectory(dir=vm) as temp:
         image = Path(temp) / 'root.img'
         root_image.create(image, vm / 'userspace', 'busybox', login='firstboot',
-                          packages=overlay, workload_mb=640)
-        suite = 'firefox-audio' if audio else 'firefox'
-        results = vm / (vendor + '-' + suite + '-results' if audio else vendor + '-results')
+                          packages=overlay, workload_mb=640, network='user' if live else 'isolated')
+        suite = f'firefox-{mode}' if live or audio else 'firefox'
+        results = vm / (vendor + '-' + suite + '-results' if live or audio else vendor + '-results')
         subprocess.run([
             sys.executable, '-B', ROOT / 'tools/ahci_test.py', '--profile', 'root',
             '--shell', '--shell-kind', 'busybox', '--one-disk', '--login-fixture',
             '--wayland-login', '--tvvt-native', renderer, '--tvvt-native-panel', 'quickshell',
             '--tvvt-suite', suite, '--uefi', '--memory-mib', '8192', '--vendor', vendor,
             '--root-source', image, '--disk', vm / 'images/tvvt-native.img',
-            '--executables', vm / 'userspace', '--output', results
+            '--executables', vm / 'userspace', '--output', results,
+            *(['--nic', '--httpget-nic', 'virtio'] if live else []),
+            *(['--httpget-capture'] if live and os.getenv('FIREFOX_LIVE_CAPTURE') == '1' else []),
         ], check=True)
-        check_workers((results / (suite + '.log')).read_text(errors='replace'))
+        trace = (results / (suite + '.log')).read_text(errors='replace')
+        if live:
+            from live import SITES
+            # Never match a recycled child PID across browser lifetimes.
+            for site in SITES:
+                session, marker, trace = trace.partition(f'{site}:0\n')
+                if not marker:
+                    raise RuntimeError(f'missing exit status for {site}')
+                check_workers(session, jit_allowed=os.getenv('FIREFOX_LIVE_NO_JIT') != '1')
+                endpoints(session)
+            return
+        check_workers(trace)
         if audio:
             from audio_fixture import check_pcm
             check_pcm(results / 'browser.wav')
@@ -184,7 +199,7 @@ def report(results, benchmark, package, args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('base', type=Path)
-    parser.add_argument('suite', choices=['all', 'benchmark', 'desktop', 'audio', 'webgl', 'runtime',
+    parser.add_argument('suite', choices=['all', 'benchmark', 'desktop', 'audio', 'webgl', 'live', 'runtime',
                                            'loopback', 'headless', 'https', 'network', 'upstream'])
     parser.add_argument('--source', type=Path, help='matching Firefox tree for the upstream suite')
     parser.add_argument('--cpus', type=int, default=4)
@@ -195,7 +210,7 @@ def main():
     if args.suite == 'upstream' and not args.source:
         parser.error('FIREFOX_SUITE=upstream requires FIREFOX_SOURCE=/path/to/firefox-source')
     base = args.base.resolve()
-    graphical = args.suite in ('desktop', 'audio', 'webgl')
+    graphical = args.suite in ('desktop', 'audio', 'webgl', 'live')
     vm = base / (args.renderer if graphical else 'vm')
     package = verify.check(vm / 'ports-root', tests=True)
     os.environ.pop('FIREFOX_WEBGL_SOURCE', None)
@@ -227,7 +242,7 @@ def main():
             subprocess.run([sys.executable, '-B', Path(__file__).with_name('upstream.py'),
                             args.source, overlay], check=True)
         if graphical:
-            desktop(base, overlay, args.renderer, args.vendor, args.suite == 'audio')
+            desktop(base, overlay, args.renderer, args.vendor, args.suite)
             return
         suites = (('runtime', 'headless', 'loopback', 'https', 'network')
                   if args.suite == 'all' else [args.suite])

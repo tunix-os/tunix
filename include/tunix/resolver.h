@@ -70,8 +70,8 @@ struct tunix_resolve_result {
  * A/AAAA share one search candidate/scope and deadline. IPv6 bit i identifies
  * addresses[i]; IPv4 occupies its first four bytes. queried is the selected
  * absolute question, distinct from a CNAME canonical target. Unused bytes zero.
- * One positive family may succeed when the other fails; contradictory canonical
- * identities fail rather than combine addresses for different hosts.
+ * One positive family may succeed when the other fails. If both answers have
+ * different canonical targets, canonical names the shared absolute question.
  */
 struct tunix_resolve_addresses_result {
     uint32_t version, size, status, kind;
@@ -156,6 +156,12 @@ struct tunix_dns_config6 {
     uint8_t addresses6[8][16];
 };
 
+/** Local validation policy. VALIDATE allows proven unsigned delegations.
+ * REQUIRE accepts only answers secured by a configured trust anchor. */
+enum tunix_dnssec_mode {
+    TU_DNSSEC_OFF = 0, TU_DNSSEC_VALIDATE = 1, TU_DNSSEC_REQUIRE = 2
+};
+
 /** Scalar options shared by a complete variable-length DNS policy. */
 struct tunix_dns_options {
     uint64_t timeout_ns, retry_ns, retry_cap_ns, backpressure_ns;
@@ -164,21 +170,24 @@ struct tunix_dns_options {
     uint32_t scan_steps, completions, stops, cache_entries, reclaim_steps;
     uint32_t positive_ttl, negative_ttl, reserved;
     uint64_t cache_bytes;
-    uint32_t ndots, reserved2;
+    uint32_t ndots, dnssec; ///< tunix_dnssec_mode, formerly reserved zero.
 };
 
 /** On a sealed replacement, this header is followed immediately by server_count
  * tunix_dns_upstream records, route_count tunix_dns_suffix records, and
- * member_count uint32_t server indices. Scope and order are part of the policy.
+ * member_count uint32_t server indices, then https_bytes URL bytes in server
+ * order. All three extension fields were reserved zero in classic policies.
+ * Server groups with different privacy properties may not overlap.
  */
 struct tunix_dns_policy_header {
     struct tunix_dns_options options;
-    uint32_t server_count, route_count, member_count, reserved;
+    uint32_t server_count, route_count, member_count, https_bytes;
 };
 
 struct tunix_dns_upstream {
     struct tunix_dns_server scope;
-    uint32_t family, reserved;
+    uint32_t family;
+    uint32_t https_bytes; ///< NUL-terminated HTTPS URL length, or zero for ordinary DNS.
     uint8_t address6[16];
 };
 

@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "name": "fonts-crosextra-caladea",
+  "package_version": "20200211",
+  "package_revision": 2,
+  "source": {
+    "kind": "local",
+    "path": "ports/fonts/import",
+    "files": [
+      {
+        "url": "https://deb.debian.org/debian/pool/main/f/fonts-crosextra-caladea/fonts-crosextra-caladea_20200211-2_all.deb",
+        "sha256": "c1c31715dca1804a7c5f9916bdb721cadb621aa87a084041d5ea210fc259b46a",
+        "path": "fonts.deb"
+      }
+    ]
+  },
+  "build_system": "data",
+  "host_tools": [
+    "ar",
+    "python3"
+  ],
+  "install_files": [],
+  "install_commands": [
+    [
+      "python3",
+      "-B",
+      "{source}/install.py",
+      "{recipe}",
+      "{destdir}"
+    ]
+  ]
+}

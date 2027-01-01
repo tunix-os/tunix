@@ -5,6 +5,9 @@
 #include "continuation.hpp"
 #include "pending.hpp"
 #include "socket_transport.hpp"
+#if TUNIX_DNS_SECURITY
+#include "secure.hpp"
+#endif
 #include "../configuration/shared_array.hpp"
 
 namespace network::resolver {
@@ -18,6 +21,7 @@ struct Lookup {
     configuration::SharedArray<Server> servers;
     RetryPolicy retry;
     SelectionPolicy selection;
+    unsigned dnssec{};
 
     bool valid() const {
         if (!key.valid() || !servers.size() || !retry.valid() || !selection.valid())
@@ -33,8 +37,9 @@ struct Lookup {
     }
 
     bool same_policy(const Lookup& other) const {
-        if (!(key == other.key) || servers.size() != other.servers.size() ||
-            retry.timeout_ns != other.retry.timeout_ns || retry.retry_ns != other.retry.retry_ns ||
+        if (!(key == other.key) || dnssec != other.dnssec ||
+            servers.size() != other.servers.size() || retry.timeout_ns != other.retry.timeout_ns ||
+            retry.retry_ns != other.retry.retry_ns ||
             retry.retry_cap_ns != other.retry.retry_cap_ns ||
             retry.backpressure_ns != other.retry.backpressure_ns ||
             retry.rounds != other.retry.rounds || retry.udp_payload != other.retry.udp_payload ||
@@ -83,6 +88,10 @@ template <class Backend, unsigned Jobs = 8, unsigned Waiters = 32, unsigned Wire
 
     Backend& backend_;
     SocketTransport<Backend> transport_;
+#if TUNIX_DNS_SECURITY
+    ProtectedTransport protected_{transport_, backend_};
+    CachePolicy cache_policy_;
+#endif
     Registry pending_;
     Cache cache_;
     AnswerWorkspace workspace_;
@@ -144,10 +153,20 @@ private:
         Job& job;
 
         Submission start(Attempt id, Transport mode, const Server& server, View query) {
+#if TUNIX_DNS_SECURITY
+            if (job.lookup.dnssec || server.https.size())
+                return owner.protected_.start(id, mode, server, query, job.lookup.key.view,
+                                              job.lookup.dnssec, owner.cache_policy_,
+                                              job.lookup.retry, owner.now_);
+#endif
             return owner.transport_.start(id, mode, server, query, owner.now_);
         }
 
         void stop(Attempt id) {
+#if TUNIX_DNS_SECURITY
+            if (owner.protected_.stop(id, owner.now_))
+                return;
+#endif
             if (!owner.transport_.stop(id, owner.now_))
                 owner.backend_.fatal();
         }
@@ -182,7 +201,10 @@ private:
             if (job.step != ContinuationStatus::complete)
                 owner.backend_.fatal();
             // Cache admission failure never turns a valid lookup into an error.
-            owner.cache_.put(job.lookup.key.view, job.result, owner.now_);
+            // A validating context already holds the authenticated RRsets.
+            // Never extend its trust through a separate monotonic TTL cache.
+            if (!job.lookup.dnssec)
+                owner.cache_.put(job.lookup.key.view, job.result, owner.now_);
             owner.finish(job, Resolution::answer, &job.result);
         }
     };
@@ -246,11 +268,20 @@ public:
     }
 
     bool configure_cache(const CachePolicy& p) {
-        return cache_.configure(p);
+        if (!cache_.configure(p))
+            return false;
+#if TUNIX_DNS_SECURITY
+        protected_.clear();
+        cache_policy_ = p;
+#endif
+        return true;
     }
 
     void clear_cache() {
         cache_.clear();
+#if TUNIX_DNS_SECURITY
+        protected_.clear();
+#endif
     }
 
     const Statistics& statistics() const {
@@ -303,7 +334,8 @@ public:
             oldest_ = slot;
         auto& j = *slot;
         j.lookup = lookup;
-        if (cache_.get(lookup.key.view, lookup.key.name, lookup.key.type, now, j.result) &&
+        if (!lookup.dnssec &&
+            cache_.get(lookup.key.view, lookup.key.name, lookup.key.type, now, j.result) &&
             fits(j.result, lookup.selection)) {
             ++statistics_.cached;
             finish(j, Resolution::answer, &j.result);
@@ -328,6 +360,15 @@ public:
     /** Peer loss discards that exact incarnation's credits and pending replies. */
     unsigned detach(uint64_t client) {
         return pending_.detach(client);
+    }
+
+    bool interest(pollfd& descriptor) const {
+#if TUNIX_DNS_SECURITY
+        return protected_.interest(descriptor);
+#else
+        (void)descriptor;
+        return false;
+#endif
     }
 
     bool observe(const socket::Message& m) {
@@ -376,8 +417,19 @@ public:
             settle(j);
         }
         SocketEvent event;
-        for (unsigned n = 0; n < work_.events && transport_.poll(now, Wires, event); ++n) {
+        for (unsigned n = 0; n < work_.events; ++n) {
+#if TUNIX_DNS_SECURITY
+            const bool secure = protected_.poll(now, Wires, event);
+            if (!secure && !transport_.poll(now, Wires, event))
+                break;
             ++progress.events;
+            if (!secure && protected_.intercept(event, now))
+                continue;
+#else
+            if (!transport_.poll(now, Wires, event))
+                break;
+            ++progress.events;
+#endif
             Job* found = nullptr;
             for (auto& j : jobs_)
                 if (j.wire == event.attempt.request) {
@@ -416,6 +468,11 @@ public:
     /** Earliest protocol/waiter deadline, zero for local work, UINT64_MAX when idle. */
     uint64_t next_deadline() const {
         auto next = pending_.next_deadline();
+#if TUNIX_DNS_SECURITY
+        const auto secure = protected_.next_deadline();
+        if (secure < next)
+            next = secure;
+#endif
         const auto wire = transport_.next_deadline();
         if (wire < next)
             next = wire;

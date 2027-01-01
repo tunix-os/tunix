@@ -23,7 +23,9 @@ pref("browser.search.suggest.enabled", false);
 pref("browser.region.network.url", "");
 pref("geo.provider.network.url", "");
 
-// Keep the login's network-srv DNS scope, including per-link search domains.
+// Use network-srv by default, including per-suffix DoH, local DNSSEC and
+// per-link routing. This is a preference, not a lock. Selecting Firefox's
+// own HTTPS resolver sends those queries outside the system DNS policy.
 // Minimize speculative traffic. Don't disable certificate checks, Safe
 // Browsing, remote security settings or signed extension updates.
 pref("network.trr.mode", 5);

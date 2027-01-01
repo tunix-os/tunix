@@ -49,8 +49,9 @@ archive's `+MANIFEST.json` records its producer and, for new builds, its
 | C SDK | GCC full LTO with compiler-aware archive tools. The SDK resolves its internal libc LTO before export. |
 | GNU cross C/C++ | The target compiler, archiver, symbol reader and ranlib use the same GCC toolchain. Host generators stay separate. |
 | Cargo applications | Rust fat LTO. Native C components also retain machine code for consumers outside the GCC link. |
-| [Firefox ESR](firefox.md) | Mozilla's full GCC LTO mode for target C/C++. Rust, assembly and WASI retain their own build rules. |
-| Saved GCC, Rust, LLVM and other native products | Reuse the producer's release build. Changing SDK LTO never retrofits a compiler or initiates a bootstrap. |
+| [Firefox ESR](firefox.md) | Clang ThinLTO with scoped virtual-call CFI. The optional GCC variant uses full LTO. Rust, assembly and WASI retain their own build rules. |
+| [Clang and LLVM 23](native-toolchain.md#clang-and-llvm) | The compiler itself is built without LTO. Its development archives contain native objects for both GNU and LLVM linkers. Programs compiled with Clang can use ThinLTO. |
+| Saved GCC, Rust (including its LLVM) and other native products | Reuse the producer's release build. Changing SDK LTO never retrofits a compiler or initiates a bootstrap. |
 | Data | No target compilation policy. Some Meson ports also use a target compiler solely for configuration probes. |
 
 The default target level is `-O2`. A [recipe](ports.md#recipes-and-sources)
@@ -134,7 +135,7 @@ results separately because the benchmark targets reuse their output paths.
 
 | Producer | Training workload | Independent checks |
 | --- | --- | --- |
-| [Firefox ESR](firefox.md#trial-builds-with-compiler-feedback) | Local pages and standalone JavaScript | `test-firefox-desktop`, `benchmark-firefox` with the matching source for Octane |
+| [Firefox ESR](firefox.md#trial-builds-with-compiler-feedback) | GCC variant only. Local pages and standalone JavaScript | `test-firefox-desktop`, `benchmark-firefox` with the matching source for Octane |
 | Mesa | Qt's Wayland and EGL probes | `benchmark-virgl` for drawing, transfers and synchronization |
 | Qt Base and Declarative | Qt runtime, Quick, networking and presentation | `benchmark-tvvt-shell` for panel startup, resource use and input latency |
 | Quickshell | The graphical shell probe | `benchmark-launcher` and `benchmark-tvvt-shell` on the desktop |

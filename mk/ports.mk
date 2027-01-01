@@ -49,6 +49,13 @@ else
 	  $(foreach port,$(or $(PORT),$(PORTS),$(DEMO_PORTS)),--port "$(port)")
 endif
 ifeq ($(strip $(PORT) $(PORTS)),)
+	@echo 'Signed resolver dependencies'
+ifneq ($(strip $(DNS_LIBS_LOCK)),)
+	@$(PYTHON) tools/tpkg.py lock plan --build-dir "$(PORTS_PLAN_DIR)/dns-libs" --sdk "$(PORTS_PLAN_SDK)" "$(DNS_LIBS_LOCK)"
+else
+	@$(PYTHON) tools/ports.py plan $(TPKG_SELECTION_FLAGS) \
+	  --build-dir "$(PORTS_PLAN_DIR)/dns-libs" --sdk "$(PORTS_PLAN_SDK)" $(foreach p,$(DNS_PORTS),--port $(p))
+endif
 	@echo 'Embedded recovery checkers'
 ifneq ($(strip $(BOOT_CHECKERS_LOCK)),)
 	@$(PYTHON) tools/tpkg.py lock plan --build-dir "$(PORTS_PLAN_DIR)/boot-checkers" --sdk "$(PORTS_PLAN_SDK)" "$(BOOT_CHECKERS_LOCK)"

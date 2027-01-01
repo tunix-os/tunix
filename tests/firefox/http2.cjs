@@ -24,8 +24,46 @@ const server = http2.createSecureServer({
   minVersion: "TLSv1.3",
   allowHTTP1: false,
 });
+
+// Only the two named test origins have A records. Record which resolver
+// queried each one. A successful screenshot alone cannot prove the path.
+function dnsReply(stream, path, query) {
+  const labels = [];
+  let pos = 12;
+  while (pos < query.length && query[pos] && query[pos] <= 63) {
+    const length = query[pos++];
+    labels.push(query.toString("ascii", pos, pos + length));
+    pos += length;
+  }
+  if (pos + 5 > query.length || query[pos++] !== 0 || query.readUInt16BE(4) !== 1) {
+    stream.respond({ ":status": 400 });
+    stream.end();
+    return;
+  }
+  const name = labels.join(".").toLowerCase();
+  const type = query.readUInt16BE(pos);
+  const known = name === path.slice(1) + ".tunix-http.test";
+  fs.appendFileSync("lookups", path + " " + name + " " + type + "\n");
+  const answer = known && type === 1;
+  const head = Buffer.alloc(12);
+  head.writeUInt16BE(query.readUInt16BE(0), 0);
+  head.writeUInt16BE(known ? 0x8180 : 0x8183, 2);
+  head.writeUInt16BE(1, 4);
+  head.writeUInt16BE(answer ? 1 : 0, 6);
+  stream.respond({ "content-type": "application/dns-message" });
+  stream.end(Buffer.concat([head, query.subarray(12, pos + 4),
+    Buffer.from(answer ? "c00c000100010000001e00040a000202" : "", "hex")]));
+}
+
 server.on("stream", (stream, headers) => {
   const path = headers[":path"];
+  if ((path === "/native" || path === "/trr") && headers[":method"] === "POST" &&
+      headers["content-type"] === "application/dns-message") {
+    const body = [];
+    stream.on("data", bytes => body.push(bytes));
+    stream.on("end", () => dnsReply(stream, path, Buffer.concat(body)));
+    return;
+  }
   if (!resources.has(path) || headers[":method"] !== "GET" || headers["sec-gpc"] !== "1") {
     stream.respond({ ":status": 404 });
     stream.end();

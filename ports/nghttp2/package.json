@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "name": "nghttp2",
+  "package_name": "libnghttp2-14",
+  "package_version": "1.72.0",
+  "source": {
+    "kind": "archive",
+    "url": "https://github.com/nghttp2/nghttp2/releases/download/v1.72.0/nghttp2-1.72.0.tar.xz",
+    "sha256": "19c0d906518f5bdd83d15a682380c5feada51af719ba80060d0d8b770ee7ef6e"
+  },
+  "build_system": "cmake-ninja",
+  "host_tools": ["cmake", "ninja", "install"],
+  "configure_args": [
+    "-DENABLE_LIB_ONLY=ON",
+    "-DBUILD_TESTING=OFF",
+    "-DENABLE_DOC=OFF",
+    "-DBUILD_STATIC_LIBS=ON",
+    "-DBUILD_SHARED_LIBS=ON"
+  ],
+  "install_commands": [
+    ["install", "-Dm644", "{source}/COPYING", "{destdir}/usr/share/licenses/nghttp2/COPYING"]
+  ],
+  "subpackages": {
+    "libnghttp2-dev": {
+      "paths": ["usr/include", "usr/lib/libnghttp2.so", "usr/lib/libnghttp2.a",
+                "usr/lib/cmake", "usr/lib/pkgconfig/libnghttp2.pc"],
+      "runtime_dependencies": ["libnghttp2-14"]
+    }
+  }
+}
